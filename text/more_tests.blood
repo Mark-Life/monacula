@@ -1,0 +1,281 @@
+namespace monacula.text.tests
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+const ATOMS: [str; 9] = ["a", "b c", "\n", "\r", "\r\n", "é", "漢", "😀", "0123456789012345678901234567890123456789"]
+
+priv fn some(mut seed: u64, atoms: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..atoms { out.push_bytes(std.bytes.of_str(ATOMS[next(mut seed, 9)])) }
+    out
+}
+
+priv fn floor(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i > 0 && i < b.len && (b[i] & 0xC0u8) == 0x80u8 { i -= 1 }
+    i
+}
+
+priv fn units(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b { if (x & 0xC0u8) != 0x80u8 { n += if x >= 0xF0u8 { 2 } else { 1 } } }
+    n
+}
+
+priv fn spliced(old: [u8], from: u64, to: u64, put: [u8]) -> Vec<u8> {
+    let out = old[0..from].to_vec()
+    out.push_bytes(put)
+    out.push_bytes(old[to..old.len])
+    out
+}
+
+priv fn all(t: monacula.text.Text) -> Vec<u8> { let out: Vec<u8> = []; t.read(monacula.text.Range { from: 0, to: t.len() }, mut out); out }
+
+priv fn check_places(t: monacula.text.Text, b: [u8], start: u64) {
+    let seed = start
+    assert t.len() == b.len && t.lines() == std.bytes.count_byte(b, '\n') + 1
+    for _ in 0..6u64 {
+        let at = floor(b, next(mut seed, b.len + 1))
+        let line = std.bytes.count_byte(b[0..at], '\n')
+        assert t.line_of(at) == line
+        let from = at
+        while from > 0 && b[from - 1] != '\n' { from -= 1 }
+        let hit = std.bytes.find_byte(b, from, b.len, '\n')
+        let end = std.num.min(hit, b.len)
+        let to = if hit < b.len && end > from && b[end - 1] == '\r' { end - 1 } else { end }
+        assert t.line(line) == (monacula.text.Line { from, to, next: std.num.min(end + 1, b.len) })
+        let u = units(b[0..at])
+        assert t.units_before(at) == u && t.at_units(u) == at
+        if at < b.len && b[at] >= 0xF0u8 { assert t.at_units(u + 1) == at }
+    }
+}
+
+priv fn big_session(start: u64, size: u64, steps: u64) fails { std.NotFound } {
+    let seed = start * 977 + 5
+    let b = some(mut seed, size)
+    let t = monacula.text.Text.of(b.clone())
+    let undos: Vec<monacula.text.Undo> = []
+    let past: Vec<Vec<u8>> = []
+    let snaps: Vec<monacula.text.Snapshot> = []
+    let kept: Vec<Vec<u8>> = []
+    for step in 0..steps {
+        if undos.len() > 0 && next(mut seed, 4) == 0 {
+            let e = t.undo(undos.pop()?)
+            let back = past.pop()?
+            if next(mut seed, 3) == 0 {
+                let again = t.undo(move e.undo)
+                undos.push(move again.undo)
+                past.push(move back)
+            } else { b = move back }
+        } else {
+            let from = floor(b, next(mut seed, b.len() + 1))
+            let span = if next(mut seed, 25) == 0 { next(mut seed, b.len() + 1) } else if next(mut seed, 2) == 0 { 0 } else { next(mut seed, 200) }
+            let to = floor(b, std.num.min(from + span, b.len()))
+            let put = some(mut seed, if next(mut seed, 30) == 0 { next(mut seed, 400) } else { next(mut seed, 4) })
+            let after = spliced(b, from, std.num.max(from, to), put)
+            let e = t.edit(monacula.text.Range { from, to: std.num.max(from, to) }, put)
+            assert e.change.line == std.bytes.count_byte(b.view_of()[0..from], '\n')
+            assert e.change.old_lines == std.bytes.count_byte(b.view_of()[from..std.num.max(from, to)], '\n') + 1
+            undos.push(move e.undo)
+            past.push(move b)
+            b = move after
+        }
+        if next(mut seed, 12) == 0 { snaps.push(t.snapshot()); kept.push(b.clone()) }
+        if snaps.len() > 0 && next(mut seed, 14) == 0 {
+            let i = next(mut seed, snaps.len())
+            let s = snaps[i]
+            let got: Vec<u8> = []
+            t.parts_at(s, monacula.text.Range { from: 0, to: t.len_at(s) }) { p => got.push_bytes(p); true }
+            assert got == kept[i]
+            t.release(s)
+            let _ = try snaps.remove_copy(i)
+            let _ = try kept.remove(i)
+        }
+        assert t.pieces.audit()
+        check_places(t, b, seed + step)
+        if step % 16 == 0 { assert all(t) == b }
+    }
+    for i in 0..snaps.len() {
+        let got: Vec<u8> = []
+        t.parts_at(snaps[i], monacula.text.Range { from: 0, to: t.len_at(snaps[i]) }) { p => got.push_bytes(p); true }
+        assert got == kept[i]
+        t.release(snaps[i])
+    }
+    assert t.pieces.retired.len() == 0
+}
+
+test "random edits, undo and snapshots on small texts" (seed: u64) {
+    big_session(seed, 40, 300)?
+}
+
+test "random edits, undo and snapshots on texts longer than a mark block" {
+    for start in 1..4u64 { big_session(start + 1000, 2500, 250)? }
+}
+
+test "many cursors and their undo" (seed: u64) {
+    let r = seed * 31 + 7
+    let b = some(mut r, 900)
+    let t = monacula.text.Text.of(b.clone())
+    let cuts: Vec<monacula.text.Cut> = []
+    let text: Vec<u8> = []
+    let want: Vec<u8> = []
+    let at: u64 = 0
+    while at + 80 < b.len() {
+        let from = floor(b, at + next(mut r, 30))
+        let to = floor(b, from + next(mut r, 8))
+        let put = some(mut r, next(mut r, 3))
+        want.push_bytes(b.view_of()[at..from])
+        want.push_bytes(put)
+        cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to }, from: text.len(), to: text.len() + put.len() })
+        text.push_bytes(put)
+        at = to
+    }
+    want.push_bytes(b.view_of()[at..b.len()])
+    let edits = t.edit_all(cuts, text)
+    assert all(t) == want && t.pieces.audit()
+    while edits.len() > 0 { let e = edits.pop()?; let _ = t.undo(move e.undo) }
+    assert all(t) == b && t.pieces.audit()
+}
+
+test "a line break split over two pieces, and a lone return" {
+    let t = monacula.text.Text.of(std.bytes.of_str("a\rb"))
+    assert t.lines() == 1 && t.line(0) == (monacula.text.Line { from: 0, to: 3, next: 3 })
+    let _ = t.edit(monacula.text.Range { from: 2, to: 3 }, std.bytes.of_str("\n"))
+    assert t.lines() == 2 && t.line(0) == (monacula.text.Line { from: 0, to: 1, next: 3 })
+    assert t.line(1) == (monacula.text.Line { from: 3, to: 3, next: 3 })
+    let s = monacula.text.Text.new()
+    let _ = s.push(std.bytes.of_str("x\r"))
+    assert s.lines() == 1 && s.line(0).to == 2
+    let _ = s.push(std.bytes.of_str("\n\r"))
+    assert s.line(0) == (monacula.text.Line { from: 0, to: 1, next: 3 }) && s.line(1) == (monacula.text.Line { from: 3, to: 4, next: 4 })
+}
+
+test "a character split over two chunks of a stream" {
+    let t = monacula.text.Text.new()
+    let b = std.bytes.of_str("aé漢😀z\n")
+    for i in 0..b.len() { let _ = t.push(b.view_of()[i..i + 1]) }
+    assert all(t) == b && t.units_before(b.len()) == 7
+    for u in 0..7u64 { assert t.units_before(t.at_units(u)) <= u }
+    assert t.at_units(3) == 6 && t.at_units(4) == 6 && t.at_units(5) == 10
+}
+
+test "out of range calls are cut to the text" {
+    let t = monacula.text.Text.of(std.bytes.of_str("ab\ncd"))
+    assert t.line(9) == t.line(1) && t.line_of(99) == 1 && t.units_before(99) == 5 && t.at_units(99) == 5
+    let e = t.edit(monacula.text.Range { from: 90, to: 99 }, std.bytes.of_str("!"))
+    assert e.change.from == 5 && e.change.old_to == 5 && all(t) == std.bytes.of_str("ab\ncd!")
+    let _ = t.edit(monacula.text.Range { from: 0, to: 99 }, [])
+    assert t.len() == 0 && t.lines() == 1 && t.line(0) == monacula.text.Line {} && t.at_units(0) == 0
+    let _ = t.push(std.bytes.of_str("again"))
+    assert all(t) == std.bytes.of_str("again")
+}
+
+test "parts stops when told and reads nothing outside the text" {
+    let t = monacula.text.Text.of(std.bytes.of_str("abcdef"))
+    let _ = t.edit(monacula.text.Range { from: 3, to: 3 }, std.bytes.of_str("123"))
+    let seen: u64 = 0
+    t.parts(monacula.text.Range { from: 0, to: 99 }) { _ => seen += 1; false }
+    assert seen == 1
+    t.parts(monacula.text.Range { from: 9, to: 12 }) { _ => seen += 1; true }
+    assert seen == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk(t: monacula.text.Text, from: u64) -> u64 {
+    let n: u64 = 0
+    t.parts(monacula.text.Range { from, to: from + 500 }) { p => n += p.len; true }
+    n
+}
+
+test "parts allocates nothing" {
+    let t = monacula.text.Text.new()
+    for i in 0..2000u64 {
+        let _ = t.edit(monacula.text.Range { from: i, to: i }, std.bytes.of_str("line\n"))
+    }
+    assert walk(t, 100) == 500
+}
+
+test "places follow the text and come back on undo" (seed: u64) {
+    let r = seed * 131 + 3
+    let b = some(mut r, 200)
+    let t = monacula.text.Text.of(b.clone())
+    let a = monacula.text.Anchors {}
+    for _ in 0..50u64 { let _ = a.add(next(mut r, b.len() + 1)) }
+    for i in 1..a.at.len() { assert a.at[i - 1] <= a.at[i] }
+    let start = a.at.clone()
+    let undos: Vec<monacula.text.Undo> = []
+    let pulls: Vec<monacula.text.Pulled> = []
+    for _ in 0..80u64 {
+        let from = next(mut r, t.len() + 1)
+        let to = std.num.min(t.len(), from + next(mut r, 3) * next(mut r, 40))
+        let before = a.at.clone()
+        let e = t.edit(monacula.text.Range { from, to }, some(mut r, next(mut r, 3)))
+        pulls.push(a.apply(e.change))
+        for i in 0..a.at.len() {
+            let x = before[i]
+            let y = if x < from { x } else if to > from && x <= to { e.change.new_to } else { x + e.change.new_to - to }
+            assert a.at[i] == y
+        }
+        undos.push(move e.undo)
+    }
+    while undos.len() > 0 {
+        let e = t.undo(undos.pop()?)
+        a.revert(e.change, pulls.pop()?)
+    }
+    assert a.at == start
+}
+
+test "the tree splices, grows and rebuilds by each of its sums" (seed: u64) {
+    let r = seed * 17 + 11
+    let t = monacula.text.tree.Tree.new()
+    let want: Vec<monacula.text.tree.Item> = []
+    for step in 0..400u64 {
+        let n = want.len()
+        let i = next(mut r, n + 1)
+        let j = std.num.min(n, i + (if next(mut r, 10) == 0 { next(mut r, n + 1) } else { next(mut r, 3) }))
+        let put: Vec<monacula.text.tree.Item> = []
+        for k in 0..next(mut r, if next(mut r, 12) == 0 { 90 } else { 5 }) { put.push(monacula.text.tree.Item { a: 1 + next(mut r, 9), b: 1 + next(mut r, 3), c: 1 + next(mut r, 5), d: step * 100 + k }) }
+        let by: monacula.text.tree.By = match next(mut r, 3) { 0 => .A, 1 => .B, _ => .C }
+        let from: u64 = 0
+        let to: u64 = 0
+        for k in 0..j {
+            let w = match by { .A => want[k].a, .B => want[k].b, .C => want[k].c }
+            if k < i { from += w }
+            to += w
+        }
+        t.splice(by, from, to, put)
+        let next_want: Vec<monacula.text.tree.Item> = []
+        for k in 0..i { next_want.push(want[k]) }
+        for x in put { next_want.push(x) }
+        for k in j..n { next_want.push(want[k]) }
+        want = move next_want
+        if next(mut r, 9) == 0 && want.len() > 0 {
+            let k = next(mut r, want.len())
+            let end: u64 = 0
+            for q in 0..k + 1 { end += want[q].a }
+            t.grow(end, monacula.text.tree.Item { a: 2, b: 1, c: 1, d: 0 })
+            want[k].a += 2
+            want[k].b += 1
+            want[k].c += 1
+        }
+        if step % 97 == 96 { t.rebuild(want) }
+        assert t.audit()
+        let got: Vec<monacula.text.tree.Item> = []
+        t.each(t.root, .A, 0) { h => got.push(h.item); true }
+        assert got.len() == want.len()
+        for k in 0..want.len() { assert got[k] == want[k] }
+        if want.len() > 0 {
+            let k = next(mut r, want.len())
+            let before = monacula.text.tree.Item {}
+            for q in 0..k { before.a += want[q].a; before.b += want[q].b; before.c += want[q].c }
+            assert t.seek(t.root, .A, before.a) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek(t.root, .B, before.b) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek(t.root, .C, before.c) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek_end(t.root, .A, before.a + want[k].a) == (monacula.text.tree.Hit { item: want[k], before })
+        }
+    }
+}
