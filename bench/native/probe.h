@@ -4,10 +4,10 @@
 #import <QuartzCore/QuartzCore.h>
 #include <stdint.h>
 
-/// What the app shows: the file is `top` points down, the editor holds `len` bytes.
-typedef struct { double top; uint64_t len, caret, anchor; } Seen;
+/// What the app shows: the file is `top` points down and `left` points to the right, the editor holds `len` bytes.
+typedef struct { double top, left; uint64_t len, caret, anchor; } Seen;
 typedef struct { double at, cpu, waited, shown; Seen seen; } Frame;
-typedef struct { double cell, row, editor, file; } Places;
+typedef struct { double cell, row, editor, file; uint64_t lines; } Places;
 
 enum { MAX_FRAMES = 32768 };
 extern Frame frames[MAX_FRAMES];

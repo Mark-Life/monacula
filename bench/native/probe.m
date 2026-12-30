@@ -14,13 +14,13 @@ static double cpu_before;
 
 static double thread_cpu(void) { return (double)clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1e9; }
 
-uint64_t probe_place(uint64_t cell, uint64_t row, uint64_t editor, uint64_t file) {
-    places = (Places){ (double)cell / 1e3, (double)row / 1e3, (double)editor / 1e3, (double)file / 1e3 };
+uint64_t probe_place(uint64_t cell, uint64_t row, uint64_t editor, uint64_t file, uint64_t lines) {
+    places = (Places){ (double)cell / 1e3, (double)row / 1e3, (double)editor / 1e3, (double)file / 1e3, lines };
     return 0;
 }
 
-uint64_t probe_drawn(uint64_t top, uint64_t len, uint64_t caret, uint64_t anchor) {
-    seen = (Seen){ (double)top / 1e3, len, caret, anchor };
+uint64_t probe_drawn(uint64_t top, uint64_t left, uint64_t len, uint64_t caret, uint64_t anchor) {
+    seen = (Seen){ (double)top / 1e3, (double)left / 1e3, len, caret, anchor };
     return 0;
 }
 

@@ -41,10 +41,10 @@ static void mouse(NSEventType t, double x, double y, int clicks) {
 }
 // A trackpad event that belongs to our window. It never leaves this process.
 // The window number and the place in the window have no public setter.
-static void wheel(double x, double y, int down, int phase, int momentum, bool notch) {
+static void swipe(double x, double y, int right, int down, int phase, int momentum, bool notch) {
     static void (*place)(CGEventRef, CGPoint);
     if (!place) place = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
-    CGEventRef c = CGEventCreateScrollWheelEvent(NULL, notch ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 1, -down);
+    CGEventRef c = CGEventCreateScrollWheelEvent(NULL, notch ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel, 2, -down, -right);
     if (!notch) CGEventSetIntegerValueField(c, kCGScrollWheelEventIsContinuous, 1);
     CGEventSetIntegerValueField(c, kCGScrollWheelEventScrollPhase, phase);
     CGEventSetIntegerValueField(c, kCGScrollWheelEventMomentumPhase, momentum);
@@ -53,6 +53,8 @@ static void wheel(double x, double y, int down, int phase, int momentum, bool no
     [NSApp postEvent:[NSEvent eventWithCGEvent:c] atStart:NO];
     CFRelease(c);
 }
+
+static void wheel(double x, double y, int down, int phase, int momentum, bool notch) { swipe(x, y, 0, down, phase, momentum, notch); }
 
 static void mark(double goal) { if (posts < MAX_POSTS) { posted[posts] = CACurrentMediaTime(); want[posts++] = goal; } }
 
@@ -68,13 +70,17 @@ static void keys(const char *mode, int n) {
     }
 }
 
-// Points per event at the given pace. A fling fades like the one of a trackpad.
+// Points per event at the pace of the screen, for `steady` twice that. A fling fades like the one of a trackpad.
+// All events of a block come at one place between two refreshes, so each block of a mode gets the next of 8 places.
 static void scroll(const char *mode, double secs) {
+    static int turns[3];
     bool fling = !strcmp(mode, "fling"), page = !strcmp(mode, "page");
-    double every = fling || page ? 1.0 / 60 : 1.0 / 120, start = CACurrentMediaTime(), at = start, sum = seen.top;
+    double every = fling || page ? tick_len : tick_len / 2, sum = seen.top;
+    double place = (turns[fling ? 0 : page ? 1 : 2]++ % 8 + 0.5) / 8 * every;
+    double start = tick_at + ceil((CACurrentMediaTime() - tick_at) / tick_len) * tick_len + place, at = start;
     double x = places.file + 100, y = 300;
     int turn = 0;
-    for (; at < start + secs; at += every, turn++) {
+    for (; at < start + secs; at = start + every * ++turn) {
         until(at);
         double in = fmod(at - start, 1.0);
         int d = page ? 780 : fling ? (int)(500 * exp(-in / 0.25)) : 12;
@@ -104,7 +110,14 @@ static void resize(double secs) {
     printf("N\tresize by %s\n", real ? "a drag of the corner" : "setFrame");
 }
 
+static bool in_front(void) {
+    __block bool r;
+    on_main(^{ r = NSApp.isActive && (win.occlusionState & NSWindowOcclusionStateVisible); });
+    return r;
+}
+
 static void block(const char *mode, double amount, CADisplayLink *link) {
+    bool front = in_front();
     on_main(^{ link.paused = NO; }); nap(0.15); on_main(^{ link.paused = YES; });
     double t0 = tick_at, c0 = cpu_ms(), begin = CACurrentMediaTime();
     int f0 = frame_count, p0 = posts;
@@ -115,8 +128,9 @@ static void block(const char *mode, double amount, CADisplayLink *link) {
     double end = CACurrentMediaTime(), c1 = cpu_ms();
     nap(0.25);
     on_main(^{ link.paused = NO; }); nap(0.06); on_main(^{ link.paused = YES; });
+    front = front && in_front();
     bool on_text = !strcmp(mode, "single") || !strcmp(mode, "repeat") || !strcmp(mode, "fast");
-    printf("B\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\n", mode, begin, end, t0, tick_at, tick_len, c1 - c0);
+    printf("B\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\t%d\n", mode, begin, end, t0, tick_at, tick_len, c1 - c0, front);
     for (int i = p0; i < posts; i++) printf("P\t%.6f\t%.3f\n", posted[i], want[i]);
     for (int i = f0; i < frame_count; i++) printf("F\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\n", frames[i].at, frames[i].cpu, frames[i].waited, frames[i].shown, on_text ? (double)frames[i].seen.len : frames[i].seen.top);
 }
@@ -134,6 +148,12 @@ static void expect_top(const char *what, double top) {
     bool ok = fabs(seen.top - top) < 0.6;
     bad += !ok;
     printf("C\t%s\t%s\ttop %.1f, wanted %.1f\n", ok ? "ok" : "BAD", what, seen.top, top);
+}
+static void expect_left(const char *what, double left, bool sane) {
+    nap(0.12);
+    bool ok = sane && fabs(seen.left - left) < 0.6;
+    bad += !ok;
+    printf("C\t%s\t%s\tleft %.1f, wanted %.1f\n", ok ? "ok" : "BAD", what, seen.left, left);
 }
 static double column(int n) { return places.editor + n * places.cell + 1; }
 static double line(int n) { return 34 + (n + 0.5) * places.row; }
@@ -165,11 +185,25 @@ static void check(void) {
     press(column(7), line(0), 1); press(column(7), line(0), 2); expect("double click selects a word", 36, 6, 10);
     nap(0.5);
     press(column(1), line(0), 1); expect("click drops the selection", 36, 1, 1);
+    press(column(9) + 0.6 * places.cell, line(0), 1); press(column(9) + 0.6 * places.cell, line(0), 2); expect("double click on the right half of the last letter", 36, 6, 10);
+    nap(0.5);
+    press(column(5) + 0.4 * places.cell, line(0), 1); press(column(5) + 0.4 * places.cell, line(0), 2); expect("double click on a blank", 36, 5, 6);
+    nap(0.5);
+    press(column(0), line(0), 1); key(0, @"\u65e5", 0, false); expect("a letter two cells wide", 39, 3, 3);
+    press(column(3), line(0), 1); expect("click after the wide letter", 39, 4, 4);
+    press(column(0) + 0.6 * places.cell, line(0), 1); expect("click on its left half", 39, 0, 0);
+    press(column(1) + 0.2 * places.cell, line(0), 1); expect("click on its right half", 39, 3, 3);
     double x = places.file + 50;
     wheel(x, 200, 60, 1, 0, false); wheel(x, 200, 40, 2, 0, false); expect_top("trackpad down", 100);
     wheel(x, 200, -30, 2, 0, false); expect_top("trackpad up", 70);
     wheel(x, 200, 200, 0, 2, false); expect_top("trackpad after the fingers are up", 270);
     wheel(x, 200, -1000, 0, 2, false); expect_top("stops at the start", 0);
+    wheel(x, 200, 1000000, 0, 2, false); expect_top("stops at the end", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 34);
+    wheel(x, 200, -30, 0, 2, false); expect_top("and turns back at once", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 4);
+    wheel(x, 200, -1000000, 0, 2, false); expect_top("back to the start", 0);
+    swipe(x, 200, 100000, 0, 0, 2, false); nap(0.12); double end = seen.left;
+    swipe(x, 200, 100000, 0, 0, 2, false); expect_left("sideways stops at the end of the widest line", end, end > 0 && end < 1000);
+    swipe(x, 200, -100000, 0, 0, 2, false); expect_left("sideways back to the start", 0, true);
     wheel(x, 200, 2, 0, 0, true); nap(0.3); printf("C\tnote\twheel, two notches down\ttop %.1f\n", seen.top);
 }
 
