@@ -18,7 +18,7 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
 | `demo` | `monacula.demo` | all, `ui` | - |
-| `bench` | `monacula.bench` | all, `ui`, own C code | being used by another package, or a member of the workspace |
+| `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 ## Main types
 
@@ -31,7 +31,7 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `colors.States`, `StateId` | The lexer states of one text, each stored once. Equal ids mean equal states |
 | `colors.Token` | 4 bytes: kind and length |
 | `code.Code` | A `Text` and its colors |
-| `view.Pane` | Scroll, size, selection. The app owns it |
+| `view.Pane` | Scroll, size, selection, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
 ## One pass over a line
 
@@ -81,6 +81,7 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 **9. A paused line keeps its engine.** Lines under 4 KB never pause. `work` puts the engine into `Code.paused` and gives the caller a new one (about 5 us).
 It goes on only if the line and the state before it are still the same. Otherwise it is dropped. The proof failed without the second check.
 Exception: a chunk that only makes the paused line longer lets it finish the old length first (`outgrown`). Those colors show at once, and the line stays in `todo`.
+A line with rests needs no engine of its own: see "Long lines".
 
 **10. No lexer runs for ever.** Every loop counts its rounds. A line may take 262,144 rounds plus 32 for each byte. At the limit the lexer leaves, the whole line becomes plain, its state after is `START` and the engine starts anew.
 - In the translated lexers only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
@@ -135,26 +136,97 @@ Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4
 
 ## Long lines
 
+A line of 1 to 16 MB costs what is on screen, not its length. Three things do this. Each keeps marks along the line, and an edit repairs only the marks near it.
+
+| Marks | Where | What they save |
+|---|---|---|
+| Ruler: the width of each part of about 4 KB | `view/ruler.blood`, in the pane | Counting columns from the start of the line for each caret, click, scroll and frame |
+| Rests: the lexer state each 8 KB | `code/long.blood`, `colors/rest.blood` | Lexing the whole line again after a key |
+| Token marks: each 1,024 tokens | `code/moved.blood`, in the page | Walking all tokens to find those on screen |
+
+**Rulers.** A tab makes the width of all text after it depend on its place. So a part holds two numbers: the columns before its first tab, and those after it. Parts end only between two characters as the reader sees them. Lines from 16 KB on get a ruler when they first come on screen: that costs one walk over the line. The pane must hear of each change (`Pane.moved`); if it missed one, it measures again.
+
+**Rests.** Only the lexers written by hand can rest: JSON, JSONC, JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX. Why this is safe:
+
+1. All they know between two tokens is in the rest: the saved state, one token read ahead, and the pen.
+2. *Ahead.* An open search runs over blanks, letters, digits and `_ $ . : -` only. Any other byte stops it. Looks for type arguments end after 256 bytes. So a lexer that stopped at byte `p` has seen nothing behind the first stopping byte after `p + 256`, plus 16. A change behind that leaves the rest at `p` right.
+3. *Back.* The same holds for searches to the left: none goes past the nearest stopping byte before the first byte not lexed yet. So a window that starts there is as good as the whole line.
+4. After a change the lexer goes on from the last right rest. At an old rest behind the change it compares: with an equal state, and a stopping byte since the change, all that follows is as before. It stops, and the old tokens stay.
+
+Tests break each of the rules 2 to 4 on purpose: then `code/rest_tests.blood` fails. A new lexer by hand must keep them.
+
+**What still costs the length of the line:**
+
+- **All other languages.** The translated lexers read as far as they like, so there is no safe place to go on. An edit lexes the line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile. The same is true for a line with an `html` or `css` template with holes.
+- The first look at a line: one walk for the ruler.
+- Many flags or accents in a row with no plain letter between them: the caret walks to the nearest letter.
+- Enter in the middle: the two halves get new pages.
+
+Other rules:
+
 - Colors up to 16 MB in one line. Above that the line is plain. `run` pauses between two tokens, so one slice stays small.
 - A line over 4 KB is worked on alone. Its tokens move from step to step and into the page. Nothing copies them.
-- An edit or a chunk in a long line lexes the whole line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile.
-- Going on from a saved point inside the line would take 0.1 to 0.2 ms, but it is not safe: a lexer looks ahead, so tokens before the edit can change too. Not built.
 - A script in HTML or a fence in Markdown cannot pause. One 1 MB script line takes 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
-- The view draws only the columns on screen, but it counts columns from the start of the line. A key at the end of the line does this three times: once to scroll to the caret, twice to draw. One count over 1 MB takes 0.03 ms for plain ASCII, 2.0 ms with tabs and 3.1 ms with accents on the Mac, and 0.04, 4.0 and 7.2 ms on Linux (31 counts, 3 runs). The times for keys below do not hold this.
+- A character of more than 128 bytes, a letter under a heap of accents, is cut there.
 - **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
-One line of TypeScript with a token every 3 bytes, Linux, median of 3 runs, before and after tokens were moved instead of copied:
+One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests. `bench/times`, part `lines`. "Accents": one letter in five has one.
 
-| What | 1 MB | 10 MB | 16 MB |
-|---|---:|---:|---:|
-| Open and color, all slices | 18 → 15 ms | 313 → 153 ms | 647 → 300 ms |
-| Key in the middle to colors | 15 → 15 ms | 316 → 150 ms | 657 → 274 ms |
-| The call `edit` alone | 1.6 → 0.05 ms | 24 → 0.4 ms | 39 → 0.8 ms |
-| Enter in the middle, the call alone | 1.5 → 0.9 ms | 21 → 12 ms | 64 → 19 ms |
-| Slowest slice while opening | 1.7 → 1.5 ms | 10 → 3.8 ms | 9.8 → 4.7 ms |
+| Line | Key Left, Linux | Mac | Click, Linux | Mac | Letter to colors, Linux | Mac | Frame, Linux | Mac |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 MB, plain | 35.4 → 2.69 | 31.4 → 1.2 | 34.9 → 2.34 | 31.5 → 1.08 | 5,948 → 10.6 | 3,868 → 5.12 | 407 → 18.3 | 274 → 7.62 |
+| 1 MB, tabs | 3,390 → 4.23 | 2,044 → 3 | 3,306 → 4.14 | 2,039 → 2.95 | 7,164 → 7.54 | 4,067 → 5.41 | 13,892 → 20.7 | 8,353 → 14.7 |
+| 1 MB, accents | 5,766 → 2.86 | 3,149 → 3.29 | 5,867 → 2.6 | 3,146 → 3.16 | 6,325 → 6.77 | 4,251 → 4.79 | 23,083 → 15.3 | 12,736 → 15.9 |
+| 1 MB, Chinese | 7,231 → 3 | 4,410 → 3.54 | 7,105 → 2.97 | 4,409 → 3.5 | 3,479 → 30.1 | 2,551 → 21.9 | 29,294 → 17.3 | 17,662 → 17.2 |
+| 1 MB, joined emoji | 5,451 → 23.3 | 3,200 → 15.4 | 5,346 → 23 | 3,191 → 15.3 | 7,103 → 6.95 | 4,364 → 5.12 | 23,647 → 99 | 12,857 → 65.2 |
+| 16 MB, plain | 1,296 → 7.26 | 496 → 3.54 | 1,414 → 9.97 | 495 → 3.37 | 111,202 → 127 | 61,658 → 49.8 | 10,244 → 67.9 | 4,335 → 17.1 |
+| 16 MB, tabs | 67,619 → 26.1 | 32,832 → 14.6 | 68,230 → 25.2 | 32,730 → 14.3 | 102,406 → 106 | 62,223 → 49 | 267,965 → 135 | 133,498 → 61.4 |
+| 16 MB, accents | 99,035 → 7.82 | 50,454 → 5.87 | 100,952 → 7 | 50,445 → 5.62 | 106,558 → 98 | 63,762 → 48.8 | 390,114 → 50.5 | 204,386 → 26.2 |
+| 16 MB, Chinese | 134,323 → 10.8 | 71,057 → 7.16 | 143,191 → 7.57 | 70,909 → 7.04 | 63,286 → 60.1 | 37,672 → 29.2 | 534,746 → 45.9 | 284,138 → 31.9 |
+| 16 MB, joined emoji | 93,611 → 41 | 51,333 → 17.4 | 93,483 → 27.2 | 50,937 → 17.1 | 112,745 → 86.8 | 66,570 → 49.1 | 393,940 → 147 | 207,696 → 72 |
 
-Enter in a line of 10 MB or more still loses a frame or two. A slice of 3 to 5 ms is the first one: it makes the engine memory and copies the line in.
+The first look at a line, one walk for the ruler, ms on Linux and Mac: 1 MB plain 0.176 and 0.112, 16 MB plain 3.41 and 1.61, 16 MB of joined emoji 80.9 and 49.1.
+
+## Memory
+
+Bytes that the packages count, with colors, before and after this work:
+
+| What | Before | Now |
+|---|---:|---:|
+| 200 chat blocks of 2 KB, in all | 2,937,168 | 1,372,032 |
+| One block of 2 KB: text, then colors | 4,736 + 9,928 | 2,096 + 4,768 |
+| Colors a line, 10,826 lines | 45.1 | 42.3 |
+| Colors a line, 108,251 lines | 39.2 | 39.2 |
+| Colors a line, 1,000,001 lines | 39.3 | 39.7 |
+
+- A tree of one item has no nodes. A short text is one item in both trees, and a node takes 528 bytes.
+- `States` holds the images packed: the bits of the bytes that are not zero, then these bytes.
+- Typed bytes take room as they come, not 4 KB at once.
+- In a large file nearly all of it is tokens: 4 bytes each, about 8 a line. The text itself comes on top, once.
+- One engine takes 158 KB. All blocks share it.
+
+## What cannot stop the app
+
+A trap ends the whole app, so nothing that comes from outside may cause one. "Any" means tests do it: `*/wrong_tests.blood` and `tools/random`.
+
+| From outside | What happens |
+|---|---|
+| Any bytes: not UTF-8, zeros, a lone CR | Kept as they are. The view shows `?` for each broken byte |
+| Any place or range, also behind the end or turned around | Cut to the text |
+| An undo of another text, or out of turn | Puts in some bytes of this text. The counts stay right |
+| A line over 16 MB, a token over 16 MB | Plain; split |
+| A lexer that stands still | Rule 10 |
+| A state id of another `States` | Some state |
+| A file where each line opens a bracket | At most 64 MB of states, then new states count as `START`. 300 KB of `{` lines took 273 MB before |
+| A window or look with sizes that are zero, below it, huge or no number | The nearest size that can be drawn |
+| A pane that missed a change, or has a change of another text | Selection and scroll place are cut to the text |
+
+What is left:
+
+- **Out of memory** ends the app: Blood gives no way to catch it. A text needs its own size, colors about as much again, a 16 MB line 150 MB of engine memory while it is lexed.
+- **A mistake in a translated lexer** that reads outside its memory. None is known: see "Tests". There is no proof.
+- **Calls from package to package,** such as `Rest.run`, trust their caller. An app does not need them.
 
 ## Budget
 
@@ -196,37 +268,36 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median of a run, TypeScript. Linux: AMD EPYC 9645, shared, median of 5 runs, the build before the lexers written by hand and the one with them taking turns, 31 Dec 2026. Mac: MacBook Air M4 on AC power, macOS 27.0.1, median of 3 runs, 30 Dec 2026, with the translated lexers only, not measured again. Blood 0.0.28. The programs for this table are not in this repo.
+Microseconds, median, TypeScript, the build before rulers, rests and packed states and the one with them taking turns, 3 runs each, 31 Dec 2026. Linux: AMD EPYC 9645, shared, with other work on it. Mac: MacBook Air M4, AC power, Low Power Mode off, macOS 27.0.1. Blood 0.0.28. The program is `bench/times`.
 
-| What | Linux, before | Linux, now | Mac, before |
-|---|---:|---:|---:|
-| Chunk of 20 bytes to colors, 100k lines | 1.7 | 1.7 | 0.8 |
-| Key at a random place to colors, 10k lines | 5.5 | 3.8 | 2.2 |
-| The same, 100k lines | 5.1 | 5.5 | 2.5 |
-| Open and color all, 10k lines | 7,365 | 3,389 | 3,331 |
-| The same, 100k lines | 78,478 | 39,582 | 33,011 |
-| The same, 1M lines | 791,332 | 365,464 | 307,254 |
-| 1M lines: open only | 2,380 | 2,297 | 1,522 |
-| 1M lines: first colors of a far screen | 703 | 640 | 13.8 |
-| Backtick in line 3 of 100k: screen right | 474 | 241 | 273 |
-| The same: slowest step | 867 | 495 | 321 |
-| The same: whole file | 72,297 | 36,553 | 32,113 |
-| 1 MB line: open and color | 6,442 | 5,011 | 3,803 |
-| 1 MB line: key in the middle | 6,613 | 5,071 | 3,771 |
-| 100 KB line streamed: one chunk | 221 | 150 | 122 |
-| 200 blocks of 2 KB, 3 streaming: a round | 3.6 | 2.3 | 2.0 |
-| Colors of 100k lines | 4.4 MB | 4.3 MB | 4.4 MB |
-| 200 blocks of 2 KB: text and colors | 5.1 MB | 2.9 MB | 5.1 MB |
+| What | Linux, before | Now | Mac, before | Now |
+|---|---:|---:|---:|---:|
+| Chunk of 20 bytes to colors, 100k lines | 1.12 | 1.46 | 0.58 | 0.62 |
+| Key at a random place to colors, 10k lines | 3.05 | 3.47 | 1.7 | 1.79 |
+| The same, 100k lines | 4.17 | 3.96 | 1.95 | 2.04 |
+| Open and color all, 10k lines | 3,480 | 3,334 | 1,736 | 1,750 |
+| The same, 100k lines | 31,348 | 36,525 | 16,865 | 17,383 |
+| The same, 1M lines | 320,784 | 336,784 | 160,377 | 166,205 |
+| 1M lines: open only | 1,798 | 1,937 | 1,526 | 1,526 |
+| 1M lines: first colors of a far screen | 347 | 333 | 8.83 | 9.62 |
+| Backtick in line 3 of 100k: screen right | 226 | 245 | 147 | 145 |
+| The same: slowest step | 398 | 429 | 175 | 173 |
+| The same: whole file | 30,795 | 34,484 | 16,518 | 16,947 |
+| 10k lines: the pane follows one scroll event | 0.04 | 0.99 | 0.00 | 0.7 |
+| 10k lines: a key, text and pane without colors | 1.97 | 3.66 | 1.16 | 2.75 |
+| 10k lines: describe a frame of one pane | 65.3 | 65.4 | 38.1 | 38.5 |
+| 1 MB line: open and color | 4,212 | 5,688 | 2,531 | 3,067 |
+| 1 MB line: key in the middle | 4,375 | 68.3 | 2,496 | 32 |
+| 1 MB line: slowest step | 550 | 50.5 | 266 | 28.8 |
+| 100 KB line streamed: one chunk | 127 | 16.9 | 82.2 | 11.4 |
 
-The first and third row show no gain on Linux: the runs differ by more than it. Their fastest runs went from 1.54 to 1.10 and from 4.77 to 4.56.
-
-On the Mac a whole file takes about 4% longer to color than before the work on rule 10: the old and the new source took turns, 3 runs each. In Low Power Mode on battery all times are about twice as long.
+What got slower: a whole file, by 1 to 4% on the Mac, for the packed states. On Linux the runs differ by more: -4 to +17%. The pane checks its numbers and its place on each event, which takes up to 2 us. A 1 MB line takes a fifth to a third longer to open, for the rests.
 
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.7 to 4.6 ms. Describe and lay out is 0.06 to 0.11 ms of it.
 
 ## In a real window
 
-The times in this part are from before the lexers written by hand.
+The times in this part are from before the lexers written by hand, but for those of very long lines.
 
 `bench` runs the demo app in a window on macOS and sends keys, mouse and trackpad events to it. Those start inside the app, so the keyboard, the trackpad and the way through the system are not in the times. The end is `presentedTime`, which macOS reports, not light from the screen.
 
@@ -286,7 +357,19 @@ With each frame made heavier on purpose, steady scroll. This is an earlier set w
 - **It hurts** even motion in flings and paging, and in steady scroll when a frame takes 10 ms or more. Two frames can fall into one refresh and none into the next. It also draws twice as many frames when input is faster than the screen, for 62% more CPU time. So it needs a limit of one frame a refresh before we use it.
 - Every shown time falls on a refresh, with and without the change. Tearing was not checked by eye.
 
-Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens, a very long line in the window.
+**Very long lines.** The editor holds a caret at the end of a line of 1 MB, the file pane shows column 65,000 of 400 lines of 64 KB each. Blood's `ui`, 2 runs each, before and after taking turns, 31 Dec 2026, the rest as above:
+
+| Input | Event to screen p50 / p99, before | Now | CPU a frame, before | Now | Refreshes without a new frame, before | Now |
+|---|---:|---:|---:|---:|---:|---:|
+| Single keys | 42 / 69 | 37 / 42 | 10.9 ms | 2.4 ms | - | - |
+| Key repeat, 30 ms apart | 73 / 82 | 33 / 42 | 7.8 ms | 2.3 ms | - | - |
+| Keys 8 ms apart | 70 / 101 | 73 / 81 | 24.2 ms | 2.7 ms | 58 of 176 | 0 of 178 |
+| Steady scroll, 120 events/s | 72 / 81 | 73 / 81 | 8.0 ms | 2.6 ms | 0 of 348 | 0 of 348 |
+| Flings, 60 events/s | not known | not known | 7.7 ms | 2.2 ms | 0 of 432 | 0 of 432 |
+
+The flings came to the end of the file early, so most of their delays cannot be told.
+
+Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens.
 
 Checks of the parts, from programs that are not in this repo:
 
@@ -303,14 +386,16 @@ Checks of the parts, from programs that are not in this repo:
 ```sh
 sh tools/test.sh    # blood test, all 5 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs
+sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
 
 Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one line, line by line, edited in a live document), up to 8 lines of each sample cut in the middle of a character, and random texts and edits (seed 7, 4 rounds).
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 101 pass on Linux. Not run on the Mac with the lexers written by hand |
+| `tools/test.sh` | 119 pass, on Linux and on the Mac |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
+| `tools/random`: edits, undo, streams, scroll, clicks, selection in all languages, three texts at a time with one engine, against a list of bytes and a lexer that goes line by line | @RANDOM@ |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
@@ -326,6 +411,6 @@ bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in
 
 ## Open questions
 
-1. A trap in a lexer stops the app. An endless loop no longer does (rule 10). An isolated thread could catch it, at the cost of a copy. Wanted?
+1. A trap in a lexer stops the app; none is known (see "What cannot stop the app"). An isolated thread could catch it, at the cost of a copy. Wanted?
 2. Mapped files over 64 MB: later, as a second way to open a `Text`.
 3. Every app that uses `colors` compiles 93,000 generated lines once (12 s here with 3 cores). Split rare languages into a second package?
