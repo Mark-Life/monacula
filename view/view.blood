@@ -50,6 +50,8 @@ priv fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.
 
 priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() - p.top).to_f32() }
 
+priv fn x_of(p: Pane, look: Look, column: u64) -> f32 { (column.to_f64() * look.cell.to_f64() - p.left).to_f32() }
+
 /// Puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
 priv fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
     let h = std.f32.round(look.size_pt * 1.2)
@@ -74,7 +76,6 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
     let t = c.text()
     let row = look.row()
     let cell = look.cell
-    let left = p.left.to_f32()
     let first = (p.left / cell.to_f64()).to_u64()
     let last = first + (p.size.w / cell).to_u64() + 2
     let shown = p.lines(c, look)
@@ -88,21 +89,23 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
         let here = p.caret() >= l.from && p.caret() <= l.to
         if caret && here && p.select.from == p.select.to { rect(mut v, 0.0, y, p.size.w, row, mix(theme, 0.05), 0.0) }
         if p.select.from < l.next && p.select.to > l.from && p.select.from < p.select.to {
-            let a = seek(t, l, look.tab, p.select.from.saturating_sub(l.from), last).column
-            let b = seek(t, l, look.tab, p.select.to - l.from, last).column + (if p.select.to > l.to { 1 } else { 0 })
-            rect(mut v, a.to_f32() * cell - left, y, (b - a).to_f32() * cell, row, chosen, 0.0)
+            let a = std.num.max(p.seek(t, n, l, look, p.select.from.saturating_sub(l.from), last).column, first.saturating_sub(1))
+            let b = std.num.max(p.seek(t, n, l, look, p.select.to - l.from, last).column + (if p.select.to > l.to { 1 } else { 0 }), a)
+            rect(mut v, x_of(p, look, a), y, (b - a).to_f32() * cell, row, chosen, 0.0)
         }
-        let start = seek(t, l, look.tab, std.u64.MAX, first)
-        let s = read_line(t, l, start.at, start.at + 8 * (last - start.column) + 256)
+        let start = p.seek(t, n, l, look, std.u64.MAX, first)
+        let s = read_until(t, l, start, look.stop(), last)
         all.clear()
-        runs(s, start, c.tokens(n), theme, look.tab, last, hold.saturating_sub(l.from), mut all)
+        let near = c.token_at(n, start.at)
+        let tokens = c.tokens(n)
+        runs(s, start, tokens[near.k..tokens.len], near.at, theme, look.stop(), last, hold.saturating_sub(l.from), mut all)
         for r in all {
             let ink = theme.ink(r.kind)
             let face = if ink.bold { look.bold } else if ink.italic { look.italic } else { look.face }
-            put(mut v, s[r.from - start.at..r.to - start.at], r.column.to_f32() * cell - left, y, (r.cells + 2).to_f32() * cell, look, face, if r.kind == monacula.colors.NONE { plain } else { color(ink.color) })
+            put(mut v, s[r.from - start.at..r.to - start.at], x_of(p, look, r.column), y, (r.cells + 2).to_f32() * cell, look, face, if r.kind == monacula.colors.NONE { plain } else { color(ink.color) })
         }
         if caret && here && p.focused {
-            let x = seek(t, l, look.tab, p.caret() - l.from, last).column.to_f32() * cell - left
+            let x = x_of(p, look, p.seek(t, n, l, look, p.caret() - l.from, last).column)
             rect(mut v, x - 1.0, y + 1.0, 2.0, row - 2.0, color(theme.ink(monacula.colors.Kind.named("function") ?? monacula.colors.NONE).color), 1.0)
         }
     }

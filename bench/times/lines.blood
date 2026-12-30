@@ -26,6 +26,35 @@ fn letter(mut x: Case, s: str) -> u64 {
     now() - t
 }
 
+fn frame(x: Case, mut scene: ui.Scene<Msg>, mut host: ui.Window, theme: monacula.colors.Theme) -> u64 needs { ui.WindowHost } {
+    scene.invalidate()
+    let t = now()
+    let _ = scene.step_host_with(x, mut host, { x, mut v => monacula.view.edit(mut v, "code", x.c, x.p, LOOK, theme, { move _ => Msg {} }) })
+    now() - t
+}
+
+/// A file with lines of usual length: a frame, and a typed letter and a scroll without colors and frame.
+fn usual(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let c = monacula.code.Code.of(ts(), b.clone())
+    finish(mut c, mut e, 0)
+    let x = Case { c: move c, p: monacula.view.Pane.new() }
+    let _ = event(mut x, .Size(ui.Size { w: 480.0, h: 780.0 }))
+    x.p.focused = true
+    let scene = ui.Scene.new<Msg>(480.0, 780.0)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let (drawn, typed, moved): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for i in 0..300u64 {
+        moved.push(event(mut x, .Scroll { dx: 0.0, dy: 540.0 }))
+        let at = x.c.text().line(x.p.lines(x.c, LOOK).from + i % 40).to
+        x.p.go(at, at)
+        typed.push(letter(mut x, "x"))
+        drawn.push(frame(x, mut scene, mut host, monacula.colors.Theme.dark()))
+    }
+    say("10k lines: scroll, the pane alone", mut moved)
+    say("10k lines: key, text and pane alone", mut typed)
+    say("10k lines: describe a frame of one pane", mut drawn)
+}
+
 fn long_lines() needs { std.sys.Stdio, ui.WindowHost } {
     std.sys.Stdio.eprintln("line at its end, us\topen\tkey left\tletter\tclick\tdrag\tscroll 2x\tframe\tfirst colors\tall colors")
     let e = monacula.colors.Engine.new()
@@ -42,7 +71,7 @@ fn long_lines() needs { std.sys.Stdio, ui.WindowHost } {
             x.p.reveal(x.c, LOOK)
             let scene = ui.Scene.new<Msg>(480.0, 780.0)
             let host = ui.Window.headless(ui.tokens.Theme.Dark)
-            let (left, typed, click, drag, scroll, frame, first, all): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [], [], [], [])
+            let (left, typed, click, drag, scroll, drawn, first, all): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [], [], [], [])
             let runs: u64 = if mb == 1 { 31 } else { 7 }
             for _ in 0..runs {
                 left.push(event(mut x, .Key { key: .Left, mods: ui.Mods {} }))
@@ -50,10 +79,7 @@ fn long_lines() needs { std.sys.Stdio, ui.WindowHost } {
                 click.push(event(mut x, .Down { x: 200.0, y: 5.0, clicks: 1, extend: false }))
                 drag.push(event(mut x, .Drag { x: 300.0, y: 5.0 }))
                 scroll.push(event(mut x, .Scroll { dx: -30.0, dy: 0.0 }) + event(mut x, .Scroll { dx: 30.0, dy: 0.0 }))
-                scene.invalidate()
-                let t = now()
-                let _ = scene.step_host_with(x, mut host, { x, mut v => monacula.view.edit(mut v, "code", x.c, x.p, LOOK, theme, { move _ => Msg {} }) })
-                frame.push(now() - t)
+                drawn.push(frame(x, mut scene, mut host, theme))
                 let at = x.p.caret()
                 x.p.go(at, at)
             }
@@ -65,7 +91,7 @@ fn long_lines() needs { std.sys.Stdio, ui.WindowHost } {
                 while !done { done = x.c.work(mut e, screen(0), STEP) }
                 all.push(now() - t)
             }
-            std.sys.Stdio.eprintln("$mb MB $name\t${us(open)}\t${us(median(mut left))}\t${us(median(mut typed))}\t${us(median(mut click))}\t${us(median(mut drag))}\t${us(median(mut scroll))}\t${us(median(mut frame))}\t${us(median(mut first))}\t${us(median(mut all))}")
+            std.sys.Stdio.eprintln("$mb MB $name\t${us(open)}\t${us(median(mut left))}\t${us(median(mut typed))}\t${us(median(mut click))}\t${us(median(mut drag))}\t${us(median(mut scroll))}\t${us(median(mut drawn))}\t${us(median(mut first))}\t${us(median(mut all))}")
         }
     }
 }

@@ -4,7 +4,8 @@ namespace monacula.code
 const FULL: u64 = 128
 
 /// `ends[i]` is the index after the last token of line `i`, `after[i]` the state after the line.
-struct Page { ends: Vec<u32> = [], tokens: Vec<monacula.colors.Token> = [], after: Vec<monacula.colors.StateId> = [] }
+/// Only a page of one long line has `marks`; every change to its tokens but `retype` takes them away.
+struct Page { ends: Vec<u32> = [], tokens: Vec<monacula.colors.Token> = [], after: Vec<monacula.colors.StateId> = [], marks: Vec<Place> = [] }
 
 @inline
 fn Page.lines(p: Page) -> u64 { p.ends.len() }
@@ -12,9 +13,15 @@ fn Page.lines(p: Page) -> u64 { p.ends.len() }
 @inline
 fn Page.start(p: Page, line: u64) -> u64 { if line == 0 { 0 } else { p.ends[line - 1].to_u64() } }
 
-fn Page.memory(p: Page) -> u64 { p.ends.cap() * 4 + p.tokens.cap() * 4 + p.after.cap() * 4 }
+fn Page.memory(p: Page) -> u64 { p.ends.cap() * 4 + p.tokens.cap() * 4 + p.after.cap() * 4 + p.marks.cap() * 16 }
 
-fn Page.clear(mut p: Page) { p.ends.clear(); p.tokens.clear(); p.after.clear() }
+fn Page.clear(mut p: Page) { p.marks.clear(); p.ends.clear(); p.tokens.clear(); p.after.clear() }
+
+/// Puts marks along a long line.
+fn Page.mark(mut p: Page) { if p.lines() == 1 && p.tokens.len() > HEAVY { p.marks = marks_of(p.tokens.view_of()) } }
+
+/// The token of a line that holds byte `at`.
+fn Page.token_at(p: Page, line: u64, at: u64) -> Place { find(p.tokens.view_of()[p.start(line)..p.start(line + 1)], nearest(p.marks, at), at, 0) }
 
 /// Closes a line whose tokens are already in `tokens`.
 @inline
@@ -45,6 +52,7 @@ fn splice<T: std.Copy>(mut v: Vec<T>, from: u64, to: u64, part: Vec<T>) {
 /// Replaces lines `[from, to)` by the lines of `x`.
 @overflow(wrap)
 fn Page.swap(mut p: Page, from: u64, to: u64, x: Page) {
+    p.marks = []
     let a = p.start(from)
     let b = p.start(to)
     splice(mut p.tokens, a, b, x.tokens)
@@ -65,7 +73,7 @@ fn Page.retype(mut p: Page, line: u64, col: u64, old: u64, new: u64) {
     let a = p.start(line)
     let tokens = p.tokens.view_of()[a..p.start(line + 1)]
     if tokens.len == 0 { return }
-    let l = find(tokens, Place {}, col, 1)
+    let l = find(tokens, nearest(p.marks, col), col, 1)
     let r = find(tokens, l, col + old, 0)
     let part: Vec<monacula.colors.Token> = []
     if col > l.at { add(if l.k < tokens.len { tokens[l.k].kind() } else { monacula.colors.NONE }, col - l.at, mut part) }
@@ -81,13 +89,20 @@ fn Page.retype(mut p: Page, line: u64, col: u64, old: u64, new: u64) {
         to += 1
     }
     splice(mut p.tokens, a + l.k, a + to, part)
-    let by = (part.len() - (to - l.k)).to_u32()
+    let by = part.len() - (to - l.k)
     let far = p.ends.slice_mut(line, p.ends.len())
-    for e in mut far { e += by }
+    for e in mut far { e += by.to_u32() }
+    if p.marks.is_empty() { return }
+    let kept = std.slice.partition_point(p.marks.view_of()) { m => m.k <= l.k }
+    let next = std.slice.partition_point(p.marks.view_of()) { m => m.k < to }
+    splice(mut p.marks, kept, next, [])
+    let after = p.marks.slice_mut(kept, p.marks.len())
+    for m in mut after { m.k += by; m.at += new - old }
 }
 
 /// Takes the lines from `line` on out into a page of their own.
 fn Page.split(mut p: Page, line: u64) -> Page {
+    p.marks = []
     let a = p.start(line)
     let r = Page { ends: p.ends.slice(line, p.ends.len()), tokens: p.tokens.slice(a, p.tokens.len()), after: p.after.slice(line, p.after.len()) }
     for e in mut r.ends { e -= a.to_u32() }

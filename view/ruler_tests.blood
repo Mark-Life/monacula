@@ -1,0 +1,172 @@
+/// Fast columns, rulers and steps of the caret against a list of all cells of a line.
+namespace monacula.view.rulers
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+const END: u64 = std.u64.MAX
+/// Letters that join, split, are wide or broken; the first eight are plain.
+const BITS: [str; 24] = [
+    "a", "bc = 1; ", "\u{e9}", "\u{434}\u{430}", "\u{65e5}\u{672c}", "\u{306e}\u{30ab}", "\u{d55c}\u{ae00}", "\t"
+    "\u{301}", "\u{200d}", "\u{1f469}\u{200d}\u{1f4bb}", "\u{1f1e9}\u{1f1ea}", "\u{1f1e9}", "\u{fe0f}", "\u{915}\u{94d}\u{937}\u{93f}", "\u{304b}\u{3099}"
+    "\u{3030}", "\u{a9}", "\u{5e9}\u{5dc}", "\u{600}", "\u{1100}\u{1161}\u{11a8}", "\u{e01}\u{e33}", "\u{7f}", "\u{1}"
+]
+
+fn bit(mut seed: u64, plain: bool, mut out: Vec<u8>) {
+    let k = next(mut seed, if plain { 8 } else { 27 })
+    if k < 24 { out.push_str(BITS[k]) } else { out.push([0x80u8, 0xe6, 0xf0][k - 24]) }
+}
+
+fn random(mut seed: u64, size: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    while r.len() < size {
+        let plain = next(mut seed, 3) > 0
+        for _ in 0..next(mut seed, 40) { bit(mut seed, plain, mut r) }
+    }
+    r
+}
+
+/// Every place between two cells, one cell after the other.
+fn places(s: str, tab: u64) -> Vec<monacula.view.Spot> {
+    let r = [monacula.view.Spot {}]
+    monacula.view.cells(s, monacula.view.Spot {}, tab) { c => r.push(monacula.view.Spot { at: c.at + c.len, column: c.column + c.width }); true }
+    r
+}
+
+fn char(c: u32) -> str {
+    let s = ""
+    std.text.push_char(mut s, std.text.Char(c))
+    s
+}
+
+fn line_of(t: monacula.text.Text) -> str { monacula.view.read_line(t, t.line(0), 0, t.len()) }
+
+test "plain characters stand alone and are as wide as their first byte says" {
+    let plain: u64 = 0
+    for c in 0x80u32..0x10000u32 {
+        if c >= 0xD800u32 && c < 0xE000u32 { continue }
+        let one = char(c)
+        let b = Vec.filled<u8>(40, 'a')
+        for i in 0..one.len() { b[i] = one.byte(i) }
+        let m = monacula.view.marks(b, 0)
+        if m.odd != 0u32 { continue }
+        plain += 1
+        let width: u64 = if m.wide != 0u32 { 2 } else { 1 }
+        assert std.num.max(std.text.grapheme_width(one), 1) == width
+        for other in ["a", "\u{e9}", "\u{434}", "\u{306e}", "\u{65e5}", "\u{ac01}", "\u{d55c}", one.clone()] {
+            assert std.text.next_grapheme("$one$other", 0) == one.len()
+            assert std.text.next_grapheme("$other$one", 0) == other.len()
+        }
+    }
+    assert plain > 29_000
+}
+
+test "a sure border is one whatever stands before it" {
+    let before = ["a", "\u{915}\u{94d}", "\u{1f469}\u{200d}", "\u{1f1e9}", "\u{600}", "\u{1100}", "\u{915}"]
+    let after = ["\u{301}", "\u{937}", "\u{1f4bb}", "\u{1f1ea}", "\u{200d}", "\u{1161}", "\u{94d}", "x"]
+    for c in 0x80u32..0x20000u32 {
+        if c >= 0xD800u32 && c < 0xE000u32 || c >= 0x3400u32 && c < 0xAC00u32 && c % 64 != 0 { continue }
+        let one = char(c)
+        if !monacula.view.stands(one, 0) { continue }
+        for y in after {
+            if std.text.next_grapheme("$one$y", 0) != one.len() { continue }
+            for x in before {
+                let s = "$x$one$y"
+                let k: u64 = 0
+                while k < x.len() + one.len() { k = std.text.next_grapheme(s, k) }
+                assert k == x.len() + one.len()
+            }
+        }
+    }
+}
+
+test "fast steps stop where slow ones do" {
+    let seed: u64 = 5
+    for round in 0..400u64 {
+        let tab = [1u64, 3, 4, 8][round % 4]
+        let s = monacula.view.lossy(random(mut seed, 300))
+        let all = places(s, tab)
+        for _ in 0..30u64 {
+            let at = next(mut seed, s.len() + 9)
+            let column = if next(mut seed, 2) == 0 { END } else { next(mut seed, 500) }
+            let want = monacula.view.Spot {}
+            for p in all { if p.at <= at && p.column <= column { want = p } }
+            assert monacula.view.walk(s, monacula.view.Spot {}, tab, at, column) == want
+        }
+    }
+}
+
+priv fn is_right(p: monacula.view.Pane, t: monacula.text.Text, look: monacula.view.Look, mut seed: u64) -> bool {
+    let l = t.line(0)
+    let all = places(line_of(t), look.stop())
+    if l.to < monacula.view.LONG { return true }
+    if p.rulers.len() != 1 || !p.rulers[0].fits(t, 0, look.stop()) { return false }
+    let last = all[all.len() - 1]
+    let end = p.seek(t, 0, l, look, END, END)
+    for _ in 0..40u64 {
+        let x = all[next(mut seed, all.len())]
+        if p.seek(t, 0, l, look, x.at, END) != x || p.seek(t, 0, l, look, END, x.column) != x { return false }
+    }
+    end == last
+}
+
+test "rulers follow every edit of a long line" {
+    for start in 1..9u64 {
+        let seed = start
+        let look = monacula.view.Look { tab: 1 + start % 5 }
+        let c = monacula.code.Code.of(monacula.colors.PLAIN, random(mut seed, 60_000))
+        let p = monacula.view.Pane.new()
+        p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+        for step in 0..60u64 {
+            let len = c.text().len()
+            let from = if step % 9 == 0 { len } else { next(mut seed, len) }
+            let gone = [0u64, 0, 1, 3, 200, 9000][next(mut seed, 6)]
+            let new: Vec<u8> = if next(mut seed, 12) == 0 { random(mut seed, 12_000) } else { let one: Vec<u8> = []; bit(mut seed, false, mut one); one }
+            let x = c.edit(monacula.text.Range { from, to: from + gone }, new)
+            p.moved(c, look, x.change)
+            assert is_right(p, c.text(), look, mut seed)
+            for g in p.rulers[0].parts { assert g.bytes <= 2 * monacula.view.PART }
+        }
+    }
+}
+
+test "a ruler counts from its own line and goes when the line is cut or joined" {
+    let seed: u64 = 3
+    let b = random(mut seed, 40_000)
+    b[0] = '\n'
+    b.push('\n')
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, move b)
+    let p = monacula.view.Pane.new()
+    let look = monacula.view.Look {}
+    p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+    assert p.rulers.len() == 1 && p.rulers[0].line == 1
+    let old = p.rulers[0].parts.clone()
+    let x = c.edit(monacula.text.Range {}, std.bytes.of_str("one\ntwo\n"))
+    p.moved(c, look, x.change)
+    assert p.rulers.len() == 1 && p.rulers[0].line == 3 && std.slice.eq(p.rulers[0].parts.view_of(), old.view_of())
+    let mid = c.text().line(3).from + 20_000
+    let y = c.edit(monacula.text.Range { from: mid, to: mid }, std.bytes.of_str("\n"))
+    p.moved(c, look, y.change)
+    assert p.rulers.len() == 2
+    let z = c.undo(move y.undo)
+    p.moved(c, look, z.change)
+    assert p.rulers.len() == 1 && std.slice.eq(p.rulers[0].parts.view_of(), old.view_of())
+}
+
+test "the caret steps from cell to cell, also through flags, accents and broken bytes" {
+    let seed: u64 = 8
+    for round in 0..60u64 {
+        let raw = random(mut seed, 200)
+        if round % 5 == 0 { for _ in 0..200u64 { raw.push_str(["\u{1f1e9}", "\u{301}", "\u{65e5}", "\u{1f469}\u{200d}"][round / 5 % 4]) } }
+        let t = monacula.text.Text.of(move raw)
+        let all = places(line_of(t), 4)
+        for i in 1..all.len() {
+            assert monacula.view.left_of(t, all[i].at) == all[i - 1].at
+            assert monacula.view.right_of(t, all[i - 1].at) == all[i].at
+            assert monacula.view.snap(t, all[i].at - 1) == all[i - 1].at
+        }
+    }
+}

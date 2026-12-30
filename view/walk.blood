@@ -1,0 +1,120 @@
+/// Fast steps over many cells, 32 bytes at a time where every character is a plain one:
+/// one that never joins with another plain one and whose width shows in its first byte.
+namespace monacula.view
+
+priv const BLOCK: u64 = 32
+
+/// Bits of a block: where characters start, which of them take two cells, tabs, and characters that are not plain.
+@derive(Copy)
+struct Marks { starts: u32, wide: u32, tabs: u32, odd: u32 }
+
+@inline(always)
+priv fn is(v: simd<u8, 32>, lo: u8, hi: u8) -> simd<bool, 32> { std.simd.u8x32.in_range(v, lo, hi) }
+
+/// Plain: ASCII, Latin, Greek and Cyrillic letters in two bytes, kana, Han, and most of Hangul.
+/// Needs two bytes behind the block.
+@inline(always)
+fn marks(b: [u8], at: u64) -> Marks {
+    let v = std.simd.u8x32.load(b, at)
+    let first = v >= 0xC0u8
+    if first.bitmask() == 0u32 && !(v >= 0x80u8).any() { return Marks { starts: 0xffff_ffffu32, wide: 0u32, tabs: (v == 9u8).bitmask(), odd: 0u32 } }
+    let han = is(v, 0xE5u8, 0xE9u8) | is(v, 0xEBu8, 0xECu8)
+    let kana = v == 0xE3u8
+    let odd = first & !(is(v, 0xC3u8, 0xCBu8) | is(v, 0xCEu8, 0xD1u8) | han | kana)
+    if kana.any() {
+        let second = std.simd.u8x32.load(b, at + 1)
+        let third = std.simd.u8x32.load(b, at + 2)
+        let voice = (second == 0x82u8) & is(third, 0x97u8, 0x9Au8)
+        let sign = (second == 0x80u8) & (third >= 0xAAu8)
+        let none = (second == 0x81u8) & (third == 0x80u8)
+        odd = odd | (kana & ((second > 0x83u8) | voice | sign | none))
+    }
+    Marks { starts: (!is(v, 0x80u8, 0xBFu8)).bitmask(), wide: (han | kana).bitmask(), tabs: (v == 9u8).bitmask(), odd: odd.bitmask() }
+}
+
+/// The column after the characters that start below bit `n`.
+@inline(always)
+@overflow(wrap)
+priv fn after(m: Marks, n: u32, column: u64, tab: u64) -> u64 {
+    let below = (1u32 << n) - 1u32
+    let c = column
+    let (starts, wide, tabs) = (m.starts & below, m.wide & below, m.tabs & below)
+    while tabs != 0u32 {
+        // The bits up to the tab are counted and go.
+        let part = tabs ^ (tabs - 1u32)
+        c = next_stop(c + (starts & part).popcount().to_u64() + (wide & part).popcount().to_u64() - 1, tab)
+        starts &= ~part
+        wide &= ~part
+        tabs &= ~part
+    }
+    c + starts.popcount().to_u64() + wide.popcount().to_u64()
+}
+
+/// From `from`, where `s` starts, to the last place between two cells that is not past byte `at` nor past column `column`.
+/// If `s` does not reach the end of its line, it must go on for `LONGEST_CELL` bytes behind `at`.
+fn walk(s: str, from: Spot, tab: u64, at: u64, column: u64) -> Spot {
+    let b: [u8] = s
+    let stop = std.num.min(at.saturating_sub(from.at), b.len)
+    let i: u64 = 0
+    let now = from.column
+    loop {
+        while i + BLOCK <= stop && i + BLOCK + 2 <= b.len {
+            let m = marks(b, i)
+            if m.odd != 0u32 { break }
+            // The last character of the block stays: what follows may join with it.
+            let n = 31u32 - m.starts.leading_zeros()
+            let next = after(m, n, now, tab)
+            if next > column { break }
+            now = next
+            i += n.to_u64()
+        }
+        let slow = i + BLOCK
+        while i < slow {
+            if i >= stop { return Spot { at: from.at + i, column: now } }
+            let end = cell_end(b, i)
+            let next = if b[i] == '\t' { next_stop(now, tab) } else { now + width_of(s, i, end) }
+            if end > stop || next > column { return Spot { at: from.at + i, column: now } }
+            now = next
+            i = end
+        }
+    }
+}
+
+fn read_line(t: monacula.text.Text, l: monacula.text.Line, from: u64, to: u64) -> str {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from + from, to: std.num.min(l.from + to, l.to) }, mut b)
+    lossy(move b)
+}
+
+/// Bytes read at once while looking for a place.
+priv const STRIDE: u64 = 16_384
+
+/// `seek`, but it starts at a place that is known.
+fn seek_from(t: monacula.text.Text, l: monacula.text.Line, tab: u64, from: Spot, at: u64, column: u64) -> Spot {
+    let p = from
+    let end = std.num.min(at, l.to - l.from)
+    loop {
+        if p.at >= end || p.column >= column { return p }
+        // Most characters take less than eight bytes a column. If not, there is another turn.
+        let to = std.num.min(end, p.at + std.num.min(STRIDE, 256 + 8 * std.num.min(column - p.column, STRIDE)))
+        let next = walk(read_line(t, l, p.at, to + LONGEST_CELL), p, tab, to, column)
+        if to == end || next == p { return next }
+        p = next
+    }
+}
+
+/// The last place in a line that is not past byte `at` nor past column `column`. Walks the line from its start.
+pub fn seek(t: monacula.text.Text, l: monacula.text.Line, tab: u64, at: u64, column: u64) -> Spot { seek_from(t, l, std.num.max(tab, 1), Spot {}, at, column) }
+
+/// The text of a line from `start` to at least column `last`.
+fn read_until(t: monacula.text.Text, l: monacula.text.Line, start: Spot, tab: u64, last: u64) -> str {
+    let bytes = 8 * last.saturating_sub(start.column) + 2 * LONGEST_CELL
+    loop {
+        let s = read_line(t, l, start.at, start.at + bytes)
+        if start.at + bytes >= l.to - l.from { return s }
+        let safe = start.at + bytes - LONGEST_CELL
+        let end = walk(s, start, tab, safe, last)
+        if end.column >= last || end.at + LONGEST_CELL <= safe { return s }
+        bytes *= 2
+    }
+}
