@@ -1,0 +1,106 @@
+/// Which names are parameters: a small machine that follows parentheses, function heads and type arguments.
+/// Follows `sig.wat` and `ts.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+@derive(Copy)
+struct Params {
+    parens: u32 = 0
+    /// Bit n: the parentheses at depth n hold parameters.
+    mask: u32 = 0
+    /// Open braces and brackets inside the list.
+    inside: u32 = 0
+    /// The first of them is a pattern, no default value.
+    pattern: bool = false
+    angles: u32 = 0
+    /// A head such as `function` waits for its `(`.
+    waits: bool = false
+    head_angles: u32 = 0
+}
+
+@inline(always)
+fn Params.active(p: Params) -> bool { p.parens < 32 && (p.mask >> p.parens) & 1 != 0 }
+
+fn Params.mark(mut p: Params) {
+    if p.parens < 32 { p.mask |= 1u32 << p.parens }
+    p.list()
+}
+
+priv fn Params.unmark(mut p: Params) {
+    if p.parens < 32 { p.mask &= ~(1u32 << p.parens) }
+    p.list()
+}
+
+priv fn Params.list(mut p: Params) {
+    p.inside = 0
+    p.pattern = false
+    p.angles = 0
+}
+
+priv fn Params.wait(mut p: Params) {
+    p.waits = true
+    p.head_angles = 0
+}
+
+/// One token on, before its kind is chosen.
+@inline(always)
+fn Js.step(mut s: Js, prev: u8, x: Lexeme, next: u8) {
+    if (s.params.waits || s.params.mask != 0) || is(x.t, ARMS) { s.params.step(prev, x, next) }
+}
+
+@inline(never)
+priv fn Params.step(mut p: Params, prev: u8, x: Lexeme, next: u8) {
+    let t = x.t
+    if t == T_L_PAREN {
+        p.parens += 1
+        if p.head_angles == 0 {
+            if p.waits { p.mark() }
+            p.waits = false
+        }
+        return
+    }
+    if t == T_R_PAREN {
+        if p.active() { p.unmark() }
+        p.parens = p.parens.saturating_sub(1)
+        return
+    }
+    if t == T_FUNCTION || t == T_CATCH { return p.wait() }
+    if prev != T_DOT && prev != T_QUESTION_DOT {
+        if x.word == W_CONSTRUCTOR && next == T_L_PAREN { return p.wait() }
+        if (t == T_GET || t == T_SET) && (is_name(next) || next == T_HASH_IDENT) { return p.wait() }
+    }
+    if p.waits {
+        if t == T_L_ANGLE {
+            p.head_angles += 1
+            return
+        }
+        if t == T_R_ANGLE || t == T_R_SHIFT {
+            p.head_angles = p.head_angles.saturating_sub(if t == T_R_ANGLE { 1 } else { 2 })
+            return
+        }
+        // Only its name, `*` and type parameters stand between a head and its `(`.
+        if p.head_angles == 0 && !(t == T_IDENT || t == T_HASH_IDENT || t == T_STAR || (t >= T_AS && t <= T_TYPE)) { p.waits = false }
+    }
+    if !p.active() { return }
+    if t == T_L_BRACE || t == T_L_BRACKET {
+        if p.inside == 0 { p.pattern = prev == T_L_PAREN || prev == T_COMMA }
+        p.inside += 1
+        return
+    }
+    if t == T_R_BRACE || t == T_R_BRACKET {
+        p.inside = p.inside.saturating_sub(1)
+        return
+    }
+    if p.inside != 0 { return }
+    match t {
+        T_SEMICOLON => p.unmark()
+        T_L_ANGLE => { p.angles += 1 }
+        T_R_ANGLE => { p.angles = p.angles.saturating_sub(1) }
+        T_R_SHIFT => { p.angles = p.angles.saturating_sub(2) }
+        T_R_SHIFT3 => { p.angles = p.angles.saturating_sub(3) }
+        _ => {}
+    }
+}
+
+/// A name, a reserved word or a word that is both.
+@inline(always)
+fn is_name(t: u8) -> bool { t == T_IDENT || (t >= T_BREAK && t <= T_TYPE) }

@@ -32,6 +32,12 @@ pub struct Engine {
     stuck: bool = false
     /// For tests: a lower limit for the rounds.
     most: u64 = 4_294_967_295
+    priv hand: Hand = .No
+    priv only_translated: bool = false
+    priv pen: Pen = Pen {}
+    priv json: Json = Json {}
+    priv js: Js = Js {}
+    priv image: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 /// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
@@ -42,6 +48,12 @@ pub fn Engine.new() -> Engine {
     let m = Vec.filled<u8>(need(4096), 0)
     monacula.colors.gen.load_data(mut m)
     Engine { m: move m }
+}
+/// For tools and tests: uses the translated lexer also where there is one written by hand.
+pub fn Engine.new_translated() -> Engine {
+    let e = Engine.new()
+    e.only_translated = true
+    e
 }
 pub fn Engine.memory(e: Engine) -> u64 { e.m.len() }
 
@@ -68,7 +80,7 @@ fn Engine.ready(mut e: Engine, n: u64) {
 priv fn Engine.limit(e: Engine) -> u64 { std.num.min(ROUNDS + ROUNDS_PER_BYTE * e.size, e.most) }
 
 @inline
-priv fn Engine.refuel(mut e: Engine) { e.g.fuel = e.limit().to_u32() }
+fn Engine.refuel(mut e: Engine) { e.g.fuel = e.limit().to_u32() }
 
 /// For tools: the part of the allowed rounds that this line has taken, in thousandths.
 pub fn Engine.effort(e: Engine) -> u64 { (e.limit() - e.g.fuel.to_u64()) * 1000 / std.num.max(e.limit(), 1) }
@@ -82,10 +94,15 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
     e.ready(n)
     e.lang = lang
     e.before = before
+    e.hand = if e.only_translated { .No } else { Hand.of(lang) }
+    if e.hand != .No {
+        e.load(states.image(before), before == START)
+        return
+    }
     e.g.lvLang = lang.id
     if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else {
         let at = records_at(e.size)
-        let image = states.image(before)
+        let image = translated(states.image(before))
         std.slice.fill(mut e.m.slice_mut(at, at + IMAGE), 0)
         let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + image.len), image)
         monacula.colors.gen.lvRestoreBlob(mut e.m, mut e.g, at.to_u32(), image.len.to_u32())
@@ -96,6 +113,10 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 pub fn Engine.next(mut e: Engine, n: u64) {
     e.ready(n)
     e.before = e.after
+    if e.hand != .No {
+        e.rest()
+        e.js.first = e.before == START
+    }
 }
 
 /// The next bytes of the line. All `n` bytes must be in before `run`.
@@ -144,6 +165,7 @@ pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
         return true
     }
     if e.stuck { return true }
+    if e.hand != .No { return e.run_hand(bytes, mut out) }
     let resumed = e.g.liveSuspended != 0
     if !resumed { e.begin() }
     let whole = bytes >= e.size || !can_pause(e.lang)
@@ -160,7 +182,7 @@ pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
 }
 
 /// Makes the whole line plain, also the part that an earlier run gave.
-priv fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
+fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
     let given = e.done
     while given > 0 && out.len() > 0 {
         given = given.saturating_sub(out[out.len() - 1].len())
@@ -174,9 +196,14 @@ priv fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
 priv fn Engine.forget(mut e: Engine) {
     let lang = e.lang
     let most = e.most
+    let only_translated = e.only_translated
+    let hand = e.hand
     e = Engine.new()
     e.lang = lang
     e.most = most
+    e.only_translated = only_translated
+    e.hand = hand
+    if hand != .No { e.load([], true) }
     e.stuck = true
     e.g.lvLang = lang.id
 }
@@ -234,7 +261,7 @@ fn Engine.take(mut e: Engine, mut out: Vec<Token>) {
     e.last = last
 }
 
-priv fn push(kind: Kind, len: u64, mut out: Vec<Token>) {
+fn push(kind: Kind, len: u64, mut out: Vec<Token>) {
     let left = len
     while left > LONGEST {
         out.push(Token.of(kind, LONGEST))
@@ -249,6 +276,7 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
         e.after = START
         return START
     }
+    if e.hand != .No { return e.close_hand(mut states) }
     if !e.begun { e.begin() }
     e.refuel()
     e.g.streaming = 0

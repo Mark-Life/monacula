@@ -1,0 +1,196 @@
+/// TypeScript, JavaScript, TSX and JSX, written by hand. One token is read ahead; its kind needs the tokens beside it.
+/// Same tokens as the ECMAScript lexers of @pierre/highlights (Apache-2.0, see NOTICE) give line by line.
+namespace monacula.colors
+
+/// What the end of a line left open.
+const IN_TEMPLATE: u8 = 1
+const IN_COMMENT: u8 = 2
+const IN_DOC: u8 = 3
+const IN_DOUBLE: u8 = 4
+const IN_SINGLE: u8 = 5
+const IN_DOUBLE_VALUE: u8 = 6
+const IN_SINGLE_VALUE: u8 = 7
+
+struct Js {
+    types: bool = false
+    markup_on: bool = false
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// The first line of the text, and where it starts: only `#!` there is a comment.
+    first: bool = false
+    source: u64 = 0
+    /// A line break stands before the last token read.
+    newline: bool = false
+    ahead: Lexeme = Lexeme {}
+    has_ahead: bool = false
+    hole: Hole = Hole {}
+    // From here on: the state between two lines.
+    /// The last two tokens read, and the token before the current one.
+    seen: u8 = 0
+    seen2: u8 = 0
+    prev: u8 = 0
+    mode: u8 = 0
+    newline_before: bool = false
+    import: bool = false
+    /// The bracket closed last was a control paren or a block.
+    closed_block: bool = false
+    ternaries_outside: u8 = 0
+    depth: i32 = 0
+    /// Language that the next template holds, and that the open one holds.
+    marker: u32 = 0
+    inside: u32 = 0
+    params: Params = Params {}
+    more_brackets: u32 = 0
+    more_tags: u32 = 0
+    brackets: Vec<u8> = []
+    /// Brace depth at each open `${`, and what the template around it holds.
+    holes: Vec<i32> = []
+    insides: Vec<u32> = []
+    tags: Vec<Markup> = []
+}
+
+/// Why `run` came back: the end of the line, a pause, or HTML or CSS at `hole` for the translated lexers.
+@derive(Copy, Eq)
+enum Stop { End, Pause, Hole }
+
+/// Lexes to the first token at or after `until`.
+fn Js.run(mut s: Js, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> Stop {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.at = past_tail(b, 0, n)
+        pen.to = s.at
+        s.source = s.at
+        if s.mode != 0 && s.resume(b, n, mut pen, mut out) { return .Hole }
+    }
+    while true {
+        if fuel == 0 || (s.at >= until && s.at < n) {
+            pen.flush(b, mut out)
+            return .Pause
+        }
+        fuel -= 1
+        let mode = s.markup()
+        if mode != 0 && mode != IN_BRACES {
+            if s.at >= n { break }
+            s.markup_step(b, n, mode, mut pen, mut out)
+            continue
+        }
+        let x = if s.has_ahead { s.ahead } else { s.next(b, n) }
+        s.has_ahead = false
+        pen.to = x.from
+        if x.t == T_EOF { break }
+        if mode == IN_BRACES && x.t == T_R_BRACE && s.depth <= s.markup_depth() {
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, x.to, mut out)
+            s.pop_tag()
+            continue
+        }
+        if x.t == T_L_ANGLE && s.markup_on && s.tag_can_start(s.prev) && s.tag_follows(b, n, x.to) {
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET_JSX, x.to, mut out)
+            s.marker = 0
+            s.tag_name(b, mut pen, mut out)
+            s.push_tag(IN_TAG, 0)
+            continue
+        }
+        // Set before the next token is read: this one is cut by the end of the line.
+        let cut = s.mode != 0
+        s.ahead = s.next(b, n)
+        s.has_ahead = true
+        if x.t == T_IMPORT || x.t == T_EXPORT { s.import = true } else if s.import && is(x.t, IMPORT_ENDS) { s.import = false }
+        let kind = kind_of(x.t)
+        if kind != BY_PARTS && s.marker == 0 && x.word < W_HTML {
+            pen.emit(b, s.kind(b, n, x, s.ahead), x.to, mut out)
+            s.prev = x.t
+            continue
+        }
+        let hole = s.parts(b, n, x, kind, cut, mut pen, mut out)
+        if !cut && !is(x.t, REMARK) { s.prev = x.t }
+        if hole { return .Hole }
+    }
+    s.at = n
+    pen.flush(b, mut out)
+    .End
+}
+
+/// Tokens of several parts, and all that say what language a template holds.
+@inline(never)
+priv fn Js.parts(mut s: Js, b: [u8], n: u64, x: Lexeme, kind: u8, cut: bool, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let key = s.template_key(b, x)
+    let hole = false
+    if key != 0 && x.t == T_IDENT && (s.newline || s.ahead.t == T_COLON || s.ahead.t == T_EOF || is(s.ahead.t, REMARK)) { pen.emit(b, monacula.colors.kind.PROPERTY, x.to, mut out) } else if kind != BY_PARTS { pen.emit(b, s.kind(b, n, x, s.ahead), x.to, mut out) } else {
+        let quote = b[x.from]
+        match x.t {
+            T_STRING => escaped(b, x.from, x.to, mut pen, mut out)
+            T_COMMENT | T_HASH_BANG => pen.emit(b, monacula.colors.kind.COMMENT, x.to, mut out)
+            T_BLOCK_COMMENT => if is_doc(b, x.from, x.to) { doc(b, x.from, x.to, 3, mut pen, mut out) } else { pen.emit(b, monacula.colors.kind.COMMENT, x.to, mut out) }
+            _ => if x.t != T_INVALID || quote == '`' || quote == '}' { hole = s.template(b, x, true, mut pen, mut out) } else if quote == '"' || quote == '\'' { escaped(b, x.from, x.to, mut pen, mut out) } else { pen.emit(b, if quote == '/' { monacula.colors.kind.STRING_REGEX } else { monacula.colors.kind.NONE }, x.to, mut out) }
+        }
+    }
+    s.marker = s.next_marker(b, x, key, cut)
+    hole
+}
+
+/// `template` and `styles` as keys of an Angular component.
+priv fn Js.template_key(s: Js, b: [u8], x: Lexeme) -> u32 {
+    if s.prev != T_EOF && s.prev != T_L_BRACE && s.prev != T_COMMA { return 0 }
+    let text = if x.t == T_STRING && x.to > x.from + 1 { b[x.from + 1..x.to - 1] } else if x.t == T_IDENT { b[x.from..x.to] } else { b[0..0] }
+    if text == b"template" { return ANGULAR | KEY_WAITS | HTML }
+    if text == b"styles" { return KEY_WAITS | CSS }
+    0
+}
+
+/// The language of a template right behind `x`: after the names `html`, `vine` and `css`, after a comment with one of these
+/// words, and after one of the keys and its colon. Comments between do not matter.
+priv fn Js.next_marker(s: Js, b: [u8], x: Lexeme, key: u32, cut: bool) -> u32 {
+    if key != 0 { return key }
+    if x.t == T_IDENT { return if x.word == W_HTML || x.word == W_VINE { HTML } else if x.word == W_CSS { CSS } else { 0 } }
+    if x.t == T_COLON && s.marker & KEY_WAITS != 0 { return s.marker & ~KEY_WAITS }
+    if !is(x.t, REMARK) { return 0 }
+    if x.t == T_BLOCK_COMMENT && !cut {
+        let (from, to) = (x.from + 2, x.to - 2)
+        while from < to && b[from] <= ' ' { from += 1 }
+        while from < to && b[to - 1] <= ' ' { to -= 1 }
+        if to > from && to - from <= 4 {
+            let word = std.bytes.load_u32_le(b, from) | 0x2020_2020
+            if to - from == 4 && (word == 0x6c6d_7468 || word == 0x656e_6976) { return HTML }
+            if to - from == 3 && word & 0xff_ffff == 0x73_7363 { return CSS }
+        }
+    }
+    s.marker
+}
+
+/// Goes on with the token the line before left open. True: a template with HTML or CSS, see `Js.template`.
+priv fn Js.resume(mut s: Js, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = s.at
+    let mode = s.mode
+    let quote: u8 = if mode & 1 == 0 { '"' } else { '\'' }
+    if mode == IN_TEMPLATE {
+        let (t, to) = s.template_end(b, n, from)
+        s.at = to
+        if t != T_INVALID { s.resumed(t) }
+        return s.template(b, Lexeme { t, from, to }, false, mut pen, mut out)
+    }
+    if mode <= IN_DOC {
+        s.at = comment_end(b, n, from)
+        if mode == IN_DOC { doc(b, from, s.at, 0, mut pen, mut out) } else { pen.emit_some(b, monacula.colors.kind.COMMENT, from, s.at, mut out) }
+        if !comment_open(b, from, s.at, 2) { s.mode = 0 }
+    } else if mode <= IN_SINGLE {
+        let (t, to) = js_string_end(b, n, from, from, quote)
+        s.at = to
+        escaped(b, from, to, mut pen, mut out)
+        if t != T_INVALID || to != n { s.resumed(T_STRING) }
+    } else {
+        let to = find_byte(b, n, from, quote)
+        s.at = std.num.min(to + 1, n)
+        pen.emit_some(b, monacula.colors.kind.STRING, from, s.at, mut out)
+        if to < n { s.mode = 0 }
+    }
+    false
+}
+
+priv fn Js.resumed(mut s: Js, t: u8) {
+    s.mode = 0
+    s.seen2 = s.seen
+    s.seen = t
+    s.prev = t
+}

@@ -1,0 +1,121 @@
+/// The lexers written by hand, behind the calls of `Engine`. They read the same memory and keep a state of their own.
+namespace monacula.colors
+
+@derive(Copy, Eq)
+enum Hand { No, Json, Json5, Lines, Script }
+
+priv const JSON: u32 = number_of("json")
+priv const JSON5: u32 = number_of("json5")
+priv const LINES: u32 = number_of("jsonl")
+priv const TYPESCRIPT: u32 = number_of("typescript")
+priv const JAVASCRIPT: u32 = number_of("javascript")
+priv const TSX: u32 = number_of("tsx")
+priv const JSX: u32 = number_of("jsx")
+
+priv fn number_of(name: str) -> u32 {
+    let i: u64 = 0
+    while monacula.colors.gen.LANGS[i] != name { i += 1 }
+    i.to_u32()
+}
+
+@inline
+fn Hand.of(lang: Lang) -> Hand {
+    if lang.id == TSX || lang.id == TYPESCRIPT || lang.id == JAVASCRIPT || lang.id == JSX { return .Script }
+    if lang.id == JSON { return .Json }
+    if lang.id == JSON5 { return .Json5 }
+    if lang.id == LINES { return .Lines }
+    .No
+}
+
+/// First four bytes of a state image. The translated lexers start theirs with a length, which is far below.
+priv const HAND_IMAGES: u32 = 0xf100_0000
+
+/// An image a translated lexer can read. An id of another `States` can lead to one of the others.
+fn translated(image: [u8]) -> [u8] { if image.len >= 4 && std.bytes.load_u32_le(image, 0) >= HAND_IMAGES { image[0..0] } else { image } }
+
+fn Engine.load(mut e: Engine, image: [u8], first: bool) {
+    match e.hand {
+        .Script => {
+            let id = e.lang.id
+            e.js.types = id == TYPESCRIPT || id == TSX
+            e.js.markup_on = id == TSX || id == JSX
+            e.js.load(image, first)
+        }
+        .Json5 => e.json.load(.Json5, image)
+        .Lines => e.json.load(.Lines, image)
+        _ => e.json.load(.Json, image)
+    }
+    e.rest()
+}
+
+/// Sets back all that belongs to one line.
+fn Engine.rest(mut e: Engine) {
+    e.pen = Pen {}
+    e.json.at = 0
+    e.json.begun = false
+    e.js.rest()
+}
+
+fn Engine.run_hand(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
+    if !e.begun {
+        e.size = e.filled
+        e.begun = true
+        e.refuel()
+        std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
+        e.pen.ink = e.ink_end()
+    }
+    let script = e.hand == .Script
+    let at = if script { e.js.at } else { e.json.at }
+    let until = if bytes >= e.size { std.u64.MAX } else { at + std.num.max(bytes, 1) }
+    let done = if script { e.run_script(until, mut out) } else { e.json.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut e.pen, mut out) }
+    if e.g.fuel == 0 {
+        e.done = e.pen.done
+        e.give_up(mut out)
+        return true
+    }
+    done
+}
+
+priv fn Engine.run_script(mut e: Engine, until: u64, mut out: Vec<Token>) -> bool {
+    while e.g.fuel > 0 {
+        match e.js.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut e.pen, mut out) {
+            .End => return true
+            .Pause => return false
+            .Hole => e.fill_hole(mut out)
+        }
+    }
+    true
+}
+
+/// HTML and CSS in a template: the translated lexers run over that part of the same line.
+/// They start clean: `e.js.inside` holds all they need, and `e.g` may be as a text of another language left it.
+@inline(never)
+priv fn Engine.fill_hole(mut e: Engine, mut out: Vec<Token>) {
+    let hole = e.js.hole
+    let (from, to) = ((TEXT + hole.from).to_u32(), (TEXT + hole.to).to_u32())
+    monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g)
+    e.begin()
+    e.g.streamDepth = 1
+    e.g.liveEntering = 0
+    e.g.liveLimit = 0x7fff_ffff
+    e.g.jsTemplateState = e.js.inside
+    if e.js.inside >= 256 && e.js.inside < ANGULAR { monacula.colors.gen.emitCssTemplateBody(mut e.m, mut e.g, from, to) } else { monacula.colors.gen.emitHtmlTemplateBody(mut e.m, mut e.g, from, to) }
+    e.js.inside = e.g.jsTemplateState
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    let records = e.m.view_of()[records_at(e.size)..e.g.out.to_u64()]
+    let at: u64 = 0
+    while at < records.len {
+        let end = std.bytes.load_u32_le(records, at).to_u64()
+        let id = std.bytes.load_u16_le(records, at + 4)
+        if id == GAP { e.pen.to = end } else { e.pen.emit(b, id.to_u8(), end, mut out) }
+        at += 6
+    }
+    e.js.after_hole(b, mut e.pen, mut out)
+}
+
+fn Engine.close_hand(mut e: Engine, mut states: States) -> StateId {
+    e.image.clear()
+    if e.hand == .Script { e.js.save(mut e.image) } else { e.json.save(mut e.image) }
+    e.after = states.id_of(e.before, e.image.view_of())
+    e.after
+}

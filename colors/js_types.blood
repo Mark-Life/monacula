@@ -1,0 +1,101 @@
+/// Types against values: short looks around a name, never out of its line.
+/// Follows `ts.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// `[A-Za-z_$]`
+@inline(always)
+fn starts_tag(c: u8) -> bool { is_letter(c) || c == '_' || c == '$' }
+
+@inline(always)
+priv fn byte_before(b: [u8], at: u64) -> u8 { if at == 0 { 0 } else { b[at - 1] } }
+
+priv fn blanks_before(b: [u8], from: u64) -> u64 {
+    let at = from
+    while at > 0 && (b[at - 1] == ' ' || b[at - 1] == '\t') { at -= 1 }
+    at
+}
+
+/// `): T` with the name at `from`.
+priv fn after_return_colon(b: [u8], from: u64) -> bool {
+    let at = blanks_before(b, from)
+    byte_before(b, at) == ':' && byte_before(b, blanks_before(b, at - 1)) == ')'
+}
+
+/// A name before `=>` that ends a return type and is no parameter.
+fn Js.is_return_type(s: Js, b: [u8], prev: u8, from: u64) -> bool {
+    if !s.types { return false }
+    if prev == T_IS || prev == T_PIPE || prev == T_AMP { return true }
+    (prev == T_COLON || prev == T_TERNARY_COLON) && after_return_colon(b, from)
+}
+
+/// `new a.b.C`: is there a `new` before the chain that ends at `from`.
+fn new_before(b: [u8], from: u64) -> bool {
+    let at = from
+    while byte_before(b, at) == '.' {
+        at -= 1
+        while starts_tag(byte_before(b, at)) || is_digit(byte_before(b, at)) { at -= 1 }
+    }
+    at = blanks_before(b, at)
+    at >= 3 && b[at - 3] == 'n' && b[at - 2] == 'e' && b[at - 1] == 'w' && !starts_tag(byte_before(b, at - 3))
+}
+
+/// Capitals, digits and `_` only.
+fn is_constant(b: [u8], from: u64, to: u64) -> bool {
+    for i in from..to { if !(is_upper(b[i]) || is_digit(b[i]) || b[i] == '_') { return false } }
+    true
+}
+
+/// A name in capitals that is a type, not a constant.
+fn Js.type_slot(s: Js, b: [u8], prev: u8, next: u8, from: u64) -> bool {
+    match prev {
+        T_KEYOF | T_INFER | T_IS | T_AS | T_SATISFIES => true
+        T_CONST => next == T_COMMA || next == T_R_ANGLE || next == T_EXTENDS
+        T_L_ANGLE => next == T_R_ANGLE || next == T_R_SHIFT || next == T_EXTENDS || next == T_COMMA || next == T_EQUAL
+        T_COMMA => next == T_R_ANGLE || next == T_R_SHIFT || next == T_EXTENDS
+        T_L_BRACKET => next == T_IN
+        T_PIPE | T_AMP => next == T_ARROW
+        T_COLON => next == T_L_ANGLE || (s.params.active() && s.params.inside == 0) || after_return_colon(b, from)
+        _ => false
+    }
+}
+
+/// Does `string`, `number` and the like stand where a type stands.
+fn type_place(b: [u8], prev: u8, next: u8, from: u64) -> bool {
+    let closes = next == T_R_ANGLE || next == T_R_SHIFT
+    let joins = next == T_PIPE || next == T_AMP
+    match prev {
+        T_COLON | T_AS | T_SATISFIES | T_IS | T_KEYOF | T_PIPE | T_AMP => true
+        T_L_ANGLE => closes || joins || next == T_COMMA || next == T_L_BRACKET
+        T_COMMA => closes || next == T_R_BRACKET
+        T_L_BRACKET => next == T_COMMA || next == T_R_BRACKET
+        T_EQUAL => closes || joins
+        T_EXTENDS => closes || joins || next == T_QUESTION
+        T_IDENT => {
+            let at = blanks_before(b, from)
+            at >= 6 && b[at - 6..at] == b"unique" && !starts_tag(byte_before(b, at - 6))
+        }
+        _ => false
+    }
+}
+
+/// Is the `<` just read the start of type arguments with a `(` behind them: `f<T>(`. Looks at 256 bytes at most.
+@inline(never)
+fn Js.generic_call(s: Js, b: [u8], n: u64) -> bool {
+    if !s.types { return false }
+    let stop = std.num.min(s.at + 256, n)
+    let depth: u32 = 1
+    for i in s.at..stop {
+        match b[i] {
+            '\n' | '\r' | ';' => return false
+            '&' => if b[i + 1] == '&' { return false }
+            '|' => if b[i + 1] == '|' { return false }
+            '<' => { depth += 1 }
+            '>' => if b[i - 1] != '=' {
+                depth -= 1
+                if depth == 0 { return b[blanks_end(b, n, i + 1)] == '(' }
+            }
+            _ => {}
+        }
+    }
+    false
+}

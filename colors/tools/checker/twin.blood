@@ -1,0 +1,130 @@
+/// The lexers written by hand against the translated ones: random mixes of real texts, tokens, cuts and bytes.
+namespace monacula.colors.checker
+
+priv const HAND: [str; 7] = ["json", "json5", "jsonl", "typescript", "javascript", "tsx", "jsx"]
+priv const BITS: [str; 118] = ["{", "}", "[", "]", "(", ")", "<", ">", ",", ":", ";", ".", "?", "?.", "??", "!", "=", "=>", "==", "===", "&&", "||", "|", "&", "+", "++", "-", "--", "*", "**", "/", "//", "/*", "*/", "/**", "%", "^", "~", "@",
+    "#", "#!", "\\", "\"", "'", "`", "$${", "$$", " ", "  ", "\t", "\n", "\r\n", "\r", "\u{b}", "\0", "é", "\u{a0}", "\u{2028}", "\u{feff}", "名", "🎈", "\\u", "\\u{41}", "\\x4", "\\u00e9", "\\\n", "\\\r\n", "\\\r",
+    "true", "null", "Infinity", "NaN", "-1.5e+3", "0x1f", ".5", "1..", "1_000n", "a", "B", "T", "FOO_BAR", "undefined", "string", "number", "any", "html`", "css`", "/* html */", "template", "styles", "template: `<b>",
+    "new ", "of", "from ", "import ", "type ", "using ", "accessor ", "unique symbol", "declare global", "asserts x", "constructor(", "get x", "function ", "catch(", "if(", "case ", "default:", "extends ", "satisfies ", "@param {a} b",
+    "<a b=\"", "</a>", "/>", "<A.b<C> d={", "&amp;", "<T,>(", "=> {"]
+priv const WORDS: [str; 64] = ["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return",
+    "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield", "as", "async", "await", "from", "get", "of", "set",
+    "abstract", "declare", "infer", "is", "keyof", "namespace", "override", "readonly", "satisfies", "type", "module", "global"]
+
+/// Languages whose lexers a template in a script calls, or that call them. Their texts run in the engine between two others.
+priv const OTHERS: [str; 5] = ["css", "scss", "html", "markdown", "vue"]
+
+/// The real texts of these languages.
+priv fn sources(b: [u8], names: [str]) -> Vec<Vec<u8>> {
+    let r = Read {}
+    let all: Vec<Vec<u8>> = []
+    for _ in 0..std.bytes.load_u32_le(b, 0) {
+        let _ = number(b, mut r)
+        let name = monacula.colors.gen.LANGS[number(b, mut r)]
+        let n = number(b, mut r)
+        let lines = number(b, mut r)
+        if is_one_of(names, name) { all.push(b[r.at..r.at + n].to_vec()) }
+        r.at += n
+        for _ in 0..lines {
+            let tokens = number(b, mut r)
+            r.at += 8 * tokens
+        }
+    }
+    all
+}
+
+priv fn is_one_of(names: [str], name: str) -> bool {
+    for x in names { if x == name { return true } }
+    false
+}
+
+/// Tokens of the grammar, parts of real texts, and now and then a byte that is no text.
+priv fn mixed(mut r: Random, all: Vec<Vec<u8>>) -> Vec<u8> {
+    let t: Vec<u8> = []
+    let real = below(mut r, 4) * 3
+    for _ in 0..1 + below(mut r, 40) {
+        let what = below(mut r, 12)
+        if what < real {
+            let s = all[below(mut r, all.len())].view_of()
+            let from = below(mut r, s.len + 1)
+            t.push_bytes(s[from..std.num.min(from + below(mut r, 120), s.len)])
+        } else if what == 11 && below(mut r, 4) == 0 { t.push(below(mut r, 256).to_u8()) } else if what % 3 == 0 {
+            t.push_str(WORDS[below(mut r, WORDS.len)])
+            if below(mut r, 3) > 0 { t.push(' ') }
+        } else { t.push_str(BITS[below(mut r, BITS.len)]) }
+    }
+    t
+}
+
+/// Real code that lost, doubled or gained something in a few places.
+priv fn broken(mut r: Random, all: Vec<Vec<u8>>) -> Vec<u8> {
+    let s = all[below(mut r, all.len())].view_of()
+    let t: Vec<u8> = []
+    let at: u64 = 0
+    for _ in 0..below(mut r, 5) {
+        let to = at + below(mut r, s.len - at + 1)
+        t.push_bytes(s[at..to])
+        t.push_str(BITS[below(mut r, BITS.len)])
+        at = std.num.min(to + below(mut r, 9), s.len)
+    }
+    t.push_bytes(s[at..s.len])
+    t
+}
+
+/// Each line from its stored state, with a pause every few bytes.
+priv fn paused(mut r: Random, mut e: monacula.colors.Engine, mut s: monacula.colors.States, lang: monacula.colors.Lang, d: Doc) -> bool {
+    for k in 0..d.lines.len() {
+        if d.lines[k].len() < 2 { continue }
+        e.open(s, lang, before(d, k), d.lines[k].len())
+        feed(mut e, d.lines[k])
+        if lex(mut e, 1 + below(mut r, 12)) != d.tokens[k] || e.close(mut s) != d.after[k] { return false }
+    }
+    true
+}
+
+/// Lines after which the old states are equal and the new ones are not: there an edit would lex on for longer.
+priv fn finer(old: Doc, new: Doc) -> u64 {
+    let n: u64 = 0
+    let seen: Map<u64, u64> = Map.new()
+    for k in 0..old.lines.len() {
+        let (a, b) = (old.after[k].index(), new.after[k].index())
+        if (seen.lookup(a) ?? b) != b { n += 1 }
+        seen.insert(a, b)
+    }
+    n
+}
+
+pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.Stdio } {
+    let r = Random { at: seed * 0x9E37 + 1 }
+    let all = sources(cases, HAND)
+    let foreign = sources(cases, OTHERS)
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new_translated()
+    let (texts, lines, bad, split): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for i in 0..rounds {
+        for name in HAND {
+            let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+            let t = if i % 4 == 0 { broken(mut r, all) } else { mixed(mut r, all) }
+            // One text in five as a single long line.
+            if below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
+            let s = monacula.colors.States.new()
+            let s_old = monacula.colors.States.new()
+            // A text of another language that stops anywhere, then one that stops in a string.
+            let other = monacula.colors.Lang.named(OTHERS[below(mut r, OTHERS.len)]) ?? monacula.colors.PLAIN
+            let _ = pass(mut e, mut monacula.colors.States.new(), other, cut(mixed(mut r, foreign)))
+            if below(mut r, 2) == 0 { soil(mut e, below(mut r, 7)) }
+            let got = pass(mut e, mut s, lang, cut(t))
+            let want = pass(mut old, mut s_old, lang, cut(t))
+            texts += 1
+            lines += got.lines.len()
+            split += finer(want, got)
+            let same_tokens = got.tokens == want.tokens
+            let same_alone = alone(mut e, mut s, lang, got)
+            let same_paused = paused(mut r, mut e, mut s, lang, got)
+            if same_tokens && same_alone && same_paused { continue }
+            bad += 1
+            if bad <= 5 { std.sys.Stdio.eprintln("BAD $name tokens $same_tokens alone $same_alone paused $same_paused\n${std.enc.hex_str(t)}\n${first(t, got.tokens, want.tokens, false)}") }
+        }
+    }
+    ("by hand against translated: $texts texts, $lines lines, differ: $bad, states finer than before: $split\n", bad == 0 && split == 0)
+}

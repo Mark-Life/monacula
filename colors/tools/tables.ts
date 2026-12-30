@@ -19,6 +19,12 @@ export function names(src: TransformedWat, build: Build): string {
   ].join('\n') + '\n';
 }
 
+/** The number of each token kind, for the lexers written by hand. */
+export function kinds(src: TransformedWat, build: Build): string {
+  const rows = build.listTokenTypes(src.enumMap).map((name, id) => `pub const ${name.replaceAll('.', '_').toUpperCase()}: u8 = ${id}`);
+  return HEAD.replace('colors.gen', 'colors.kind') + rows.join('\n') + '\n';
+}
+
 function ranges(re: RegExp): [number, number][] {
   const found: [number, number][] = [];
   for (let c = 128; c < 0x110000; c++) {
