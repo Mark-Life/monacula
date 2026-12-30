@@ -3,44 +3,184 @@
 /// Follows the line driver of @pierre/highlights `src/live.wat` (Apache-2.0, see NOTICE).
 namespace monacula.colors
 
-/// Everything a lexer knows between two lines, as a number that is valid in one `States` only.
-@derive(Copy, Eq)
-pub struct StateId { priv n: u32 = 0 }
+/// The text always starts here: saved states hold addresses of the line, so the address must not move.
+const TEXT: u64 = monacula.colors.gen.INPUT + 17_424
+/// Largest state image: 312 bytes, five stacks, checkpoints.
+const IMAGE: u64 = 12_288
+const GAP: u16 = 0xffff
+/// Lexers address memory with 32 bits and need 7 bytes for each byte of a line. A longer line stays plain.
+const WIDEST: u64 = 268_435_456
 
-/// The state before the first line of a text.
-pub const START: StateId = StateId { n: 0 }
+pub struct Engine {
+    priv m: Vec<u8>
+    priv g: monacula.colors.gen.G = monacula.colors.gen.G {}
+    priv lang: Lang = PLAIN
+    priv before: StateId = START
+    priv after: StateId = START
+    priv size: u64 = 0
+    priv filled: u64 = 0
+    priv done: u64 = 0
+    priv begun: bool = false
+    priv fresh: bool = true
+    /// Length of a line too wide to lex, else 0.
+    priv wide: u64 = 0
+}
 
-/// The states of one text, each different one stored once: equal ids mean equal states.
-pub struct States { priv bytes: Vec<u8> = [] }
+/// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
+priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 64 + 2 * IMAGE }
+priv fn records_at(n: u64) -> u64 { (TEXT + n + 63) / 16 * 16 }
 
-pub fn States.new() -> States { States {} }
+pub fn Engine.new() -> Engine {
+    let m = Vec.filled<u8>(need(4096), 0)
+    monacula.colors.gen.load_data(mut m)
+    Engine { m: move m }
+}
+pub fn Engine.memory(e: Engine) -> u64 { e.m.len() }
 
-/// One past the largest id in use.
-pub fn States.bound(_s: States) -> u64 { 1 }
-pub fn States.memory(s: States) -> u64 { s.bytes.len() }
-pub fn StateId.index(id: StateId) -> u64 { id.n.to_u64() }
-
-/// Forgets each state whose index is false in `used`. Other ids stay as they are.
-pub fn States.keep(mut _s: States, _used: [bool]) {}
-
-pub struct Engine { priv memory: Vec<u8> = [] }
-
-pub fn Engine.new() -> Engine { Engine {} }
-pub fn Engine.memory(e: Engine) -> u64 { e.memory.len() }
+fn Engine.ready(mut e: Engine, n: u64) {
+    e.wide = if n > WIDEST { n } else { 0 }
+    let size = if n > WIDEST { 0 } else { n }
+    if need(size) > e.m.len() {
+        let m = Vec.filled<u8>(need(size + size / 4), 0)
+        let _ = std.slice.copy_from(mut m.slice_mut(0, TEXT), e.m.view_of()[0..TEXT])
+        e.m = move m
+    }
+    e.g.liveSuspended = 0
+    e.size = size
+    e.filled = 0
+    e.done = 0
+    e.begun = false
+    e.fresh = true
+}
 
 /// Starts a line of `n` bytes, line break included, from a state. An unfinished line is dropped.
 /// This call grows the memory to what the longest answer for `n` bytes can need, so `run` never does.
-pub fn Engine.open(mut _e: Engine, _states: States, _lang: Lang, _before: StateId, _n: u64) {}
+pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n: u64) {
+    e.ready(n)
+    e.lang = lang
+    e.before = before
+    e.g.lvLang = lang.id
+    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else {
+        let at = records_at(e.size)
+        let image = states.image(before)
+        std.slice.fill(mut e.m.slice_mut(at, at + IMAGE), 0)
+        let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + image.len), image)
+        monacula.colors.gen.lvRestoreBlob(mut e.m, mut e.g, at.to_u32(), image.len.to_u32())
+    }
+}
 
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
-pub fn Engine.next(mut _e: Engine, _n: u64) {}
+pub fn Engine.next(mut e: Engine, n: u64) {
+    e.ready(n)
+    e.before = e.after
+}
 
 /// The next bytes of the line. All `n` bytes must be in before `run`.
-pub fn Engine.put(mut _e: Engine, _part: [u8]) {}
+pub fn Engine.put(mut e: Engine, part: [u8]) {
+    let fit = std.num.min(part.len, e.size - e.filled)
+    let at = TEXT + e.filled
+    let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + fit), part[0..fit])
+    e.filled += fit
+}
+
+fn Engine.begin(mut e: Engine) {
+    e.size = e.filled
+    e.begun = true
+    let first = e.before == START
+    let stop = (TEXT + e.size).to_u32()
+    // Some lexers read a little past the end of the line.
+    std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
+    e.g.srcBase = TEXT.to_u32()
+    e.g.ptr = TEXT.to_u32()
+    e.g.eof = stop
+    e.g.end = stop
+    e.g.docStart = if first { TEXT.to_u32() } else { 0 }
+    e.g.streaming = 1
+    e.g.streamReset = if first { 1 } else { 0 }
+    e.g.streamDepth = 0
+    e.g.cap = e.m.len().to_u32() - 16
+    e.rewind()
+}
+
+/// Puts the record output back to the start of its area: records are taken out after each run.
+fn Engine.rewind(mut e: Engine) {
+    e.g.out = records_at(e.size).to_u32()
+    std.bytes.store_u32_le_slice(mut e.m, 6, e.g.out)
+}
 
 /// Lexes on for about `bytes` bytes and adds the tokens to `out`. True when the line is done.
 /// It stops between two tokens of the outer language. A script inside HTML or a fence in Markdown runs to its end.
-pub fn Engine.run(mut _e: Engine, _bytes: u64, mut _out: Vec<Token>) -> bool { true }
+pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
+    if e.wide > 0 {
+        e.add(NONE, e.wide, mut out)
+        e.wide = 0
+        return true
+    }
+    let resumed = e.g.liveSuspended != 0
+    if !resumed { e.begin() }
+    let whole = bytes >= e.size || !can_pause(e.lang)
+    e.g.liveLimit = if whole { 0x7fff_ffffu32 } else { e.g.ptr + std.num.max(bytes, 1).to_u32() }
+    if e.size > 0 { monacula.colors.gen.streamChunk(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
+    let done = e.g.liveSuspended == 0
+    e.take(mut out)
+    e.rewind()
+    done
+}
+
+/// Pausing changes the colors of this lexer: it runs a line in one go.
+priv fn can_pause(lang: Lang) -> bool { monacula.colors.gen.LANGS[lang.id.to_u64()] != "fortran-fixed-form" }
+
+/// Length of the line without its break.
+fn Engine.ink_end(e: Engine) -> u64 {
+    let n = e.size
+    if n > 0 && e.m[TEXT + n - 1] == '\n' {
+        n -= 1
+        if n > 0 && e.m[TEXT + n - 1] == '\r' { n -= 1 }
+    }
+    n
+}
+
+fn Engine.take(mut e: Engine, mut out: Vec<Token>) {
+    let end = e.ink_end()
+    let at = records_at(e.size)
+    let to_byte = e.g.out.to_u64()
+    while at < to_byte {
+        let to = std.num.min(std.bytes.load_u32_le(e.m, at).to_u64(), end)
+        let id = std.bytes.load_u16_le(e.m, at + 4)
+        at += 6
+        if to <= e.done { continue }
+        // A gap continues the token before it.
+        let kind = if id != GAP { Kind { id: id.to_u8() } } else if e.fresh || out.len() == 0 { NONE } else { out[out.len() - 1].kind() }
+        e.add(kind, to - e.done, mut out)
+        e.done = to
+    }
+}
+
+fn Engine.add(mut e: Engine, kind: Kind, len: u64, mut out: Vec<Token>) {
+    let left = len
+    let n = out.len()
+    if !e.fresh && n > 0 && out[n - 1].kind() == kind {
+        let more = std.num.min(left, LONGEST - out[n - 1].len())
+        out[n - 1] = Token.of(kind, out[n - 1].len() + more)
+        left -= more
+    }
+    while left > 0 {
+        let take = std.num.min(left, LONGEST)
+        out.push(Token.of(kind, take))
+        left -= take
+    }
+    e.fresh = false
+}
 
 /// The state after a line that is done.
-pub fn Engine.close(mut _e: Engine, mut _states: States) -> StateId { START }
+pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
+    if !e.begun { e.begin() }
+    e.g.streaming = 0
+    e.g.streamDepth = 0
+    e.g.recCarryHl = std.u32.MAX
+    let at = records_at(e.size)
+    let n = monacula.colors.gen.lvCaptureBlob(mut e.m, mut e.g, at.to_u32())
+    n = monacula.colors.gen.lvTrimBlob(mut e.m, mut e.g, at.to_u32(), n)
+    e.after = states.id_of(e.before, e.m.view_of()[at..at + n.to_u64()])
+    e.after
+}

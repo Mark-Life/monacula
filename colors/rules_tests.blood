@@ -1,0 +1,60 @@
+/// Names, files and themes. Lexing rules are in `contract_tests.blood` and `lexing_tests.blood`.
+namespace monacula.colors.rules
+
+priv fn lang(path: str) -> str { (monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN).name() }
+
+test "languages are found by alias in any case and by their own name" {
+    for x in [("ts", "typescript"), ("TypeScript", "typescript"), ("c++", "cpp"), ("txt", "plain"), ("zsh", "shellscript"), ("ZIG", "zig"), ("1c", "bsl")] {
+        assert (monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN).name() == x.1
+    }
+    assert monacula.colors.Lang.named("no-such-language").is_none()
+    assert monacula.colors.PLAIN.name() == "plain"
+    for i in 0..monacula.colors.gen.LANGS.len {
+        let l = monacula.colors.Lang.named(monacula.colors.gen.LANGS[i])
+        assert l.is_some() && (l ?? monacula.colors.PLAIN).name() == monacula.colors.gen.LANGS[i]
+    }
+}
+
+test "languages are found by file name and ending" {
+    for x in [("src/a.ts", "typescript"), ("A.TSX", "tsx"), ("Dockerfile", "docker"), ("x/Dockerfile.dev", "docker"), ("Makefile", "make"), ("CMakeLists.txt", "cmake"), (".env.local", "dotenv"), (".zshrc", "shellscript"), ("a\\b\\c.rs", "rust"), ("d.d.ts", "typescript"), ("x.pyi", "python"), ("notes.txt", "plain")] { assert lang(x.0) == x.1 }
+    for x in ["README", "bin/run", "a.nothing", "dir.ts/plain", "", "ts"] { assert monacula.colors.Lang.of_path(x).is_none() }
+}
+
+test "kinds have names that lead back to them" {
+    assert monacula.colors.NONE.name() == "none"
+    assert monacula.colors.Kind.count() > 70
+    let found = 0u64
+    for name in monacula.colors.gen.KINDS { if (monacula.colors.Kind.named(name) ?? monacula.colors.NONE).name() == name { found += 1 } }
+    assert found == monacula.colors.Kind.count()
+}
+
+priv fn channel(c: u8) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn light(c: monacula.colors.Rgb) -> f64 { 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b) }
+
+priv fn contrast(a: monacula.colors.Rgb, b: monacula.colors.Rgb) -> f64 {
+    let x = light(a)
+    let y = light(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "every kind and the text have 4.5 to 1 contrast on the ground of both themes" {
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
+        assert contrast(t.text, t.ground) >= 4.5
+        for name in monacula.colors.gen.KINDS {
+            assert contrast(t.ink(monacula.colors.Kind.named(name) ?? monacula.colors.NONE).color, t.ground) >= 4.5
+        }
+    }
+}
+
+test "a kind without a color takes the one of its parent" {
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
+        for x in [("comment.doc", "comment"), ("string.special.symbol", "string"), ("type.builtin", "type"), ("keyword.control", "keyword")] {
+            assert t.ink(monacula.colors.Kind.named(x.0) ?? monacula.colors.NONE) == t.ink(monacula.colors.Kind.named(x.1) ?? monacula.colors.NONE)
+        }
+        assert t.ink(monacula.colors.Kind.named("string.escape") ?? monacula.colors.NONE) != t.ink(monacula.colors.Kind.named("string") ?? monacula.colors.NONE)
+    }
+}

@@ -1,0 +1,94 @@
+/// Lexer states of one text, each different one stored once.
+/// A state is the byte image that `src/live.wat` of @pierre/highlights saves between two lines.
+namespace monacula.colors
+
+/// Everything a lexer knows between two lines, as a number that is valid in one `States` only.
+@derive(Copy, Eq)
+pub struct StateId { priv n: u32 = 0 }
+
+/// The state before the first line of a text.
+pub const START: StateId = StateId { n: 0 }
+
+@derive(Copy)
+struct Entry { hash: u64 = 0, live: bool = false }
+
+pub struct States { priv images: Vec<Vec<u8>> = [], priv entries: Vec<Entry> = [Entry { live: true }], priv free: Vec<u32> = [], priv table: Vec<u32> = [] }
+
+pub fn States.new() -> States {
+    let s = States { table: Vec.filled(16, 0u32) }
+    s.images.push([])
+    s
+}
+
+pub fn States.bound(s: States) -> u64 { s.entries.len() }
+pub fn States.memory(s: States) -> u64 {
+    let n: u64 = 0
+    for x in s.images { n += x.cap() }
+    n + s.entries.len() * 48 + s.table.len() * 4
+}
+pub fn StateId.index(id: StateId) -> u64 { id.n.to_u64() }
+
+@overflow(wrap)
+priv fn hash(b: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let i: u64 = 0
+    while b.len - i >= 8 { h = (h ^ std.bytes.load_u64_le(b, i)) * 0x9E3779B97F4A7C15; h = h ^ (h >> 32); i += 8 }
+    while i < b.len { h = (h ^ b[i].to_u64()) * 0x100000001b3; i += 1 }
+    h = (h ^ (h >> 33)) * 0xff51afd7ed558ccd
+    h ^ (h >> 29)
+}
+
+/// An id of another `States` gives some state or an empty one, never a trap.
+fn States.image(s: States, id: StateId) -> [u8] from { s } {
+    let i = id.index()
+    s.images[if i < s.images.len() { i } else { 0 }].view_of()
+}
+
+/// `likely` is the state before the line: most lines leave it as it was.
+fn States.id_of(mut s: States, likely: StateId, b: [u8]) -> StateId {
+    if likely != START && s.image(likely) == b { return likely }
+    let h = hash(b)
+    let mask = s.table.len() - 1
+    let k = h & mask
+    while s.table[k] != 0u32 {
+        let id = StateId { n: s.table[k] }
+        if s.entries[id.index()].hash == h && s.image(id) == b { return id }
+        k = (k + 1) & mask
+    }
+    let e = Entry { hash: h, live: true }
+    let n = if s.free.len() > 0 {
+        let n = s.free[s.free.len() - 1]
+        s.free.truncate(s.free.len() - 1)
+        s.images[n.to_u64()] = b.to_vec()
+        s.entries[n.to_u64()] = e
+        n
+    } else {
+        s.images.push(b.to_vec())
+        s.entries.push(e)
+        (s.entries.len() - 1).to_u32()
+    }
+    s.table[k] = n
+    if s.entries.len() * 4 > s.table.len() * 3 { s.index(s.table.len() * 2) }
+    StateId { n }
+}
+
+fn States.index(mut s: States, size: u64) {
+    s.table = Vec.filled(size, 0u32)
+    for i in 1..s.entries.len() {
+        if !s.entries[i].live { continue }
+        let k = s.entries[i].hash & (size - 1)
+        while s.table[k] != 0u32 { k = (k + 1) & (size - 1) }
+        s.table[k] = i.to_u32()
+    }
+}
+
+/// Forgets each state whose index is false in `used`. Other ids stay as they are.
+pub fn States.keep(mut s: States, used: [bool]) {
+    for i in 1..s.entries.len() {
+        if i >= used.len || used[i] || !s.entries[i].live { continue }
+        s.entries[i].live = false
+        s.images[i] = []
+        s.free.push(i.to_u32())
+    }
+    s.index(s.table.len())
+}
