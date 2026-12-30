@@ -5,6 +5,7 @@ import { load } from './pierre.ts';
 
 const SPECIAL = [0, 1, 9, 11, 12, 13, 26, 27, 32, 127, 128, 160, 194, 239, 255, ...Array.from('"\'`\\<>{}()[]*/#$%&|^~!?=+-:;,.@_', c => c.charCodeAt(0))];
 const BEFORE = ['', 'a', 'a ', '  ', 'a_', 'Y_', 'a b_', 'x = ', '- ', '.. ', '# ', '<a ', '"', "'", '/* ', '{{ ', '`', '$', '\\', '1', '::', 'a.', '@', '%'];
+const NESTS = ['(', '[', '{', '<li>', '<li>N', '<a ', '${', '`', '`${', '#{', '"#{', '/*', '(*', '{-', '<!--', '[[', '{{', '{%', '%{', '$(', '<<', '- ', '> ', ' @try', '@if (a) {', ')', ']', '}', '>', '"', "'", '\n'];
 const AFTER = ['', 'a', ' a', '\n'];
 
 async function inputs(source: string, lang: number) {
@@ -19,6 +20,13 @@ async function inputs(source: string, lang: number) {
   for (let i = 0; i < 3000 && own.length; i++) {
     const a = rnd(own.length), from = own.lastIndexOf(10, a) + 1;
     made.push(Uint8Array.from([...own.subarray(from, a), SPECIAL[rnd(SPECIAL.length)], ...(rnd(3) ? [] : [SPECIAL[rnd(SPECIAL.length)]]), ...own.subarray(a, a + rnd(60))]));
+  }
+  const piece = () => { const a = rnd(own.length); return own.length && rnd(2) ? own.subarray(a, a + 1 + rnd(12)) : enc.encode(NESTS[rnd(NESTS.length)]); };
+  // Deep nesting: over the 512 or 1,024 levels that the lexers keep, then a random end.
+  for (let i = 0; i < 1200; i++) {
+    const part = Buffer.concat(Array.from({ length: 1 + rnd(3) }, piece));
+    const end = own.length ? rnd(own.length) : 0;
+    made.push(Uint8Array.from([...Buffer.concat(Array(rnd(3) ? 520 : 1030).fill(part)), ...piece(), ...own.subarray(end, end + rnd(120)), ...piece()]));
   }
   return { p, made };
 }
@@ -38,7 +46,7 @@ if (isMainThread) {
           if (now !== seen) { seen = now; return; }
           clearInterval(watch);
           w.terminate();
-          inputs(source, lang).then(({ made }) => { found.push({ lang, input: JSON.stringify(Buffer.from(made[now]).toString('latin1')) }); console.log(found.at(-1)); done(now + 1); });
+          inputs(source, lang).then(({ made }) => { found.push({ lang, input: JSON.stringify(Buffer.from(made[now]).toString('latin1')).replace(/^(.{60}).*(.{60})$/, `$1 ... ${made[now].length} bytes ... $2`) }); console.log(found.at(-1)); done(now + 1); });
         }, 1500);
         w.on('message', () => { clearInterval(watch); done(-1); });
       });

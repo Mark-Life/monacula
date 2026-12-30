@@ -8,8 +8,11 @@ const TEXT: u64 = monacula.colors.gen.INPUT + 17_424
 /// Largest state image: 312 bytes, five stacks, checkpoints.
 const IMAGE: u64 = 12_288
 const GAP: u16 = 0xffff
-/// Lexers address memory with 32 bits and need 7 bytes for each byte of a line. A longer line stays plain.
-const WIDEST: u64 = 268_435_456
+/// A longer line stays plain: the lexers need 7 to 9 bytes of memory for each byte of a line, here about 150 MB.
+pub const WIDEST: u64 = 16_777_216
+/// Rounds that the loops of a lexer may take in one line. No known text needs more than a fiftieth of it.
+const ROUNDS: u64 = 262_144
+const ROUNDS_PER_BYTE: u64 = 64
 
 pub struct Engine {
     priv m: Vec<u8>
@@ -25,6 +28,10 @@ pub struct Engine {
     priv last: Kind = NONE
     /// Length of a line too wide to lex, else 0.
     priv wide: u64 = 0
+    /// The lexer stood still in this line: the line is plain and the next one starts anew.
+    stuck: bool = false
+    /// For tests: a lower limit for the rounds.
+    most: u64 = 4_294_967_295
 }
 
 /// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
@@ -53,7 +60,21 @@ fn Engine.ready(mut e: Engine, n: u64) {
     e.begun = false
     e.fresh = true
     e.last = NONE
+    e.stuck = false
+    e.refuel()
 }
+
+@inline
+priv fn Engine.limit(e: Engine) -> u64 { std.num.min(ROUNDS + ROUNDS_PER_BYTE * e.size, e.most) }
+
+@inline
+priv fn Engine.refuel(mut e: Engine) { e.g.fuel = e.limit().to_u32() }
+
+/// For tools: the part of the allowed rounds that this line has taken, in thousandths.
+pub fn Engine.effort(e: Engine) -> u64 { (e.limit() - e.g.fuel.to_u64()) * 1000 / std.num.max(e.limit(), 1) }
+
+/// For tools: the lexer stood still in this line.
+pub fn Engine.gave_up(e: Engine) -> bool { e.stuck }
 
 /// Starts a line of `n` bytes, line break included, from a state. An unfinished line is dropped.
 /// This call grows the memory to what the longest answer for `n` bytes can need, so `run` never does.
@@ -73,8 +94,10 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
 pub fn Engine.next(mut e: Engine, n: u64) {
+    let anew = e.stuck
     e.ready(n)
     e.before = e.after
+    if anew { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) }
 }
 
 /// The next bytes of the line. All `n` bytes must be in before `run`.
@@ -122,15 +145,42 @@ pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
         e.wide = 0
         return true
     }
+    if e.stuck { return true }
     let resumed = e.g.liveSuspended != 0
     if !resumed { e.begin() }
     let whole = bytes >= e.size || !can_pause(e.lang)
     e.g.liveLimit = if whole { 0x7fff_ffffu32 } else { e.g.ptr + std.num.max(bytes, 1).to_u32() }
     if e.size > 0 { monacula.colors.gen.streamChunk(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
+    if e.g.fuel == 0 {
+        e.give_up(mut out)
+        return true
+    }
     let done = e.g.liveSuspended == 0
     e.take(mut out)
     e.rewind()
     done
+}
+
+/// Makes the whole line plain, also the part that an earlier run gave.
+priv fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
+    let given = e.done
+    while given > 0 && out.len() > 0 {
+        given = given.saturating_sub(out[out.len() - 1].len())
+        out.truncate(out.len() - 1)
+    }
+    let n = e.ink_end()
+    if n > 0 { push(NONE, n, mut out) }
+    e.forget()
+}
+
+priv fn Engine.forget(mut e: Engine) {
+    let lang = e.lang
+    let most = e.most
+    e = Engine.new()
+    e.lang = lang
+    e.most = most
+    e.stuck = true
+    e.g.lvLang = lang.id
 }
 
 /// Pausing changes the colors of this lexer: it runs a line in one go.
@@ -197,13 +247,23 @@ priv fn push(kind: Kind, len: u64, mut out: Vec<Token>) {
 
 /// The state after a line that is done.
 pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
+    if e.stuck {
+        e.after = START
+        return START
+    }
     if !e.begun { e.begin() }
+    e.refuel()
     e.g.streaming = 0
     e.g.streamDepth = 0
     e.g.recCarryHl = std.u32.MAX
     let at = records_at(e.size)
     let n = monacula.colors.gen.lvCaptureBlob(mut e.m, mut e.g, at.to_u32())
     n = monacula.colors.gen.lvTrimBlob(mut e.m, mut e.g, at.to_u32(), n)
+    if e.g.fuel == 0 {
+        e.forget()
+        e.after = START
+        return START
+    }
     e.after = states.id_of(e.before, e.m.view_of()[at..at + n.to_u64()])
     e.after
 }

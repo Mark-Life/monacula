@@ -3,487 +3,877 @@
 namespace monacula.colors.gen
 
 @overflow(wrap)
-pub fn xmlNameStart(mut m: [u8], mut g: G, c: u32) -> u32 {
-    (if ((c >= 128) || ((((c | 32) - 97) <= 25) || ((c == 95) || (c == 58)))) { 1u32 } else { 0u32 })
-}
-
-@overflow(wrap)
-pub fn xmlScanName(mut m: [u8], mut g: G) {
-    let c: u32 = 0
-    while true {
-        scanIdentRun(mut m, mut g, 45)
-        if (g.ptr >= g.end) {
-            return
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if ((c != 46) && (c != 58)) {
-            return
-        }
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-}
-
-@overflow(wrap)
-pub fn xmlQuotedBody(mut m: [u8], mut g: G, quote: u32, lhs: u32) -> u32 {
-    let quote: u32 = quote
-    let p: u32 = 0
-    let t0: u32 = lexFindByte(mut m, mut g, g.ptr, quote)
-    p = t0
-    if (p < g.end) {
-        g.ptr = (p + 1)
-        quote = 0
-    } else {
-        g.ptr = g.end
-    }
-    emitTok(mut m, mut g, 44, lhs, g.ptr)
-    quote
-}
-
-@overflow(wrap)
-pub fn xmlSection(mut m: [u8], mut g: G, lhs: u32, skip: u32, kind: u32, hl: u32) {
-    let closed: u32 = 0
-    let closeMask: u32 = 0
-    let closeOff: u32 = 0
-    let closeWord: u32 = 0
-    let hit: u32 = 0
-    let mask: u32 = 0
-    let rem: u32 = 0
-    let w: simd<u8, 16> = std.simd.u8x16.splat(0)
-    let j: u32 = 0
-    if (kind == 3) {
-        closeWord = 15935
-        closeMask = 65535
-        closeOff = 1
-    } else {
-        closeWord = (if (kind == 1) { 4074797u32 } else { 4087133u32 })
-        closeMask = 16777215
-        closeOff = 2
-    }
-    g.ptr = (g.ptr + skip)
-    if (g.ptr > g.end) {
-        g.ptr = g.end
-    }
-    while true {
-        if (g.ptr >= g.end) {
-            g.ptr = g.end
-            break
-        }
-        rem = (g.end - g.ptr)
-        w = std.simd.u8x16.load(m, g.ptr.to_u64())
-        mask = (w == std.simd.u8x16.splat(62)).bitmask()
-        if (rem < 16) {
-            mask = (mask & ((1u32 << rem) - 1))
-        }
-        while true {
-            if (mask == 0) {
-                break
-            }
-            hit = (g.ptr + mask.trailing_zeros())
-            if ((std.bytes.load_u32_le(m, (hit - closeOff).to_u64()) & closeMask) == closeWord) {
-                g.ptr = (hit + 1)
-                closed = 1
-                j = 1
-                break
-            }
-            mask = (mask & (mask - 1))
-            continue
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        if (rem <= 16) {
-            g.ptr = g.end
-            break
-        }
-        g.ptr = (g.ptr + 16)
-        continue
-    }
-    emitTok(mut m, mut g, hl, lhs, g.ptr)
-    if (closed == 0) {
-        streamSetFixed32(mut m, mut g, closeWord, (closeOff + 1), hl)
-    }
-}
-
-@overflow(wrap)
-pub fn xmlDoctypeBody(mut m: [u8], mut g: G, lhs: u32, depth: u32, quote: u32) -> u32 {
-    let depth: u32 = depth
-    let quote: u32 = quote
-    let c: u32 = 0
-    let closed: u32 = 0
-    let p: u32 = 0
-    let nextQuote: u32 = 0
-    let nextStop: u32 = 0
-    let open: u32 = 0
-    p = g.ptr
-    open = p
-    while true {
-        if (p >= g.end) {
-            break
-        }
-        if (quote != 0) {
-            let t1: u32 = lexFindByte(mut m, mut g, p, (if (quote < 40) { quote } else { 62u32 }))
-            p = t1
-            if (p >= g.end) {
-                break
-            }
-            p = (p + 1)
-            if ((quote >= 40) && ((p < (open + (if (quote == 45) { 3u32 } else { 2u32 }))) || ((m[(p - 2).to_u64()].to_u32() != quote) || ((quote == 45) && (m[(p - 3).to_u64()].to_u32() != 45))))) {
-                continue
-            }
-            quote = 0
-            continue
-        }
-        if (nextStop < p) {
-            let t2: u32 = scanFind3(mut m, mut g, p, 91, 93, 62)
-            nextStop = t2
-        }
-        if (nextQuote < p) {
-            let t3: u32 = scanFind3(mut m, mut g, p, 34, 39, 60)
-            nextQuote = t3
-        }
-        p = (if (nextStop < nextQuote) { nextStop } else { nextQuote })
-        if (p >= g.end) {
-            break
-        }
-        c = m[p.to_u64()].to_u32()
-        p = (p + 1)
-        if ((c == 34) || (c == 39)) {
-            quote = c
-            continue
-        }
-        if (c == 60) {
-            let t4: u32 = templateByte(mut m, mut g, p)
-            c = t4
-            if (c == 63) {
-                quote = c
-                p = (p + 1)
-                open = p
-            }
-            if (((p + 3) <= g.end) && (std.bytes.load_u32_le(m, (p - 1).to_u64()) == 757932348)) {
-                quote = 45
-                p = (p + 3)
-                open = p
-            }
-            continue
-        }
-        if (c == 91) {
-            depth = (depth + 1)
-            continue
-        }
-        if (c == 93) {
-            if (depth > 0) {
-                depth = (depth - 1)
-            }
-            continue
-        }
-        if (depth == 0) {
-            closed = 1
-            break
-        }
-        continue
-    }
-    g.ptr = (if (p < g.end) { p } else { g.end })
-    emitTok(mut m, mut g, 50, lhs, g.ptr)
-    if (((if (closed == 0) { 1u32 } else { 0u32 }) & (g.streaming & (if (g.ptr == g.eof) { 1u32 } else { 0u32 }))) != 0) {
-        streamSetRegion(mut m, mut g, 10)
-        g.streamA = depth
-        g.streamB = quote
-        g.streamC = 1
-    }
-    closed
-}
-
-@overflow(wrap)
-pub fn xmlDoctype(mut m: [u8], mut g: G, lhs: u32) {
-    g.ptr = (g.ptr + 2)
-    let t0: u32 = xmlDoctypeBody(mut m, mut g, lhs, 0, 0)
-}
-
-@overflow(wrap)
-pub fn xmlEntity(mut m: [u8], mut g: G) -> u32 {
-    let lhs: u32 = 0
-    let c: u32 = 0
-    lhs = g.ptr
-    g.ptr = (g.ptr + 1)
-    while true {
-        if (g.ptr >= g.end) {
-            break
-        }
-        if ((g.ptr - lhs) > 32) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == 59) {
-            if (g.ptr == (lhs + 1)) {
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            emitTok(mut m, mut g, 47, lhs, g.ptr)
-            return 1
-        }
-        let t1: u32 = lexIsIdentContinue(mut m, mut g, c)
-        if (((t1 | (if (c == 35) { 1u32 } else { 0u32 })).leading_zeros() >> 5) != 0) {
-            break
-        }
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-    g.ptr = lhs
-    0
-}
-
-@overflow(wrap)
-pub fn wikiEntity(mut m: [u8], mut g: G) -> u32 {
-    let lhs: u32 = 0
-    let c: u32 = 0
-    lhs = g.ptr
-    g.ptr = (g.ptr + 1)
-    while true {
-        if (g.ptr >= g.end) {
-            break
-        }
-        if ((g.ptr - lhs) > 32) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == 59) {
-            if (g.ptr == (lhs + 1)) {
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            emitTok(mut m, mut g, 47, lhs, g.ptr)
-            return 1
-        }
-        let t1: u32 = lexIsIdentContinue(mut m, mut g, c)
-        if (((t1 | (if (c == 35) { 1u32 } else { 0u32 })).leading_zeros() >> 5) != 0) {
-            break
-        }
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-    g.ptr = lhs
-    let t2: u32 = 0
-    t2
-}
-
-@overflow(wrap)
-pub fn xmlAttrs(mut m: [u8], mut g: G, quote: u32) -> u32 {
-    let quote: u32 = quote
-    let c: u32 = 0
-    let lhs: u32 = 0
-    let j: u32 = 0
-    if (quote != 0) {
-        let t0: u32 = xmlQuotedBody(mut m, mut g, quote, g.ptr)
-        quote = t0
-    }
-    let r1: u32 = 0
-    while true {
-        while true {
-            if (g.ptr >= g.end) {
-                if ((g.streaming & (if (g.ptr == g.eof) { 1u32 } else { 0u32 })) != 0) {
-                    streamSetRegion(mut m, mut g, 10)
-                    g.streamA = 0
-                    g.streamB = quote
-                    g.streamC = 0
-                }
-                r1 = 0
-                j = 1
-                break
-            }
-            lhs = g.ptr
-            c = m[g.ptr.to_u64()].to_u32()
-            let t4: u32 = lexIsSpace(mut m, mut g, c)
-            if (t4 != 0) {
-                scanWhitespace(mut m, mut g)
-                emitGap(mut m, mut g, lhs, g.ptr)
-                continue
-            }
-            if (c == 62) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 33, lhs, g.ptr)
-                r1 = 1
-                j = 1
-                break
-            }
-            if ((c == 47) && (((g.ptr + 1) < g.end) && (m[g.ptr.to_u64() + 1].to_u32() == 62))) {
-                g.ptr = (g.ptr + 2)
-                emitTok(mut m, mut g, 33, lhs, g.ptr)
-                r1 = 2
-                j = 1
-                break
-            }
-            if (c == 61) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 36, lhs, g.ptr)
-                continue
-            }
-            if ((c == 34) || (c == 39)) {
-                g.ptr = (g.ptr + 1)
-                let t5: u32 = xmlQuotedBody(mut m, mut g, c, lhs)
-                quote = t5
-                continue
-            }
-            let t6: u32 = xmlNameStart(mut m, mut g, c)
-            if (t6 != 0) {
-                xmlScanName(mut m, mut g)
-                emitTok(mut m, mut g, 1, lhs, g.ptr)
-                continue
-            }
-            if (c == 60) {
-                r1 = 0
-                j = 1
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            while true {
-                if (g.ptr >= g.end) {
-                    break
-                }
-                c = m[g.ptr.to_u64()].to_u32()
-                let t8: u32 = lexIsSpace(mut m, mut g, c)
-                if (t8 != 0) {
-                    break
-                }
-                if ((c == 62) || (c == 60)) {
-                    break
-                }
-                g.ptr = (g.ptr + 1)
-                continue
-            }
-            emitTok(mut m, mut g, 44, lhs, g.ptr)
-            continue
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        return 0
-    }
-    r1
-}
-
-@overflow(wrap)
-pub fn hlXml(mut m: [u8], mut g: G) {
+pub fn hlStylusImpl(mut m: [u8], mut g: G, state: u32) -> u32 {
+    let state: u32 = state
     let streamRoot: u32 = 0
+    let span: u32 = 0
     let c: u32 = 0
+    let c2: u32 = 0
+    let gap: u32 = 0
     let lhs: u32 = 0
-    let name: u32 = 0
+    let mid: u32 = 0
+    let p: u32 = 0
+    let mode: u32 = 0
+    let decide: u32 = 0
+    let attr: u32 = 0
+    let namespace_: u32 = 0
+    let depth: u32 = 0
+    let interp: u32 = 0
+    let interpMode: u32 = 0
+    let fnPrelude: u32 = 0
+    let sassDepth: u32 = 0
+    let urlMask: u32 = 0
+    let urlRem: u32 = 0
+    let urlW: simd<u8, 16> = std.simd.u8x16.splat(0)
     let liveRoot: u32 = 0
+    let j: u32 = 0
     liveRoot = g.liveEntering
     g.liveEntering = 0
     if (g.liveSuspended != 0) {
         g.liveSuspended = 0
-        streamRoot = std.bytes.load_u32_le(m, 103040)
+        state = std.bytes.load_u32_le(m, 103040)
+        streamRoot = std.bytes.load_u32_le(m, 103044)
+        span = std.bytes.load_u32_le(m, 103048)
+        mode = std.bytes.load_u32_le(m, 103052)
+        decide = std.bytes.load_u32_le(m, 103056)
+        attr = std.bytes.load_u32_le(m, 103060)
+        namespace_ = std.bytes.load_u32_le(m, 103064)
+        depth = std.bytes.load_u32_le(m, 103068)
+        interp = std.bytes.load_u32_le(m, 103072)
+        interpMode = std.bytes.load_u32_le(m, 103076)
+        fnPrelude = std.bytes.load_u32_le(m, 103080)
     } else {
+        decide = 1
         lexEmitLeadingContinuation(mut m, mut g)
         if ((g.streaming & (if (g.streamDepth == 0) { 1u32 } else { 0u32 })) != 0) {
-            g.streamWindow = 10160
+            g.streamWindow = 10120
             streamRoot = 1
             g.streamDepth = streamRoot
             if (g.streamReset == 0) {
+                span = std.bytes.load_u32_le(m, g.streamWindow.to_u64())
+                mode = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 4)
+                decide = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 8)
+                attr = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 12)
+                namespace_ = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 16)
+                depth = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 20)
+                interp = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 24)
+                interpMode = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 28)
+                fnPrelude = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 32)
+            }
+        }
+        if (state != 0) {
+            mode = (state & 3)
+            decide = ((state >> 2) & 1)
+            attr = ((state >> 3) & 3)
+            namespace_ = ((state >> 5) & 1)
+            span = ((state >> 6) & 3)
+            depth = (state >> 9)
+        }
+        if (g.streamMode == 17) {
+            g.streamMode = 0
+            if (span == 0) {
+                let t0: u32 = cssString(mut m, mut g, g.streamA, 0)
+                if g.fuel == 0 {
+                    return 0
+                }
             }
         }
     }
     while true {
+        if g.fuel == 0 {
+            return 0
+        }
+        g.fuel -= 1
         if (g.ptr >= g.liveLimit) {
             if (liveRoot != 0) {
-                std.bytes.store_u32_le_slice(mut m, 103040, streamRoot)
+                std.bytes.store_u32_le_slice(mut m, 103040, state)
+                std.bytes.store_u32_le_slice(mut m, 103044, streamRoot)
+                std.bytes.store_u32_le_slice(mut m, 103048, span)
+                std.bytes.store_u32_le_slice(mut m, 103052, mode)
+                std.bytes.store_u32_le_slice(mut m, 103056, decide)
+                std.bytes.store_u32_le_slice(mut m, 103060, attr)
+                std.bytes.store_u32_le_slice(mut m, 103064, namespace_)
+                std.bytes.store_u32_le_slice(mut m, 103068, depth)
+                std.bytes.store_u32_le_slice(mut m, 103072, interp)
+                std.bytes.store_u32_le_slice(mut m, 103076, interpMode)
+                std.bytes.store_u32_le_slice(mut m, 103080, fnPrelude)
                 g.liveSuspended = 1
-                return
+                return 0
             }
         }
-        if (g.ptr >= g.end) {
-            break
+        if (span != 0) {
+            lhs = g.ptr
+            if (span == 1) {
+                lexBlockComment(mut m, mut g, 0, 4)
+                if g.fuel == 0 {
+                    return 0
+                }
+                if (((g.ptr - lhs) < 2) || (std.bytes.load_u16_le(m, (g.ptr - 2).to_u64()).to_u32() != 12074)) {
+                    break
+                }
+            } else {
+                let t2: u32 = cssString(mut m, mut g, (if (span == 2) { 34u32 } else { 39u32 }), 0)
+                if g.fuel == 0 {
+                    return 0
+                }
+                if (t2 != 0) {
+                    break
+                }
+            }
+            span = 0
         }
-        lhs = g.ptr
-        let t1: u32 = lexFindEither(mut m, mut g, g.ptr, 60, 38)
-        g.ptr = t1
-        emitTok(mut m, mut g, 0, lhs, g.ptr)
+        gap = g.ptr
+        scanWhitespace(mut m, mut g)
+        if g.fuel == 0 {
+            return 0
+        }
+        if (((if (4u32 == 3) { 1u32 } else { 0u32 }) | 1) != 0) {
+            let t3: u32 = scanFindSpecial(mut m, mut g, gap, g.ptr, 10, 0, 1)
+            if g.fuel == 0 {
+                return 0
+            }
+            if (t3 < g.ptr) {
+                decide = 1
+            }
+        }
+        emitGap(mut m, mut g, gap, g.ptr)
         if (g.ptr >= g.end) {
             break
         }
         lhs = g.ptr
         c = m[g.ptr.to_u64()].to_u32()
-        if (c == 38) {
-            let t2: u32 = xmlEntity(mut m, mut g)
-            if (t2 == 0) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 0, lhs, g.ptr)
+        c2 = (if ((g.ptr + 1) < g.end) { m[g.ptr.to_u64() + 1].to_u32() } else { 0u32 })
+        if ((c == 47) && (c2 == 42)) {
+            lexBlockComment(mut m, mut g, 2, 4)
+            if g.fuel == 0 {
+                return 0
+            }
+            if ((state != 0) && (((g.ptr - lhs) < 4) || (std.bytes.load_u16_le(m, (g.ptr - 2).to_u64()).to_u32() != 12074))) {
+                span = 1
+                break
             }
             continue
         }
-        c = (if ((g.ptr + 1) < g.end) { m[g.ptr.to_u64() + 1].to_u32() } else { 0u32 })
-        if (c == 33) {
-            if (((g.ptr + 4) <= g.end) && (std.bytes.load_u32_le(m, g.ptr.to_u64()) == 757932348)) {
-                xmlSection(mut m, mut g, lhs, 4, 1, 4)
+        if ((4u32 != 0) && ((c == 47) && (c2 == 47))) {
+            lexLineComment(mut m, mut g, 2, 4)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        if (decide != 0) {
+            decide = 0
+            attr = 0
+            namespace_ = 0
+            fnPrelude = 0
+            sassDepth = (((if (4u32 == 3) { 1u32 } else { 0u32 }) | 1) & (if ((g.ptr > g.srcBase) && ((m[(g.ptr - 1).to_u64()].to_u32() == 32) || (m[(g.ptr - 1).to_u64()].to_u32() == 9))) { 1u32 } else { 0u32 }))
+            let t5: u32 = (if ((c == 61) || (c == 43)) { 1u32 } else { 0u32 })
+            let t4: u32 = cssIdentStart(mut m, mut g, c2)
+            if (((if (4u32 == 3) { 1u32 } else { 0u32 }) & (t5 & t4)) != 0) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 17, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                mode = 1
+                fnPrelude = 1
                 continue
             }
-            if ((g.ptr + 9) <= g.end) {
-                if ((std.bytes.load_u64_le(m, g.ptr.to_u64()) == 4707459271952638268) && (m[g.ptr.to_u64() + 8].to_u32() == 91)) {
-                    xmlSection(mut m, mut g, lhs, 9, 2, 53)
-                    continue
+            if ((c == 64) && (c2 != 123)) {
+                mode = 1
+                g.ptr = (g.ptr + 1)
+                cssScanIdent(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
                 }
-                if ((std.bytes.load_u64_le(m, g.ptr.to_u64()) == 5789751444030890300) && (m[g.ptr.to_u64() + 8].to_u32() == 69)) {
-                    xmlDoctype(mut m, mut g, lhs)
+                if (4u32 == 1) {
+                    let t6: u32 = lexSkipSpaceAt(mut m, mut g, g.ptr)
+                    p = t6
+                    if (((p < g.end) && (m[p.to_u64()].to_u32() == 58)) || (((g.ptr + 1) < g.end) && (std.bytes.load_u16_le(m, g.ptr.to_u64()).to_u32() == 10536))) {
+                        emitTok(mut m, mut g, 58, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        mode = 2
+                        continue
+                    }
+                }
+                namespace_ = (if (((g.ptr - lhs) == 10) && (((std.bytes.load_u64_le(m, lhs.to_u64() + 1) | 2314885530818453536) == 7161128523421016430) && ((m[lhs.to_u64() + 9].to_u32() | 32) == 101))) { 1u32 } else { 0u32 })
+                if (4u32 >= 2) {
+                    mid = (g.ptr - lhs)
+                    fnPrelude = (if ((((mid == 8) && (std.bytes.load_u64_le(m, lhs.to_u64()) == 7306093603886885184)) || ((mid == 6) && ((std.bytes.load_u64_le(m, lhs.to_u64()) & 281474976710655) == 121399270796608))) || ((mid == 9) && (std.bytes.load_u64_le(m, lhs.to_u64() + 1) == 7957695015192261990))) { 1u32 } else { 0u32 })
+                    if ((mid == 7) && ((std.bytes.load_u64_le(m, lhs.to_u64()) & 72057594037927935) == 28268879695865152)) {
+                        mode = 0
+                    }
+                    if ((mid == 8) && (std.bytes.load_u64_le(m, lhs.to_u64()) == 8390047166994080064)) {
+                        mode = (if (((g.ptr + 1) < g.end) && (std.bytes.load_u16_le(m, g.ptr.to_u64()).to_u32() == 10272)) { 1u32 } else { 0u32 })
+                    }
+                }
+                emitTok(mut m, mut g, 17, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                continue
+            } else {
+                while true {
+                    let t8: u32 = stylusStart(mut m, mut g, c, (depth | sassDepth))
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    p = t8
+                    if (p.to_i32() >= 0u32.to_i32()) {
+                        mode = p
+                        if (g.ptr > lhs) {
+                            j = 1
+                            break
+                        }
+                        break
+                    }
+                    let r9: u32 = 0
+                    if (c == 38) {
+                        r9 = 1
+                    } else {
+                        let t10: u32 = cssDecide(mut m, mut g, (depth | sassDepth))
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        r9 = t10
+                    }
+                    mode = (if (r9 != 0) { 0u32 } else { 2u32 })
+                    break
+                }
+                if j == 1 {
+                    j = 0
                     continue
                 }
             }
         }
-        if (c == 63) {
-            xmlSection(mut m, mut g, lhs, 2, 3, 27)
+        if (interp != 0) {
+            if (c == 123) {
+                interp = (interp + 1)
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 32, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                continue
+            }
+            if (c == 125) {
+                interp = (interp - 1)
+                g.ptr = (g.ptr + 1)
+                if (interp != 0) {
+                    emitTok(mut m, mut g, 32, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                } else {
+                    emitTok(mut m, mut g, 40, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    mode = interpMode
+                }
+                continue
+            }
+        }
+        if ((c2 == 123) && (((c == 35) && (4u32 >= 2)) || ((c == 64) && (4u32 == 1)))) {
+            g.ptr = (g.ptr + 2)
+            emitTok(mut m, mut g, 40, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            if (interp == 0) {
+                interpMode = mode
+            }
+            interp = (interp + 1)
+            mode = 3
+            continue
+        }
+        let t12: u32 = (if (c == 36) { 1u32 } else { 0u32 })
+        let t11: u32 = cssIdentStart(mut m, mut g, c2)
+        let t14: u32 = (if (c == 64) { 1u32 } else { 0u32 })
+        let t13: u32 = cssIdentStart(mut m, mut g, c2)
+        if (((t12 & ((if (4u32 >= 2) { 1u32 } else { 0u32 }) & t11)) | (t14 & ((if (4u32 == 1) { 1u32 } else { 0u32 }) & (t13 | (if (c2 == 64) { 1u32 } else { 0u32 }))))) != 0) {
+            g.ptr = (g.ptr + (if (c2 == 64) { 2u32 } else { 1u32 }))
+            cssScanIdent(mut m, mut g)
+            if g.fuel == 0 {
+                return 0
+            }
+            emitTok(mut m, mut g, 58, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        let t16: u32 = (if (c == 37) { 1u32 } else { 0u32 })
+        let t15: u32 = cssIdentStart(mut m, mut g, c2)
+        if (((t16 & t15) & (if ((4u32 >= 2) && (mode <= 1)) { 1u32 } else { 0u32 })) != 0) {
+            g.ptr = (g.ptr + 1)
+            cssScanIdent(mut m, mut g)
+            if g.fuel == 0 {
+                return 0
+            }
+            emitTok(mut m, mut g, 42, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        if (c == 123) {
+            if ((lhs > g.srcBase) && (m[(lhs - 1).to_u64()].to_u32() == 45)) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 40, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                interpMode = mode
+                interp = 1
+                mode = 3
+                continue
+            }
+            decide = 1
+            depth = (depth + 1)
+            g.ptr = (g.ptr + 1)
+            emitTok(mut m, mut g, 32, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        if (c == 125) {
+            decide = 1
+            if (depth != 0) {
+                depth = (depth - 1)
+            }
+            g.ptr = (g.ptr + 1)
+            emitTok(mut m, mut g, 32, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        if (c == 59) {
+            decide = (if (mode == 0) { (if (fnPrelude == 0) { 1u32 } else { 0u32 }) } else { 1u32 })
+            g.ptr = (g.ptr + 1)
+            emitTok(mut m, mut g, 35, lhs, g.ptr)
+            if g.fuel == 0 {
+                return 0
+            }
+            continue
+        }
+        if ((c == 34) || (c == 39)) {
+            let t17: u32 = cssString(mut m, mut g, c, 1)
+            if g.fuel == 0 {
+                return 0
+            }
+            p = t17
+            if (attr == 2) {
+                let t18: u32 = lexSkipSpaceAt(mut m, mut g, g.ptr)
+                mid = t18
+                if (((mid + 1) < g.end) && (((std.bytes.load_u16_le(m, mid.to_u64()).to_u32() | 32) == 23913) || ((std.bytes.load_u16_le(m, mid.to_u64()).to_u32() | 32) == 23923))) {
+                    emitGap(mut m, mut g, g.ptr, mid)
+                    g.ptr = (mid + 1)
+                    emitTok(mut m, mut g, 17, mid, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                }
+            }
+            if (((if (state != 0) { 1u32 } else { 0u32 }) & p) != 0) {
+                span = (if (c == 34) { 2u32 } else { 3u32 })
+                break
+            }
+            continue
+        }
+        while true {
+            if (mode == 0) {
+                let t21: u32 = (if (c == 38) { 1u32 } else { 0u32 })
+                let t20: u32 = cssIdentStart(mut m, mut g, c2)
+                if (((if (4u32 != 0) { 1u32 } else { 0u32 }) & (t21 & (t20 | (if (c2 == 45) { 1u32 } else { 0u32 })))) != 0) {
+                    g.ptr = (g.ptr + 1)
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, 42, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                let t22: u32 = cssIdentStart(mut m, mut g, c)
+                if (t22 != 0) {
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    if ((4u32 == 1) && (((g.ptr - lhs) == 4) && (std.bytes.load_u32_le(m, lhs.to_u64()) == 1852139639))) {
+                        emitTok(mut m, mut g, 21, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        mode = 3
+                        j = 1
+                        break
+                    }
+                    emitTok(mut m, mut g, (if (attr == 0) { (if ((g.ptr < g.end) && (m[g.ptr.to_u64()].to_u32() == 124)) { 23u32 } else { 49u32 }) } else { (if (attr == 1) { 1u32 } else { 44u32 }) }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 46) {
+                    g.ptr = (g.ptr + 1)
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, (if ((g.ptr - lhs) > 1) { 42u32 } else { 35u32 }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 35) {
+                    g.ptr = (g.ptr + 1)
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, (if ((g.ptr - lhs) > 1) { 43u32 } else { 0u32 }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 58) {
+                    g.ptr = (g.ptr + 1)
+                    if ((g.ptr < g.end) && (m[g.ptr.to_u64()].to_u32() == 58)) {
+                        g.ptr = (g.ptr + 1)
+                    }
+                    mid = g.ptr
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, (if (g.ptr > mid) { 68u32 } else { 35u32 }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if ((c - 48) <= 9) {
+                    g.ptr = (g.ptr + 1)
+                    cssScanNumber(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, 24, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 91) {
+                    attr = 1
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 32, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 93) {
+                    attr = 0
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 32, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if ((c == 40) || (c == 41)) {
+                    fnPrelude = (if (c == 40) { (fnPrelude + 1) } else { (fnPrelude - (if (fnPrelude != 0) { 1u32 } else { 0u32 })) })
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 32, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 61) {
+                    if (attr != 0) {
+                        attr = 2
+                    }
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 25, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (c == 44) {
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 35, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if ((m[c.to_u64() + 13152].to_u32() & 64) != 0) {
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 25, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                break
+            }
+            if (mode == 2) {
+                let t24: u32 = (if ((c == 46) || (c == 35)) { 1u32 } else { 0u32 })
+                let t23: u32 = cssIdentStart(mut m, mut g, c2)
+                if (((if (4u32 == 1) { 1u32 } else { 0u32 }) & (t24 & t23)) != 0) {
+                    g.ptr = (g.ptr + 1)
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, (if (c == 46) { 42u32 } else { 43u32 }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                let t25: u32 = cssIdentStart(mut m, mut g, c)
+                if ((t25 | (if (c == 45) { 1u32 } else { 0u32 })) != 0) {
+                    cssScanIdent(mut m, mut g)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    emitTok(mut m, mut g, (if ((c == 45) && (c2 == 45)) { 58u32 } else { 29u32 }), lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    mode = 3
+                    j = 1
+                    break
+                }
+                if (c == 58) {
+                    mode = 3
+                    g.ptr = (g.ptr + 1)
+                    emitTok(mut m, mut g, 35, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+            }
+            let t26: u32 = cssIdentStart(mut m, mut g, c)
+            let t28: u32 = (if (c == 45) { 1u32 } else { 0u32 })
+            let t27: u32 = cssIdentStart(mut m, mut g, c2)
+            if ((t26 | (t28 & (t27 | (if (c2 == 45) { 1u32 } else { 0u32 })))) != 0) {
+                cssScanIdent(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                if ((c == 45) && (c2 == 45)) {
+                    emitTok(mut m, mut g, 58, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                let t29: u32 = lexKeywordValue(mut m, mut g, lhs, g.ptr, 20624, 15, 50)
+                p = t29
+                if (p < 256) {
+                    emitTok(mut m, mut g, p, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                let t31: u32 = (if (mode == 1) { 1u32 } else { 0u32 })
+                let t30: u32 = cssIsQueryOp(mut m, mut g, lhs, g.ptr)
+                if ((t31 & t30) != 0) {
+                    emitTok(mut m, mut g, 21, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (((if (mode == 1) { 1u32 } else { 0u32 }) & fnPrelude) != 0) {
+                    fnPrelude = 0
+                    emitTok(mut m, mut g, 14, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if ((g.ptr < g.end) && (m[g.ptr.to_u64()].to_u32() == 40)) {
+                    if (((g.ptr - lhs) == 3) && ((std.bytes.load_u32_le(m, lhs.to_u64()) | 538976288) == 678195829)) {
+                        emitTok(mut m, mut g, 14, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        lhs = g.ptr
+                        g.ptr = (g.ptr + 1)
+                        emitTok(mut m, mut g, 32, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        p = g.ptr
+                        while true {
+                            if (p >= g.end) {
+                                break
+                            }
+                            c2 = m[p.to_u64()].to_u32()
+                            if ((c2 != 32) && (c2 != 9)) {
+                                break
+                            }
+                            p = (p + 1)
+                            continue
+                        }
+                        if (((if (p < g.end) { 1u32 } else { 0u32 }) & ((m[c2.to_u64() + 13152].to_u32() & 128).leading_zeros() >> 5)) != 0) {
+                            emitGap(mut m, mut g, g.ptr, p)
+                            g.ptr = p
+                            lhs = p
+                            while true {
+                                if g.fuel == 0 {
+                                    return 0
+                                }
+                                g.fuel -= 1
+                                if (g.ptr >= g.end) {
+                                    break
+                                }
+                                urlW = std.simd.u8x16.load(m, g.ptr.to_u64())
+                                urlMask = ((((urlW - std.simd.u8x16.splat(9)) <= std.simd.u8x16.splat(4)) | (urlW == std.simd.u8x16.splat(32))) | (((urlW == std.simd.u8x16.splat(34)) | (urlW == std.simd.u8x16.splat(39))) | (urlW == std.simd.u8x16.splat(41)))).bitmask()
+                                urlRem = (g.end - g.ptr)
+                                if (urlRem < 16) {
+                                    urlMask = (urlMask & ((1u32 << urlRem) - 1))
+                                }
+                                if (urlMask != 0) {
+                                    g.ptr = (g.ptr + urlMask.trailing_zeros())
+                                    break
+                                }
+                                if (urlRem <= 16) {
+                                    g.ptr = g.end
+                                    break
+                                }
+                                g.ptr = (g.ptr + 16)
+                                continue
+                            }
+                            emitTok(mut m, mut g, 7, lhs, g.ptr)
+                            if g.fuel == 0 {
+                                return 0
+                            }
+                        }
+                        j = 1
+                        break
+                    }
+                    emitTok(mut m, mut g, 14, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (((if (mode == 1) { 1u32 } else { 0u32 }) & namespace_) != 0) {
+                    namespace_ = 0
+                    emitTok(mut m, mut g, 23, lhs, g.ptr)
+                    if g.fuel == 0 {
+                        return 0
+                    }
+                    j = 1
+                    break
+                }
+                if (mode == 1) {
+                    p = g.ptr
+                    while true {
+                        if (p >= g.end) {
+                            break
+                        }
+                        c2 = m[p.to_u64()].to_u32()
+                        if ((c2 != 32) && (c2 != 9)) {
+                            break
+                        }
+                        p = (p + 1)
+                        continue
+                    }
+                    if ((p < g.end) && (c2 == 58)) {
+                        emitTok(mut m, mut g, 29, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        j = 1
+                        break
+                    }
+                    let t35: u32 = cssIsQueryOp(mut m, mut g, lhs, g.ptr)
+                    if (t35 != 0) {
+                        emitTok(mut m, mut g, 21, lhs, g.ptr)
+                        if g.fuel == 0 {
+                            return 0
+                        }
+                        j = 1
+                        break
+                    }
+                }
+                emitTok(mut m, mut g, 7, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if ((c - 48) <= 9) {
+                g.ptr = (g.ptr + 1)
+                cssScanNumber(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                emitTok(mut m, mut g, 24, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if ((c == 46) && ((c2 - 48) <= 9)) {
+                g.ptr = (g.ptr + 1)
+                cssScanNumber(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                emitTok(mut m, mut g, 24, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if (((c == 43) || (c == 45)) && (((c2 - 48) <= 9) || ((c2 == 46) && (((g.ptr + 2) < g.end) && ((m[g.ptr.to_u64() + 2].to_u32() - 48) <= 9))))) {
+                g.ptr = (g.ptr + 1)
+                cssScanNumber(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                emitTok(mut m, mut g, 24, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if (c == 35) {
+                g.ptr = (g.ptr + 1)
+                cssScanIdent(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                emitTok(mut m, mut g, 47, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if (c == 33) {
+                g.ptr = (g.ptr + 1)
+                mid = g.ptr
+                cssScanIdent(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                emitTok(mut m, mut g, (if (g.ptr > mid) { 17u32 } else { 25u32 }), lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if ((c == 44) || (c == 58)) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 35, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if (((c == 40) || (c == 41)) || ((c == 91) || (c == 93))) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 32, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            if ((m[c.to_u64() + 13408].to_u32() & 1) != 0) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 25, lhs, g.ptr)
+                if g.fuel == 0 {
+                    return 0
+                }
+                j = 1
+                break
+            }
+            break
+        }
+        if j == 1 {
+            j = 0
             continue
         }
         g.ptr = (g.ptr + 1)
-        if (c == 47) {
-            g.ptr = (g.ptr + 1)
-        }
-        name = g.ptr
-        let t4: u32 = (if (g.ptr < g.end) { 1u32 } else { 0u32 })
-        let t3: u32 = xmlNameStart(mut m, mut g, m[g.ptr.to_u64()].to_u32())
-        if ((t4 & t3) != 0) {
-            emitTok(mut m, mut g, 33, lhs, name)
-            xmlScanName(mut m, mut g)
-            emitTok(mut m, mut g, 49, name, g.ptr)
-            let t5: u32 = xmlAttrs(mut m, mut g, 0)
-            continue
-        }
-        g.ptr = (lhs + 1)
         emitTok(mut m, mut g, 0, lhs, g.ptr)
+        if g.fuel == 0 {
+            return 0
+        }
         continue
     }
+    let r36: u32 = 0
+    if (state != 0) {
+        r36 = (256u32 | (mode | ((decide << 2) | ((attr << 3) | ((namespace_ << 5) | ((span << 6) | (depth << 9)))))))
+    } else {
+        r36 = 0
+    }
+    let t37: u32 = r36
     if (streamRoot != 0) {
+        g.streamWindow = 10120
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64(), span)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 4, mode)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 8, decide)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 12, attr)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 16, namespace_)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 20, depth)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 24, interp)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 28, interpMode)
+        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 32, fnPrelude)
+        if (g.streamStateLo > 40) {
+            g.streamStateLo = 40
+        }
+        if (g.streamStateHi < 76) {
+            g.streamStateHi = 76
+        }
         g.streamDepth = 0
     }
-}
-
-@overflow(wrap)
-pub fn xmlStreamResumeTag(mut m: [u8], mut g: G) -> u32 {
-    let status: u32 = 0
-    if (g.streamC != 0) {
-        let t0: u32 = xmlDoctypeBody(mut m, mut g, g.ptr, g.streamA, g.streamB)
-        status = t0
-    } else {
-        let t1: u32 = xmlAttrs(mut m, mut g, g.streamB)
-        status = t1
-    }
-    if ((status == 0) && (g.ptr == g.eof)) {
-        return 1
-    }
-    g.streamRegionKind = 0
-    g.streamMode = 0
-    0
-}
-
-@overflow(wrap)
-pub fn rawTextKind(mut m: [u8], mut g: G, lhs: u32, rhs: u32) -> u32 {
-    let len: u32 = 0
-    let w: u64 = 0
-    len = (rhs - lhs)
-    if ((len - 5) <= 1) {
-        w = ((std.bytes.load_u64_le(m, lhs.to_u64()) | 35322350018592) & ((1u64 << (len << 3).to_u64()) - 1))
-        return ((if (w == 128026154263411) { 1u32 } else { 0u32 }) | ((if (w == 435611595891) { 1u32 } else { 0u32 }) << 1))
-    }
-    0
+    t37
 }

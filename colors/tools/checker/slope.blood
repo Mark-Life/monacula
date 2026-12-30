@@ -1,0 +1,44 @@
+/// Looks for lines whose time grows with the square of their length: one part, repeated to 64 and to 128 KB.
+namespace monacula.colors.checker
+
+priv const SMALL: u64 = 65_536
+/// Faster than this is no trouble, whatever the slope.
+priv const QUICK: u64 = 20_000_000
+
+priv fn repeated(part: str, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.with_capacity(n + part.len())
+    while b.len() < n { b.push_str(part) }
+    b
+}
+
+priv fn took(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u8]) -> u64 {
+    let s = monacula.colors.States.new()
+    let started = std.perf.now_ns()
+    e.open(s, lang, monacula.colors.START, text.len)
+    e.put(text)
+    let _ = lex(mut e, std.u64.MAX)
+    let _ = e.close(mut s)
+    std.perf.now_ns() - started
+}
+
+/// Prints each part that is slow and takes over three times as long at twice the length, and each that is given up.
+pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
+    let r = Random { at: seed * 0x9E37 + 1 }
+    let e = monacula.colors.Engine.new()
+    let (steep, plain, slowest): (u64, u64, u64) = (0, 0, 0)
+    for name in monacula.colors.gen.LANGS {
+        let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+        for _ in 0..tries {
+            let part = ""
+            for _ in 0..1 + below(mut r, 4) { part.push(PIECES[below(mut r, PIECES.len)]) }
+            let one = took(mut e, lang, repeated(part, SMALL))
+            let two = took(mut e, lang, repeated(part, 2 * SMALL))
+            slowest = std.num.max(slowest, two)
+            let bad = two > QUICK && two > 3 * one
+            if bad { steep += 1 }
+            if e.gave_up() { plain += 1 }
+            if bad || e.gave_up() { std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(part))} 64 KB ${one / 1000} us, 128 KB ${two / 1000} us, plain ${e.gave_up()}") }
+        }
+    }
+    "${monacula.colors.gen.LANGS.len * tries} parts: $steep steep, $plain given up, slowest 128 KB ${slowest / 1000} us\n"
+}

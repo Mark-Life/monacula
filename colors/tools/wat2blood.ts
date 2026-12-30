@@ -34,6 +34,33 @@ const decl = (f: Node[], k: string) => f.filter(x => Array.isArray(x) && x[0] ==
 const pairs = (ds: Node[][]) => ds.flatMap(d => (String(d[1]).startsWith('$') ? [[d[1], TY[d[2] as string]]] : d.slice(1).map((t, i) => ['$p' + i, TY[t as string]]))) as [string, T][];
 const resultOf = (f: Node[]) => { const r = decl(f, 'result')[0]; return r ? TY[r[1] as string] : undefined; };
 const importSig: Record<string, T | undefined> = {};
+
+const every = (n: Node, f: (n: Node[]) => boolean): boolean => !Array.isArray(n) || (f(n) && n.every(x => every(x, f)));
+const jumpsTo = (n: Node, label: string) => !every(n, x => !(/^br/.test(String(x[0])) && x.includes(label)));
+/** `$x = $x + 1` or another fixed step: gives the name and the direction. */
+const step = (n: Node): [string, string] | undefined => {
+  if (!Array.isArray(n) || n[0] !== 'local.set' || !Array.isArray(n[2])) return undefined;
+  const [op, a, b] = n[2] as Node[];
+  const by = Array.isArray(b) && b[0] === 'i32.const' ? u32(b[1] as string) : 0;
+  return (op === 'i32.add' || op === 'i32.sub') && Array.isArray(a) && a[0] === 'local.get' && a[1] === n[1] && by > 0 && by <= 64 ? [n[1] as string, op] : undefined;
+};
+/** Each round of the loop moves one variable a step further the same way. Any other loop costs fuel, so that none runs for ever. */
+const advances = (label: string, body: Node[]): boolean =>
+  body.some((n, i) => {
+    const s = step(n);
+    if (!s || body.slice(0, i).some(x => jumpsTo(x, label))) return false;
+    return every(body, x => !['local.set', 'local.tee'].includes(x[0] as string) || x[1] !== s[0] || step(x)?.[1] === s[1]);
+  });
+/** Functions with a loop that costs fuel, or that call one: when fuel is out, their callers leave too, with no look at the answer. */
+const stoppers = new Set<string>();
+const canStop = (n: Node[]) => n[0] === 'call_indirect' || (n[0] === 'call' && stoppers.has(n[1] as string));
+function findStoppers() {
+  const costs = (n: Node[]) => n[0] === 'loop' && typeof n[1] === 'string' && !advances(n[1], n.slice(2));
+  for (let before = -1; before !== stoppers.size; ) {
+    before = stoppers.size;
+    for (const [name, f] of funcs) if (!every(f, n => !costs(n) && !canStop(n))) stoppers.add(name);
+  }
+}
 type Loop = { id: number; labels: Map<string, 'break' | 'continue'>; escapes: Set<number> };
 class Fn {
   lines: string[] = []; loops: Loop[] = []; count = 0; jump = false; codes = new Map<string, number>(); tail = new Set<string>(); inline = new Map<string, string>();
@@ -47,6 +74,7 @@ class Fn {
     if (v.t === 'vec' && t === 'mask') return `(${v.s} >= std.simd.u8x16.splat(128))`;
     throw Error(`${this.n}: ${v.t} to ${t}`);
   }
+  leave(): string[] { return ['if g.fuel == 0 {', this.result ? `return ${zero(this.result)}` : 'return', '}']; }
   temp(v: Val): Val { const t = v.t === 'bool' ? 'u32' : v.t === 'mask' ? 'vec' : v.t; const n = 't' + this.count++; this.lines.push(`let ${n}: ${blood(t)} = ${this.as(v, t)}`); return { s: n, t, fixed: true }; }
   /** Evaluates operands in order. When a later one needs statements, earlier ones move into temporaries first. */
   operands(ns: Node[]): Val[] {
@@ -71,13 +99,13 @@ class Fn {
       case 'local.tee': { this.stmt(['local.set', n[1], n[2]]); return { s: name(n[1] as string), t: this.locals.get(n[1] as string)! }; }
       case 'memory.size': return { s: '(m.len() >> 16).to_u32()', t: 'u32' };
       case 'memory.grow': this.operands(n.slice(1)); return { s: '4294967295', t: 'u32', fixed: true };
-      case 'call': { const r = this.call(n); return this.temp({ s: r.s, t: r.t! }); }
+      case 'call': { const r = this.call(n); const v = this.temp({ s: r.s, t: r.t! }); if (canStop(n)) this.lines.push(...this.leave()); return v; }
       case 'select': { const [a, b, c] = this.operands(n.slice(1)).map((v, i) => (i < 2 && /^\d+$/.test(v.s) ? { ...v, s: v.s + v.t } : v)); return { s: `(if ${this.as(c, 'bool')} { ${this.as(a, a.t === 'bool' ? 'u32' : a.t)} } else { ${this.as(b, a.t === 'bool' ? 'u32' : a.t)} })`, t: a.t === 'bool' ? 'u32' : a.t }; }
       case 'br_if': { const [a, c] = this.operands(n.slice(2)); const v = this.temp(a); const [b] = this.sub(() => { this.lines.push(`${this.results.get(n[1] as string)} = ${v.s}`); this.go(n[1] as string); return true; }); this.lines.push(`if ${this.as(c, 'bool')} {`, ...b, '}'); return v; }
       case 'block': case 'loop': case 'if': {
         const res = n.find(x => Array.isArray(x) && x[0] === 'result') as Node[]; const t = TY[res[1] as string]; const r = 'r' + this.count++; this.lines.push(`let ${r}: ${blood(t)} = ${zero(t)}`);
         if (op === 'block') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; this.results.set(label, r); this.block(label, n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res), r, t); }
-        else if (op === 'loop') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; const b = n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res); this.loop([[label, 'continue']], () => this.valueBody(b, r, t)); }
+        else if (op === 'loop') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; const b = n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res); this.loop([[label, 'continue']], () => this.valueBody(b, r, t), !advances(label, b)); }
         else { const [, cond, then, other] = n.filter(x => x !== res) as Node[][]; this.branchy(cond, b => this.valueBody(b, r, t), then, other); }
         return { s: r, t, fixed: true };
       }
@@ -135,9 +163,10 @@ class Fn {
     this.jump = true; this.lines.push(`j = ${code}`, 'break'); for (let i = at + 1; i < this.loops.length; i++) this.loops[i].escapes.add(code);
   }
   /** Runs `body` as one Blood loop that several labels share, then forwards jumps that leave it. */
-  loop(labels: [string, 'break' | 'continue'][], body: () => boolean): boolean {
+  loop(labels: [string, 'break' | 'continue'][], body: () => boolean, guarded = false): boolean {
     const l: Loop = { id: this.count++, labels: new Map(labels), escapes: new Set() }; this.loops.push(l);
     const [b, end] = this.sub(body); this.loops.pop(); if (!end) b.push('break');
+    if (guarded) b.unshift(...this.leave(), 'g.fuel -= 1');
     this.lines.push('while true {', ...b, '}'); const outer = this.loops.at(-1);
     for (const code of l.escapes) { const key = [...this.codes].find(([, c]) => c === code)![0]; const here = outer && key.startsWith(outer.id + (key.endsWith('break') ? 'break' : 'continue')) && key === outer.id + (key.endsWith('break') ? 'break' : 'continue'); this.lines.push(`if j == ${code} {`, ...(here ? ['j = 0', key.endsWith('break') ? 'break' : 'continue'] : ['break']), '}'); }
     return false;
@@ -148,7 +177,7 @@ class Fn {
     if (!this.targets(body, label)) return run();
     if (tail && !r && this.result === undefined) { this.tail.add(label); const e = this.body(body, true); this.tail.delete(label); return e; }
     const only = body.length === 1 && Array.isArray(body[0]) && body[0][0] === 'loop' && !r ? body[0] as Node[] : undefined;
-    if (only) { const inner = typeof only[1] === 'string' ? only[1] : ''; return this.loop([[label, 'break'], ...(inner ? [[inner, 'continue'] as [string, 'continue']] : [])], () => this.body(only.slice(inner ? 2 : 1), false)); }
+    if (only) { const inner = typeof only[1] === 'string' ? only[1] : ''; return this.loop([[label, 'break'], ...(inner ? [[inner, 'continue'] as [string, 'continue']] : [])], () => this.body(only.slice(inner ? 2 : 1), false), !!inner && this.targets(only, inner) && !advances(inner, only.slice(2) as Node[])); }
     return this.loop([[label, 'break']], run);
   }
   valueBody(ns: Node[], r: string, t: T): boolean { if (this.body(ns.slice(0, -1), false)) return true; const last = ns.at(-1) as Node[]; if (['br', 'return', 'unreachable'].includes(last[0] as string)) return this.stmt(last); this.lines.push(`${r} = ${this.as(this.expr(last), t)}`); return false; }
@@ -167,12 +196,12 @@ class Fn {
       case 'local.set': { const t = this.locals.get(n[1] as string)!; const v = this.as(this.expr(n[2]), t); this.lines.push(`${name(n[1] as string)} = ${v}`); return false; }
       case 'global.set': { if (consts.has(n[1] as string)) { const v = this.expr(n[2]); if (!v.fixed) this.lines.push(`let _ = ${this.as(v, v.t === 'bool' ? 'u32' : v.t)}`); return false; } const v = this.as(this.expr(n[2]), globals.get(n[1] as string)!.t); this.lines.push(`g.${name(n[1] as string)} = ${v}`); return false; }
       case 'drop': { const v = this.expr(n[1]); if (!v.fixed) this.lines.push(`let _ = ${this.as(v, v.t === 'bool' ? 'u32' : v.t)}`); return false; }
-      case 'call': { const c = this.call(n); this.lines.push(c.t ? `let _ = ${c.s}` : c.s); return false; }
-      case 'call_indirect': { const v = this.operands(n.slice(1).filter(x => Array.isArray(x) && !['type', 'param', 'result'].includes(x[0] as string))); this.lines.push(`dispatch(mut m, mut g, ${this.as(v.at(-1)!, 'u32')})`); return false; }
+      case 'call': { const c = this.call(n); this.lines.push(c.t ? `let _ = ${c.s}` : c.s, ...(canStop(n) ? this.leave() : [])); return false; }
+      case 'call_indirect': { const v = this.operands(n.slice(1).filter(x => Array.isArray(x) && !['type', 'param', 'result'].includes(x[0] as string))); this.lines.push(`dispatch(mut m, mut g, ${this.as(v.at(-1)!, 'u32')})`, ...this.leave()); return false; }
       case 'return': if (n[1] && !this.result) { this.stmt(n[1] as Node[]); this.lines.push('return'); return true; } this.lines.push(n[1] ? `return ${this.as(this.expr(n[1]), this.result!)}` : 'return'); return true;
       case 'unreachable': this.lines.push(this.result ? `return ${zero(this.result)}` : 'return'); return true;
       case 'block': { const label = typeof n[1] === 'string' ? n[1] : '$_'; return this.block(label, n.slice(typeof n[1] === 'string' ? 2 : 1), undefined, undefined, tail); }
-      case 'loop': { const label = typeof n[1] === 'string' ? n[1] : ''; const b = n.slice(label ? 2 : 1); return label && this.targets(b, label) ? this.loop([[label, 'continue']], () => this.body(b, false)) : this.body(b, tail); }
+      case 'loop': { const label = typeof n[1] === 'string' ? n[1] : ''; const b = n.slice(label ? 2 : 1); return label && this.targets(b, label) ? this.loop([[label, 'continue']], () => this.body(b, false), !advances(label, b)) : this.body(b, tail); }
       case 'if': return this.branchy(n[1] as Node[], b => this.body(b, tail), n[2] as Node[], n[3] as Node[] | undefined);
       case 'br': { if (n[2]) this.lines.push(`${this.results.get(n[1] as string)} = ${this.as(this.expr(n[2]), 'u32')}`); this.go(n[1] as string); return true; }
       case 'br_if': { const v = n.length > 3 ? this.operands(n.slice(2)) : [this.expr(n[2])]; const [b] = this.sub(() => { if (v.length > 1) this.lines.push(`${this.results.get(n[1] as string)} = ${this.as(v[0], 'u32')}`); this.go(n[1] as string); return true; }); this.lines.push(`if ${this.as(v.at(-1)!, 'bool')} {`, ...b, '}'); return false; }
@@ -197,7 +226,8 @@ class Fn {
     let depth = 0; return [...head, ...this.lines, '}'].map(l => { if (l.startsWith('}')) depth--; const s = '    '.repeat(depth) + l; if (l.endsWith('{') ) depth++; return s; }).join('\n');
   }
 }
-/** Three lexers loop for ever on a vertical tab or a form feed: their "is a blank" test knows both, the skip that follows
+/** Lexers that loop for ever, each repaired at the place where it stands still.
+ *  Three do so for ever on a vertical tab or a form feed: their "is a blank" test knows both, the skip that follows
  *  only space and tab. The byte at hand is known to be a blank, so skipping from the next one changes nothing for those two. */
 const skip = (from: string) => ['call', '$lexSkipSpaceAt', ['local.get', from]];
 const skipNext = (from: string) => ['call', '$lexSkipSpaceAt', ['i32.add', ['local.get', from], ['i32.const', '1']]];
@@ -210,9 +240,27 @@ const afterTest = (n: Node[]): Node[] | undefined => {
   return [n[0], n[1], [then[0], ['global.set', '$ptr', skipNext('$lhs')], ...then.slice(2)], ...n.slice(3)];
 };
 
+/** Above 512 open tags the mode stack is full: a directive cannot be entered, and the step would start again at its `@`.
+ *  The `@` is text there. */
+const fullStack = (n: Node[]): Node[] | undefined => {
+  const push = (n[2] as Node[])?.[1] as Node[];
+  if (n[0] !== 'if' || !same(n[1], ['i32.eq', ['local.get', '$act'], ['i32.const', '2']]) || push?.[1] !== '$jsxPush') return undefined;
+  const ptr = ['global.get', '$ptr'], next = ['i32.add', ptr, ['i32.const', '1']];
+  const plain = [['call', '$jsxEmit', textKind(funcs.get('$jsxContentStep')!), ptr, next], ['global.set', '$ptr', next]];
+  return ['if', n[1], ['then', ['if', ['i32.lt_u', ['global.get', '$jsxSp'], ['i32.const', '512']], ['then', push], ['else', ...plain]], ['return']]];
+};
+/** The kind that a run of text gets: the first argument of the first `$jsxEmit`. */
+const textKind = (n: Node): Node | undefined => {
+  if (!Array.isArray(n)) return undefined;
+  if (n[0] === 'call' && n[1] === '$jsxEmit') return n[2];
+  for (const x of n) { const k = textKind(x); if (k) return k; }
+  return undefined;
+};
+
 const STUCK: Record<string, (n: Node[]) => Node[] | undefined> = {
   $hlRst: afterTest,
   $hlAsciidoc: afterTest,
+  $jsxContentStep: fullStack,
   $markoValueEnd: n => (same(n, ['local.set', '$q', skip('$p')]) ? ['local.set', '$q', skipNext('$p')] : undefined),
 };
 
@@ -249,6 +297,7 @@ for (const f of forms) {
 }
 globals.delete('$tokens'); consts.set('$tokens', '2'); // byte records only: no HTML, UTF-16 lines or live documents
 Object.entries(STUCK).forEach(unstick);
+findStoppers();
 const roots = ['$streamChunk', '$recStreamEnd', '$lvCaptureBlob', '$lvTrimBlob', '$lvRestoreBlob', '$lvResetCaptured', exports.get('highlight')!];
 const used = new Set<string>(); const usedG = new Set<string>();
 const reach = (n: string) => { if (used.has(n)) return; used.add(n); if (imports.has(n)) return; const f = funcs.get(n); if (!f) throw Error('no func ' + n); const w = (x: Node) => { if (!Array.isArray(x)) return; if (x[0] === 'call') reach(x[1] as string); if (x[0] === 'call_indirect') table.forEach(reach); if (x[0] === 'global.get' || x[0] === 'global.set') usedG.add(x[1] as string); x.forEach(w); }; w(f); };
@@ -267,7 +316,7 @@ const mem = new Uint8Array(inputPtr); for (const [a, b] of data) mem.set(b, a);
 const segs: string[] = []; const hex = (b: Uint8Array) => [...b].map(x => '\\x' + x.toString(16).padStart(2, '0')).join('');
 for (let a = 0; a < mem.length; ) { if (!mem[a]) { a++; continue; } let e = a, z = 0; for (let i = a; i < mem.length && z < 16 && i - a < 1024; i++) { if (mem[i]) { e = i + 1; z = 0; } else z++; } segs.push(`    put(mut m, ${a}, b"${hex(mem.subarray(a, e))}")`); a = e; }
 const arms = new Map<string, number[]>(); table.forEach((f, i) => { if (f !== table[0]) (arms.get(f) ?? arms.set(f, []).get(f)!).push(i); });
-out.set(`state.blood`, head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, int(v.init)) : u32(v.init)}`).join('\n')}\n}\n\npub fn dispatch(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${[...arms].map(([f, is]) => `        ${is.join(' | ')} => ${name(f)}(mut m, mut g)`).join('\n')}\n        _ => ${name(table[0])}(mut m, mut g)\n    }\n}\n`);
+out.set(`state.blood`, head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n    /// Rounds left for loops that could stand still. At 0 every such loop gives up: the caller must drop the answer.\n    pub fuel: u32 = ${0xffffffff}\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, int(v.init)) : u32(v.init)}`).join('\n')}\n}\n\npub fn dispatch(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${[...arms].map(([f, is]) => `        ${is.join(' | ')} => ${name(f)}(mut m, mut g)`).join('\n')}\n        _ => ${name(table[0])}(mut m, mut g)\n    }\n}\n`);
 out.set(`data.blood`, head + `priv fn put(mut m: [u8], at: u64, xs: [u8]) {\n    let _ = std.slice.copy_from(mut m[at..at + xs.len()], xs)\n}\n\npub fn load_data(mut m: [u8]) {\n${segs.join('\n')}\n}\n`);
 return out;
 }

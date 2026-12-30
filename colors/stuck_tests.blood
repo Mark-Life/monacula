@@ -1,0 +1,72 @@
+/// Texts that made a lexer stand still, and what the engine does when one does.
+namespace monacula.colors.stuck
+
+priv fn lang(name: str) -> monacula.colors.Lang { monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN }
+
+/// `n` times `part`, then `end`.
+priv fn deep(part: str, n: u64, end: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..n { b.push_str(part) }
+    b.push_str(end)
+    b
+}
+
+priv fn line(name: str, text: [u8], step: u64) -> Vec<monacula.colors.Token> {
+    let e = monacula.colors.Engine.new()
+    e.open(monacula.colors.States.new(), lang(name), monacula.colors.START, text.len)
+    e.put(text)
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(step, mut tokens) {}
+    tokens
+}
+
+test "a directive inside more than 512 open tags is text and ends" {
+    for end in [" @try", " @try { a }", "@if (a) { <b>c</b> }", " finally {", " @try <i>x</i></li></li>"] {
+        let text = deep("<li>N", 512, end)
+        let whole = line("tsrx", text, std.u64.MAX)
+        assert whole.len() > 1000 && line("tsrx", text, 5) == whole
+    }
+    let tokens = line("tsrx", deep("<li>N", 512, " @try"), std.u64.MAX)
+    let last = tokens[tokens.len() - 1]
+    assert last.kind().name() == "text.jsx" && last.len() == 6
+}
+
+const MIXED: str = "<a b={`x$${[1, '2', /re/g]}` /* c */}> @if (a) { \"d\" } #{e} (* f *) "
+const NEXT: str = "let a = 1"
+
+priv fn after(mut e: monacula.colors.Engine) -> Vec<monacula.colors.Token> {
+    e.put(std.bytes.of_str(NEXT))
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(std.u64.MAX, mut tokens) {}
+    tokens
+}
+
+test "a lexer that stands still gives a plain line, a new start and no trap" {
+    let e = monacula.colors.Engine.new()
+    let text = deep(MIXED, 40, "z\n")
+    let stuck: u64 = 0
+    for name in monacula.colors.gen.LANGS {
+        let s = monacula.colors.States.new()
+        e.open(s, lang(name), monacula.colors.START, NEXT.len())
+        let fresh = after(mut e)
+        for most in [0u64, 1, 3, 10, 40, 200, 900] {
+            e.most = most
+            e.open(s, lang(name), monacula.colors.START, text.len())
+            e.put(text)
+            // Tokens of the line before stay as they are.
+            let tokens: Vec<monacula.colors.Token> = [monacula.colors.Token.of(monacula.colors.NONE, 7)]
+            while !e.run(300, mut tokens) {}
+            let state = e.close(mut s)
+            let sum: u64 = 0
+            for t in tokens { sum += t.len() }
+            assert sum == 7 + text.len() - 1
+            if !e.stuck { continue }
+            stuck += 1
+            assert state == monacula.colors.START && tokens.len() == 2
+            e.most = std.u32.MAX.to_u64()
+            e.next(NEXT.len())
+            assert after(mut e) == fresh
+        }
+    }
+    assert stuck > monacula.colors.gen.LANGS.len
+}

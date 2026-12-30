@@ -44,6 +44,10 @@ pub fn scanToLineEnd(mut m: [u8], mut g: G) {
     let mask: u32 = 0
     let w: simd<u8, 16> = std.simd.u8x16.splat(0)
     while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
         if (g.ptr >= g.end) {
             break
         }
@@ -66,6 +70,10 @@ pub fn scanBlockCommentEnd(mut m: [u8], mut g: G) {
     let mask: u32 = 0
     let stars: simd<u8, 16> = std.simd.u8x16.splat(0)
     while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
         if (g.ptr >= g.end) {
             break
         }
@@ -102,6 +110,10 @@ pub fn scanFindSpecial(mut m: [u8], mut g: G, p: u32, stop: u32, q: u32, esc: u3
     nv = std.simd.u8x16.splat((if (nl != 0) { 10u32 } else { q }).to_u8())
     rv = std.simd.u8x16.splat((if (nl != 0) { 13u32 } else { q }).to_u8())
     while true {
+        if g.fuel == 0 {
+            return 0
+        }
+        g.fuel -= 1
         w = std.simd.u8x16.load(m, p.to_u64())
         mask = (((w == qv) | (w == ev)) | ((w == nv) | (w == rv))).bitmask()
         if (mask != 0) {
@@ -141,6 +153,10 @@ pub fn scanWhitespace(mut m: [u8], mut g: G) {
         return
     }
     while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
         if (g.ptr >= g.end) {
             break
         }
@@ -166,6 +182,10 @@ pub fn scanIdentRun(mut m: [u8], mut g: G, x: u32) {
         return
     }
     while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
         w = std.simd.u8x16.load(m, g.ptr.to_u64())
         mask = ((((std.simd.u8x16.select((((w | std.simd.u8x16.splat(32)) - std.simd.u8x16.splat(97)) <= std.simd.u8x16.splat(25)), std.simd.u8x16.splat(255), std.simd.u8x16.splat(0)) | w) | std.simd.u8x16.select((((w - std.simd.u8x16.splat(48)) <= std.simd.u8x16.splat(9)) | ((w == std.simd.u8x16.splat(95)) | (w == std.simd.u8x16.splat(x.to_u8())))), std.simd.u8x16.splat(255), std.simd.u8x16.splat(0))) >= std.simd.u8x16.splat(128)).bitmask() ^ 65535)
         if (mask != 0) {
@@ -192,6 +212,10 @@ pub fn scanFind3(mut m: [u8], mut g: G, p: u32, a: u32, b: u32, c: u32) -> u32 {
         return g.end
     }
     while true {
+        if g.fuel == 0 {
+            return 0
+        }
+        g.fuel -= 1
         w = std.simd.u8x16.load(m, p.to_u64())
         mask = (((w == std.simd.u8x16.splat(a.to_u8())) | (w == std.simd.u8x16.splat(b.to_u8()))) | (w == std.simd.u8x16.splat(c.to_u8()))).bitmask()
         if (mask != 0) {
@@ -345,11 +369,17 @@ pub fn lexIsIdentContinue(mut m: [u8], mut g: G, c: u32) -> u32 {
 @overflow(wrap)
 pub fn lexScanIdent(mut m: [u8], mut g: G) {
     scanIdentRun(mut m, mut g, 36)
+    if g.fuel == 0 {
+        return
+    }
 }
 
 @overflow(wrap)
 pub fn lexScanNumber(mut m: [u8], mut g: G) {
     lexScanNumberBody(mut m, mut g, (if (((g.ptr + 1) < g.end) && ((std.bytes.load_u16_le(m, g.ptr.to_u64()).to_u32() | 8192) == 30768)) { 1u32 } else { 0u32 }))
+    if g.fuel == 0 {
+        return
+    }
 }
 
 @overflow(wrap)
@@ -358,6 +388,10 @@ pub fn lexScanNumberBody(mut m: [u8], mut g: G, hex: u32) {
     let next: u32 = 0
     let prev: u32 = 0
     while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
         if (g.ptr >= g.end) {
             return
         }
@@ -424,66 +458,7 @@ pub fn lexDecimalExponentAfterDot(mut m: [u8], mut g: G, lhs: u32) {
     }
     g.ptr = p
     lexScanNumberBody(mut m, mut g, 0)
-}
-
-@overflow(wrap)
-pub fn lexScanHexNumber(mut m: [u8], mut g: G, requireExponent: u32) {
-    let lhs: u32 = 0
-    let next: u32 = 0
-    let p: u32 = 0
-    let c: u32 = 0
-    lhs = g.ptr
-    lexScanNumber(mut m, mut g)
-    if (((lhs + 1) < g.end) && ((m[lhs.to_u64()].to_u32() == 48) && ((m[lhs.to_u64() + 1].to_u32() | 32) == 120))) {
-        if (g.ptr < g.end) {
-            next = (if ((g.ptr + 1) < g.end) { m[g.ptr.to_u64() + 1].to_u32() } else { 0u32 })
-            let t1: u32 = (if (m[g.ptr.to_u64()].to_u32() == 46) { 1u32 } else { 0u32 })
-            let t0: u32 = lexIsHex(mut m, mut g, next)
-            if ((t1 & (t0 | (if ((next | 32) == 112) { 1u32 } else { 0u32 }))) != 0) {
-                if ((requireExponent | (if ((next | 32) == 112) { 1u32 } else { 0u32 })) != 0) {
-                    p = (g.ptr + 1)
-                    while true {
-                        if (p >= g.end) {
-                            break
-                        }
-                        c = m[p.to_u64()].to_u32()
-                        let t3: u32 = lexIsHex(mut m, mut g, c)
-                        if (((t3 | (if (c == 95) { 1u32 } else { 0u32 })).leading_zeros() >> 5) != 0) {
-                            break
-                        }
-                        p = (p + 1)
-                        continue
-                    }
-                    if ((p >= g.end) || ((m[p.to_u64()].to_u32() | 32) != 112)) {
-                        return
-                    }
-                    p = (p + 1)
-                    if (p < g.end) {
-                        c = m[p.to_u64()].to_u32()
-                        if ((c == 43) || (c == 45)) {
-                            p = (p + 1)
-                        }
-                    }
-                    let t5: u32 = (if (p >= g.end) { 1u32 } else { 0u32 })
-                    let t4: u32 = lexIsDigit(mut m, mut g, m[p.to_u64()].to_u32())
-                    if ((t5 | (if (t4 == 0) { 1u32 } else { 0u32 })) != 0) {
-                        return
-                    }
-                }
-                g.ptr = (g.ptr + 1)
-                lexScanNumberBody(mut m, mut g, 1)
-            }
-        }
+    if g.fuel == 0 {
+        return
     }
-}
-
-@overflow(wrap)
-pub fn lexEscapeEnd(mut m: [u8], mut g: G, p: u32) -> u32 {
-    let e: u32 = 0
-    let t0: u32 = utf8SpanEnd(mut m, mut g, (p + 2), g.end)
-    e = t0
-    if ((e == (p + 2)) && ((m[p.to_u64() + 1].to_u32() == 13) && ((e < g.end) && (m[e.to_u64()].to_u32() == 10)))) {
-        e = (e + 1)
-    }
-    e
 }
