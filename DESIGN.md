@@ -152,7 +152,7 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median of a run. Linux: rs8000 (EPYC 9645, shared), median of 9 runs. Mac: MacBook M4 on AC power, median of 3 runs, before rule 10 and not measured again. Blood 0.0.28, 30 Dec 2026. Code: `.local/blood-code/bench/join`.
+Microseconds, median of a run. Linux: AMD EPYC 9645, shared, median of 9 runs. Mac: MacBook Air M4 on AC power, median of 3 runs, before rule 10 and not measured again. Blood 0.0.28, 30 Dec 2026. The timing programs are not in this repo.
 
 | What | Linux | Mac |
 |---|---:|---:|
@@ -177,7 +177,7 @@ Microseconds, median of a run. Linux: rs8000 (EPYC 9645, shared), median of 9 ru
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.2 to 2.8 ms. Describe and lay out is 0.06 to 0.10 ms of it.
 Not measured: a real window, the time from a key to the screen.
 
-Checks of the parts, from `.local/blood-code/bench/arch`:
+Checks of the parts, from programs that are not in this repo:
 
 | What | Result |
 |---|---|
@@ -189,33 +189,28 @@ Checks of the parts, from `.local/blood-code/bench/arch`:
 | New engine | 4 to 12 us, 196 KB |
 | 500 open TypeScript blocks, 20-byte chunk each, one engine | 1.1 to 1.7 us a chunk, 0.7 to 1.1 ms a round |
 
-Repeat:
+## Tests
 
 ```sh
-export TRACK=join; source ~/workspace/Code/.local/blood-code/tools/env.sh
-for p in text colors code view demo; do heavy blood test $p; done
-P=$R/bench/port/upstream/highlights; C=$R/bench/colors     # Pierre's sources; cases made by colors/tools/cases.ts
-heavy sh code/tools/gate.sh $R/bench/gate                  # whole, streamed, edited and undone over real texts
-for f in all fuzz random; do heavy $R/bench/gate/run $C/$f.cases; done
-heavy sh colors/tools/check.sh $R/bench/check              # against Pierre
-for f in all fuzz random; do heavy $R/bench/check/check cases $C/$f.cases; done
-heavy $R/bench/check/check stress 1 100                    # deep nesting, broken bytes
-heavy $R/bench/check/check slope 1 100                     # time of n against 2n bytes
-heavy bun colors/tools/hangs.ts $P                         # endless loops in Pierre's own lexers
-cd $R/bench/join; ./run.sh 5                               # times, into out/run.N.txt
-./linux-demo.sh; ./mac.sh                                  # demo, picture
-cd $R/bench/fix; python3 -I mut.py                         # breaks the code on purpose, one place at a time
+sh tools/test.sh    # blood test, all 5 packages
+sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs
 ```
 
-`demo --shot FILE.png`, `--time` and `--try` run without a window.
-
-## Tests
+Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one line, line by line, edited in a live document) and random texts and edits (seed 7, 4 rounds).
 
 | Check | Result |
 |---|---|
-| `blood test`, 5 packages | 84 pass on Linux. Not run on the Mac since rule 10 |
-| Whole, streamed, edited and undone text, 193 languages | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
-| 22 places in `code`, `colors` and `view` broken on purpose (`mut.py`) | each fails a test |
+| `tools/test.sh` | 84 pass on Linux. Not run on the Mac since rule 10 |
+| `tools/gate.sh`, on Linux | GATE_RESULT |
+| Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
+| 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
+
+More runs by hand, after `tools/gate.sh`:
+
+```sh
+.deps/build/check/check slope 1 100    # time of n against 2n bytes
+bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers
+```
 
 ## Open questions
 

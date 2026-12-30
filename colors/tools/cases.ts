@@ -1,8 +1,8 @@
-// Makes the cases the checker runs, from Pierre's own WebAssembly.
-// usage: bun cases.ts <pierre highlights folder> ref <out> <reference.bin>   (records written by bench/port: every one is made again and compared)
+// Makes the cases the checkers run, from Pierre's own WebAssembly.
+// usage: bun cases.ts <pierre highlights folder> samples <out>
 //        bun cases.ts <pierre highlights folder> random <out> <seed> <rounds>
 import { isUtf8 } from 'node:buffer';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { BLANKS_FREE, concat, encode, fromRecords, inkEnd, lines, MODE, tokens, type Case, type Token } from './expect.ts';
 import { load, type Pierre } from './pierre.ts';
 import { random } from './random.ts';
@@ -27,13 +27,12 @@ function byteColumns(line: Uint8Array): (units: number) => number {
   return units => at[Math.min(units, at.length - 1)];
 }
 
-/** The three edits of the reference, made again in Pierre's live document: its own lines, its own tokens. The reference
- *  passes the edit header as the typed text, so those are the bytes the documents hold. */
-function live(p: Pierre, lang: number, src: Uint8Array, expected: Uint8Array) {
+/** Three edits in the middle of Pierre's live document: its own lines, its own tokens. The staging buffer holds the
+ *  edit header where the typed text is read from, so those are the bytes the document gets. */
+function live(p: Pierre, lang: number, src: Uint8Array) {
   const { ex } = p.instance();
   const memory = () => new Uint8Array(ex.memory.buffer);
   const enc = new TextEncoder();
-  const made: Uint8Array[] = [];
   const versions: Case[] = [];
   const look = (mode: number) => {
     const rows: Uint8Array[] = [], expectedLines: Token[][] = [];
@@ -44,8 +43,6 @@ function live(p: Pierre, lang: number, src: Uint8Array, expected: Uint8Array) {
       const content = memory().slice(text, text + ex.liveLineByteLen(i));
       const tail = i === count - 1 ? [] : term === 2 ? [13, 10] : [10];
       rows.push(concat([content, Uint8Array.from(tail)]));
-      const head = new Uint32Array([length, n]);
-      made.push(new Uint8Array(head.buffer), memory().slice(tokenAt, tokenAt + n * (wide ? 8 : 4)));
       const view = new DataView(ex.memory.buffer);
       const column = byteColumns(content);
       expectedLines.push(tokens(rows[i], Array.from({ length: n }, (_, k): [number, number] => {
@@ -67,36 +64,21 @@ function live(p: Pierre, lang: number, src: Uint8Array, expected: Uint8Array) {
     memory().set(t, at + 28);
     ex.liveApplyEdits(at, 0); ex.liveRun(0x7fffffff, 0, 0); look(MODE.next);
   }
-  if (!Buffer.from(concat(made)).equals(Buffer.from(expected))) throw Error('live: made again, the dump differs');
   // Records are of whole UTF-8 characters and lines end at LF: documents with other ends are not comparable.
   return /\r(?!\n)/.test(new TextDecoder().decode(src)) || !isUtf8(src) ? undefined : versions;
 }
 
-function fromReference(p: Pierre, file: string): Case[] {
-  const b = new Uint8Array(readFileSync(file)), view = new DataView(b.buffer);
-  const out: Case[] = []; const skipped = { lineRecords: 0, liveOtherLineEnds: 0, pierreDependsOnHistory: 0 }; const same = { stream: 0, whole: 0, live: 0 };
-  let at = 4;
-  for (let i = 0; i < view.getUint32(0, true); i++) {
-    const [kind, lang, n, m] = [0, 4, 8, 12].map(k => view.getUint32(at + k, true));
-    const src = b.slice(at + 16, at + 16 + n), rec = b.slice(at + 16 + n, at + 16 + n + m);
-    at += 16 + n + m;
-    if (kind === 2) { skipped.lineRecords++; continue; }
-    if (kind === 3) { const v = live(p, lang, src, rec); if (v) { out.push(...v); same.live++; } else skipped.liveOtherLineEnds++; continue; }
-    const made = kind === 1 ? stream(p, lang, src) : { records: p.instance().whole(lang, src), lines: whole(p, lang, src) };
-    if (Buffer.from(made.records).equals(Buffer.from(rec))) same[kind === 1 ? 'stream' : 'whole']++;
-    // Pierre's whole mode can depend on what its instance ran before: the case keeps what a new instance gives.
-    else if (kind === 0) skipped.pierreDependsOnHistory++;
-    else throw Error(`case ${i}: made again, the records differ`);
-    out.push({ mode: kind === 1 ? MODE.stream : MODE.whole, lang, src, lines: made.lines });
-  }
-  console.log({ file, cases: out.length, recordsEqualToReference: same, skipped });
-  return out;
-}
+/** Every sample of Pierre's tests: as one line, line by line, and edited in a live document. */
+const fromSamples = (p: Pierre): Case[] => p.samples.flatMap(({ lang, code }) => [
+  { mode: MODE.whole, lang, src: code, lines: whole(p, lang, code) },
+  { mode: MODE.stream, lang, src: code, lines: stream(p, lang, code).lines },
+  ...(live(p, lang, code) ?? []),
+]);
 
 if (import.meta.main) {
   const [source, what, to, a, b] = process.argv.slice(2);
   const p = await load(source);
-  const cases = what === 'ref' ? fromReference(p, a) : random(p, Number(a), Number(b));
+  const cases = what === 'samples' ? fromSamples(p) : random(p, Number(a), Number(b));
   writeFileSync(to, encode(cases));
   console.log({ cases: cases.length, to });
 }

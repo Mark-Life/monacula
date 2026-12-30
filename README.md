@@ -25,20 +25,32 @@ How it works and measured times: [DESIGN.md](DESIGN.md).
 
 ## Tests
 
-Used with Blood 0.0.28.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or newer. The gate also needs `git`, [Bun](https://bun.sh) and network access on its first run.
 
 ```sh
-for p in text colors code view demo; do blood test $p; done
+sh tools/test.sh   # unit tests of all packages
+sh tools/gate.sh   # colors and code against Pierre
 ```
 
-Two more checkers build outside the package family:
+The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds two checkers. All of it goes into `.deps/`, which git ignores.
+
+| Checker | Compares |
+|---|---|
+| `code/tools/gate` | Whole, streamed, edited and undone text |
+| `colors/tools/checker` | Colors with Pierre's own WebAssembly |
+
+To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
+
+## Demo picture
+
+On macOS, without a window:
 
 ```sh
-sh code/tools/gate.sh <work folder>      # whole, streamed, edited and undone text
-sh colors/tools/check.sh <work folder>   # against Pierre
+blood build monacula.demo.main -o .deps/demo
+.deps/demo --shot docs/demo.png docs/sample/queue.ts docs/sample/answer.md
 ```
 
-Both need case files. `colors/tools/cases.ts` makes them with `bun` from a checkout of [Pierre](https://github.com/pierrecomputer/pierre). See the top of each file for usage.
+On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 
 ## License
 
