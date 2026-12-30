@@ -1,0 +1,22 @@
+#!/bin/sh
+# Colors and code against Pierre: fetches Pierre into .deps, makes the cases, builds both checkers, runs them.
+set -eu
+cd "$(dirname "$0")/.."
+sh tools/pierre.sh
+# Blood refuses a build cache inside the checkout: one outside it, for each checkout.
+export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
+
+pierre=.deps/pierre/packages/highlights
+cases=.deps/cases
+mkdir -p "$cases"
+bun colors/tools/cases.ts "$pierre" samples "$cases/samples.cases"
+bun colors/tools/cases.ts "$pierre" random "$cases/random.cases" 7 4
+
+sh code/tools/gate.sh .deps/build/gate
+sh colors/tools/check.sh .deps/build/check
+for set in samples random; do
+  .deps/build/gate/run "$cases/$set.cases"
+  .deps/build/check/check cases "$cases/$set.cases"
+done
+.deps/build/check/check stress 1 100
+echo "gate: passed"
