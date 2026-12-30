@@ -2,6 +2,12 @@
 /// Nodes are changed in place until a snapshot needs them, then copied.
 namespace monacula.text.tree
 
+priv const F: u64 = 16
+priv const LOW: u64 = 4
+priv const FILL: u64 = 14
+/// Nodes per chunk. A full chunk never grows, so no single edit moves many nodes.
+priv const CHUNK: u64 = 4096
+
 /// `a`, `b`, `c` add up along the tree; `d` belongs to the user of the tree.
 @derive(Copy, Eq)
 pub struct Item { pub a: u64 = 0, pub b: u64 = 0, pub c: u64 = 0, pub d: u64 = 0 }
@@ -15,35 +21,133 @@ pub struct Hit { pub item: Item = Item {}, pub before: Item = Item {} }
 
 /// A root that stays readable until it is released.
 @derive(Copy, Eq)
-pub struct Snap { pub root: u64 = 0, pub sum: Item = Item {}, priv period: u32 = 0 }
+pub struct Snap { pub root: u64 = 0, pub sum: Item = Item {}, priv period: u32 = 0u32 }
 
-pub struct Tree { pub root: u64 = 0, pub sum: Item = Item {} }
+/// In an inner node `d` is the child node.
+struct Node { born: u32, leaf: bool, n: u64, a: [u64; 16], b: [u64; 16], c: [u64; 16], d: [u64; 16] }
 
-pub fn Tree.new() -> Tree { Tree {} }
+@derive(Copy)
+struct Retired { id: u64, born: u32, died: u32 }
 
-/// The item that holds position `at`: the first one whose end is past it.
-pub fn Tree.seek(_t: Tree, _root: u64, _by: By, _at: u64) -> Hit { Hit {} }
+pub struct Tree {
+    pub root: u64 = 0
+    pub sum: Item = Item {}
+    priv chunks: Vec<Vec<Node>> = []
+    priv free: Vec<u64> = []
+    priv retired: Vec<Retired> = []
+    priv pins: Vec<u32> = []
+    priv pinned: u32 = 0u32
+    priv period: u32 = 1u32
+}
 
-/// Like `seek`, but a position on a border gives the item that ends there.
-pub fn Tree.seek_end(_t: Tree, _root: u64, _by: By, _at: u64) -> Hit { Hit {} }
+pub fn Tree.new() -> Tree {
+    let t = Tree {}
+    t.root = t.alloc(true)
+    t
+}
 
-/// Items from the one that holds `from` on, until `f` gives false.
-pub fn Tree.each(_t: Tree, _root: u64, _by: By, _from: u64, _f: |Hit| -> bool) {}
+/// The chunk that holds a node; `row` is its place there. `t.chunks[i][j]` is several times slower.
+@inline
+fn Tree.page(t: Tree, id: u64) -> [Node] from { t } { t.chunks[id / CHUNK].view_of() }
 
-/// Puts `items` in place of the whole items that cover `[from, to)`.
-pub fn Tree.splice(mut _t: Tree, _by: By, _from: u64, _to: u64, _items: [Item]) {}
+@inline
+fn Tree.page_mut(mut t: Tree, id: u64) -> [Node] from { t } {
+    let n = t.chunks[id / CHUNK].len()
+    t.chunks[id / CHUNK].items.slice_mut(0, n)
+}
 
-/// Adds `by` to the item that ends at `at` of sum `a`: the shape of the tree stays.
-pub fn Tree.grow(mut _t: Tree, _at: u64, _by: Item) {}
+@inline
+fn row(id: u64) -> u64 { id % CHUNK }
 
-/// Replaces everything, in one pass.
-pub fn Tree.rebuild(mut _t: Tree, _items: [Item]) {}
+fn Tree.alloc(mut t: Tree, leaf: bool) -> u64 {
+    if t.free.len() > 0 {
+        let id = t.free[t.free.len() - 1]
+        t.free.truncate(t.free.len() - 1)
+        let born = t.period
+        let page = t.page_mut(id)
+        page[row(id)].born = born
+        page[row(id)].leaf = leaf
+        page[row(id)].n = 0
+        return id
+    }
+    let count = t.chunks.len()
+    if count == 0 { t.chunks.push([]) } else if t.chunks[count - 1].len() == CHUNK { t.chunks.push(Vec.with_capacity(CHUNK)) }
+    let last = t.chunks.len() - 1
+    t.chunks[last].push(Node { born: t.period, leaf, n: 0, a: [0; 16], b: [0; 16], c: [0; 16], d: [0; 16] })
+    last * CHUNK + t.chunks[last].len() - 1
+}
 
-pub fn Tree.snapshot(mut t: Tree) -> Snap { Snap { root: t.root, sum: t.sum } }
-pub fn Tree.release(mut _t: Tree, _s: Snap) {}
+/// The node goes back to use at once, or when the last snapshot that sees it is released.
+fn Tree.drop_node(mut t: Tree, id: u64) {
+    let born = t.page(id)[row(id)].born
+    if born > t.pinned { t.free.push(id) } else { t.retired.push(Retired { id, born, died: t.period }) }
+}
+
+fn Tree.drop_all(mut t: Tree, id: u64) {
+    if !t.page(id)[row(id)].leaf {
+        let n = t.page(id)[row(id)].n
+        let children = t.page(id)[row(id)].d
+        for k in 0..n { t.drop_all(children[k]) }
+    }
+    t.drop_node(id)
+}
+
+/// A node made after the last live snapshot is changed in place. Any other is copied first.
+@inline
+fn Tree.own(mut t: Tree, id: u64) -> u64 {
+    if t.page(id)[row(id)].born > t.pinned { return id }
+    t.copy_node(id)
+}
+
+@inline(never)
+fn Tree.copy_node(mut t: Tree, id: u64) -> u64 {
+    let copy = t.page(id)[row(id)].clone()
+    let born = copy.born
+    let to = t.alloc(copy.leaf)
+    copy.born = t.period
+    let page = t.page_mut(to)
+    page[row(to)] = move copy
+    t.retired.push(Retired { id, born, died: t.period })
+    to
+}
+
+pub fn Tree.snapshot(mut t: Tree) -> Snap {
+    let s = Snap { root: t.root, sum: t.sum, period: t.period }
+    t.pins.push(t.period)
+    t.pinned = t.period
+    t.period += 1u32
+    s
+}
+
+pub fn Tree.release(mut t: Tree, s: Snap) {
+    let live: u64 = 0
+    let top: u32 = 0u32
+    for i in 0..t.pins.len() {
+        let p = t.pins[i]
+        if p != s.period {
+            t.pins[live] = p
+            live += 1
+            top = std.num.max(top, p)
+        }
+    }
+    t.pins.truncate(live)
+    t.pinned = top
+    let kept: u64 = 0
+    for i in 0..t.retired.len() {
+        let r = t.retired[i]
+        let held = false
+        for p in t.pins { if r.born <= p && p < r.died { held = true } }
+        if held {
+            t.retired[kept] = r
+            kept += 1
+        } else { t.free.push(r.id) }
+    }
+    t.retired.truncate(kept)
+}
 
 /// Bytes held by nodes.
-pub fn Tree.memory(_t: Tree) -> u64 { 0 }
-
-/// For tests: sums and depth are right in every node.
-pub fn Tree.audit(_t: Tree) -> bool { true }
+pub fn Tree.memory(t: Tree) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.chunks.len() { n += t.chunks[i].cap() }
+    n * std.mem.size_of<Node>() + t.free.cap() * 8 + t.retired.cap() * std.mem.size_of<Retired>()
+}

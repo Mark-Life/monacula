@@ -1,0 +1,166 @@
+namespace monacula.text.tree
+
+@derive(Copy)
+struct Slot { k: u64, before: u64 }
+
+/// The first slot whose end is past `at`, or reaches it when `bias` is 1. Past the end: the last slot.
+@inline
+@overflow(wrap)
+fn slot(xs: [u64; 16], n: u64, at: u64, bias: u64) -> Slot {
+    let before: u64 = 0
+    let k: u64 = 0
+    while k + 1 < n && before + xs[k] + bias <= at {
+        before += xs[k]
+        k += 1
+    }
+    Slot { k, before }
+}
+
+@inline
+@overflow(wrap)
+fn sum_to(xs: [u64; 16], n: u64) -> u64 {
+    let s: u64 = 0
+    for k in 0..n { s += xs[k] }
+    s
+}
+
+@inline
+fn Tree.item(t: Tree, id: u64, k: u64) -> Item {
+    let page = t.page(id)
+    let r = row(id)
+    Item { a: page[r].a[k], b: page[r].b[k], c: page[r].c[k], d: page[r].d[k] }
+}
+
+/// The sums of a whole node, as the item its parent holds.
+fn Tree.entry(t: Tree, id: u64) -> Item {
+    let n = t.page(id)[row(id)].n
+    Item { a: sum_to(t.page(id)[row(id)].a, n), b: sum_to(t.page(id)[row(id)].b, n), c: sum_to(t.page(id)[row(id)].c, n), d: id }
+}
+
+@inline
+fn lane(by: By) -> u64 {
+    match by {
+        .A => 0,
+        .B => 1,
+        .C => 2,
+    }
+}
+
+@inline
+fn Tree.width(t: Tree, id: u64, lane: u64, k: u64) -> u64 {
+    if lane == 0 { t.page(id)[row(id)].a[k] } else if lane == 1 { t.page(id)[row(id)].b[k] } else { t.page(id)[row(id)].c[k] }
+}
+
+/// All widths of one node in one sum, so that a loop over them loads the node once.
+@inline
+fn Tree.widths(t: Tree, id: u64, lane: u64) -> [u64; 16] {
+    let page = t.page(id)
+    let r = row(id)
+    if lane == 0 { page[r].a } else if lane == 1 { page[r].b } else { page[r].c }
+}
+
+@inline
+fn Tree.slot_of(t: Tree, id: u64, lane: u64, at: u64, bias: u64) -> Slot {
+    let n = t.page(id)[row(id)].n
+    if lane == 0 { slot(t.page(id)[row(id)].a, n, at, bias) } else if lane == 1 { slot(t.page(id)[row(id)].b, n, at, bias) } else { slot(t.page(id)[row(id)].c, n, at, bias) }
+}
+
+@overflow(wrap)
+fn Tree.find(t: Tree, root: u64, lane: u64, at: u64, bias: u64) -> Hit {
+    if t.page(root)[row(root)].n == 0 { return Hit {} }
+    let id = root
+    let left = at
+    let before = Item {}
+    loop {
+        let page = t.page(id)
+        let r = row(id)
+        let n = page[r].n
+        let s = if lane == 0 { slot(page[r].a, n, left, bias) } else if lane == 1 { slot(page[r].b, n, left, bias) } else { slot(page[r].c, n, left, bias) }
+        left -= s.before
+        before.a += if lane == 0 { s.before } else { sum_to(page[r].a, s.k) }
+        before.b += if lane == 1 { s.before } else { sum_to(page[r].b, s.k) }
+        before.c += if lane == 2 { s.before } else { sum_to(page[r].c, s.k) }
+        if page[r].leaf { return Hit { item: t.item(id, s.k), before } }
+        id = page[r].d[s.k]
+    }
+}
+
+/// The item that holds position `at`: the first one whose end is past it.
+pub fn Tree.seek(t: Tree, root: u64, by: By, at: u64) -> Hit { t.find(root, lane(by), at, 0) }
+
+/// Like `seek`, but a position on a border gives the item that ends there.
+pub fn Tree.seek_end(t: Tree, root: u64, by: By, at: u64) -> Hit { t.find(root, lane(by), at, 1) }
+
+/// Items from the one that holds `from` on, until `f` gives false.
+@overflow(wrap)
+pub fn Tree.each(t: Tree, root: u64, by: By, from: u64, f: |Hit| -> bool) {
+    if t.page(root)[row(root)].n == 0 { return }
+    let path: [u64; 16] = [0; 16]
+    let slots: [u64; 16] = [0; 16]
+    let depth: u64 = 0
+    let id = root
+    let left = from
+    let key = lane(by)
+    let before = Item {}
+    loop {
+        let s = t.slot_of(id, key, left, 0)
+        left -= s.before
+        before.a += sum_to(t.page(id)[row(id)].a, s.k)
+        before.b += sum_to(t.page(id)[row(id)].b, s.k)
+        before.c += sum_to(t.page(id)[row(id)].c, s.k)
+        path[depth] = id
+        slots[depth] = s.k
+        if t.page(id)[row(id)].leaf { break }
+        id = t.page(id)[row(id)].d[s.k]
+        depth += 1
+    }
+    loop {
+        id = path[depth]
+        let page = t.page(id)
+        let r = row(id)
+        for k in slots[depth]..page[r].n {
+            let item = Item { a: page[r].a[k], b: page[r].b[k], c: page[r].c[k], d: page[r].d[k] }
+            if !f(Hit { item, before }) { return }
+            before.a += item.a
+            before.b += item.b
+            before.c += item.c
+        }
+        loop {
+            if depth == 0 { return }
+            depth -= 1
+            slots[depth] += 1
+            let up = path[depth]
+            if slots[depth] < t.page(up)[row(up)].n { break }
+        }
+        loop {
+            let up = path[depth]
+            if t.page(up)[row(up)].leaf { break }
+            let child = t.page(up)[row(up)].d[slots[depth]]
+            depth += 1
+            path[depth] = child
+            slots[depth] = 0
+        }
+    }
+}
+
+/// For tests: sums and depth are right in every node.
+pub fn Tree.audit(t: Tree) -> bool {
+    let top = t.entry(t.root)
+    t.sum == (Item { a: top.a, b: top.b, c: top.c, d: 0 }) && t.depth_of(t.root, true) >= 0
+}
+
+/// Levels below the node, or -1 when something is wrong there.
+fn Tree.depth_of(t: Tree, id: u64, top: bool) -> i64 {
+    let n = t.page(id)[row(id)].n
+    if n > F || (n == 0 && !top) { return -1 }
+    if t.page(id)[row(id)].leaf { return 0 }
+    let deep: i64 = -1
+    for k in 0..n {
+        let child = t.page(id)[row(id)].d[k]
+        if t.entry(child) != t.item(id, k) { return -1 }
+        let d = t.depth_of(child, false)
+        if d < 0 || (k > 0 && d != deep) { return -1 }
+        deep = d
+    }
+    deep + 1
+}
