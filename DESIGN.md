@@ -196,12 +196,12 @@ sh tools/test.sh    # blood test, all 5 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs
 ```
 
-Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one line, line by line, edited in a live document) and random texts and edits (seed 7, 4 rounds).
+Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one line, line by line, edited in a live document), up to 8 lines of each sample cut in the middle of a character, and random texts and edits (seed 7, 4 rounds).
 
 | Check | Result |
 |---|---|
 | `tools/test.sh` | 84 pass on Linux. Not run on the Mac since rule 10 |
-| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre: pass. Not run on the Mac |
+| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
@@ -209,7 +209,7 @@ More runs by hand, after `tools/gate.sh`:
 
 ```sh
 .deps/build/check/check slope 1 100    # time of n against 2n bytes
-bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers
+bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers: over 3 minutes on 5 to 6 cores
 ```
 
 ## Open questions

@@ -68,10 +68,21 @@ function live(p: Pierre, lang: number, src: Uint8Array) {
   return /\r(?!\n)/.test(new TextDecoder().decode(src)) || !isUtf8(src) ? undefined : versions;
 }
 
-/** Every sample of Pierre's tests: as one line, line by line, and edited in a live document. */
+const isLetter = (b: number) => (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+
+/** A sample's lines, each ending after a letter and half a character. With zeros behind it 0xd7 is no letter, with other
+ *  bytes it can be one: a lexer that reads past the end shows it. */
+const halves = (p: Pierre, lang: number, src: Uint8Array): Case[] => lines(src)
+  .map(line => concat([line.subarray(0, line.findLastIndex(isLetter) + 1), Uint8Array.of(0xd7)]))
+  .filter(line => line.length > 1)
+  .slice(0, 8)
+  .map(line => ({ mode: MODE.whole, lang, src: line, lines: whole(p, lang, line) }));
+
+/** Every sample of Pierre's tests: as one line, line by line, cut in a character, and edited in a live document. */
 const fromSamples = (p: Pierre): Case[] => p.samples.flatMap(({ lang, code }) => [
   { mode: MODE.whole, lang, src: code, lines: whole(p, lang, code) },
   { mode: MODE.stream, lang, src: code, lines: stream(p, lang, code).lines },
+  ...halves(p, lang, code),
   ...(live(p, lang, code) ?? []),
 ]);
 
