@@ -220,21 +220,21 @@ Zed's own fields that we have no place for are left out: more players, the look 
 | Program with one code view, Linux | Bytes |
 |---|---:|
 | Before themes | 2,590,352 |
-| Now, no add-on | 2,592,032 |
-| Now, both add-ons named as dependencies, not used | 2,592,032 |
+| Now, no add-on | 2,592,136 |
+| Now, both add-ons named as dependencies, not used | 2,592,136 |
 | Dracula in place of the dark theme | 2,588,648 |
-| All 71 by name | 2,629,856 |
-| The reader for Zed files | 2,709,168 |
+| All 71 by name | 2,629,896 |
+| The reader for Zed files | 2,709,272 |
 
 | Another theme in the demo, 100,032 lines of TypeScript open, Linux, 3 runs of 40 switches | Microseconds |
 |---|---:|
-| Get the theme, ask all three panes for coloring work | 28 to 32 |
-| Describe and lay out the next frame, three panes | 458 to 512 |
-| The same frame while nothing changes | 314 to 329 |
+| Get the theme, ask all three panes for coloring work | 24 to 31 |
+| Describe and lay out the next frame, three panes | 412 to 512 |
+| The same frame while nothing changes | 297 to 341 |
 
 Not measured: the time to the screen. This machine has only a software GPU, and no window was opened.
 
-The richer view costs about 5%: one pane of 900 x 700 while it scrolls took 49 to 54 us to describe and lay out before, 51 to 53 us now (medians of 5 runs taking turns, one outlier of 73 us left out).
+The richer view costs about 3%: one pane of 900 x 700 that scrolls took 52.6 us a frame to describe and lay out before, 54.1 us now (median of 5 runs taking turns, 3,500 frames each). All runs: 51.3 to 64.4 and 53.5 to 61.1 us.
 
 Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
@@ -353,7 +353,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 101 pass on Linux. Not run on the Mac with the lexers written by hand |
+| `tools/test.sh` | 119 pass on Linux. Not run on the Mac with the lexers written by hand |
+| Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
