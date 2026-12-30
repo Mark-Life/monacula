@@ -1,0 +1,60 @@
+/// A text with its colors. The text is stored once, in `monacula.text`; colors are pages of tokens and states.
+namespace monacula.code
+
+@derive(Copy, Eq)
+struct Span { from: u64, to: u64 }
+
+/// Up to 128 lines. `ends[i]` is the index after the last token of line `i`, `after[i]` the state after it.
+struct Page { ends: Vec<u32> = [], tokens: Vec<monacula.colors.Token> = [], after: Vec<monacula.colors.StateId> = [] }
+
+/// A long line that is not done keeps its engine. Good only while the line and the state before it stay the same.
+struct Paused { line: u64, before: monacula.colors.StateId, engine: monacula.colors.Engine, tokens: Vec<monacula.colors.Token> }
+
+pub struct Code {
+    priv text: monacula.text.Text
+    priv lang: monacula.colors.Lang
+    priv open: bool = false
+    priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    priv pages: Vec<Page> = []
+    priv none: Vec<monacula.colors.Token> = []
+    priv states: monacula.colors.States = monacula.colors.States.new()
+    /// Lines to lex, sorted, apart from each other. See "The local rule" in DESIGN.md.
+    priv todo: Vec<Span> = []
+    priv paused: Option<Box<Paused>> = .None
+}
+
+/// Colors come with `work`. Opening does no lexing.
+pub fn Code.of(lang: monacula.colors.Lang, move bytes: Vec<u8>) -> Code { Code { text: monacula.text.Text.of(move bytes), lang } }
+
+/// For text that still arrives.
+pub fn Code.stream(lang: monacula.colors.Lang) -> Code { Code { text: monacula.text.Text.new(), lang, open: true } }
+
+pub fn Code.text(c: Code) -> view monacula.text.Text from { c } { c.text }
+pub fn Code.lang(c: Code) -> monacula.colors.Lang { c.lang }
+pub fn Code.is_open(c: Code) -> bool { c.open }
+pub fn Code.memory(_c: Code) -> u64 { 0 }
+
+pub fn Code.push(mut _c: Code, _bytes: [u8]) -> monacula.text.Change { monacula.text.Change {} }
+
+/// The stream is over: nothing is held back any more.
+pub fn Code.finish(mut c: Code) { c.open = false }
+pub fn Code.edit(mut c: Code, at: monacula.text.Range, bytes: [u8]) -> monacula.text.Edited { c.text.edit(at, bytes) }
+pub fn Code.edit_all(mut _c: Code, _cuts: [monacula.text.Cut], _bytes: [u8]) -> Vec<monacula.text.Edited> { [] }
+pub fn Code.undo(mut c: Code, move u: monacula.text.Undo) -> monacula.text.Edited { c.text.undo(move u) }
+
+/// Colors all lines again from the start, in another language.
+pub fn Code.relang(mut c: Code, lang: monacula.colors.Lang) { c.lang = lang }
+
+/// Lexes about `bytes` bytes: first in `lines`, the ones on screen, then from the top. True when nothing is left.
+/// Any order of calls and any sizes end in the same colors.
+pub fn Code.work(mut _c: Code, mut _e: monacula.colors.Engine, _lines: monacula.text.Range, _bytes: u64) -> bool { true }
+
+/// The tokens of a line as they are now. Empty when the line was never lexed: draw it plain.
+pub fn Code.tokens(c: Code, _line: u64) -> [monacula.colors.Token] from { c } { if c.pages.is_empty() { return c.none.view_of() }; c.pages[0].tokens.view_of() }
+
+/// False while something above the line may still change its colors.
+pub fn Code.is_sure(_c: Code, _line: u64) -> bool { true }
+
+/// Where the half-typed name at the end of an open text starts, or the length of the text.
+/// From there on the view draws plain, so a name does not change color while it grows.
+pub fn Code.hold(c: Code) -> u64 { c.text.len() }

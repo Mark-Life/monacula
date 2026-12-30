@@ -1,0 +1,160 @@
+/// What the engine must do, besides equal records with Pierre: see DESIGN.md. Do not weaken.
+namespace monacula.colors.contract
+
+const SAMPLES: [(str, str); 6] = [
+    ("typescript", "import { a } from \"b\"\n/* one\n   two */\nconst f = <T,>(x: T) => `n $${x} $${`in\nside`} end`\nclass A { b = /re[/]/g }\r\n// last")
+    ("jsonc", "{\n  // note\n  \"a\": [1, 2.5e3, true],\n  \"b\": { \"c\": \"d\\n\" }\n}\n")
+    ("css", "@media (min-width: 1px) {\n  a:hover { color: #fff; /* open\n  still */ margin: 0 auto }\n}\n")
+    ("html", "<!doctype html>\n<script>\nconst a = `x\n<b>`\n</script>\n<style>\np { color: red }\n</style>\n<p class=\"q\">t &amp; u</p>\n")
+    ("markdown", "# Title\n\n```ts\nlet a = 1\n```\n\n- *b* `c`\n")
+    ("dockerfile", "FROM a AS b\nRUN echo \"x\" && \\\n  ls -la\nENV A=b\n")
+]
+
+struct Out { lines: Vec<Vec<monacula.colors.Token>> = [], after: Vec<monacula.colors.StateId> = [] }
+
+priv fn cut(b: [u8]) -> Vec<Vec<u8>> {
+    let r: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < b.len {
+        let to = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        r.push(b[at..to].to_vec())
+        at = to
+    }
+    r
+}
+
+priv fn one(mut e: monacula.colors.Engine, mut s: monacula.colors.States, lang: monacula.colors.Lang, before: monacula.colors.StateId, line: [u8], step: u64, mut out: Out) {
+    e.open(s, lang, before, line.len)
+    e.put(line)
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(step, mut tokens) {}
+    out.lines.push(move tokens)
+    out.after.push(e.close(mut s))
+}
+
+priv fn pass(mut e: monacula.colors.Engine, mut s: monacula.colors.States, lang: monacula.colors.Lang, lines: Vec<Vec<u8>>, step: u64) -> Out {
+    let out = Out {}
+    for i in 0..lines.len() { one(mut e, mut s, lang, if i == 0 { monacula.colors.START } else { out.after[i - 1] }, lines[i], step, mut out) }
+    out
+}
+
+test "tokens cover each line without its break and neighbours differ" {
+    let e = monacula.colors.Engine.new()
+    for x in SAMPLES {
+        let let_lang = monacula.colors.Lang.named(x.0)
+        assert let_lang.is_some()
+        let lang = let_lang ?? monacula.colors.PLAIN
+        let s = monacula.colors.States.new()
+        let lines = cut(std.bytes.of_str(x.1))
+        let out = pass(mut e, mut s, lang, lines, std.u64.MAX)
+        let kinds: u64 = 0
+        for i in 0..lines.len() {
+            let n = lines[i].len()
+            if n > 0 && lines[i][n - 1] == '\n' { n -= 1 }
+            if n > 0 && n < lines[i].len() && lines[i][n - 1] == '\r' { n -= 1 }
+            let sum: u64 = 0
+            let last = monacula.colors.NONE
+            for k in 0..out.lines[i].len() {
+                let t = out.lines[i][k]
+                assert t.len() > 0 && (k == 0 || t.kind() != last)
+                last = t.kind()
+                sum += t.len()
+                if t.kind() != monacula.colors.NONE { kinds += 1 }
+            }
+            assert sum == n
+        }
+        assert kinds > 5
+    }
+}
+
+test "a line alone, from its stored state, in a used engine, gives the same tokens and the same state" {
+    let e = monacula.colors.Engine.new()
+    for x in SAMPLES {
+        let lang = monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN
+        let s = monacula.colors.States.new()
+        let lines = cut(std.bytes.of_str(x.1))
+        let out = pass(mut e, mut s, lang, lines, std.u64.MAX)
+        assert lines.len() > 3
+        for k in 0..lines.len() {
+            let i = lines.len() - 1 - k
+            let trash = monacula.colors.States.new()
+            let junk = Out {}
+            one(mut e, mut trash, monacula.colors.Lang.named("latex") ?? monacula.colors.PLAIN, monacula.colors.START, std.bytes.of_str("\\begin{x} $$ %$i ${"y".repeat(i * 9)}"), std.u64.MAX, mut junk)
+            let again = Out {}
+            one(mut e, mut s, lang, if i == 0 { monacula.colors.START } else { out.after[i - 1] }, lines[i], std.u64.MAX, mut again)
+            assert again.lines[0] == out.lines[i] && again.after[0] == out.after[i]
+        }
+    }
+}
+
+test "pauses change nothing" {
+    let e = monacula.colors.Engine.new()
+    for x in SAMPLES {
+        let lang = monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN
+        let s = monacula.colors.States.new()
+        let text = std.bytes.of_str(x.1)
+        for i in 0..text.len() { if text[i] == '\n' { text[i] = ' ' } }
+        let lines: Vec<Vec<u8>> = []
+        lines.push(move text)
+        let a = pass(mut e, mut s, lang, lines, std.u64.MAX)
+        for step in [1u64, 7, 40] {
+            let b = pass(mut e, mut s, lang, lines, step)
+            assert a.lines == b.lines && a.after[0] == b.after[0]
+        }
+    }
+}
+
+test "next equals open with the state just closed" {
+    let e = monacula.colors.Engine.new()
+    for x in SAMPLES {
+        let lang = monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN
+        let s = monacula.colors.States.new()
+        let lines = cut(std.bytes.of_str(x.1))
+        let want = pass(mut e, mut s, lang, lines, std.u64.MAX)
+        for i in 0..lines.len() {
+            if i == 0 { e.open(s, lang, monacula.colors.START, lines[0].len()) } else { e.next(lines[i].len()) }
+            e.put(lines[i])
+            let tokens: Vec<monacula.colors.Token> = []
+            while !e.run(std.u64.MAX, mut tokens) {}
+            assert e.close(mut s) == want.after[i] && tokens == want.lines[i]
+        }
+    }
+}
+
+test "forgotten states free their bytes and the others stay" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let lang = monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN
+    let lines = cut(std.bytes.of_str(SAMPLES[0].1))
+    let a = pass(mut e, mut s, lang, lines, std.u64.MAX)
+    let was = s.memory()
+    let used = Vec.filled(s.bound(), false)
+    used[a.after[1].index()] = true
+    s.keep(used)
+    assert s.memory() < was
+    let again = Out {}
+    one(mut e, mut s, lang, a.after[1], lines[2], std.u64.MAX, mut again)
+    assert again.lines[0] == a.lines[2]
+}
+
+test "a line much longer than all before it does not trap" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let line: Vec<u8> = []
+    for _ in 0..60000u64 { line.push_bytes(std.bytes.of_str("a=[1];")) }
+    for name in ["typescript", "json", "css", "html"] {
+        let out = Out {}
+        one(mut e, mut s, monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, monacula.colors.START, line, 4096, mut out)
+        assert out.lines[0].len() > 0
+    }
+}
+
+test "both themes give every kind a color that is not the ground" {
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
+        for name in ["keyword", "string", "string.escape", "comment", "number", "type", "function", "property", "none"] {
+            let k = monacula.colors.Kind.named(name)
+            assert k.is_some()
+            assert t.ink(k ?? monacula.colors.NONE).color != t.ground
+        }
+    }
+}

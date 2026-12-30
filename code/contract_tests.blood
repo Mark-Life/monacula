@@ -1,0 +1,148 @@
+/// The gate of step 2: whole, streamed and edited text get equal colors, in any order of work. Do not weaken.
+namespace monacula.code.contract
+
+const TS: str = "import { a } from \"b\"\n/* one\n   two */\nconst f = <T,>(x: T) => `n $${x} $${`in\nside`} end`\nclass A { b = /re[/]/g }\r\nfunction g(a: string, b = { c: 1 }) {\n  return a + b /* no */\n}\n"
+const BITS: [str; 9] = ["\"", "/*", "*/", "\n", "`$${", "}", "x", "\r\n", "("]
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+priv fn source() -> Vec<u8> { let r: Vec<u8> = []; for _ in 0..30u64 { r.push_bytes(std.bytes.of_str(TS)) }; r }
+priv fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+priv fn view_at(from: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + 5 } }
+
+priv fn all_text(c: monacula.code.Code) -> Vec<u8> {
+    let r: Vec<u8> = []
+    c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut r)
+    r
+}
+
+/// Every line has the tokens of a fresh pass from the top over the same bytes.
+priv fn right(c: monacula.code.Code) -> bool {
+    let e = monacula.colors.Engine.new()
+    let w = monacula.code.Code.of(ts(), all_text(c))
+    while !w.work(mut e, view_at(0), std.u64.MAX) {}
+    if w.text().lines() != c.text().lines() { return false }
+    let colored: u64 = 0
+    for i in 0..w.text().lines() {
+        let a = w.tokens(i)
+        if !std.slice.eq(a, c.tokens(i)) || !c.is_sure(i) { return false }
+        for t in a { if t.kind() != monacula.colors.NONE { colored += 1 } }
+    }
+    colored > 10
+}
+
+test "streamed text gets the colors of the whole" {
+    let b = source()
+    for size in [1u64, 7, 20, 300] {
+        let e = monacula.colors.Engine.new()
+        let c = monacula.code.Code.stream(ts())
+        let at: u64 = 0
+        while at < b.len() {
+            let to = std.num.min(at + size, b.len())
+            let _ = c.push(b.view_of()[at..to])
+            at = to
+            let _ = c.work(mut e, view_at(c.text().lines().saturating_sub(5)), 200)
+        }
+        c.finish()
+        while !c.work(mut e, view_at(0), 1000) {}
+        assert all_text(c) == b && right(c)
+        assert c.hold() == c.text().len()
+    }
+}
+
+test "edited text gets the colors of the whole, whatever was worked on first" {
+    for start in 1..13u64 {
+        let seed = start
+        let e = monacula.colors.Engine.new()
+        let c = monacula.code.Code.of(ts(), source())
+        for _ in 0..60u64 {
+            let n = c.text().len()
+            let from = next(mut seed, n + 1)
+            let to = std.num.min(n, from + next(mut seed, 2) * next(mut seed, 80))
+            let _ = c.edit(monacula.text.Range { from, to }, std.bytes.of_str(BITS[next(mut seed, 9)]))
+            for _ in 0..next(mut seed, 3) {
+                let line = next(mut seed, c.text().lines())
+                let size = 1 + next(mut seed, 300)
+                let _ = c.work(mut e, view_at(line), size)
+            }
+        }
+        while !c.work(mut e, view_at(next(mut seed, 50)), 500) {}
+        assert right(c)
+    }
+}
+
+test "undo brings the colors back" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), source())
+    while !c.work(mut e, view_at(0), 5000) {}
+    let u = c.edit(monacula.text.Range { from: 0, to: 0 }, std.bytes.of_str("/*"))
+    let _ = c.work(mut e, view_at(0), 500)
+    let _ = c.undo(u.undo)
+    while !c.work(mut e, view_at(0), 5000) {}
+    assert all_text(c) == source() && right(c)
+}
+
+test "the edited line is right after one small step, the lines above stay sure" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), source())
+    while !c.work(mut e, view_at(0), 5000) {}
+    let at = c.text().line(100)
+    let _ = c.edit(monacula.text.Range { from: at.from, to: at.from }, std.bytes.of_str("let z = 1 "))
+    assert c.is_sure(99) && !c.is_sure(101)
+    let _ = c.work(mut e, view_at(98), 64)
+    assert c.tokens(100).len() > 3
+}
+
+test "one engine serves many streams" {
+    let e = monacula.colors.Engine.new()
+    let b = source()
+    let all: Vec<monacula.code.Code> = []
+    for _ in 0..50u64 { all.push(monacula.code.Code.stream(ts())) }
+    for k in 0..40u64 {
+        for i in 0..all.len() {
+            let from = std.num.min(k * (20 + i), b.len())
+            let to = std.num.min((k + 1) * (20 + i), b.len())
+            let _ = all[i].push(b.view_of()[from..to])
+            let _ = all[i].work(mut e, view_at(0), 400)
+        }
+    }
+    for i in 0..all.len() {
+        all[i].finish()
+        while !all[i].work(mut e, view_at(0), 400) {}
+        assert right(all[i])
+    }
+}
+
+test "two long lines take turns and both get done" {
+    let e = monacula.colors.Engine.new()
+    let line = source()
+    for i in 0..line.len() { if line[i] == '\n' { line[i] = ' ' } }
+    let long: Vec<u8> = []
+    for _ in 0..40u64 { long.push_bytes(line) }
+    let a = monacula.code.Code.of(ts(), long.clone())
+    let b = monacula.code.Code.of(ts(), move long)
+    let turns: u64 = 0
+    loop {
+        let x = a.work(mut e, view_at(0), 4096)
+        let y = b.work(mut e, view_at(0), 4096)
+        turns += 1
+        if x && y { break }
+        assert turns < 1000
+    }
+    assert right(a) && right(b)
+}
+
+test "a half-typed name is held while the text is open" {
+    let c = monacula.code.Code.stream(ts())
+    let _ = c.push(std.bytes.of_str("const na"))
+    assert c.hold() == 6
+    let _ = c.push(std.bytes.of_str("me ="))
+    assert c.hold() == 12
+    let _ = c.push(std.bytes.of_str(" b"))
+    c.finish()
+    assert c.hold() == c.text().len()
+}

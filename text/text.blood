@@ -1,0 +1,83 @@
+/// One text value: the bytes it was opened with, never changed, and an append-only store of typed bytes.
+/// A tree of pieces gives their order. All places are byte offsets from the start.
+namespace monacula.text
+
+@derive(Copy, Eq)
+pub struct Range { pub from: u64 = 0, pub to: u64 = 0 }
+
+/// Goes up by one with every change.
+@derive(Copy, Eq)
+pub struct Rev { pub n: u64 = 0 }
+
+/// `to` is the end without the line break, `next` the start of the line after it.
+@derive(Copy, Eq)
+pub struct Line { pub from: u64 = 0, pub to: u64 = 0, pub next: u64 = 0 }
+
+/// What one change did: bytes `[from, old_to)` became `[from, new_to)`,
+/// `old_lines` lines from `line` on became `new_lines`.
+@derive(Copy, Eq)
+pub struct Change {
+    pub rev: Rev = Rev {}
+    pub from: u64 = 0
+    pub old_to: u64 = 0
+    pub new_to: u64 = 0
+    pub line: u64 = 0
+    pub old_lines: u64 = 1
+    pub new_lines: u64 = 1
+}
+
+/// Brings one change back. Holds pieces, not text. Valid once, on the text as it was right after the change.
+pub struct Undo { priv at: u64 = 0, priv ins: u64 = 0, priv pieces: Vec<monacula.text.tree.Item> = [] }
+
+pub struct Edited { pub change: Change, pub undo: Undo }
+
+/// Replace `at` by `[from, to)` of the typed bytes of the same call.
+@derive(Copy, Eq)
+pub struct Cut { pub at: Range = Range {}, pub from: u64 = 0, pub to: u64 = 0 }
+
+/// The text as it was. Release it when done: nodes it holds are kept until then.
+@derive(Copy, Eq)
+pub struct Snapshot { pub rev: Rev = Rev {}, priv tree: monacula.text.tree.Snap }
+
+pub struct Text { priv pieces: monacula.text.tree.Tree = monacula.text.tree.Tree.new(), priv rev: Rev = Rev {} }
+
+pub fn Text.new() -> Text { Text {} }
+
+/// Takes the bytes of a file as they are; they need not be UTF-8.
+pub fn Text.of(move _bytes: Vec<u8>) -> Text { Text {} }
+
+pub fn Text.len(_t: Text) -> u64 { 0 }
+
+/// Line breaks plus one. Only `\n` and `\r\n` break a line.
+pub fn Text.lines(_t: Text) -> u64 { 1 }
+pub fn Text.rev(t: Text) -> Rev { t.rev }
+pub fn Text.memory(_t: Text) -> u64 { 0 }
+
+pub fn Text.line(_t: Text, _n: u64) -> Line { Line {} }
+
+/// The line that holds byte `at`; the end of the text is in the last line.
+pub fn Text.line_of(_t: Text, _at: u64) -> u64 { 0 }
+
+/// UTF-16 units before byte `at`, for language servers and input methods.
+pub fn Text.units_before(_t: Text, _at: u64) -> u64 { 0 }
+pub fn Text.at_units(_t: Text, _units: u64) -> u64 { 0 }
+
+/// The stored bytes of `r`, piece by piece, without a copy, until `f` gives false.
+pub fn Text.parts(_t: Text, _r: Range, _f: |[u8]| -> bool) {}
+
+/// Adds the bytes of `r` to `out`.
+pub fn Text.read(_t: Text, _r: Range, mut _out: Vec<u8>) {}
+
+/// Adds bytes at the end. No undo: this is for streams.
+pub fn Text.push(mut _t: Text, _bytes: [u8]) -> Change { Change {} }
+pub fn Text.edit(mut _t: Text, _at: Range, _bytes: [u8]) -> Edited { Edited { change: Change {}, undo: Undo {} } }
+
+/// Many places at once. `cuts` are sorted, do not overlap and use offsets from before the call.
+/// The changes come in the order they were made, last place first, so undo runs through them backwards.
+pub fn Text.edit_all(mut _t: Text, _cuts: [Cut], _bytes: [u8]) -> Vec<Edited> { [] }
+pub fn Text.undo(mut _t: Text, move _u: Undo) -> Edited { Edited { change: Change {}, undo: Undo {} } }
+
+pub fn Text.snapshot(mut t: Text) -> Snapshot { Snapshot { rev: t.rev, tree: t.pieces.snapshot() } }
+pub fn Text.release(mut t: Text, s: Snapshot) { t.pieces.release(s.tree) }
+pub fn Text.len_at(_t: Text, _s: Snapshot) -> u64 { 0 }
+pub fn Text.parts_at(_t: Text, _s: Snapshot, _r: Range, _f: |[u8]| -> bool) {}

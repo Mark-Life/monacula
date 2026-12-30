@@ -1,0 +1,140 @@
+/// What `monacula.text` must do. Every answer is compared with a plain byte list. Do not weaken: see DESIGN.md.
+namespace monacula.text.contract
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+priv fn bytes_of(t: monacula.text.Text, r: monacula.text.Range) -> Vec<u8> { let out: Vec<u8> = []; t.read(r, mut out); out }
+priv fn whole(t: monacula.text.Text) -> Vec<u8> { bytes_of(t, monacula.text.Range { from: 0, to: t.len() }) }
+
+priv fn replaced(old: [u8], from: u64, to: u64, put: [u8]) -> Vec<u8> {
+    let out = old[0..from].to_vec()
+    out.push_bytes(put)
+    out.push_bytes(old[to..old.len])
+    out
+}
+
+priv fn start_bytes() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..300u64 { out.push_bytes(std.bytes.of_str("let line_$i = \"é值😀\" // $i\r\n")) }
+    out
+}
+
+const BITS: [str; 6] = ["x", "\n", "a\r\nb\n", "é", "😀", "long enough to cross a few pieces\n\n"]
+
+/// UTF-16 units of `b`, which is cut between characters.
+priv fn units(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b { if (x & 0xC0u8) != 0x80u8 { n += if x >= 0xF0u8 { 2 } else { 1 } } }
+    n
+}
+
+/// A place between characters at or before `at`.
+priv fn floor(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i > 0 && i < b.len && (b[i] & 0xC0u8) == 0x80u8 { i -= 1 }
+    i
+}
+
+priv fn same_lines(t: monacula.text.Text, b: [u8]) -> bool {
+    if t.lines() != std.bytes.count_byte(b, '\n') + 1 { return false }
+    let from: u64 = 0
+    for n in 0..t.lines() {
+        let hit = std.bytes.find_byte(b, from, b.len, '\n')
+        let next = std.num.min(hit + 1, b.len)
+        let to = if hit < b.len && hit > from && b[hit - 1] == '\r' { hit - 1 } else { std.num.min(hit, b.len) }
+        if t.line(n) != (monacula.text.Line { from, to, next }) || t.line_of(from) != n { return false }
+        from = next
+    }
+    true
+}
+
+test "an opened text gives its bytes, lines and units back" {
+    let b = start_bytes()
+    let t = monacula.text.Text.of(b.clone())
+    assert whole(t) == b
+    assert same_lines(t, b)
+    for i in 0..200u64 {
+        let at = floor(b, i * 37)
+        assert t.units_before(at) == units(b.view_of()[0..at])
+        assert t.at_units(t.units_before(at)) == at
+    }
+}
+
+test "an empty text has one empty line" {
+    let t = monacula.text.Text.new()
+    assert t.len() == 0 && t.lines() == 1 && t.line(0) == monacula.text.Line {}
+    let c = t.push(std.bytes.of_str("a\nb"))
+    assert c == monacula.text.Change { rev: monacula.text.Rev { n: 1 }, from: 0, old_to: 0, new_to: 3, line: 0, old_lines: 1, new_lines: 2 }
+    assert t.line(1) == monacula.text.Line { from: 2, to: 3, next: 3 }
+}
+
+test "random edits, undo and redo equal a byte list" {
+    for start in 1..9u64 {
+        let seed = start
+        let b = start_bytes()
+        let t = monacula.text.Text.of(b.clone())
+        let undos: Vec<monacula.text.Undo> = []
+        let olds: Vec<Vec<u8>> = [b.clone()]
+        for _ in 0..200u64 {
+            let from = floor(b, next(mut seed, b.len() + 1))
+            let to = floor(b, std.num.min(b.len(), from + next(mut seed, 3) * next(mut seed, 90)))
+            let put = std.bytes.of_str(BITS[next(mut seed, 6)])
+            let rev = t.rev().n
+            let e = t.edit(monacula.text.Range { from, to }, put)
+            assert e.change.rev.n == rev + 1 && t.rev() == e.change.rev
+            assert e.change.from == from && e.change.old_to == to && e.change.new_to == from + put.len()
+            assert e.change.new_lines == std.bytes.count_byte(put, '\n') + 1
+            assert e.change.old_lines == std.bytes.count_byte(b.view_of()[from..to], '\n') + 1
+            assert e.change.line == std.bytes.count_byte(b.view_of()[0..from], '\n')
+            b = replaced(b, from, to, put)
+            undos.push(e.undo)
+            olds.push(b.clone())
+        }
+        assert whole(t) == b && same_lines(t, b)
+        let redos: Vec<monacula.text.Undo> = []
+        while undos.len() > 0 {
+            let e = t.undo(undos.pop()?)
+            redos.push(e.undo)
+            assert whole(t) == olds[undos.len()]
+        }
+        while redos.len() > 0 { let _ = t.undo(redos.pop()?) }
+        assert whole(t) == b && same_lines(t, b)
+    }
+}
+
+test "many places in one call" {
+    let b = std.bytes.of_str("one two one two one")
+    let t = monacula.text.Text.of(b.clone())
+    let cuts: [monacula.text.Cut; 3] = [monacula.text.Cut { at: monacula.text.Range { from: 0, to: 3 }, from: 0, to: 2 }, monacula.text.Cut { at: monacula.text.Range { from: 8, to: 11 }, from: 2, to: 2 }, monacula.text.Cut { at: monacula.text.Range { from: 19, to: 19 }, from: 2, to: 4 }]
+    let es = t.edit_all(cuts, std.bytes.of_str("11\n2"))
+    assert whole(t) == std.bytes.of_str("11 two  two one\n2")
+    while es.len() > 0 { let e = es.pop()?; let _ = t.undo(move e.undo) }
+    assert whole(t) == b
+}
+
+test "a snapshot stays as it was while the text changes" {
+    let b = start_bytes()
+    let t = monacula.text.Text.of(b.clone())
+    let s = t.snapshot()
+    for i in 0..500u64 { let _ = t.edit(monacula.text.Range { from: i * 7, to: i * 7 + 3 }, std.bytes.of_str("snapshot")) }
+    let got: Vec<u8> = []
+    t.parts_at(s, monacula.text.Range { from: 0, to: t.len_at(s) }) { p => got.push_bytes(p); true }
+    assert got == b
+    t.release(s)
+}
+
+test "a stream of small chunks equals the whole" {
+    let b = start_bytes()
+    let t = monacula.text.Text.new()
+    let at: u64 = 0
+    while at < b.len() {
+        let to = std.num.min(at + 1 + at % 23, b.len())
+        let _ = t.push(b.view_of()[at..to])
+        at = to
+    }
+    assert whole(t) == b && same_lines(t, b)
+}
