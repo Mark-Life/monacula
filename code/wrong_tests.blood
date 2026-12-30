@@ -1,0 +1,70 @@
+/// Wrong calls in every language: any place, any order, any bytes. None may trap, and the pages still fit the text.
+namespace monacula.code.wrong
+
+const PARTS: [str; 16] = ["\"", "'", "/*", "*/", "\n", "{", "}", "(", "<a b=", ">", "\r\n", "\u{0}", "\u{e9}", "x1 ", "# ", "=> "]
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+
+fn any(mut seed: u64, len: u64) -> u64 { [0u64, 1, len, len + 1, std.u64.MAX, std.u64.MAX - 1, 0x8000_0000_0000_0000, next(mut seed, len + 2)][next(mut seed, 8)] }
+fn range(mut seed: u64, len: u64) -> monacula.text.Range { monacula.text.Range { from: any(mut seed, len), to: any(mut seed, len) } }
+
+fn some(mut seed: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..next(mut seed, [2u64, 40, 400][next(mut seed, 3)]) {
+        if next(mut seed, 6) == 0 { b.push(next(mut seed, 256).to_u8()) } else { b.push_str(PARTS[next(mut seed, 16)]) }
+    }
+    b
+}
+
+fn session(lang: monacula.colors.Lang, other: monacula.colors.Lang, mut seed: u64) {
+    let e = monacula.colors.Engine.new()
+    let c = if next(mut seed, 2) == 0 { monacula.code.Code.stream(lang) } else { monacula.code.Code.of(lang, some(mut seed)) }
+    let undos: Vec<monacula.text.Undo> = []
+    for _ in 0..40u64 {
+        let (n, lines) = (c.text().len(), c.text().lines())
+        match next(mut seed, 8) {
+            0 => { let _ = c.push(some(mut seed)) }
+            1 => { let x = c.edit(range(mut seed, n), some(mut seed)); undos.push(x.undo) }
+            2 => {
+                let bytes = some(mut seed)
+                let cuts: Vec<monacula.code.Cut> = []
+                for _ in 0..next(mut seed, 4) { cuts.push(monacula.code.Cut { at: range(mut seed, n), from: any(mut seed, bytes.len()), to: any(mut seed, bytes.len()) }) }
+                for x in c.edit_all(cuts, bytes) { undos.push(x.undo.clone()) }
+            }
+            3 => {
+                let k = next(mut seed, undos.len() + 1)
+                if undos.try_remove(k) is .Some(u) { let _ = c.undo(move u) }
+            }
+            4 => if next(mut seed, 4) == 0 { c.relang(other) } else { c.finish() }
+            _ => { let _ = c.work(mut e, range(mut seed, lines), any(mut seed, 5000)) }
+        }
+        let line = any(mut seed, c.text().lines())
+        let tokens = c.tokens(line)
+        assert c.token_at(line, any(mut seed, 100)).k <= tokens.len
+        let _ = c.is_sure(line)
+        assert c.hold() <= c.text().len() && c.audit()
+    }
+}
+
+test "no call traps in any language" {
+    let seed: u64 = 3
+    let last = monacula.colors.PLAIN
+    for name in monacula.colors.gen.LANGS {
+        let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+        for _ in 0..3u64 { session(lang, last, mut seed) }
+        last = lang
+    }
+}
+
+test "a file that only opens brackets does not fill the memory" {
+    let e = monacula.colors.Engine.new()
+    let b: Vec<u8> = []
+    while b.len() < 400_000 { b.push_str("{\n") }
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("json") ?? monacula.colors.PLAIN, move b)
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 100_000) {}
+    assert c.color_memory() < 200_000_000 && c.audit()
+}

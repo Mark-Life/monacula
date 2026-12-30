@@ -69,20 +69,23 @@ fn snap(t: monacula.text.Text, at: u64) -> u64 {
     if at <= l.from || at >= l.to { at } else { last_cell(t, at + 1) }
 }
 
-pub fn left_of(t: monacula.text.Text, at: u64) -> u64 {
+pub fn left_of(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     if at == 0 { return 0 }
     let n = t.line_of(at)
     let l = t.line(n)
     if at == l.from { t.line(n - 1).to } else if at > l.to { l.to } else { last_cell(t, at) }
 }
 
-pub fn right_of(t: monacula.text.Text, at: u64) -> u64 {
+pub fn right_of(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let s = behind(t, at)
     if s.is_empty() { t.line(t.line_of(at)).next } else { at + cell_end(s, 0) }
 }
 
 /// The start of the word before `at`; at the start of a line the end of the line above.
-pub fn word_left(t: monacula.text.Text, at: u64) -> u64 {
+pub fn word_left(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let s = before(t, at)
     let b: [u8] = s
     let k = b.len
@@ -93,7 +96,8 @@ pub fn word_left(t: monacula.text.Text, at: u64) -> u64 {
     snap(t, at - (b.len - k))
 }
 
-pub fn word_right(t: monacula.text.Text, at: u64) -> u64 {
+pub fn word_right(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let s = behind(t, at)
     let b: [u8] = s
     let k: u64 = 0
@@ -106,7 +110,8 @@ pub fn word_right(t: monacula.text.Text, at: u64) -> u64 {
 }
 
 /// Letters, blanks or signs around the character at `at`; at the end of a line those before it.
-pub fn word_at(t: monacula.text.Text, at: u64) -> monacula.text.Range {
+pub fn word_at(t: monacula.text.Text, place: u64) -> monacula.text.Range {
+    let at = std.num.min(place, t.len())
     let l = t.line(t.line_of(at))
     if at >= l.to && l.to > l.from { return word_at(t, left_of(t, l.to)) }
     let (left, right) = (before(t, at), behind(t, at))
@@ -122,7 +127,8 @@ pub fn word_at(t: monacula.text.Text, at: u64) -> monacula.text.Range {
 }
 
 /// The first character of the line that is not blank; from there the start of the line.
-pub fn home(t: monacula.text.Text, at: u64) -> u64 {
+pub fn home(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let l = t.line(t.line_of(at))
     let ink = snap(t, l.from + indent(t, l).len())
     if at == ink { l.from } else { ink }
@@ -142,7 +148,7 @@ pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, C
 /// The change that an event asks for, if the pane shows an editor.
 pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
     let t = c.text()
-    let at = p.select
+    let at = p.chosen(t)
     let empty = at.from == at.to
     match e {
         .Type(s) => Wish.Replace { at, text: s.clone() }
@@ -151,9 +157,9 @@ pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
             .Enter => {
                 let l = t.line(t.line_of(at.from))
                 let blank = indent(t, l)
-                Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from - l.from)]}" }
+                Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from.saturating_sub(l.from))]}" }
             }
-            .Tab => Wish.Replace { at, text: std.text.repeat(" ", look.tab) }
+            .Tab => Wish.Replace { at, text: std.text.repeat(" ", look.stop()) }
             .Backspace => {
                 let from = if mods.cmd { t.line(t.line_of(at.from)).from } else if mods.opt { word_left(t, at.from) } else { left_of(t, at.from) }
                 Wish.Replace { at: if empty { monacula.text.Range { from, to: at.to } } else { at }, text: "" }
@@ -171,6 +177,6 @@ pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
 /// The selected text, exactly as it is stored, but always UTF-8.
 pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str {
     let b: Vec<u8> = []
-    c.text().read(p.select, mut b)
+    c.text().read(p.chosen(c.text()), mut b)
     lossy(move b)
 }

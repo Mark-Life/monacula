@@ -48,9 +48,9 @@ priv fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.
     if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
 }
 
-priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() - p.top).to_f32() }
+priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() - p.scroll(true)).to_f32() }
 
-priv fn x_of(p: Pane, look: Look, column: u64) -> f32 { (column.to_f64() * look.cell.to_f64() - p.left).to_f32() }
+priv fn x_of(p: Pane, look: Look, column: u64) -> f32 { (column.to_f64() * look.wide().to_f64() - p.scroll(false)).to_f32() }
 
 /// Puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
 priv fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
@@ -63,34 +63,35 @@ priv fn numbers<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: 
     if !look.numbers { return }
     let dim = mix(theme, 0.5)
     let bright = mix(theme, 0.9)
-    let here = c.text().line_of(p.caret())
+    let here = c.text().line_of(p.here(c.text()))
     let shown = p.lines(c, look)
     for n in shown.from..shown.to {
         let s = "${n + 1}"
-        let w = s.len().to_f32() * look.cell
-        put(mut v, s, gutter - 2.0 * look.cell - w, y_of(p, look, n), w + look.cell, look, look.face, if p.focused && n == here { bright } else { dim })
+        let w = s.len().to_f32() * look.wide()
+        put(mut v, s, gutter - 2.0 * look.wide() - w, y_of(p, look, n), w + look.wide(), look, look.face, if p.focused && n == here { bright } else { dim })
     }
 }
 
 priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool) {
     let t = c.text()
     let row = look.row()
-    let cell = look.cell
-    let first = (p.left / cell.to_f64()).to_u64()
-    let last = first + (p.size.w / cell).to_u64() + 2
+    let cell = look.wide()
+    let first = whole(p.left / cell.to_f64())
+    let last = first + whole((p.size.w / cell).to_f64()) + 2
     let shown = p.lines(c, look)
     let hold = c.hold()
+    let select = p.chosen(t)
     let chosen = mix(theme, if p.focused { 0.22 } else { 0.14 })
     let plain = color(theme.text)
     let all: Vec<Run> = []
     for n in shown.from..shown.to {
         let l = t.line(n)
         let y = y_of(p, look, n)
-        let here = p.caret() >= l.from && p.caret() <= l.to
-        if caret && here && p.select.from == p.select.to { rect(mut v, 0.0, y, p.size.w, row, mix(theme, 0.05), 0.0) }
-        if p.select.from < l.next && p.select.to > l.from && p.select.from < p.select.to {
-            let a = std.num.max(p.seek(t, n, l, look, p.select.from.saturating_sub(l.from), last).column, first.saturating_sub(1))
-            let b = std.num.max(p.seek(t, n, l, look, p.select.to - l.from, last).column + (if p.select.to > l.to { 1 } else { 0 }), a)
+        let here = p.here(t) >= l.from && p.here(t) <= l.to
+        if caret && here && select.from == select.to { rect(mut v, 0.0, y, p.size.w, row, mix(theme, 0.05), 0.0) }
+        if select.from < l.next && select.to > l.from && select.from < select.to {
+            let a = std.num.max(p.seek(t, n, l, look, select.from.saturating_sub(l.from), last).column, first.saturating_sub(1))
+            let b = std.num.max(p.seek(t, n, l, look, select.to - l.from, last).column + (if select.to > l.to { 1 } else { 0 }), a)
             rect(mut v, x_of(p, look, a), y, (b - a).to_f32() * cell, row, chosen, 0.0)
         }
         let start = p.seek(t, n, l, look, std.u64.MAX, first)
@@ -105,7 +106,7 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
             put(mut v, s[r.from - start.at..r.to - start.at], x_of(p, look, r.column), y, (r.cells + 2).to_f32() * cell, look, face, if r.kind == monacula.colors.NONE { plain } else { color(ink.color) })
         }
         if caret && here && p.focused {
-            let x = x_of(p, look, p.seek(t, n, l, look, p.caret() - l.from, last).column)
+            let x = x_of(p, look, p.seek(t, n, l, look, p.here(t) - l.from, last).column)
             rect(mut v, x - 1.0, y + 1.0, 2.0, row - 2.0, color(theme.ink(monacula.colors.Kind.named("function") ?? monacula.colors.NONE).color), 1.0)
         }
     }
@@ -117,6 +118,6 @@ priv fn thumb<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Lo
     let h = p.size.h.to_f64()
     if all <= h || h <= 0.0 { return }
     let size = std.num.max(h * h / all, 24.0)
-    let y = p.top / (all - h) * (h - size)
+    let y = p.scroll(true) / (all - h) * (h - size)
     rect(mut v, p.size.w - gutter - 8.0, y.to_f32(), 5.0, size.to_f32(), mix(theme, 0.25), 2.5)
 }

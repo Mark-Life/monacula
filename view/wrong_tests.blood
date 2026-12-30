@@ -1,0 +1,89 @@
+/// Wrong numbers from a window, an app or a pane that missed a change. None may trap.
+namespace monacula.view.paint
+
+const NUMBERS: [f32; 12] = [0.0, 1.0, -1.0, 100.0, -5000.0, 0.0001, 1000000.0, 100000000000000000000.0, -100000000000000000000.0, 340000000000000000000000000000000000000.0, 7.2, 13.0]
+const BITS: [str; 10] = ["a", "\t", "\n", "\u{65e5}", "e\u{301}", "\u{1f468}\u{200d}\u{1f469}", " ", "x = 1", "\r\n", "(\"b\")"]
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+
+fn any(mut seed: u64) -> f32 {
+    let k = next(mut seed, 14)
+    if k == 12 { return 0.0 / NUMBERS[0] }
+    if k == 13 { return 1.0 / NUMBERS[0] }
+    NUMBERS[k]
+}
+fn place(mut seed: u64, len: u64) -> u64 { [0u64, 1, len, len + 1, std.u64.MAX, std.u64.MAX - 1, next(mut seed, len + 1), next(mut seed, len + 1)][next(mut seed, 8)] }
+
+fn some(mut seed: u64, long: bool) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..next(mut seed, if long { 8000 } else { 60 }) { if next(mut seed, 40) == 0 { b.push(next(mut seed, 256).to_u8()) } else if !long || next(mut seed, 9000) == 0 { b.push_str(BITS[next(mut seed, 10)]) } else { b.push_str("ab\u{e9} ") } }
+    b
+}
+
+fn event(mut seed: u64) -> monacula.view.Event {
+    let (x, y, mods) = (any(mut seed), any(mut seed), ui.Mods { shift: next(mut seed, 2) == 0, cmd: next(mut seed, 3) == 0, opt: next(mut seed, 3) == 0 })
+    let keys: Vec<ui.KeyIn> = [ui.KeyIn.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown, .Enter, .Tab, .Backspace, .Delete, .Char { ch: 'a' }]
+    match next(mut seed, 8) {
+        0 => .Size(ui.Size { w: x, h: y })
+        1 => .Scroll { dx: x, dy: y }
+        2 => .Down { x, y, clicks: next(mut seed, 5).to_u32(), extend: next(mut seed, 2) == 0 }
+        3 => .Drag { x, y }
+        4 => .Type("q\t")
+        5 => .Focus(next(mut seed, 2) == 0)
+        _ => .Key { key: keys[next(mut seed, 13)].clone(), mods }
+    }
+}
+
+fn look_of(mut seed: u64) -> monacula.view.Look {
+    if next(mut seed, 2) == 0 { return look() }
+    monacula.view.Look { cell: any(mut seed), size_pt: any(mut seed), line_height: any(mut seed), tab: place(mut seed, 8), numbers: next(mut seed, 2) == 0 }
+}
+
+struct Wild { c: monacula.code.Code, p: monacula.view.Pane, look: monacula.view.Look }
+
+/// Builds the picture of a pane as a window does.
+fn shown(w: Wild) {
+    let scene = ui.Scene.new<Msg>(W, H)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(w, mut host, ui.OutlineText {}, { w, mut v => monacula.view.edit(mut v, "code", w.c, w.p, w.look, theme(), { move _ => Msg {} }) })
+}
+
+test "no size, place, look or missed change traps" {
+    let seed: u64 = 9
+    let e = monacula.colors.Engine.new()
+    let lang = monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN
+    for round in 0..60u64 {
+        let w = Wild { c: monacula.code.Code.of(lang, some(mut seed, round % 6 == 0)), p: monacula.view.Pane.new(), look: look_of(mut seed) }
+        for _ in 0..60u64 {
+            let n = w.c.text().len()
+            match next(mut seed, 12) {
+                0 => {
+                    let x = w.c.edit(monacula.text.Range { from: place(mut seed, n), to: place(mut seed, n) }, some(mut seed, false))
+                    if next(mut seed, 3) > 0 { w.p.moved(w.c, w.look, x.change) }
+                }
+                1 => w.p.moved(w.c, w.look, monacula.text.Change { rev: w.c.text().rev(), from: place(mut seed, n), old_to: place(mut seed, n), new_to: place(mut seed, n), line: place(mut seed, 9), old_lines: place(mut seed, 9), new_lines: place(mut seed, 9) })
+                2 => if next(mut seed, 4) == 0 { w.c = monacula.code.Code.of(lang, some(mut seed, false)) } else { w.look = look_of(mut seed) }
+                3 => {
+                    w.p.select = monacula.text.Range { from: place(mut seed, n), to: place(mut seed, n) }
+                    w.p.top = any(mut seed).to_f64()
+                    w.p.left = any(mut seed).to_f64()
+                }
+                4 => w.p.go(place(mut seed, n), place(mut seed, n))
+                5 => w.p.reveal(w.c, w.look)
+                _ => {
+                    let x = event(mut seed)
+                    let _ = w.p.wish(w.c, w.look, x)
+                    w.p.apply(w.c, w.look, x)
+                }
+            }
+            let _ = w.c.work(mut e, w.p.lines(w.c, w.look), 4096)
+            let _ = w.p.selected(w.c)
+            let _ = w.p.at(w.c, w.look, any(mut seed), any(mut seed))
+            shown(w)
+        }
+    }
+}
