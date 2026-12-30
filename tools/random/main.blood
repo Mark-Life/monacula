@@ -66,22 +66,27 @@ fn session(start: u64, mut e: monacula.colors.Engine, mut checker: monacula.colo
     .None
 }
 
-fn open(mut seed: u64) -> Doc {
-    // Languages with a lexer that can rest in a long line come up more often.
+/// Languages with a lexer that can rest in a long line come up more often.
+fn lang_of(mut seed: u64) -> monacula.colors.Lang {
     let name = if one_in(mut seed, 3) { ["typescript", "javascript", "tsx", "jsx", "json", "jsonc", "json5", "jsonl"][next(mut seed, 8)] } else { monacula.colors.gen.LANGS[next(mut seed, monacula.colors.gen.LANGS.len)] }
-    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+}
+
+fn open(mut seed: u64) -> Doc {
+    let lang = lang_of(mut seed)
     let stream = one_in(mut seed, 3)
     let bytes = if stream { [] } else { opening(mut seed) }
     let c = if stream { monacula.code.Code.stream(lang) } else { monacula.code.Code.of(lang, bytes.clone()) }
-    let look = monacula.view.Look { cell: 7.25, tab: 1 + next(mut seed, 8) }
+    let look = look_of(mut seed)
     let pane = if one_in(mut seed, 2) { monacula.view.Pane.following() } else { monacula.view.Pane.new() }
-    pane.apply(c, look, .Size(ui.Size { w: W, h: H }))
-    Doc { c: move c, bytes: move bytes, pane: move pane, look }
+    let d = Doc { c: move c, bytes: move bytes, pane: move pane, look }
+    resize(mut d, mut seed)
+    d
 }
 
 /// One thing that a user, a stream or a frame does.
 fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str> {
-    match next(mut seed, 12) {
+    match next(mut seed, 13) {
         0 | 1 => {
             let new = bits(mut seed, next(mut seed, 12), one_in(mut seed, 2))
             let x = d.c.push(new)
@@ -117,9 +122,35 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str>
             if all_of(d.c.text()) != d.bytes { return .Some("a redo") }
         }
         6 => { d.pane.apply(d.c, d.look, key(mut seed)); return caret_is_hidden(d) }
-        7 | 8 => d.pane.apply(d.c, d.look, event(mut seed))
+        7 => match next(mut seed, 4) {
+            0 => return many(mut d, mut seed)
+            1 => if one_in(mut seed, 4) { d.c.relang(lang_of(mut seed)) }
+            _ => resize(mut d, mut seed)
+        }
+        8 | 9 => d.pane.apply(d.c, d.look, event(mut seed))
         _ => { let _ = d.c.work(mut e, d.pane.lines(d.c, d.look), 1 + next(mut seed, 30_000)) }
     }
+    .None
+}
+
+/// The same text put in at up to six places at once.
+fn many(mut d: Doc, mut seed: u64) -> Option<str> {
+    let new = bits(mut seed, next(mut seed, 4), one_in(mut seed, 2))
+    let cuts: Vec<monacula.code.Cut> = []
+    let at: u64 = 0
+    for _ in 0..next(mut seed, 7) {
+        let from = at + next(mut seed, d.bytes.len() - at + 1)
+        at = std.num.min(from + next(mut seed, 20), d.bytes.len())
+        cuts.push(monacula.code.Cut { at: monacula.text.Range { from, to: at }, from: 0, to: new.len() })
+    }
+    for x in d.c.edit_all(cuts, new) { d.undos.push(x.undo.clone()) }
+    for i in 0..cuts.len() {
+        let c = cuts[cuts.len() - 1 - i]
+        d.olds.push(d.bytes.clone())
+        d.bytes = replaced(d.bytes, c.at.from, c.at.to, new)
+    }
+    // The pane has not heard of these changes: it must take care of itself.
+    d.pane.apply(d.c, d.look, .Size(d.size))
     .None
 }
 
