@@ -38,23 +38,24 @@ fn Js.rest(mut s: Js) {
 @inline(always)
 priv fn bit(x: bool, at: u8) -> u8 { if x { 1u8 << at } else { 0 } }
 
+@inline(always)
+priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) }
+
 fn Js.save(s: Js, mut image: std.bytes.Bytes) {
-    image.push_u32_le(JS_IMAGE)
-    image.push_u32_le(s.seen.to_u32() | (s.seen2.to_u32() << 8) | (s.prev.to_u32() << 16) | (s.mode.to_u32() << 24))
-    image.push_byte(bit(s.newline_before, 0) | bit(s.import, 1) | bit(s.closed_block, 2) | bit(s.params.waits, 3) | bit(s.params.pattern, 4))
-    image.push_byte(s.ternaries_outside)
-    image.push_u16_le(s.brackets.len().to_u16())
-    image.push_u16_le(s.holes.len().to_u16())
-    image.push_u16_le(s.insides.len().to_u16())
-    image.push_u32_le(s.tags.len().to_u32())
-    for x in [s.depth.to_u32(), s.marker, s.inside, s.params.parens, s.params.mask, s.params.inside, s.params.angles, s.params.head_angles, s.more_brackets, s.more_tags] { image.push_u32_le(x) }
+    let p = s.params
+    let bits = bit(s.newline_before, 0) | bit(s.import, 1) | bit(s.closed_block, 2) | bit(p.waits, 3) | bit(p.pattern, 4)
+    image.push_u64_le(pair(JS_IMAGE, s.seen.to_u32() | (s.seen2.to_u32() << 8) | (s.prev.to_u32() << 16) | (s.mode.to_u32() << 24)))
+    image.push_u64_le(pair(bits.to_u32() | (s.ternaries_outside.to_u32() << 8) | (s.brackets.len().to_u32() << 16), s.holes.len().to_u32() | (s.insides.len().to_u32() << 16)))
+    image.push_u64_le(pair(s.tags.len().to_u32(), s.depth.to_u32()))
+    image.push_u64_le(pair(s.marker, s.inside))
+    image.push_u64_le(pair(p.parens, p.mask))
+    image.push_u64_le(pair(p.inside, p.angles))
+    image.push_u64_le(pair(p.head_angles, s.more_brackets))
+    image.push_u32_le(s.more_tags)
     for x in s.brackets { image.push_byte(x) }
     for x in s.holes { image.push_u32_le(x.to_u32()) }
     for x in s.insides { image.push_u32_le(x) }
-    for x in s.tags {
-        image.push_u32_le(x.mode.to_u32())
-        image.push_u32_le(x.depth.to_u32())
-    }
+    for x in s.tags { image.push_u64_le(pair(x.mode.to_u32(), x.depth.to_u32())) }
 }
 
 /// An image of another lexer gives the state of a new text.
