@@ -1,0 +1,159 @@
+/// The rows of the table "Measured" in DESIGN.md.
+namespace monacula.bench.times
+
+fn table(small: Vec<u8>, large: Vec<u8>) needs { std.sys.Stdio } {
+    let e = monacula.colors.Engine.new()
+    let ten = times(large, 10)
+    whole("10k", large, 40, mut e)
+    whole("100k", ten, 9, mut e)
+    keys("10k", large, 3000, mut e)
+    keys("100k", ten, 3000, mut e)
+    top("10k", large, 80, mut e)
+    top("100k", ten, 24, mut e)
+    stream("new", [], small, mut e)
+    stream("100k", ten, small, mut e)
+    line(joined(large, 1_000_000), mut e)
+    let million = repeated(large, 1_000_000)
+    jump(million, mut e)
+    whole("1M", million, 1, mut e)
+}
+
+fn whole(name: str, b: Vec<u8>, n: u64, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let all: Vec<u64> = []
+    for _ in 0..n {
+        let copy = b.clone()
+        let t = now()
+        let c = monacula.code.Code.of(ts(), move copy)
+        finish(mut c, mut e, 0)
+        all.push(now() - t)
+    }
+    say("$name lines: open and color all", mut all)
+}
+
+/// One key at the end of a random line, then the colors of the screen around it.
+fn keys(name: str, b: Vec<u8>, n: u64, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let c = monacula.code.Code.of(ts(), b.clone())
+    finish(mut c, mut e, 0)
+    let seed: u64 = 9
+    let (edit, all, typed): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for _ in 0..n {
+        let row = next(mut seed, c.text().lines())
+        let to = c.text().line(row).to
+        let t0 = now()
+        let _ = c.edit(monacula.text.Range { from: to, to }, std.bytes.of_str("x"))
+        let t1 = now()
+        let ok = c.work(mut e, screen(row.saturating_sub(20)), STEP)
+        let t2 = now()
+        edit.push(t1 - t0)
+        all.push(t2 - t0)
+        while !ok { ok = c.work(mut e, screen(row), STEP) }
+    }
+    say("$name lines: key at a random place, the edit alone", mut edit)
+    say("$name lines: key at a random place to colors", mut all)
+    let from = c.text().line(c.text().lines() / 2).from
+    for i in 0..n {
+        let t = now()
+        let _ = c.edit(monacula.text.Range { from: from + i % 60, to: from + i % 60 }, std.bytes.of_str(if i % 7 == 6 { "\n" } else { "x" }))
+        let ok = c.work(mut e, screen(c.text().lines() / 2 - 20), STEP)
+        typed.push(now() - t)
+        while !ok { ok = c.work(mut e, screen(0), STEP) }
+    }
+    say("$name lines: typing at one place to colors", mut typed)
+}
+
+/// A backtick in line 3 turns strings and code around in the whole file.
+fn top(name: str, b: Vec<u8>, n: u64, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let (first, step, total): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let c = monacula.code.Code.of(ts(), b.clone())
+    finish(mut c, mut e, 0)
+    let k = c.text().line(3).from
+    let undo: Option<monacula.text.Undo> = .None
+    for i in 0..n {
+        let t0 = now()
+        if i % 2 == 0 { undo = .Some((c.edit(monacula.text.Range { from: k, to: k }, std.bytes.of_str("`"))).undo) } else {
+            let .Some(u) = std.mem.replace(mut undo, .None) else { return }
+            let _ = c.undo(move u)
+        }
+        let done = false
+        let slowest: u64 = 0
+        while !done {
+            let t = now()
+            done = c.work(mut e, screen(0), STEP)
+            if slowest == 0 { first.push(now() - t0) }
+            slowest = std.num.max(slowest, now() - t)
+        }
+        step.push(slowest)
+        total.push(now() - t0)
+    }
+    say("$name lines: backtick in line 3, first step", mut first)
+    say("$name lines: backtick in line 3, slowest step", mut step)
+    say("$name lines: backtick in line 3, whole file", mut total)
+}
+
+/// Chunks of 20 bytes at the end of a text, each followed by its colors.
+fn stream(name: str, start: Vec<u8>, more: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let c = monacula.code.Code.stream(ts())
+    let _ = c.push(start)
+    finish(mut c, mut e, 0)
+    say("$name lines: chunk of 20 bytes to colors", mut chunks(mut c, more, mut e))
+}
+
+fn chunks(mut c: monacula.code.Code, more: Vec<u8>, mut e: monacula.colors.Engine) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let k: u64 = 0
+    while k < more.len() {
+        let to = std.num.min(k + 20, more.len())
+        let t = now()
+        let _ = c.push(more.view_of()[k..to])
+        let _ = c.work(mut e, screen(c.text().lines().saturating_sub(40)), STEP)
+        let _ = c.hold()
+        all.push(now() - t)
+        k = to
+    }
+    all
+}
+
+fn line(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let (total, step, key, edit): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for _ in 0..15u64 {
+        let copy = b.clone()
+        let t0 = now()
+        let c = monacula.code.Code.of(ts(), move copy)
+        finish(mut c, mut e, 0)
+        total.push(now() - t0)
+        let t1 = now()
+        let _ = c.edit(monacula.text.Range { from: 500_000, to: 500_000 }, std.bytes.of_str("x"))
+        edit.push(now() - t1)
+        let done = false
+        let slowest: u64 = 0
+        while !done {
+            let t = now()
+            done = c.work(mut e, screen(0), STEP)
+            slowest = std.num.max(slowest, now() - t)
+        }
+        step.push(slowest)
+        key.push(now() - t1)
+    }
+    say("1 MB line: open and color", mut total)
+    say("1 MB line: key in the middle, the edit alone", mut edit)
+    say("1 MB line: key in the middle to colors", mut key)
+    say("1 MB line: slowest step", mut step)
+    let c = monacula.code.Code.stream(ts())
+    say("100 KB line streamed: chunk of 20 bytes to colors", mut chunks(mut c, b.slice(0, 100_000), mut e))
+}
+
+/// A place in the middle of a file that was never lexed.
+fn jump(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    let (open, first): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..20u64 {
+        let copy = b.clone()
+        let t = now()
+        let c = monacula.code.Code.of(ts(), move copy)
+        open.push(now() - t)
+        let t1 = now()
+        let _ = c.work(mut e, screen(20_000 + i * 40_000), 2500)
+        first.push(now() - t1)
+    }
+    say("1M lines: open only", mut open)
+    say("1M lines: first colors of a far screen", mut first)
+}

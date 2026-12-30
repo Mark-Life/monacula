@@ -1,0 +1,71 @@
+/// One very long line in a pane: what a key, a click, a drag, a scroll and a frame cost at its end.
+namespace monacula.bench.times
+
+@derive(Copy)
+struct Msg {}
+
+struct Case { c: monacula.code.Code, p: monacula.view.Pane }
+
+const LOOK: monacula.view.Look = monacula.view.Look {}
+
+fn event(mut x: Case, e: monacula.view.Event) -> u64 {
+    let t = now()
+    x.p.apply(x.c, LOOK, e)
+    now() - t
+}
+
+/// What an app does for a typed letter, without the colors.
+fn letter(mut x: Case, s: str) -> u64 {
+    let t = now()
+    if x.p.wish(x.c, LOOK, .Type(s.clone())) is .Replace { at, text } {
+        let r = x.c.edit(at, std.bytes.of_str(text))
+        x.p.moved(x.c, LOOK, r.change)
+        x.p.go(r.change.new_to, r.change.new_to)
+        x.p.reveal(x.c, LOOK)
+    }
+    now() - t
+}
+
+fn long_lines() needs { std.sys.Stdio, ui.WindowHost } {
+    std.sys.Stdio.eprintln("line at its end, us\topen\tkey left\tletter\tclick\tdrag\tscroll 2x\tframe\tfirst colors\tall colors")
+    let e = monacula.colors.Engine.new()
+    let theme = monacula.colors.Theme.dark()
+    for mb in [1u64, 16] {
+        for (name, unit) in [("ascii", "const a = 1; "), ("tabs", "const\ta = 1; "), ("accents", "const \u{e9} = 1; "), ("wide", "const \u{540d}\u{524d} = '\u{65e5}\u{672c}\u{8a9e}\u{306e}'; "), ("emoji", "let \u{1f469}\u{200d}\u{1f4bb} = 1; ")] {
+            let c = monacula.code.Code.of(ts(), times(std.bytes.of_str(unit), mb * 1_000_000 / unit.len()))
+            finish(mut c, mut e, 0)
+            let end = c.text().len()
+            let x = Case { c: move c, p: monacula.view.Pane.new() }
+            let open = event(mut x, .Size(ui.Size { w: 480.0, h: 780.0 }))
+            x.p.focused = true
+            x.p.go(end, end)
+            x.p.reveal(x.c, LOOK)
+            let scene = ui.Scene.new<Msg>(480.0, 780.0)
+            let host = ui.Window.headless(ui.tokens.Theme.Dark)
+            let (left, typed, click, drag, scroll, frame, first, all): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [], [], [], [])
+            let runs: u64 = if mb == 1 { 31 } else { 7 }
+            for _ in 0..runs {
+                left.push(event(mut x, .Key { key: .Left, mods: ui.Mods {} }))
+                typed.push(letter(mut x, "x"))
+                click.push(event(mut x, .Down { x: 200.0, y: 5.0, clicks: 1, extend: false }))
+                drag.push(event(mut x, .Drag { x: 300.0, y: 5.0 }))
+                scroll.push(event(mut x, .Scroll { dx: -30.0, dy: 0.0 }) + event(mut x, .Scroll { dx: 30.0, dy: 0.0 }))
+                scene.invalidate()
+                let t = now()
+                let _ = scene.step_host_with(x, mut host, { x, mut v => monacula.view.edit(mut v, "code", x.c, x.p, LOOK, theme, { move _ => Msg {} }) })
+                frame.push(now() - t)
+                let at = x.p.caret()
+                x.p.go(at, at)
+            }
+            for _ in 0..std.num.min(runs, 5) {
+                let _ = letter(mut x, "x")
+                let t = now()
+                let done = x.c.work(mut e, screen(0), STEP)
+                first.push(now() - t)
+                while !done { done = x.c.work(mut e, screen(0), STEP) }
+                all.push(now() - t)
+            }
+            std.sys.Stdio.eprintln("$mb MB $name\t${us(open)}\t${us(median(mut left))}\t${us(median(mut typed))}\t${us(median(mut click))}\t${us(median(mut drag))}\t${us(median(mut scroll))}\t${us(median(mut frame))}\t${us(median(mut first))}\t${us(median(mut all))}")
+        }
+    }
+}
