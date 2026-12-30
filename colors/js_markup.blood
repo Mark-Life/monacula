@@ -1,0 +1,192 @@
+/// JSX: tags, attributes and the text between them. `js.blood` runs one step at a time.
+/// Follows `jsx.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// In a tag, up to its `>`. `depth` counts open type arguments.
+const IN_TAG: u8 = 1
+/// Between `>` and the closing tag.
+const IN_CONTENT: u8 = 2
+/// In `{ }`; `depth` is the brace depth it ends at.
+const IN_BRACES: u8 = 3
+/// In a closing tag, behind its name.
+const IN_CLOSING: u8 = 4
+
+@derive(Copy)
+struct Markup { mode: u8 = 0, depth: i32 = 0 }
+
+/// Deeper tags are counted, not stored: they act as the deepest stored one.
+priv const MOST_TAGS: u64 = 512
+
+@inline(always)
+fn Js.markup(s: Js) -> u8 { if s.tags.len() == 0 { 0 } else { s.tags[s.tags.len() - 1].mode } }
+
+fn Js.markup_depth(s: Js) -> i32 { if s.tags.len() == 0 { 0 } else { s.tags[s.tags.len() - 1].depth } }
+
+fn Js.push_tag(mut s: Js, mode: u8, depth: i32) { if s.tags.len() < MOST_TAGS { s.tags.push(Markup { mode, depth }) } else { s.more_tags += 1 } }
+
+/// What follows an element or a container sees a value before it.
+fn Js.pop_tag(mut s: Js) {
+    if s.more_tags > 0 { s.more_tags -= 1 } else if s.tags.len() > 0 { s.tags.truncate(s.tags.len() - 1) }
+    s.prev = T_IDENT
+    s.seen = T_IDENT
+}
+
+/// `[A-Za-z0-9_$.:-]`
+@inline(always)
+priv fn in_tag_name(c: u8) -> bool { starts_tag(c) || is_digit(c) || c == '.' || c == ':' || c == '-' }
+
+priv fn tag_name_end(b: [u8], from: u64) -> u64 {
+    let at = from
+    while in_tag_name(b[at]) { at += 1 }
+    at
+}
+
+/// Can `<` after this token open an element.
+fn Js.tag_can_start(s: Js, t: u8) -> bool {
+    if t == T_STRING { return false }
+    // `m?<T>()`: type parameters of an optional method.
+    if t == T_QUESTION && s.ternaries() == 0 && s.more_brackets == 0 { return false }
+    s.regexp_allowed(t)
+}
+
+/// Do the bytes behind `<` look like a tag, and not like type parameters.
+fn Js.tag_follows(s: Js, b: [u8], n: u64, from: u64) -> bool {
+    if b[from] == '>' { return true }
+    if from >= n || !starts_tag(b[from]) { return false }
+    let at = tag_name_end(b, from)
+    if s.types {
+        if b[from..at] == b"const" {
+            let name = blanks_end(b, n, at)
+            if name > at && starts_tag(b[name]) { at = tag_name_end(b, name) }
+        }
+        at = blanks_end(b, n, at)
+        if b[at] == ',' || b[at] == '=' { return false }
+        if b[at] == '<' { return true }
+        if at + 7 <= n && b[at..at + 7] == b"extends" && !in_tag_name(b[at + 7]) {
+            let c = b[blanks_end(b, n, at + 7)]
+            if c != '=' && c != '>' && c != '/' { return false }
+        }
+    } else { at = blanks_end(b, n, at) }
+    let c = b[at]
+    // The tag may go on in the next line.
+    c == 0 || c == '\n' || c == '\r' || c == '>' || c == '/' || c == '{' || starts_tag(c) || c == '"' || c == '\''
+}
+
+/// Reads the name of a tag; capitals or a dot make it a component.
+fn Js.tag_name(mut s: Js, b: [u8], mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let dotted = false
+    while in_tag_name(b[s.at]) {
+        if b[s.at] == '.' { dotted = true }
+        s.at += 1
+    }
+    pen.emit_some(b, if dotted || is_upper(b[from]) { monacula.colors.kind.TAG_COMPONENT_JSX } else { monacula.colors.kind.TAG_JSX }, from, s.at, mut out)
+}
+
+/// `{` goes through the scanner, so its braces are counted.
+priv fn Js.open_braces(mut s: Js, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let x = s.next(b, n)
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, x.to, mut out)
+    s.push_tag(IN_BRACES, s.depth - 1)
+    s.prev = T_L_BRACE
+}
+
+@inline(always)
+priv fn Js.mark(mut s: Js, b: [u8], kind: u8, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+/// One step of markup in mode `mode`. It goes forward or changes the mode.
+fn Js.markup_step(mut s: Js, b: [u8], n: u64, mode: u8, mut pen: Pen, mut out: Vec<Token>) {
+    match mode {
+        IN_TAG => s.tag_step(b, n, mut pen, mut out)
+        IN_CONTENT => s.content_step(b, n, mut pen, mut out)
+        _ => s.closing_step(b, n, mut pen, mut out)
+    }
+}
+
+/// Blanks, then one attribute part or the end of the tag.
+priv fn Js.tag_step(mut s: Js, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let at = space_end(b, n, s.at)
+    pen.to = at
+    s.at = at
+    if at >= n { return }
+    let c = b[at]
+    let top = s.tags.len() - 1
+    let types = s.tags[top].depth > 0
+    match c {
+        '>' => {
+            s.mark(b, if types { monacula.colors.kind.PUNCTUATION_BRACKET } else { monacula.colors.kind.PUNCTUATION_BRACKET_JSX }, at + 1, mut pen, mut out)
+            if types { s.tags[top].depth -= 1 } else { s.tags[top].mode = IN_CONTENT }
+        }
+        '<' if s.types => {
+            s.mark(b, monacula.colors.kind.PUNCTUATION_BRACKET, at + 1, mut pen, mut out)
+            s.tags[top].depth += 1
+        }
+        '/' if b[at + 1] == '>' => {
+            s.mark(b, monacula.colors.kind.PUNCTUATION_BRACKET_JSX, at + 2, mut pen, mut out)
+            s.pop_tag()
+        }
+        '/' if b[at + 1] == '/' => s.mark(b, monacula.colors.kind.COMMENT, line_end(b, n, at), mut pen, mut out)
+        '/' if b[at + 1] == '*' => {
+            s.mark(b, monacula.colors.kind.COMMENT, comment_end(b, n, at + 2), mut pen, mut out)
+            if comment_open(b, at, s.at, 4) { s.mode = IN_COMMENT }
+        }
+        '{' => s.open_braces(b, n, mut pen, mut out)
+        '"' | '\'' => {
+            let to = find_byte(b, n, at + 1, c)
+            if to == n { s.mode = if c == '"' { IN_DOUBLE_VALUE } else { IN_SINGLE_VALUE } }
+            s.mark(b, monacula.colors.kind.STRING, std.num.min(to + 1, n), mut pen, mut out)
+        }
+        '=' => if types && b[at + 1] == '>' { s.mark(b, monacula.colors.kind.OPERATOR, at + 2, mut pen, mut out) } else { s.mark(b, monacula.colors.kind.PUNCTUATION_DELIMITER_JSX, at + 1, mut pen, mut out) }
+        _ => {
+            if starts_tag(c) { s.mark(b, if types { monacula.colors.kind.TYPE } else { monacula.colors.kind.ATTRIBUTE_JSX }, tag_name_end(b, at), mut pen, mut out) } else { s.mark(b, if types && c == ',' { monacula.colors.kind.PUNCTUATION_DELIMITER } else { monacula.colors.kind.NONE }, at + 1, mut pen, mut out) }
+        }
+    }
+}
+
+/// Blanks, then `>`; any other byte ends the closing tag too.
+priv fn Js.closing_step(mut s: Js, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = space_end(b, n, s.at)
+    pen.to = s.at
+    if s.at >= n {
+        s.tags[s.tags.len() - 1].mode = IN_CLOSING
+        return
+    }
+    if b[s.at] == '>' { s.mark(b, monacula.colors.kind.PUNCTUATION_BRACKET_JSX, s.at + 1, mut pen, mut out) }
+    s.pop_tag()
+}
+
+/// Text, then a tag or `{`. `&name;` in the text is a token of its own.
+priv fn Js.content_step(mut s: Js, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let at = from
+    while true {
+        at = find4(b, n, at, '<', '{', '&', '<')
+        if at >= n || b[at] != '&' { break }
+        let to = at + 1
+        while is_letter(b[to]) || is_digit(b[to]) || b[to] == '#' { to += 1 }
+        if to > at + 1 && b[to] == ';' {
+            pen.emit_some(b, monacula.colors.kind.TEXT_JSX, from, at, mut out)
+            pen.emit(b, monacula.colors.kind.STRING_SPECIAL, to + 1, mut out)
+            from = to + 1
+            at = from
+        } else { at += 1 }
+    }
+    pen.emit_some(b, monacula.colors.kind.TEXT_JSX, from, at, mut out)
+    s.at = at
+    if at >= n { return }
+    if b[at] == '{' { return s.open_braces(b, n, mut pen, mut out) }
+    if b[at + 1] == '/' {
+        s.mark(b, monacula.colors.kind.PUNCTUATION_BRACKET_JSX, at + 2, mut pen, mut out)
+        s.tag_name(b, mut pen, mut out)
+        return s.closing_step(b, n, mut pen, mut out)
+    }
+    if starts_tag(b[at + 1]) || b[at + 1] == '>' {
+        s.mark(b, monacula.colors.kind.PUNCTUATION_BRACKET_JSX, at + 1, mut pen, mut out)
+        s.tag_name(b, mut pen, mut out)
+        return s.push_tag(IN_TAG, 0)
+    }
+    s.mark(b, monacula.colors.kind.TEXT_JSX, at + 1, mut pen, mut out)
+}

@@ -1,0 +1,343 @@
+/// The next token of TypeScript and JavaScript.
+/// Follows `js.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+@derive(Copy)
+struct Lexeme {
+    t: u8 = 0
+    /// Special meaning of a name: `W_...`, else 0.
+    word: u8 = 0
+    from: u64 = 0
+    to: u64 = 0
+}
+
+/// Length of the character that starts with `c`, 0 if none can.
+@overflow(wrap)
+priv fn character(c: u8) -> u64 { if c - 194 <= 50 { (~c).leading_zeros().to_u64() } else { 0 } }
+
+/// Past a name; `from` is behind its first character.
+@inline(always)
+fn ident_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = name_end(b, n, from, false)
+    if b[at] < 128 { at } else { far_ident_end(b, n, at) }
+}
+
+@inline(never)
+priv fn far_ident_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && b[at] >= 128 {
+        let len = character(b[at])
+        if len == 0 || !monacula.colors.gen.continues_name(b, at.to_u32(), len.to_u32()) { break }
+        at = name_end(b, n, at + len, false)
+    }
+    std.num.min(at, n)
+}
+
+/// Past spaces, line breaks, and the few blanks outside ASCII. Notes a line break in `s.newline`.
+@inline(never)
+priv fn Js.blanks(mut s: Js, b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let c = b[at]
+        if is_space(c) {
+            let to = space_end(b, n, at)
+            if find4(b, to, at, '\n', '\r', '\n', '\r') < to { s.newline = true }
+            at = to
+        } else if c == 0xc2 && b[at + 1] == 0xa0 { at += 2 } else if c == 0xe2 && b[at + 1] == 0x80 && (b[at + 2] & 0xfe) == 0xa8 {
+            s.newline = true
+            at += 3
+        } else if c == 0xef && b[at + 1] == 0xbb && b[at + 2] == 0xbf { at += 3 } else { break }
+    }
+    at
+}
+
+/// Reads a token at `s.at` and leaves `s.at` behind it. Comments do not count as the token before.
+@inline(always)
+fn Js.next(mut s: Js, b: [u8], n: u64) -> Lexeme {
+    let x = s.scan(b, n)
+    s.at = x.to
+    if x.to == n { x.t = s.cut_at_end(b, n, x) }
+    if s.mode == 0 && x.t != T_EOF && !is(x.t, REMARK) {
+        s.seen2 = s.seen
+        s.seen = x.t
+    }
+    x
+}
+
+/// A string, template or comment without its end goes on in the next line.
+@inline(never)
+priv fn Js.cut_at_end(mut s: Js, b: [u8], n: u64, x: Lexeme) -> u8 {
+    if x.t == T_INVALID {
+        let c = b[x.from]
+        if c == '`' || c == '}' { s.mode = IN_TEMPLATE } else if c == '"' {
+            s.mode = IN_DOUBLE
+            return T_STRING
+        } else if c == '\'' {
+            s.mode = IN_SINGLE
+            return T_STRING
+        }
+    }
+    if x.t == T_BLOCK_COMMENT && comment_open(b, x.from, n, 4) { s.mode = if is_doc(b, x.from, n) { IN_DOC } else { IN_COMMENT } }
+    x.t
+}
+
+/// `/**` starts a documentation comment, `/**/` does not.
+fn is_doc(b: [u8], from: u64, to: u64) -> bool { b[from + 2] == '*' && (to - from > 4 || comment_open(b, from, to, 4)) }
+
+@inline(always)
+priv fn Js.scan(mut s: Js, b: [u8], n: u64) -> Lexeme {
+    s.newline = s.newline_before
+    s.newline_before = false
+    let at = s.at
+    if b[at] == ' ' && at < n { at += 1 }
+    let c = b[at]
+    if c <= ' ' {
+        at = blanks_end(b, n, at)
+        // Nearly always the end of the line.
+        if b[at] == '\n' && at + 1 == n {
+            s.newline = true
+            at = n
+        }
+        c = b[at]
+    }
+    if c <= ' ' || c >= 128 {
+        at = s.blanks(b, n, at)
+        c = b[at]
+    }
+    if at >= n {
+        s.newline_before = s.newline
+        return Lexeme { t: T_EOF, from: n, to: n }
+    }
+    if is_letter(c) || c == '_' || c == '$' {
+        let to = ident_end(b, n, at + 1)
+        let (t, word) = word_at(b, at, to)
+        if t != T_IDENT && !s.is_keyword(b, t, to) { t = T_IDENT }
+        return Lexeme { t, word, from: at, to }
+    }
+    s.sign(b, n, at, c)
+}
+
+/// A reserved word is a name after a dot and as a key; a `switch` keeps its `default:`.
+@inline(always)
+priv fn Js.is_keyword(s: Js, b: [u8], t: u8, to: u64) -> bool {
+    if s.seen == T_DOT || s.seen == T_QUESTION_DOT || (!s.types && t >= T_ABSTRACT) { return false }
+    let c = b[to]
+    if c == '?' { c = b[to + 1] }
+    if c != ':' { return true }
+    let key = s.seen == T_L_BRACE || s.seen == T_COMMA || (s.seen == T_SEMICOLON && s.types)
+    !(key && (t != T_DEFAULT || !s.in_block()))
+}
+
+/// Every token that is no name.
+@inline(never)
+priv fn Js.sign(mut s: Js, b: [u8], n: u64, at: u64, c: u8) -> Lexeme {
+    let c2 = b[at + 1]
+    let (t, to): (u8, u64) = match c {
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => (T_NUMBER, js_number_end(b, n, at, at + 1, false))
+        '(' => {
+            s.push_bracket(is(s.seen, CONTROL))
+            (T_L_PAREN, at + 1)
+        }
+        ')' | ']' => {
+            s.pop_bracket()
+            (if c == ')' { T_R_PAREN } else { T_R_BRACKET }, at + 1)
+        }
+        '[' => {
+            s.push_bracket(false)
+            (T_L_BRACKET, at + 1)
+        }
+        '{' => {
+            s.push_bracket(!s.regexp_allowed(s.seen) || is(s.seen, BLOCK_AFTER))
+            s.depth += 1
+            (T_L_BRACE, at + 1)
+        }
+        '}' => {
+            if s.holes.len() > 0 && s.holes[s.holes.len() - 1] == s.depth {
+                s.holes.truncate(s.holes.len() - 1)
+                s.template_end(b, n, at + 1)
+            } else {
+                s.pop_bracket()
+                s.depth -= 1
+                (T_R_BRACE, at + 1)
+            }
+        }
+        '.' => if c2 == '.' && b[at + 2] == '.' { (T_SPREAD, at + 3) } else if is_digit(c2) { (T_NUMBER, js_number_end(b, n, at, at + 1, true)) } else { (T_DOT, at + 1) }
+        ',' => (T_COMMA, at + 1)
+        ';' => {
+            s.set_ternaries(0)
+            (T_SEMICOLON, at + 1)
+        }
+        ':' => {
+            let open = s.ternaries()
+            if open > 0 {
+                s.set_ternaries(open - 1)
+                (T_TERNARY_COLON, at + 1)
+            } else { (T_COLON, at + 1) }
+        }
+        '"' | '\'' => js_string_end(b, n, at, at + 1, c)
+        '`' => s.template_end(b, n, at + 1)
+        '=' => if c2 == '>' { (T_ARROW, at + 2) } else if c2 == '=' { (T_OP, at + (if b[at + 2] == '=' { 3 } else { 2 })) } else { (T_EQUAL, at + 1) }
+        '/' => if c2 == '/' { (T_COMMENT, js_line_end(b, n, at + 2)) } else if c2 == '*' { (T_BLOCK_COMMENT, comment_end(b, n, at + 2)) } else if s.regexp_allowed(s.seen) { regexp_end(b, n, at + 1) } else { (T_OP, at + (if c2 == '=' { 2 } else { 1 })) }
+        '&' | '|' | '*' => {
+            let long: u64 = if c2 == c { if b[at + 2] == '=' { 3 } else { 2 } } else if c2 == '=' { 2 } else { 1 }
+            (if long > 1 { T_OP } else if c == '&' { T_AMP } else if c == '|' { T_PIPE } else { T_STAR }, at + long)
+        }
+        '!' => if c2 == '=' { (T_OP, at + (if b[at + 2] == '=' { 3 } else { 2 })) } else { (if s.types && !s.newline && !s.regexp_allowed(s.seen) { T_NON_NULL } else { T_OP }, at + 1) }
+        '?' => s.question(b, n, at, c2)
+        '<' => {
+            let long: u64 = if c2 == '<' { if b[at + 2] == '=' { 3 } else { 2 } } else if c2 == '=' { 2 } else { 1 }
+            (if long > 1 { T_OP } else { T_L_ANGLE }, at + long)
+        }
+        '>' => {
+            if c2 == '>' {
+                let c3 = b[at + 2]
+                if c3 == '>' { if b[at + 3] == '=' { (T_OP, at + 4) } else { (T_R_SHIFT3, at + 3) } } else if c3 == '=' { (T_OP, at + 3) } else { (T_R_SHIFT, at + 2) }
+            } else if c2 == '=' { (T_OP, at + 2) } else { (T_R_ANGLE, at + 1) }
+        }
+        '+' | '-' => if c2 == c { (T_STEP, at + 2) } else { (T_OP, at + (if c2 == '=' { 2 } else { 1 })) }
+        '%' | '^' => (T_OP, at + (if c2 == '=' { 2 } else { 1 }))
+        '~' => (T_OP, at + 1)
+        '@' => (T_AT_IDENT, ident_end(b, n, at + 1))
+        '#' => if c2 == '!' && s.first && at == s.source { (T_HASH_BANG, js_line_end(b, n, at + 2)) } else { (T_HASH_IDENT, ident_end(b, n, at + 1)) }
+        _ => {
+            let len = character(c)
+            if len > 0 && monacula.colors.gen.starts_name(b, at.to_u32(), len.to_u32()) { (T_IDENT, ident_end(b, n, std.num.min(at + len, n))) } else { (T_INVALID, std.num.min(at + std.num.max(len, 1), n)) }
+        }
+    }
+    Lexeme { t, from: at, to }
+}
+
+/// `?` opens a ternary, unless it marks an optional member: then `:`, `)`, `,`, `=`, `;`, `]`, `}`, or in TypeScript
+/// a `(` or `<` without a space, follows in the same line.
+priv fn Js.question(mut s: Js, b: [u8], n: u64, at: u64, c2: u8) -> (u8, u64) {
+    if c2 == '.' && !is_digit(b[at + 2]) { return (T_QUESTION_DOT, at + 2) }
+    if c2 == '?' { return (T_OP, at + (if b[at + 2] == '=' { 3 } else { 2 })) }
+    if !(s.types && (c2 == '(' || c2 == '<')) {
+        match b[blanks_end(b, n, at + 1)] {
+            ':' | ')' | ',' | '=' | ';' | ']' | '}' => {}
+            _ => s.set_ternaries(s.ternaries() + 1)
+        }
+    }
+    (T_QUESTION, at + 1)
+}
+
+/// Digits, letters, `_`, one dot, and a sign after a decimal exponent.
+priv fn js_number_end(b: [u8], n: u64, start: u64, from: u64, dotted: bool) -> u64 {
+    let hex = b[start] == '0' && (b[start + 1] | 32) == 'x'
+    let seen_dot = dotted
+    let before: u8 = 0
+    let at = from
+    while at < n {
+        let c = b[at]
+        if is_letter(c) { seen_dot = true } else if c == '.' && !seen_dot { seen_dot = true } else if !(is_digit(c) || c == '_' || ((c == '+' || c == '-') && !hex && (before | 32) == 'e')) { break }
+        before = c
+        at += 1
+    }
+    at
+}
+
+/// The body starts at `body`. `T_INVALID`: the string has no end in this line.
+fn js_string_end(b: [u8], n: u64, from: u64, body: u64, quote: u8) -> (u8, u64) {
+    let at = body
+    while true {
+        at = find4(b, n, at, quote, '\\', '\n', '\r')
+        if at >= n { return (T_INVALID, n) }
+        let c = b[at]
+        if c == quote { return (T_STRING, at + 1) }
+        // After an escaped line break an open string is a string, as when the line ends there.
+        if c != '\\' { return (if line_end(b, n, from) < at { T_STRING } else { T_INVALID }, at) }
+        at = std.num.min(at + (if b[at + 1] == '\r' && b[at + 2] == '\n' { 3 } else { 2 }), n)
+    }
+    (T_INVALID, n)
+}
+
+/// To the closing backtick, or behind the next `${`.
+fn Js.template_end(mut s: Js, b: [u8], n: u64, from: u64) -> (u8, u64) {
+    let at = from
+    while true {
+        at = find4(b, n, at, '`', '$', '\\', '`')
+        if at >= n { return (T_INVALID, n) }
+        let c = b[at]
+        if c == '`' { return (T_BACKTICK, at + 1) }
+        if c == '$' && b[at + 1] == '{' {
+            at += 2
+            if s.holes.len() >= MOST_HOLES { continue }
+            s.holes.push(s.depth)
+            return (T_DOLLAR_BRACE, at)
+        }
+        at = std.num.min(at + (if c == '\\' { 2 } else { 1 }), n)
+    }
+    (T_INVALID, n)
+}
+
+priv fn regexp_end(b: [u8], n: u64, from: u64) -> (u8, u64) {
+    let at = from
+    let class = false
+    while at < n {
+        let c = b[at]
+        if c == '\n' || c == '\r' { return (T_INVALID, at) }
+        at += 1
+        if c == '\\' {
+            if at < n && (b[at] == '\n' || b[at] == '\r') { return (T_INVALID, at) }
+            if at < n { at += 1 }
+        } else if c == '[' { class = true } else if c == ']' { class = false } else if c == '/' && !class {
+            while is_letter(b[at]) { at += 1 }
+            return (T_REGEXP, at)
+        }
+    }
+    (T_INVALID, n)
+}
+
+/// Line breaks here are also U+2028 and U+2029.
+priv fn js_line_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while true {
+        at = find4(b, n, at, '\n', '\r', 0xe2, '\n')
+        if at + 3 > n || b[at] != 0xe2 || (b[at + 1] == 0x80 && (b[at + 2] & 0xfe) == 0xa8) { return at }
+        at += 3
+    }
+    at
+}
+
+/// Does `/` after this token start a regexp, or divide.
+fn Js.regexp_allowed(s: Js, t: u8) -> bool {
+    if t == T_STRING { return s.newline && (s.seen2 == T_FROM || s.seen2 == T_IMPORT || s.seen2 == T_EXPORT) }
+    if t == T_R_PAREN || t == T_R_BRACE { return s.closed_block }
+    if t >= T_AS && t <= T_TYPE { return t == T_AWAIT || (t == T_OF && s.in_block() && is(s.seen2, ENDS_VALUE)) }
+    if t == T_AT_IDENT { return true }
+    !is(t, ENDS_VALUE) && t != T_STEP
+}
+
+/// Deeper brackets are counted, not stored.
+priv const MOST_BRACKETS: u64 = 1024
+const MOST_HOLES: u64 = 256
+
+/// Bit 0: a control paren or a block. The rest: open ternaries inside this bracket.
+@inline(always)
+priv fn Js.push_bracket(mut s: Js, block: bool) { if s.brackets.len() < MOST_BRACKETS { s.brackets.push(if block { 1 } else { 0 }) } else { s.more_brackets += 1 } }
+
+@inline(always)
+priv fn Js.pop_bracket(mut s: Js) {
+    s.closed_block = false
+    let n = s.brackets.len()
+    if s.more_brackets > 0 { s.more_brackets -= 1 } else if n > 0 {
+        s.closed_block = s.brackets[n - 1] & 1 != 0
+        s.brackets.truncate(n - 1)
+    }
+}
+
+fn Js.in_block(s: Js) -> bool {
+    let n = s.brackets.len()
+    s.more_brackets == 0 && n > 0 && s.brackets[n - 1] & 1 != 0
+}
+
+fn Js.ternaries(s: Js) -> u8 {
+    let n = s.brackets.len()
+    if n == 0 { s.ternaries_outside } else if s.more_brackets > 0 { 0 } else { s.brackets[n - 1] >> 1 }
+}
+
+priv fn Js.set_ternaries(mut s: Js, count: u8) {
+    let c = std.num.min(count, 127)
+    let n = s.brackets.len()
+    if n == 0 { s.ternaries_outside = c } else if s.more_brackets == 0 { s.brackets[n - 1] = (s.brackets[n - 1] & 1) | (c << 1) }
+}

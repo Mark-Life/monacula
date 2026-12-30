@@ -1,6 +1,6 @@
 # Monacula: design
 
-One text tree, Pierre's translated lexers and a custom-drawn view.
+One text tree, Pierre's lexers (most translated, seven written by hand) and a custom-drawn view.
 The text is stored once. Whole, streamed and edited text get equal colors.
 
 ## Packages
@@ -58,6 +58,7 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 **4. Memory grows in `open` only.** Records take 6 bytes and hold at least one byte of text, so `6 n` plus fixed room is always enough. The lexers never grow memory and never run out. A line over 16 MB (`WIDEST`) gets no colors: 16 MB already need 120 MB of engine memory. Zero pages that are not touched cost little.
 
 **5. An engine holds nothing but the last state.** One engine per thread serves all texts. Call `open`, not `next`, when the text changes.
+`check twin` and `check cases` run texts that end inside a string through the engine between two others.
 
 **6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `count`, the states in use, has doubled since the last time and is over 1,024. `bound` also counts free places: with it the store grew without end.
 
@@ -82,7 +83,8 @@ It goes on only if the line and the state before it are still the same. Otherwis
 Exception: a chunk that only makes the paused line longer lets it finish the old length first (`outgrown`). Those colors show at once, and the line stays in `todo`.
 
 **10. No lexer runs for ever.** Every loop counts its rounds. A line may take 262,144 rounds plus 32 for each byte. At the limit the lexer leaves, the whole line becomes plain, its state after is `START` and the engine starts anew.
-- Only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
+- In the translated lexers only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
+- In the lexers written by hand each turn of the main loop is a round. It takes a token or leaves a bracket, a tag or a mode behind. The scans inside it only move forward in the line. Looks ahead for type arguments stop after 256 bytes.
 - Natural text stays far below: at most 1.9% of the limit in our 21,042 test texts, 4.4% in large files joined to one line (HTML read as MDX).
 - Cost: lexing alone 1 to 4% (Markdown up to 11%). A whole file in `code` takes 2 to 7% longer than before this work. Taking the checks out did not win that back, so the cause of the rest is not known.
 - It also ends lines whose time grows with the square of their length. See "Long lines".
@@ -90,6 +92,46 @@ Exception: a chunk that only makes the paused line longer lets it finish the old
 - A line right at the limit could be plain or not, depending on where it paused. No such text is known.
 
 **11. Tokens are canonical:** they cover the line without its break, neighbours differ in kind, and a token over 16,777,215 bytes is split at that length.
+
+## Lexers written by hand
+
+JSON (with JSONC), JSON5, JSON lines, TypeScript, JavaScript, TSX and JSX. `Hand.of` picks them; all other languages use the translated ones.
+
+```
+Engine ──> hand.blood ──> json.blood     JSON family
+                    └───> js.blood       main loop, one token read ahead
+                            ├ js_words   word table (perfect hash) and token flags
+                            ├ js_scan    bytes to tokens: regexp or division, templates
+                            ├ js_kind, js_types, js_sign    token to kind
+                            ├ js_text    strings, templates, doc comments
+                            └ js_markup  JSX
+```
+
+- They give the same tokens as the translated ones on every text tested. No difference to Pierre is known, so there is no list of exceptions.
+- **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 60 bytes and its open brackets, not 312 bytes or more.
+- **State.** One image a line, as before. It starts with a number that no translated image can start with, so an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
+- **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
+- **Scripts inside other languages** (HTML, Vue, Svelte, Markdown, TSRX and others) still use the translated lexers, and are not faster. There one lexer calls the other in the middle of a line, on one memory.
+- `Engine.new_translated()` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
+
+One pass over all lines with states, AMD EPYC 9645 (shared), both builds taking turns, 7 rounds of 80 passes. Microseconds:
+
+| File | Fastest, before → after | Median, before → after |
+|---|---:|---:|
+| TypeScript, 529 KB | 4,808 → 2,370 | 6,485 → 2,940 |
+| TypeScript, 31 KB | 331 → 142 | 532 → 209 |
+| JavaScript, 328 KB | 3,621 → 1,746 | 4,690 → 2,141 |
+| TSX, 674 KB | 8,816 → 4,111 | 11,382 → 5,208 |
+| The same as JSX | 9,872 → 4,982 | 12,750 → 6,319 |
+| Minified JavaScript, 45 KB (marked 18.0.11) | 495 → 321 | 734 → 489 |
+| Minified JavaScript, 122 KB (highlight.js 11.9.0) | 1,414 → 833 | 1,839 → 1,124 |
+| JSONC, 299 KB | 1,976 → 639 | 2,370 → 736 |
+| The same as JSON5 | 2,045 → 609 | 2,612 → 810 |
+| JSON, 34 KB | 242 → 79 | 303 → 141 |
+| JSON in one line, 160 KB (mime-db 1.54.0) | 301 → 170 | 417 → 232 |
+| HTML, 485 KB, not changed | 2,537 → 2,432 | 3,068 → 2,788 |
+
+Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4 times.
 
 ## Long lines
 
@@ -100,7 +142,7 @@ Exception: a chunk that only makes the paused line longer lets it finish the old
 - A script in HTML or a fence in Markdown cannot pause. One 1 MB script line takes 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
 - The view draws only the columns on screen, but it counts columns from the start of the line. A key at the end of the line does this three times: once to scroll to the caret, twice to draw. One count over 1 MB takes 0.03 ms for plain ASCII, 2.0 ms with tabs and 3.1 ms with accents on the Mac, and 0.04, 4.0 and 7.2 ms on Linux (31 counts, 3 runs). The times for keys below do not hold this.
-- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 77,200 random parts none is left, the slowest 128 KB take 14 ms.
+- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
 One line of TypeScript with a token every 3 bytes, Linux, median of 3 runs, before and after tokens were moved instead of copied:
 
@@ -154,33 +196,37 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median of a run. Linux: AMD EPYC 9645, shared, median of 9 runs. Mac: MacBook Air M4 on AC power, macOS 27.0.1, median of 3 runs. Blood 0.0.28, 30 Dec 2026. The programs for this table are not in this repo.
+Microseconds, median of a run, TypeScript. Linux: AMD EPYC 9645, shared, median of 5 runs, the build before the lexers written by hand and the one with them taking turns, 31 Dec 2026. Mac: MacBook Air M4 on AC power, macOS 27.0.1, median of 3 runs, 30 Dec 2026, with the translated lexers only, not measured again. Blood 0.0.28. The programs for this table are not in this repo.
 
-| What | Linux | Mac |
-|---|---:|---:|
-| Chunk of 20 bytes to colors, 100k lines | 1.8 | 0.8 |
-| Key at a random place to colors, 10k lines | 4.4 | 2.2 |
-| The same, 100k lines | 5.3 | 2.5 |
-| Open and color all, 10k lines | 7,335 | 3,331 |
-| The same, 100k lines | 74,102 | 33,011 |
-| The same, 1M lines | 693,282 | 307,254 |
-| 1M lines: open only | 2,117 | 1,522 |
-| 1M lines: first colors of a far screen | 647 | 13.8 |
-| Backtick in line 3 of 100k: screen right | 506 | 273 |
-| The same: slowest step | 895 | 321 |
-| The same: whole file | 73,932 | 32,113 |
-| 1 MB line: open and color | 6,864 | 3,803 |
-| 1 MB line: key in the middle | 7,032 | 3,771 |
-| 100 KB line streamed: one chunk | 214 | 122 |
-| 200 blocks of 2 KB, 3 streaming: a round | 3.7 | 2.0 |
-| Colors of 100k lines | 4.4 MB | 4.4 MB |
-| 200 blocks of 2 KB: text and colors | 5.1 MB | 5.1 MB |
+| What | Linux, before | Linux, now | Mac, before |
+|---|---:|---:|---:|
+| Chunk of 20 bytes to colors, 100k lines | 1.7 | 1.7 | 0.8 |
+| Key at a random place to colors, 10k lines | 5.5 | 3.8 | 2.2 |
+| The same, 100k lines | 5.1 | 5.5 | 2.5 |
+| Open and color all, 10k lines | 7,365 | 3,389 | 3,331 |
+| The same, 100k lines | 78,478 | 39,582 | 33,011 |
+| The same, 1M lines | 791,332 | 365,464 | 307,254 |
+| 1M lines: open only | 2,380 | 2,297 | 1,522 |
+| 1M lines: first colors of a far screen | 703 | 640 | 13.8 |
+| Backtick in line 3 of 100k: screen right | 474 | 241 | 273 |
+| The same: slowest step | 867 | 495 | 321 |
+| The same: whole file | 72,297 | 36,553 | 32,113 |
+| 1 MB line: open and color | 6,442 | 5,011 | 3,803 |
+| 1 MB line: key in the middle | 6,613 | 5,071 | 3,771 |
+| 100 KB line streamed: one chunk | 221 | 150 | 122 |
+| 200 blocks of 2 KB, 3 streaming: a round | 3.6 | 2.3 | 2.0 |
+| Colors of 100k lines | 4.4 MB | 4.3 MB | 4.4 MB |
+| 200 blocks of 2 KB: text and colors | 5.1 MB | 2.9 MB | 5.1 MB |
+
+The first and third row show no gain on Linux: the runs differ by more than it. Their fastest runs went from 1.54 to 1.10 and from 4.77 to 4.56.
 
 On the Mac a whole file takes about 4% longer to color than before the work on rule 10: the old and the new source took turns, 3 runs each. In Low Power Mode on battery all times are about twice as long.
 
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.7 to 4.6 ms. Describe and lay out is 0.06 to 0.11 ms of it.
 
 ## In a real window
+
+The times in this part are from before the lexers written by hand.
 
 `bench` runs the demo app in a window on macOS and sends keys, mouse and trackpad events to it. Those start inside the app, so the keyboard, the trackpad and the way through the system are not in the times. The end is `presentedTime`, which macOS reports, not light from the screen.
 
@@ -249,10 +295,8 @@ Checks of the parts, from programs that are not in this repo:
 | Line by line equal to Pierre's stream records | 15,052 of 15,052 texts |
 | Each line alone, last to first, from its stored state, junk after it | 15,052 of 15,052 |
 | Paused each 100 bytes, text as one line | 3,464 of 3,464 |
-| `large.ts` (529 KB), all lines with states | 5.2 to 6.3 ms, 480 to 580 ns a line, 532 states |
-| 1M lines of TypeScript, tokens not kept | 0.54 s (median of 60 passes, 1 run) |
 | New engine | 4 to 12 us, 196 KB |
-| 500 open TypeScript blocks, 20-byte chunk each, one engine | 1.1 to 1.7 us a chunk, 0.7 to 1.1 ms a round |
+| 500 open TypeScript blocks, 20-byte chunk each, one engine, with the translated lexer | 1.1 to 1.7 us a chunk, 0.7 to 1.1 ms a round |
 
 ## Tests
 
@@ -265,8 +309,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 88 pass on Linux and on the Mac |
+| `tools/test.sh` | 101 pass on Linux. Not run on the Mac with the lexers written by hand |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
+| `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 

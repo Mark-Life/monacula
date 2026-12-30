@@ -38,7 +38,7 @@ The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned 
 | Checker | Compares |
 |---|---|
 | `code/tools/gate` | Whole, streamed, edited and undone text |
-| `colors/tools/checker` | Colors with Pierre's own WebAssembly |
+| `colors/tools/checker` | Colors with Pierre's own WebAssembly, and the lexers written by hand with the translated ones |
 
 To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
 
@@ -76,4 +76,5 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
+Those for JSON, TypeScript, JavaScript and JSX are written by hand after the same sources.
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).

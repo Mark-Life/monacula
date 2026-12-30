@@ -1,0 +1,118 @@
+/// Searches in a line, 16 bytes at a time. `b` is the line with `AFTER` zero bytes behind it, `n` its length.
+/// Follows `scan.wat` of @pierre/wat-tools (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+@inline(always)
+@overflow(wrap)
+fn is_letter(c: u8) -> bool { (c | 32) - 97 <= 25 }
+
+@inline(always)
+@overflow(wrap)
+fn is_digit(c: u8) -> bool { c - 48 <= 9 }
+
+@inline(always)
+@overflow(wrap)
+fn is_upper(c: u8) -> bool { c - 65 <= 25 }
+
+/// Space, tab, line breaks, vertical tab, form feed.
+@inline(always)
+@overflow(wrap)
+fn is_space(c: u8) -> bool { c == ' ' || c - 9 <= 4 }
+
+@inline(always)
+fn is_hex(c: u8) -> bool { is_digit(c) || ((c | 32) >= 'a' && (c | 32) <= 'f') }
+
+/// The first of four bytes at or after `from`, or `n`.
+@inline(always)
+fn find4(b: [u8], n: u64, from: u64, w: u8, x: u8, y: u8, z: u8) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let hit = ((v == std.simd.u8x16.splat(w)) | (v == std.simd.u8x16.splat(x)) | (v == std.simd.u8x16.splat(y)) | (v == std.simd.u8x16.splat(z))).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+fn find_byte(b: [u8], n: u64, from: u64, x: u8) -> u64 { find4(b, n, from, x, x, x, x) }
+
+fn line_end(b: [u8], n: u64, from: u64) -> u64 { find4(b, n, from, '\n', '\r', '\n', '\r') }
+
+/// Past the next `*/`, or `n`.
+@inline(never)
+fn comment_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let hit = ((v == std.simd.u8x16.splat('*')) & (std.simd.u8x16.load(b, at + 1) == std.simd.u8x16.splat('/'))).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64() + 2, n) }
+        at += 16
+    }
+    n
+}
+
+/// Past the blanks at `from`; most gaps are none or one byte long.
+@inline(always)
+fn space_end(b: [u8], n: u64, from: u64) -> u64 {
+    if !is_space(b[from]) { return from }
+    if !is_space(b[from + 1]) { return from + 1 }
+    long_space_end(b, n, from + 2)
+}
+
+@overflow(wrap)
+priv fn long_space_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let blank = ((v == std.simd.u8x16.splat(' ')) | ((v - std.simd.u8x16.splat(9)) <= std.simd.u8x16.splat(4))).bitmask()
+        if blank != 0xffff { return std.num.min(at + (~blank).trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+/// Past spaces and tabs.
+@inline(always)
+fn blanks_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && (b[at] == ' ' || b[at] == '\t') { at += 1 }
+    at
+}
+
+/// Past letters, digits, `_` and `$`. With `high` also past all bytes from 128 on.
+@inline(always)
+@overflow(wrap)
+fn name_end(b: [u8], n: u64, from: u64, high: bool) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let letter = ((v | std.simd.u8x16.splat(32)) - std.simd.u8x16.splat(97)) <= std.simd.u8x16.splat(25)
+        let digit = (v - std.simd.u8x16.splat(48)) <= std.simd.u8x16.splat(9)
+        let mark = (v == std.simd.u8x16.splat('_')) | (v == std.simd.u8x16.splat('$'))
+        let name = (letter | digit | mark).bitmask()
+        if high { name = name | (v >= std.simd.u8x16.splat(128)).bitmask() }
+        if name != 0xffff { return std.num.min(at + (~name).trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+/// Past at most `most` hex digits.
+fn hex_end(b: [u8], n: u64, from: u64, most: u64) -> u64 {
+    let stop = std.num.min(from + most, n)
+    let at = from
+    while at < stop && is_hex(b[at]) { at += 1 }
+    at
+}
+
+/// To the end of the character that `from` is in.
+@inline(always)
+fn past_tail(b: [u8], from: u64, n: u64) -> u64 {
+    let at = std.num.min(from, n)
+    while at < n && (b[at] & 0xc0) == 0x80 { at += 1 }
+    at
+}
+
+/// The bytes before `at` do not close the comment that starts at `from`.
+fn comment_open(b: [u8], from: u64, at: u64, least: u64) -> bool { at - from < least || b[at - 2] != '*' || b[at - 1] != '/' }

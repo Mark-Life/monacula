@@ -1,0 +1,152 @@
+/// TypeScript and JavaScript by hand: what single words become, and the same tokens as the translated lexers.
+namespace monacula.colors.script
+
+/// Text line by line, one byte at a time.
+priv fn lex(mut e: monacula.colors.Engine, name: str, b: [u8]) -> Vec<(str, str)> {
+    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    let s = monacula.colors.States.new()
+    let before = monacula.colors.START
+    let all: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < b.len {
+        let to = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        e.open(s, lang, before, to - at)
+        e.put(b[at..to])
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run(1, mut tokens) {}
+        before = e.close(mut s)
+        for t in tokens {
+            all.push((std.text.from_utf8_lossy(b[at..at + t.len()].to_vec()), t.kind().name().clone()))
+            at += t.len()
+        }
+        at = to
+    }
+    all
+}
+
+/// Kinds of all tokens that start with `word`, blanks before it left out.
+priv fn kinds(name: str, text: str, word: str) -> str {
+    let e = monacula.colors.Engine.new()
+    let r = ""
+    for (part, kind) in lex(mut e, name, std.bytes.of_str(text)) {
+        if !part.trim().starts_with(word) { continue }
+        if r != "" { r.push(" ") }
+        r.push(kind)
+    }
+    r
+}
+
+priv const REGEXPS: str = "a = b / c / d;\nif (x) /re[/]x/gi.test(y);\nf(x) / 2 / 3;\nreturn /[a-z]+\\/(\\d)/u;\nlet o = {} / 1;\n{ } /block/;\nx++ / y;\nfor (const m of /a/g) {}\n<div/>;\n"
+
+test "a slash divides after a value and starts a regexp elsewhere" {
+    assert kinds("typescript", "a = b / c / d;", "/") == "operator operator"
+    assert kinds("typescript", "f(x) / 2 / 3", "/") == "operator operator"
+    assert kinds("typescript", "x++ / y / z", "/") == "operator"
+    assert kinds("typescript", "a[0] / b", "/") == "operator"
+    for text in ["if (x) /re[/]x/gi.test(y)", "return /re/", "{ }\n/re/", "x = /a\\/b/u", "f(/a/, 1)", "case /a/:", "x => /a/"] { assert kinds("typescript", text, "/") == "string.regex" }
+}
+
+priv const TEMPLATES: str = "`a$${b}c\\n`; `a$${ `in $${ {x: `$${1}`} } out` }z` + t`q`;\n`open\n $${ {a: 1}.a }\n end`; x\nhtml`<p class=$${c}>$${ html`<b>` } text</p>`;\ncss`a { color: $${red}; }\n b { top: 0 }`;\n/* html */ `<i>\n</i>`; ({ template: `<a>\n`, styles: [`b{}`] })\n"
+
+test "templates nest, go over lines and may hold HTML or CSS" {
+    assert kinds("typescript", "`a$${ `b$${ c }` }d`; e", "c") == "variable"
+    assert kinds("typescript", "`a$${ `b$${ c }` }d`; e", "d") == "string"
+    assert kinds("typescript", "`a$${ { k: 1 }.k } z`", "z") == "string"
+    assert kinds("typescript", "`a\n b $${ c\n } d\n`; e", "d") == "string"
+    assert kinds("typescript", "`a\n b $${ c\n } d\n`; e", "e") == "variable"
+    assert kinds("javascript", "html`<p a=$${c}>`", "p") == kinds("html", "<p a=1>", "p")
+    assert kinds("javascript", "css`a { color: $${red}; }`", "color") == kinds("css", "a { color: red; }", "color")
+    assert kinds("javascript", "x`<p a=$${c}>`", "`<p a=") == "string"
+}
+
+priv const MARKUP: str = "const a = <A.b<C> x-y=\"1\n2\" {...p} on={() => { f(<b/>) }}>\n  it's &amp; text {/* c */} { v } // no comment\n  <><i>a</i\n></>\n</A.b>;\nconst g = <T,>(x: T) => x < y && y > z;\nfunction f<const T extends A>() { return a < b ? <u /> : null }\n"
+
+test "text and tags of JSX" {
+    let text = "const a = <A.b x=\"1\" y={v}>it's { v } // &amp; if <i>in</i></A.b>;"
+    assert kinds("tsx", text, "A.b") == "tag.component.jsx tag.component.jsx"
+    assert kinds("jsx", text, "it's") == "text.jsx"
+    assert kinds("jsx", text, "//") == "text.jsx"
+    assert kinds("tsx", text, "&amp;") == "string.special"
+    assert kinds("tsx", text, "x") == "attribute.jsx"
+    assert kinds("tsx", text, "v") == "variable variable"
+    assert kinds("tsx", text, "in") == "text.jsx"
+    assert kinds("tsx", "a < b && c > d", "<") == "operator"
+    assert kinds("tsx", "const f = <T,>(x: T) => x", "T") == kinds("typescript", "const f = <T,>(x: T) => x", "T")
+}
+
+priv const TYPES: str = "const m = new Map<string, Array<Foo<T>>>(); if (a < b && c > (d)) {}\nf<T>(x); f < T > x; a.b<string>(c); x as unknown as FOO;\nfunction g<T extends keyof U = {}>(this: A, { a, b: [c] }: B, d?: number, ...e: any[]): x is string {}\ntype A<B> = B extends infer C ? C[] : never;\nlet v: MAX = y!; a?.b ?? c ? d : e;\nabstract class Q<T> extends R.S<T> implements U { #p = 1; get x() { return 1 } }\n"
+
+test "type arguments against comparisons" {
+    assert kinds("typescript", "f<T>(x)", "f") == "function"
+    assert kinds("typescript", "a < b; c > (d)", "a") == "variable"
+    assert kinds("typescript", "a.b<string>(c)", "b") == "function.method"
+    assert kinds("typescript", "let x: string", "string") == "type.builtin"
+    assert kinds("typescript", "x < string", "string") == "variable"
+    assert kinds("javascript", "x: string", "string") == "variable"
+    assert kinds("typescript", "function f(a: B, { c }) {}", "a") == "variable.parameter"
+    assert kinds("typescript", "function f(a: B, { c }) {}", "c") == "variable.parameter"
+}
+
+priv const COMMENTS: str = "#!/usr/bin/env node\n// a\u{2028}b /* c\n/* d\n * @param {a} b\n */ x /**/ y\n/** @param {A<{b: 1}>} [c=1] d @x {y\n * mail a@b.c @returns {Foo} e\n @typedef Bar */ z /* e **/ / 2\n/*/ open */ w\n"
+
+test "comments and their tags" {
+    assert kinds("typescript", "a // b\nc /* d\n e */ f", "f") == "variable"
+    assert kinds("typescript", "/** @param {A} b c */", "@param") == "keyword.jsdoc"
+    assert kinds("typescript", "/** @param {A} b c */", "A") == "type.jsdoc"
+    assert kinds("typescript", "/** x\n * @param {A} b c\n */", "b") == "variable.jsdoc"
+    assert kinds("typescript", "/* @param {A} b c */", "/*") == "comment"
+    assert kinds("typescript", "#!/bin/x\n#!/bin/x", "#!/bin/x") == "comment"
+}
+
+priv const DECORATORS: str = "@Component({ selector: 'a', template: '<b>' })\n@a.b @c() class D { @Input() accessor x = 1; @e static f?: string; constructor(@Inject(X) private readonly y: Z) {} }\n"
+priv const SOFT: str = "accessor x; accessor = 1; o.accessor y; satisfies x; x satisfies Y; x\nsatisfies = 1; using a = b; using(c); await using d = e; type T = 1; type = 2; type\nU = 3;\nimport type { A, type B } from 'x'; import type, { from } from 'y'; export type\n{ C } from 'z'; from = of; for (const of of of) {} async () => 1; async = 2;\ndeclare global { } declare module 'm' { } module.exports = 1; unique symbol; let q: unique symbol; asserts x; (y): asserts y is Z;\nget = set; ({ get a() {}, set b(c) {}, get: 1, async *d() {}, static: 2, default: 3, if: 4 }); a.default.class; is; x is; readonly []; keyof; infer; namespace N {} override; abstract\nswitch (a) { case b: default: c }\n"
+
+test "decorators and words that are keywords in some places" {
+    assert kinds("typescript", "@Input() accessor x = 1", "@Input") == kinds("typescript", "@a x", "@a")
+    assert kinds("typescript", "class A { accessor x = 1 }", "accessor") == "keyword"
+    assert kinds("typescript", "accessor = 1", "accessor") == "variable"
+    assert kinds("typescript", "x satisfies Y", "satisfies") == "keyword"
+    assert kinds("typescript", "satisfies = 1", "satisfies") == "variable"
+    assert kinds("typescript", "using a = b", "using") == "keyword.declaration"
+    assert kinds("typescript", "using(a)", "using") == "function"
+    assert kinds("typescript", "type A = 1", "type") == "keyword.declaration"
+    assert kinds("typescript", "type = 1", "type") == "variable"
+    assert kinds("javascript", "abstract class A {}", "abstract") == "variable"
+    assert kinds("typescript", "abstract class A {}", "abstract") == "keyword"
+    assert kinds("typescript", "a.class.default", "class") == "property"
+}
+
+test "JavaScript, TypeScript, JSX and TSX, cut at every byte" {
+    let broken = "'a\\\n b\\\r\n c' \"no end\n\"\\u{41}\\u12\\xf\" 'é🎈\\é' ` \\` \\$${ $$ { é名 = \\u0061; \u{a0} \u{feff} 1..a 0x1fn 1e+3+1 .5.5 1_0\n)]}} ]$$ { } /[/ a\n x ? y : z ? : ?. ?.5 ?? ??= >>>= >>>1 **= !== ! ~\r\n"
+    for text in [REGEXPS, TEMPLATES, MARKUP, TYPES, COMMENTS, DECORATORS, SOFT, broken] { assert monacula.colors.by_hand.equal(["typescript", "javascript", "tsx", "jsx"], [text.clone()]) }
+}
+
+test "brackets, holes and tags deeper than the stacks" {
+    for (open, name) in [("(a ? ", "typescript"), ("`$${", "typescript"), ("{", "javascript"), ("<a>", "tsx"), ("<a b={", "jsx")] {
+        let text = ""
+        for _ in 0..1100u64 { text.push(open) }
+        text.push(" /a/ x\n")
+        for _ in 0..1100u64 { text.push("}` ) : 1 / 2 </a> />") }
+        assert monacula.colors.by_hand.same(name, std.bytes.of_str(text), 900)
+    }
+}
+
+/// The translated lexers inside HTML, Markdown and Vue stay in use. Not the same as alone: there no line feeds them.
+test "a script in another language keeps its colors" {
+    for (name, text) in [("html", "<script>\nconst a = /b/g\n</script>\n"), ("markdown", "```js\nconst a = /b/g\n```\n"), ("vue", "<script setup lang=\"ts\">\nconst a = /b/g\n</script>\n"), ("tsrx", "const a = /b/g\n")] {
+        assert kinds(name, text, "const") == "keyword.declaration"
+        assert kinds(name, text, "/b/g") == "string.regex"
+    }
+}
+
+test "a text of another language that ends in a string leaves nothing for a template" {
+    let texts = [("css", "a::before { content: \""), ("css", "a { b: \"x\\\n"), ("scss", "@use \"a"), ("html", "<style>a { b: \""), ("markdown", "```css\na { b: \"")]
+    for (name, before) in texts {
+        for text in ["const b = css`color: red; top: 0`;", "a = html`<b c=\"d\">e</b><style>a { b: 1px }</style>`", "@Component({ template: `<b (c)=\"d()\">{{ e }}</b>` })"] {
+            let used = monacula.colors.Engine.new()
+            let _ = monacula.colors.by_hand.rows(mut used, name, std.bytes.of_str(before), std.u64.MAX)
+            let new = monacula.colors.Engine.new()
+            assert monacula.colors.by_hand.rows(mut used, "typescript", std.bytes.of_str(text), std.u64.MAX) == monacula.colors.by_hand.rows(mut new, "typescript", std.bytes.of_str(text), std.u64.MAX)
+        }
+    }
+}
