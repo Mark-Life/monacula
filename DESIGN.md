@@ -201,7 +201,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | Check | Result |
 |---|---|
 | `tools/test.sh` | 84 pass on Linux. Not run on the Mac since rule 10 |
-| `tools/gate.sh`, on Linux | GATE_RESULT |
+| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre: pass. Not run on the Mac |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
