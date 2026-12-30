@@ -1,10 +1,7 @@
-# Monacula: design for step 2, "join the parts"
+# Monacula: design
 
-Goal: our text tree, Pierre's translated lexers and drawing in one small program.
-Gate: the text is stored once, and whole, streamed and edited text get equal colors.
-
-A proof runs already (`bench/arch/proof`): all 20 contract tests pass with the real lexers, a plain byte list as text and a plain list of lines as pages.
-In this repository the bodies are stubs, so 17 of the 20 fail today.
+One text tree, Pierre's translated lexers and a custom-drawn view.
+The text is stored once. Whole, streamed and edited text get equal colors.
 
 ## Packages
 
@@ -21,8 +18,6 @@ demo ──> view ──> code ──> text      (tree, pieces, undo, snapshots)
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
 | `demo` | `monacula.demo` | all, `ui` | - |
-
-The signatures in the source files are the contract.
 
 ## Main types
 
@@ -63,9 +58,9 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 
 **5. An engine holds nothing but the last state.** One engine per thread serves all texts. Call `open`, not `next`, when the text changes.
 
-**6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `bound` has doubled since the last time and is over 1,024.
+**6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `count`, the states in use, has doubled since the last time and is over 1,024. `bound` also counts free places: with it the store grew without end.
 
-**7. The state after an unfinished last line is not stored.** Else nearly every chunk of a stream leaves a state behind. The prototype did that: 50 states a block after 100 chunks.
+**7. The state after the last line is not stored.** Its place holds `START`, and `close` is not called. Else nearly every chunk of a stream leaves a state behind. The prototype did that: 50 states a block after 100 chunks.
 
 **8. The local rule.** For every line outside `todo`: its tokens and the state after it are what its bytes and the stored state before it give.
 
@@ -81,15 +76,16 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 - Tokens stay until new ones replace them. A line never turns blank.
 - Tested: 784 random sessions of 40 steps in 192 languages, all equal. With the last row of the table switched off on purpose, 405 of them fail.
 
-**9. A paused line keeps its engine.** `work` puts the engine into `Code.paused` and gives the caller a new one (about 5 us).
+**9. A paused line keeps its engine.** Lines under 4 KB never pause. `work` puts the engine into `Code.paused` and gives the caller a new one (about 5 us).
 It goes on only if the line and the state before it are still the same. Otherwise it is dropped. The proof failed without the second check.
+Exception: a chunk that only makes the paused line longer lets it finish the old length first (`outgrown`). Those colors show at once, and the line stays in `todo`.
 
 **10. Tokens are canonical:** they cover the line without its break, neighbours differ in kind, and a token over 16,777,215 bytes is split at that length.
 
 ## Long lines
 
 - No cut and no color limit. `run` pauses between two tokens, so one slice stays small.
-- An edit in a long line lexes the whole line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile.
+- An edit or a chunk in a long line lexes the whole line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile.
 - Going on from a saved point inside the line would take 0.1 to 0.2 ms, but it is not safe: a lexer looks ahead, so tokens before the edit can change too. Not built.
 - A script in HTML or a fence in Markdown cannot pause. One 1 MB script line takes 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
@@ -103,7 +99,8 @@ It goes on only if the line and the state before it are still the same. Otherwis
 
 ## Budget
 
-`Code.work` counts bytes, not time, so tests repeat exactly. The view or app turns time into bytes:
+`Code.work` counts bytes, not time, so tests repeat exactly. Each line costs 32 bytes more than its length. An engine over 2 MB is given back after use.
+The view or app turns time into bytes:
 
 1. After each change: `work(engine, pane.lines(), 64 KB)`. That is about 1 ms.
 2. While it gives false and the frame has time left: again.
@@ -112,17 +109,59 @@ It goes on only if the line and the state before it are still the same. Otherwis
 
 ## Pages in `code`
 
-- A tree item is a page: `a` = tokens, `b` = lines, `d` = page number. Up to 128 lines a page.
+- A tree item is a page: `a` = lines, `d` = page number. Up to 128 lines a page.
 - Lines never lexed are one item without a page, so opening costs nothing.
 - A page that a snapshot holds is replaced, not changed.
+- `todo` is a list with a gap at the place of work. Two ranges less than 64 lines apart become one.
+- After an edit the old tokens move with the text until new ones come. Above 1,000 cuts at once this is skipped.
+- Do not write `list[i][j]` in hot code: Blood copies the inner list. Take a view first.
+- Only LF ends a line. A lone CR does not.
 
 ## Drawing
 
-One node with `paint_rect` and `paint_text`, visible lines only. `view.runs` cuts a line into runs. Each run starts at `column x cell`, so columns stay right with Chinese and emoji. While a text is open, bytes from `Code.hold` on are plain. JSON has no hold.
+One node with `paint_rect` and `paint_text`, visible lines only. `view.runs` cuts a line into runs. Each run starts at `column x cell`, so columns stay right with Chinese and emoji. While a text is open, bytes from `Code.hold` on are plain. JSON and plain text have no hold. Strings, comments, numbers and names over 128 bytes are never held.
+
+The app owns the `Pane` and the `Code`:
+
+```
+ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
+                     └─> Pane.wish ──> Wish ──> app changes the Code ──> Pane.moved
+```
+
+- `view.read` shows, `view.edit` also takes keys and text. The view never changes a text.
+- `Pane.top` and `left` are `f64`: `f32` loses pixels in a file with a million lines.
+- Attach input handlers after the container closes. Inside it they do nothing.
+
+Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, exact caret places in right-to-left text.
 
 ## Measured
 
-rs8000 (EPYC 9645, Linux, shared, one pinned core), Blood 0.0.28, 30 Dec 2026. MacBook: not measured. Code: `.local/blood-code/bench/arch`.
+Microseconds, median of a run. Linux: rs8000 (EPYC 9645, shared), median of 5 runs. Mac: MacBook M4 on AC power, median of 3 runs. Blood 0.0.28, 30 Dec 2026. Code: `.local/blood-code/bench/join`.
+
+| What | Linux | Mac |
+|---|---:|---:|
+| Chunk of 20 bytes to colors, 100k lines | 1.6 | 0.8 |
+| Key at a random place to colors, 10k lines | 4.9 | 2.2 |
+| The same, 100k lines | 6.5 | 2.6 |
+| Open and color all, 10k lines | 6,598 | 3,213 |
+| The same, 100k lines | 71,028 | 31,846 |
+| The same, 1M lines | 623,635 | 298,616 |
+| 1M lines: open only | 1,998 | 1,523 |
+| 1M lines: first colors of a far screen | 626 | 13.8 |
+| Backtick in line 3 of 100k: screen right | 453 | 269 |
+| The same: slowest step | 842 | 313 |
+| The same: whole file | 66,312 | 31,368 |
+| 1 MB line: open and color | 6,521 | 3,800 |
+| 1 MB line: key in the middle | 7,267 | 4,067 |
+| 100 KB line streamed: one chunk | 202 | 117 |
+| 200 blocks of 2 KB, 3 streaming: a round | 3.4 | 1.9 |
+| Colors of 100k lines | 4.4 MB | 4.4 MB |
+| 200 blocks of 2 KB: text and colors | 5.1 MB | 5.1 MB |
+
+Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.2 to 2.8 ms. Describe and lay out is 0.06 to 0.10 ms of it.
+Not measured: a real window, the time from a key to the screen.
+
+Checks of the parts, from `.local/blood-code/bench/arch`:
 
 | What | Result |
 |---|---|
@@ -134,57 +173,27 @@ rs8000 (EPYC 9645, Linux, shared, one pinned core), Blood 0.0.28, 30 Dec 2026. M
 | New engine | 4 to 12 us, 196 KB |
 | 500 open TypeScript blocks, 20-byte chunk each, one engine | 1.1 to 1.7 us a chunk, 0.7 to 1.1 ms a round |
 
-Not measured: the real tree joined with the engine, `code` with pages, a window, arm64.
-
 Repeat:
 
 ```sh
-export TRACK=arch; source ~/workspace/Code/.local/blood-code/tools/env.sh; cd $R/bench/arch
-heavy bun tools/gen.ts ws/lex/gen --records-only
-(cd ws; heavy blood build exp.main -o ../out-exp)
-heavy ./out-exp check ../port/ref/all.bin; heavy ./out-exp check ../port/ref/fuzz.bin
-heavy ./out-exp long ../port/ref/all.bin 100; heavy ./out-exp order ../port/ref/all.bin 4
-heavy bun tools/whole_vs_lines.ts ../port/ref/all.bin
-measure ./out-exp time ../corpus/large.ts.txt 176; measure ./out-exp blocks ../corpus/large.ts.txt 176 500
-measure ./out-exp edit data/line.ts 176 4096 900000; measure ./out-exp edit data/script.html 78 4096 1000000
-(cd proof; BLOOD_DB=$R/db/arch-proof heavy blood test text colors code)
+export TRACK=join; source ~/workspace/Code/.local/blood-code/tools/env.sh
+for p in text colors code view demo; do heavy blood test $p; done
+cd $R/bench/join
+./run.sh 5                                   # times, into out/run.N.txt
+heavy ./out/gate ../port/ref/all.bin         # whole, streamed, edited and undone over real texts
+./mut.sh                                     # breaks `code` on purpose
+./linux-demo.sh; ./mac.sh                    # demo, picture
 ```
 
-## Who owns what
+`demo --shot FILE.png`, `--time` and `--try` run without a window.
 
-| | Text builder | Colors builder | Joiner, after both |
-|---|---|---|---|
-| Folder | `text/` | `colors/` | `code/`, `view/`, `demo/`, all files in the root |
-| Branch, folder to work in | `text`, `.scratch/text` | `colors`, `.scratch/colors` | `main` |
-| `TRACK` | `text` | `colors` | `join` |
-| Start from | `bench/text-model/bt` (`tree`, `marks`, `buffer`) | `bench/arch/tools/gen.ts`, `bench/arch/proof/colors` | `bench/arch/proof/code` |
+## Tests
 
-`git worktree add .scratch/text -b text` makes the folder. Commit there. Touch no other folder and no root file.
-Public signatures stay as they are. A missing one: add it, and say so in the report. A wrong one: stop and report.
-`contract_tests.blood` belongs to the architect. More tests go into other files.
-
-### Text must pass
-
-1. `blood test text`: the 6 contract tests, plus the seeds and mutation checks of the prototype.
-2. Tree: copy-on-write switched off must fail a test. `audit` holds after each random step.
-3. Speed on `m1.ts` (49 MB), no more than 1.5 times the prototype: random insert 1.2 to 1.8 us, append 20 bytes 0.05 us, find a line 0.6 to 1.1 us, open 1.8 ms.
-4. Slowest single append under 1 ms in 100 MB. Node storage must not be one growing array.
-5. `parts` allocates nothing (`@budget(max_heap_allocs: 0)`).
-
-### Colors must pass
-
-1. `blood test colors`: the 7 contract tests.
-2. The checks of `bench/arch` (`check`, `long`, pause at 1, 7, 100 bytes) on `ref/all.bin` and `ref/fuzz.bin` for all 193 languages, on Linux, and on the MacBook when it is online.
-3. The generator takes the path of Pierre's source as an argument and gives the same files twice. The source itself stays out of the repo.
-4. No `memory.grow` in generated code. The assertions left in it are listed, each with the reason why it cannot fire.
-5. Speed: `large.ts` with states not slower than the prototype (5.2 to 6.3 ms), a new engine 12 us or less. Goal: 4 ms. Without states the same file took 3.3 to 3.4 ms, so look at the state copy after each line first.
-6. Two own themes, no copied ones. Every kind has 4.5:1 contrast on the ground.
-
-### Joiner must pass
-
-1. `blood test code`: the 7 contract tests.
-2. The random order test over all languages with a sample.
-3. Demo: one window, three panes. A picture of all three on macOS.
+| Check | Result |
+|---|---|
+| `blood test`, 5 packages | 73 pass, Linux and Mac |
+| Whole, streamed, edited and undone text, 193 languages | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
+| 10 places in `code` broken on purpose | 9 fail a test. The tenth, `absorb`, only saves work |
 
 ## Open questions
 
