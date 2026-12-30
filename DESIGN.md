@@ -57,6 +57,7 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 **4. Memory grows in `open` only.** Records take 6 bytes and hold at least one byte of text, so `6 n` plus fixed room is always enough. The lexers never grow memory and never run out. A line over 16 MB (`WIDEST`) gets no colors: 16 MB already need 120 MB of engine memory. Zero pages that are not touched cost little.
 
 **5. An engine holds nothing but the last state.** One engine per thread serves all texts. Call `open`, not `next`, when the text changes.
+`check twin` and `check cases` run texts that end inside a string through the engine between two others.
 
 **6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `count`, the states in use, has doubled since the last time and is over 1,024. `bound` also counts free places: with it the store grew without end.
 
@@ -116,15 +117,20 @@ One pass over all lines with states, AMD EPYC 9645 (shared), both builds taking 
 
 | File | Fastest, before → after | Median, before → after |
 |---|---:|---:|
-| TypeScript, 529 KB | 5,573 → 2,509 | 8,431 → 3,864 |
-| TypeScript, 31 KB | 349 → 147 | 519 → 210 |
-| JavaScript, 328 KB | 3,872 → 1,859 | 5,543 → 2,914 |
-| TSX, 674 KB | 9,364 → 4,493 | 13,332 → 6,500 |
-| The same as JSX | 10,316 → 5,232 | 13,900 → 7,512 |
-| JSONC, 299 KB | 2,062 → 601 | 2,680 → 910 |
-| The same as JSON5 | 2,101 → 592 | 2,760 → 774 |
-| JSON, 34 KB | 261 → 85 | 401 → 152 |
-| HTML, 485 KB, not changed | 2,575 → 2,508 | 3,167 → 3,116 |
+| TypeScript, 529 KB | 4,808 → 2,370 | 6,485 → 2,940 |
+| TypeScript, 31 KB | 331 → 142 | 532 → 209 |
+| JavaScript, 328 KB | 3,621 → 1,746 | 4,690 → 2,141 |
+| TSX, 674 KB | 8,816 → 4,111 | 11,382 → 5,208 |
+| The same as JSX | 9,872 → 4,982 | 12,750 → 6,319 |
+| Minified JavaScript, 45 KB (marked 18.0.11) | 495 → 321 | 734 → 489 |
+| Minified JavaScript, 122 KB (highlight.js 11.9.0) | 1,414 → 833 | 1,839 → 1,124 |
+| JSONC, 299 KB | 1,976 → 639 | 2,370 → 736 |
+| The same as JSON5 | 2,045 → 609 | 2,612 → 810 |
+| JSON, 34 KB | 242 → 79 | 303 → 141 |
+| JSON in one line, 160 KB (mime-db 1.54.0) | 301 → 170 | 417 → 232 |
+| HTML, 485 KB, not changed | 2,537 → 2,432 | 3,068 → 2,788 |
+
+Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4 times.
 
 ## Long lines
 
@@ -135,7 +141,7 @@ One pass over all lines with states, AMD EPYC 9645 (shared), both builds taking 
 - A script in HTML or a fence in Markdown cannot pause. One 1 MB script line takes 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
 - The view draws only the columns on screen.
-- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 77,200 random parts none is left, the slowest 128 KB take 14 ms.
+- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
 One line of TypeScript with a token every 3 bytes, Linux, median of 3 runs, before and after tokens were moved instead of copied:
 
@@ -192,25 +198,26 @@ Microseconds, median of a run, TypeScript. Linux: AMD EPYC 9645, shared, median 
 
 | What | Linux, before | Linux, now | Mac, before |
 |---|---:|---:|---:|
-| Chunk of 20 bytes to colors, 100k lines | 1.9 | 1.5 | 0.8 |
-| Key at a random place to colors, 10k lines | 4.9 | 3.7 | 2.2 |
-| The same, 100k lines | 6.2 | 5.8 | 2.6 |
-| Open and color all, 10k lines | 8,016 | 3,711 | 3,213 |
-| The same, 100k lines | 85,835 | 39,109 | 31,846 |
-| The same, 1M lines | 869,509 | 345,961 | 298,616 |
-| 1M lines: open only | 2,912 | 2,733 | 1,523 |
-| 1M lines: first colors of a far screen | 764 | 695 | 13.8 |
-| Backtick in line 3 of 100k: screen right | 592 | 256 | 269 |
-| The same: slowest step | 990 | 513 | 313 |
-| The same: whole file | 81,609 | 38,749 | 31,368 |
-| 1 MB line: open and color | 8,394 | 5,113 | 3,800 |
-| 1 MB line: key in the middle | 8,874 | 5,126 | 4,067 |
-| 100 KB line streamed: one chunk | 251 | 165 | 117 |
-| 200 blocks of 2 KB, 3 streaming: a round | 4.2 | 3.0 | 1.9 |
+| Chunk of 20 bytes to colors, 100k lines | 1.7 | 1.7 | 0.8 |
+| Key at a random place to colors, 10k lines | 5.5 | 3.8 | 2.2 |
+| The same, 100k lines | 5.1 | 5.5 | 2.6 |
+| Open and color all, 10k lines | 7,365 | 3,389 | 3,213 |
+| The same, 100k lines | 78,478 | 39,582 | 31,846 |
+| The same, 1M lines | 791,332 | 365,464 | 298,616 |
+| 1M lines: open only | 2,380 | 2,297 | 1,523 |
+| 1M lines: first colors of a far screen | 703 | 640 | 13.8 |
+| Backtick in line 3 of 100k: screen right | 474 | 241 | 269 |
+| The same: slowest step | 867 | 495 | 313 |
+| The same: whole file | 72,297 | 36,553 | 31,368 |
+| 1 MB line: open and color | 6,442 | 5,011 | 3,800 |
+| 1 MB line: key in the middle | 6,613 | 5,071 | 4,067 |
+| 100 KB line streamed: one chunk | 221 | 150 | 117 |
+| 200 blocks of 2 KB, 3 streaming: a round | 3.6 | 2.3 | 1.9 |
 | Colors of 100k lines | 4.4 MB | 4.3 MB | 4.4 MB |
 | 200 blocks of 2 KB: text and colors | 5.1 MB | 2.9 MB | 5.1 MB |
 
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.2 to 2.8 ms. Describe and lay out is 0.06 to 0.10 ms of it.
+The first and third row show no gain on Linux: the runs differ by more than it. Their fastest runs went from 1.54 to 1.10 and from 4.77 to 4.56.
 Not measured: a real window, the time from a key to the screen.
 
 Checks of the parts, from programs that are not in this repo:
@@ -234,9 +241,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 96 pass on Linux. Not run on the Mac since rule 10 |
+| `tools/test.sh` | 97 pass on Linux. Not run on the Mac since rule 10 |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
-| `check twin`, lexers by hand against translated | 840,000 random texts, 6,443,112 lines: all equal. The gate runs 35,000 |
+| `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
