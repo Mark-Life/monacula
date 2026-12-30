@@ -2,6 +2,8 @@
 /// monacula.demo --shot <png> <file> [stream]      a picture, no window
 /// monacula.demo --time <file> [stream]            frame times, no window
 /// monacula.demo --try <file> [stream]             the loop of the window for 200 turns, with one typed letter
+/// monacula.demo --themes <png> <file> <theme>...  one file in several themes, side by side
+/// Before all of these: --theme <theme>. A theme is `dark`, `light`, an id of `monacula.themes` or a Zed theme file.
 namespace monacula.demo
 
 const WINDOW: u64 = 0
@@ -9,15 +11,23 @@ const WINDOW: u64 = 0
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
+        let first = if args.len() > 1 && args[0] == "--theme" { theme_of(args[1])? } else { monacula.colors.Theme.dark() }
+        if args.len() > 1 && args[0] == "--theme" { args = args.slice(2, args.len()) }
+        if args.len() > 3 && args[0] == "--themes" {
+            let themes: Vec<monacula.colors.Theme> = []
+            for i in 3..args.len() { themes.push(theme_of(args[i])?) }
+            return gallery(args[1], args[2], std.sys.Fs.read(args[2])?, themes)
+        }
         let mode = if args.len() > 0 && args[0].starts_with("--") { args[0].clone() } else { "" }
         let skip: u64 = if mode == "--shot" { 2 } else if mode == "--time" || mode == "--try" { 1 } else { 0 }
         if args.len() <= skip {
-            std.sys.Stdio.eprintln("usage: demo [--shot PNG | --time | --try] FILE [FILE TO STREAM]")
+            std.sys.Stdio.eprintln("usage: demo [--theme THEME] [--shot PNG | --time | --try] FILE [FILE TO STREAM]")
             return 2
         }
         let path = args[skip].clone()
         let other = if args.len() > skip + 1 { args[skip + 1].clone() } else { path.clone() }
         let s = State.new(path, std.sys.Fs.read(path)?, other, std.sys.Fs.read(other)?)
+        s.theme = move first
         if mode == "--shot" { return shot(mut s, args[1]) }
         if mode == "--time" { return time(mut s) }
         if mode == "--try" {
@@ -31,16 +41,31 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     }
 }
 
+/// An unknown name gives the dark theme.
+priv fn theme_of(name: str) -> monacula.colors.Theme needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if name == "light" { return monacula.colors.Theme.light() }
+    if monacula.themes.named(name) is .Some(t) { return t.clone() }
+    if name.ends_with(".json") {
+        let file = std.sys.Fs.read(name)?
+        let all = monacula.zed_theme.read(file) catch { _ => [] }
+        if all.len() > 0 { return all[0].clone() }
+    }
+    monacula.colors.Theme.dark()
+}
+
 /// Real bold and italic faces, by their exact names.
-pub fn faces() -> [(u8, str); 3] {
-    if std.os.target_os() == 1 { [(ui.FACE_USER, "Menlo-Regular"), (ui.FACE_USER + 1, "Menlo-Bold"), (ui.FACE_USER + 2, "Menlo-Italic")] } else { [(ui.FACE_USER, "DejaVu Sans Mono"), (ui.FACE_USER + 1, "DejaVuSansMono-Bold"), (ui.FACE_USER + 2, "DejaVuSansMono-Oblique")] }
+pub fn faces() -> [(u8, str); 4] {
+    if std.os.target_os() == 1 { [(ui.FACE_USER, "Menlo-Regular"), (ui.FACE_USER + 1, "Menlo-Bold"), (ui.FACE_USER + 2, "Menlo-Italic"), (ui.FACE_USER + 3, "Menlo-BoldItalic")] } else { [(ui.FACE_USER, "DejaVu Sans Mono"), (ui.FACE_USER + 1, "DejaVuSansMono-Bold"), (ui.FACE_USER + 2, "DejaVuSansMono-Oblique"), (ui.FACE_USER + 3, "DejaVuSansMono-BoldOblique")] }
 }
 
 pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
-    s.look.face = ui.FACE_USER
-    s.look.bold = ui.FACE_USER + 1
-    s.look.italic = ui.FACE_USER + 2
-    s.look.cell = sh.measure_text("MMMMMMMMMM", s.look.size_pt, s.look.face, "") / 10.0
+    let look = s.look
+    look.face = ui.FACE_USER
+    look.bold = ui.FACE_USER + 1
+    look.italic = ui.FACE_USER + 2
+    look.bold_italic = ui.FACE_USER + 3
+    look.cell = sh.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
+    s.set_look(look)
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.
@@ -75,6 +100,7 @@ fn window(mut s: State, turns: u64) -> u8 needs { ui.WindowHost } {
         for need in std.mem.take(mut s.needs_host) {
             match need {
                 .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
+                .Measure => { let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) } }
                 .Paste => {
                     let got: Option<str> = .None
                     let _ = r.with_window(WINDOW) { mut sh => got = sh.clipboard_read() }

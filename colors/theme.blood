@@ -1,56 +1,140 @@
-/// Colors for token kinds. Pure data: the view turns it into `ui` colors.
+/// Colors for token kinds and for the parts of a view. Pure data: the view turns it into `ui` colors.
 namespace monacula.colors
 
 @derive(Copy, Eq)
 pub struct Rgb { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0 }
 
-@derive(Copy, Eq)
-pub struct Ink { pub color: Rgb = Rgb {}, pub bold: bool = false, pub italic: bool = false }
+/// `0xff79c6` as in CSS.
+pub fn Rgb.hex(hex: u32) -> Rgb { Rgb { r: ((hex >> 16) & 0xff).to_u8(), g: ((hex >> 8) & 0xff).to_u8(), b: (hex & 0xff).to_u8() } }
 
-/// `inks[i]` belongs to the kind with number `i`.
-pub struct Theme { pub ground: Rgb = Rgb {}, pub text: Rgb = Rgb {}, priv inks: Vec<Ink> = [] }
+priv fn blend(x: u8, y: u8, amount: u32) -> u8 { ((x.to_u32() * (255 - amount) + y.to_u32() * amount + 127) / 255).to_u8() }
+
+/// `amount` of 0 gives `a`, 255 gives `b`. Also what a see-through `b` over `a` looks like.
+pub fn Rgb.mix(a: Rgb, b: Rgb, amount: u8) -> Rgb {
+    let n = amount.to_u32()
+    Rgb { r: blend(a.r, b.r, n), g: blend(a.g, b.g, n), b: blend(a.b, b.b, n) }
+}
+
+@derive(Copy, Eq)
+pub struct Ink { pub color: Rgb = Rgb {}, pub bold: bool = false, pub italic: bool = false, pub underline: bool = false }
+
+/// Change any field, or a kind with `paint`. No field needs another one: all colors are opaque.
+@derive(Eq)
+pub struct Theme {
+    pub name: str = ""
+    pub dark: bool = true
+    pub ground: Rgb = Rgb {}
+    pub text: Rgb = Rgb {}
+    /// The line with the caret.
+    pub line: Rgb = Rgb {}
+    pub select: Rgb = Rgb {}
+    /// The selection while the view has no focus.
+    pub select_idle: Rgb = Rgb {}
+    pub caret: Rgb = Rgb {}
+    pub gutter: Rgb = Rgb {}
+    pub number: Rgb = Rgb {}
+    /// The number of the line with the caret.
+    pub number_here: Rgb = Rgb {}
+    /// Grounds behind text: a match, the match the user stands on, a pair of brackets.
+    pub find: Rgb = Rgb {}
+    pub find_here: Rgb = Rgb {}
+    pub bracket: Rgb = Rgb {}
+    /// Grounds of whole lines in a diff.
+    pub added: Rgb = Rgb {}
+    pub removed: Rgb = Rgb {}
+    /// Lines under or marks beside text.
+    pub error: Rgb = Rgb {}
+    pub warning: Rgb = Rgb {}
+    /// `inks[i]` belongs to the kind with number `i`.
+    priv inks: Vec<Ink>
+}
+
+/// A theme with one text color. All other parts are made from the two colors.
+pub fn Theme.plain(name: str, dark: bool, ground: Rgb, text: Rgb) -> Theme {
+    let (red, green, yellow) = if dark { (0xf7707fu32, 0x5cc26au32, 0xe5b454u32) } else { (0xc81e35u32, 0x1f8a3cu32, 0x9a6700u32) }
+    Theme {
+        name: name.clone(), dark, ground, text
+        line: ground.mix(text, 13), select: ground.mix(text, 56), select_idle: ground.mix(text, 36)
+        caret: text, gutter: ground, number: ground.mix(text, if dark { 122 } else { 146 }), number_here: ground.mix(text, 230)
+        find: ground.mix(.hex(yellow), 36), find_here: ground.mix(.hex(yellow), 66), bracket: ground.mix(text, 56)
+        added: ground.mix(.hex(green), 34), removed: ground.mix(.hex(red), 32), error: .hex(red), warning: .hex(yellow)
+        inks: Vec.filled(Kind.count(), Ink { color: text })
+    }
+}
+
+pub fn Theme.ink(t: Theme, k: Kind) -> Ink { t.inks[k.id.to_u64()] }
+
+/// One kind alone.
+pub fn Theme.set_ink(mut t: Theme, k: Kind, ink: Ink) { t.inks[k.id.to_u64()] = ink }
+
+/// A kind and those below it that looked the same: `string` takes `string.special` along, but not a `string.escape` in another color.
+/// False if there is no such kind.
+pub fn Theme.paint(mut t: Theme, kind: str, ink: Ink) -> bool {
+    let .Some(k) = Kind.named(kind) else { return false }
+    let was = t.ink(k)
+    for i in 0..Kind.count() {
+        let own = i == k.id.to_u64() || (monacula.colors.gen.KINDS[i].starts_with(kind) && monacula.colors.gen.KINDS[i][kind.len()..].starts_with("."))
+        if own && t.inks[i] == was { t.inks[i] = ink }
+    }
+    true
+}
+
+/// A new color for the text and for each kind that had the color of the text.
+pub fn Theme.recolor_text(mut t: Theme, to: Rgb) {
+    for x in mut t.inks { if x.color == t.text { x.color = to } }
+    t.text = to
+}
+
+/// `string.special` for `string.special.symbol`, nothing for `string`.
+pub fn parent_of(kind: str) -> Option<str> {
+    let b: [u8] = kind
+    let i = b.len
+    while i > 0 { i -= 1; if b[i] == '.' { return .Some(kind[0..i].clone()) } }
+    .None
+}
 
 const PLAIN_STYLE: u8 = 0
 const BOLD: u8 = 1
 const ITALIC: u8 = 2
-
-priv fn rgb(hex: u32) -> Rgb { Rgb { r: ((hex >> 16) & 0xff).to_u8(), g: ((hex >> 8) & 0xff).to_u8(), b: (hex & 0xff).to_u8() } }
+const UNDERLINE: u8 = 4
 
 /// (kind, dark, light, style)
-const INKS: [(str, u32, u32, u8); 33] = [
-    ("attribute", 0xe0b872, 0x7a5200, PLAIN_STYLE)
-    ("boolean", 0xf29e74, 0x9a4300, PLAIN_STYLE)
-    ("comment", 0x8b93a7, 0x626a78, ITALIC)
-    ("constant", 0xf29e74, 0x9a4300, PLAIN_STYLE)
-    ("constructor", 0x6fd0c0, 0x00665c, PLAIN_STYLE)
-    ("diff.minus", 0xf7808f, 0xb0182c, PLAIN_STYLE)
+const INKS: [(str, u32, u32, u8); 35] = [
+    ("attribute", 0xe0b872, 0x805600, PLAIN_STYLE)
+    ("boolean", 0xf29e74, 0xa54a00, PLAIN_STYLE)
+    ("comment", 0x8b93a7, 0x5f6775, ITALIC)
+    ("constant", 0xf29e74, 0xa54a00, PLAIN_STYLE)
+    ("constructor", 0x6fd0c0, 0x00716a, PLAIN_STYLE)
+    ("diff.minus", 0xf7808f, 0xbb1c32, PLAIN_STYLE)
     ("diff.plus", 0x8fd18a, 0x1d6b25, PLAIN_STYLE)
     ("emphasis", 0xd9dde6, 0x23262d, ITALIC)
     ("emphasis.strong", 0xd9dde6, 0x23262d, BOLD)
-    ("enum", 0x6fd0c0, 0x00665c, PLAIN_STYLE)
-    ("function", 0x7fb4ff, 0x1456b8, PLAIN_STYLE)
-    ("hint", 0x8b93a7, 0x626a78, PLAIN_STYLE)
-    ("keyword", 0xc79bf2, 0x7a2fb5, PLAIN_STYLE)
-    ("label", 0xe0b872, 0x7a5200, PLAIN_STYLE)
-    ("link_uri", 0x66c7e8, 0x00637f, PLAIN_STYLE)
-    ("namespace", 0x6fd0c0, 0x00665c, PLAIN_STYLE)
-    ("number", 0xf29e74, 0x9a4300, PLAIN_STYLE)
-    ("operator", 0x66c7e8, 0x00637f, PLAIN_STYLE)
-    ("preproc", 0xc79bf2, 0x7a2fb5, PLAIN_STYLE)
-    ("property", 0xf09ab0, 0xa12a55, PLAIN_STYLE)
-    ("punctuation", 0xa6adbd, 0x50576a, PLAIN_STYLE)
-    ("punctuation.list_marker", 0x66c7e8, 0x00637f, PLAIN_STYLE)
-    ("punctuation.special", 0x66c7e8, 0x00637f, PLAIN_STYLE)
-    ("selector", 0xe0b872, 0x7a5200, PLAIN_STYLE)
-    ("string", 0x9fd07c, 0x2f6b0f, PLAIN_STYLE)
-    ("string.escape", 0x66c7e8, 0x00637f, PLAIN_STYLE)
-    ("string.regex", 0xf29e74, 0x9a4300, PLAIN_STYLE)
-    ("tag", 0xf7808f, 0xb0182c, PLAIN_STYLE)
-    ("title", 0x7fb4ff, 0x1456b8, BOLD)
-    ("type", 0x6fd0c0, 0x00665c, PLAIN_STYLE)
+    ("emphasis.strong.italic", 0xd9dde6, 0x23262d, 3)
+    ("enum", 0x6fd0c0, 0x00716a, PLAIN_STYLE)
+    ("function", 0x7fb4ff, 0x1a5fd0, PLAIN_STYLE)
+    ("hint", 0x8b93a7, 0x5f6775, PLAIN_STYLE)
+    ("keyword", 0xc79bf2, 0x8434c2, PLAIN_STYLE)
+    ("label", 0xe0b872, 0x805600, PLAIN_STYLE)
+    ("link_uri", 0x66c7e8, 0x006b8a, UNDERLINE)
+    ("namespace", 0x6fd0c0, 0x00716a, PLAIN_STYLE)
+    ("number", 0xf29e74, 0xa54a00, PLAIN_STYLE)
+    ("operator", 0x8cc4da, 0x006b8a, PLAIN_STYLE)
+    ("preproc", 0xc79bf2, 0x8434c2, PLAIN_STYLE)
+    ("property", 0xb4c5ea, 0x3a4f8a, PLAIN_STYLE)
+    ("property.json_key", 0x7fb4ff, 0x1a5fd0, PLAIN_STYLE)
+    ("punctuation", 0x9aa3b5, 0x50576a, PLAIN_STYLE)
+    ("punctuation.list_marker", 0x66c7e8, 0x006b8a, PLAIN_STYLE)
+    ("punctuation.special", 0x66c7e8, 0x006b8a, PLAIN_STYLE)
+    ("selector", 0xe0b872, 0x805600, PLAIN_STYLE)
+    ("string", 0x9fd07c, 0x33740f, PLAIN_STYLE)
+    ("string.escape", 0x66c7e8, 0x006b8a, PLAIN_STYLE)
+    ("string.regex", 0xf29e74, 0xa54a00, PLAIN_STYLE)
+    ("tag", 0xf7808f, 0xbb1c32, PLAIN_STYLE)
+    ("title", 0x7fb4ff, 0x1a5fd0, BOLD)
+    ("type", 0x6fd0c0, 0x00716a, PLAIN_STYLE)
     ("variable.parameter", 0xecc9a0, 0x6e4a1c, PLAIN_STYLE)
-    ("variable.special", 0xf7808f, 0xb0182c, PLAIN_STYLE)
-    ("variant", 0x6fd0c0, 0x00665c, PLAIN_STYLE)
+    ("variable.special", 0xf08c9c, 0xb52a62, ITALIC)
+    ("variant", 0x6fd0c0, 0x00716a, PLAIN_STYLE)
 ]
 
 /// The row of a kind, or of the nearest parent that has one.
@@ -58,30 +142,33 @@ priv fn row(kind: str) -> Option<u64> {
     let name = kind.clone()
     loop {
         for i in 0..INKS.len { if INKS[i].0 == name { return .Some(i) } }
-        let dot: u64 = 0
-        for i in 0..name.len() { if name.byte(i) == '.' { dot = i } }
-        if dot == 0 { return .None }
-        name = name[0..dot].clone()
+        let .Some(up) = parent_of(name) else { return .None }
+        name = up
     }
 }
 
-priv fn build(dark: bool) -> Theme {
-    let ground = rgb(if dark { 0x15171c } else { 0xfcfcfd })
-    let text = rgb(if dark { 0xd9dde6 } else { 0x23262d })
-    let inks: Vec<Ink> = []
+priv fn colored(move t: Theme) -> Theme {
     for k in 0..Kind.count() {
-        let ink = Ink { color: text }
         if row(monacula.colors.gen.KINDS[k]) is .Some(i) {
             let x = INKS[i]
-            ink = Ink { color: rgb(if dark { x.1 } else { x.2 }), bold: x.3 == BOLD, italic: x.3 == ITALIC }
+            t.inks[k] = Ink { color: .hex(if t.dark { x.1 } else { x.2 }), bold: x.3 & BOLD != 0, italic: x.3 & ITALIC != 0, underline: x.3 & UNDERLINE != 0 }
         }
-        inks.push(ink)
     }
-    Theme { ground, text, inks: move inks }
+    move t
 }
 
-pub fn Theme.dark() -> Theme { build(true) }
-pub fn Theme.light() -> Theme { build(false) }
+pub fn Theme.dark() -> Theme {
+    let t = Theme.plain("Monacula Dark", true, .hex(0x15171c), .hex(0xd9dde6))
+    t.caret = .hex(0x7fb4ff)
+    t.select = .hex(0x2c3b56)
+    t.select_idle = .hex(0x2a2f3a)
+    colored(move t)
+}
 
-/// A kind without its own color takes the one of its parent: `string.escape` falls back to `string`.
-pub fn Theme.ink(t: Theme, k: Kind) -> Ink { t.inks[k.id.to_u64()] }
+pub fn Theme.light() -> Theme {
+    let t = Theme.plain("Monacula Light", false, .hex(0xfcfcfd), .hex(0x23262d))
+    t.caret = .hex(0x1a5fd0)
+    t.select = .hex(0xcfe0fb)
+    t.select_idle = .hex(0xe3e6ec)
+    colored(move t)
+}

@@ -1,0 +1,116 @@
+/// A Zed theme file as themes for the view: https://zed.dev/schema/themes/v0.2.0.json
+/// Whatever is missing or broken is left out, and made from the ground and the text color instead.
+namespace monacula.zed_theme
+
+/// All themes of a file, or the one theme that stands alone in it. Fails only if the text is no JSON,
+/// comments and trailing commas aside.
+pub fn read(file: [u8]) -> Vec<monacula.colors.Theme> fails { std.json.Bad } {
+    let json = to_json(file)
+    let all = std.json.Cursor.new(json)
+    let rest = all
+    rest.skip_value()?
+    if !rest.at_end() { let _ = rest.kind()? }
+    let r: Vec<monacula.colors.Theme> = []
+    let family = member(all, "themes")
+    if family is .Some(list) {
+        if !is(list, .Array) { return r }
+        let left = list
+        loop {
+            let .Some(one) = left.next_elem()? else { break }
+            if theme(one) is .Some(t) { r.push(t) }
+        }
+    } else if theme(all) is .Some(t) { r.push(t) }
+    r
+}
+
+priv fn is(c: std.json.Cursor, kind: std.json.Kind) -> bool { (c.kind() catch { _ => return false }) == kind }
+
+priv fn member(c: std.json.Cursor, name: str) -> Option<std.json.Cursor> {
+    if is(c, .Object) { c.get_field(name) catch { _ => .None } } else { .None }
+}
+
+priv fn text(c: std.json.Cursor) -> Option<str> { .Some(c.as_str() catch { _ => return .None }) }
+
+/// A color and how much of the ground it covers.
+@derive(Copy, Eq)
+pub struct Paint { pub color: monacula.colors.Rgb = monacula.colors.Rgb {}, pub alpha: u8 = 255 }
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
+pub fn color(s: str) -> Option<Paint> {
+    let b = std.text.trim(s)
+    let n = b.len()
+    if n == 0 || b.byte(0) != '#' || (n != 4 && n != 5 && n != 7 && n != 9) { return .None }
+    let part: [u8; 4] = [0, 0, 0, 255]
+    let wide: u64 = if n > 5 { 2 } else { 1 }
+    for i in 0..(n - 1) / wide {
+        let x: u8 = 0
+        for k in 0..wide {
+            let c = b.byte(1 + i * wide + k)
+            let low = c | 32u8
+            let digit = if c >= '0' && c <= '9' { c - '0' } else if low >= 'a' && low <= 'f' { low - 'a' + 10 } else { return .None }
+            x = (x << 4) | digit
+        }
+        part[i] = if wide == 1 { x * 17 } else { x }
+    }
+    .Some(Paint { color: monacula.colors.Rgb { r: part[0], g: part[1], b: part[2] }, alpha: part[3] })
+}
+
+priv struct Parts { style: std.json.Cursor, ground: monacula.colors.Rgb }
+
+/// The first of the names that has a color, laid over the ground.
+priv fn Parts.get(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
+    for name in names {
+        let .Some(c) = member(p.style, name) else { continue }
+        let .Some(s) = text(c) else { continue }
+        if color(s) is .Some(x) { return .Some(p.ground.mix(x.color, x.alpha)) }
+    }
+    .None
+}
+
+/// The same, but a color nobody could see counts as missing.
+priv fn Parts.seen(p: Parts, names: [str], other: monacula.colors.Rgb) -> monacula.colors.Rgb {
+    let c = p.get(names) ?? other
+    if c == p.ground { other } else { c }
+}
+
+priv fn theme(c: std.json.Cursor) -> Option<monacula.colors.Theme> {
+    let .Some(style) = member(c, "style") else { return .None }
+    if !is(style, .Object) { return .None }
+    let given = if member(c, "appearance") is .Some(a) { text(a) ?? "" } else { "" }
+    let bare = Parts { style, ground: if given == "light" { .hex(0xffffff) } else { .hex(0x000000) } }
+    let ground = bare.get(["editor.background", "background"])
+    let sum = if ground is .Some(g) { g.r.to_u32() + g.g.to_u32() + g.b.to_u32() } else { 0u32 }
+    let dark = if given == "light" || given == "dark" { given == "dark" } else { sum < 384u32 }
+    let base = if dark { monacula.colors.Theme.dark() } else { monacula.colors.Theme.light() }
+    let p = Parts { style, ground: ground ?? base.ground }
+    let name = if member(c, "name") is .Some(n) { text(n) ?? "" } else { "" }
+    let t = monacula.colors.Theme.plain(name, dark, p.ground, p.seen(["editor.foreground", "text", "foreground"], base.text))
+    t.line = p.get(["editor.active_line.background"]) ?? t.line
+    t.gutter = p.get(["editor.gutter.background"]) ?? t.gutter
+    t.number = p.seen(["editor.line_number"], t.number)
+    t.number_here = p.seen(["editor.active_line_number"], t.number_here)
+    if player_one(style) is .Some(one) {
+        let player = Parts { style: one, ground: p.ground }
+        t.caret = player.seen(["cursor"], t.caret)
+        t.select = player.seen(["selection"], t.select)
+        t.select_idle = p.ground.mix(t.select, 160)
+    }
+    if p.get(["search.match_background"]) is .Some(find) {
+        if find != p.ground { t.find = find; t.find_here = find.mix(t.text, 50) }
+    }
+    t.find_here = p.seen(["search.active_match_background"], t.find_here)
+    t.bracket = p.seen(["editor.document_highlight.bracket_background"], t.bracket)
+    if p.get(["version_control.added", "created"]) is .Some(x) { t.added = p.ground.mix(x, 34); one_ink(mut t, "diff.plus", x) }
+    if p.get(["version_control.deleted", "deleted"]) is .Some(x) { t.removed = p.ground.mix(x, 34); one_ink(mut t, "diff.minus", x) }
+    t.error = p.seen(["error"], t.error)
+    t.warning = p.seen(["warning"], t.warning)
+    if member(style, "syntax") is .Some(syntax) { kinds(mut t, syntax) }
+    .Some(t)
+}
+
+priv fn one_ink(mut t: monacula.colors.Theme, kind: str, color: monacula.colors.Rgb) { let _ = t.paint(kind, monacula.colors.Ink { color }) }
+
+priv fn player_one(style: std.json.Cursor) -> Option<std.json.Cursor> {
+    let .Some(all) = member(style, "players") else { return .None }
+    .Some(all.index(0) catch { _ => return .None })
+}
