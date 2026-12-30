@@ -197,23 +197,33 @@ class Fn {
     let depth = 0; return [...head, ...this.lines, '}'].map(l => { if (l.startsWith('}')) depth--; const s = '    '.repeat(depth) + l; if (l.endsWith('{') ) depth++; return s; }).join('\n');
   }
 }
-/** These two lexers loop for ever on a vertical tab or a form feed in the middle of a line: their "is a blank" test knows
- *  both, the skip that follows only space and tab. Skipping from the next byte changes nothing for those two. */
-const STUCK = ['$hlRst', '$hlAsciidoc'];
-const BLANK = JSON.stringify(['call', '$lexIsSpace', ['local.get', '$c']]);
-const SKIP = JSON.stringify(['global.set', '$ptr', ['call', '$lexSkipSpaceAt', ['local.get', '$lhs']]]);
+/** Three lexers loop for ever on a vertical tab or a form feed: their "is a blank" test knows both, the skip that follows
+ *  only space and tab. The byte at hand is known to be a blank, so skipping from the next one changes nothing for those two. */
+const skip = (from: string) => ['call', '$lexSkipSpaceAt', ['local.get', from]];
+const skipNext = (from: string) => ['call', '$lexSkipSpaceAt', ['i32.add', ['local.get', from], ['i32.const', '1']]];
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function unstick(name: string) {
+/** `if lexIsSpace($c) then $ptr = skip($lhs)` */
+const afterTest = (n: Node[]): Node[] | undefined => {
+  const then = n[2] as Node[];
+  if (n[0] !== 'if' || !same(n[1], ['call', '$lexIsSpace', ['local.get', '$c']]) || !same(then?.[1], ['global.set', '$ptr', skip('$lhs')])) return undefined;
+  return [n[0], n[1], [then[0], ['global.set', '$ptr', skipNext('$lhs')], ...then.slice(2)], ...n.slice(3)];
+};
+
+const STUCK: Record<string, (n: Node[]) => Node[] | undefined> = {
+  $hlRst: afterTest,
+  $hlAsciidoc: afterTest,
+  $markoValueEnd: n => (same(n, ['local.set', '$q', skip('$p')]) ? ['local.set', '$q', skipNext('$p')] : undefined),
+};
+
+function unstick([name, fix]: [string, (n: Node[]) => Node[] | undefined]) {
   let found = 0;
   const walk = (n: Node): Node => {
     if (!Array.isArray(n)) return n;
-    const [op, cond, then] = n as Node[];
-    if (op === 'if' && JSON.stringify(cond) === BLANK && Array.isArray(then) && JSON.stringify(then[1]) === SKIP) {
-      found++;
-      const next = ['global.set', '$ptr', ['call', '$lexSkipSpaceAt', ['i32.add', ['local.get', '$lhs'], ['i32.const', '1']]]];
-      return [op, cond, [then[0], next, ...then.slice(2)], ...n.slice(3)];
-    }
-    return n.map(walk);
+    const fixed = fix(n);
+    if (!fixed) return n.map(walk);
+    found++;
+    return fixed;
   };
   const body = funcs.get(name)!.map(walk);
   if (found !== 1) throw Error(`${name}: ${found} places to fix, expected 1: has the source changed?`);
@@ -238,7 +248,7 @@ for (const f of forms) {
   else if (!['type', 'memory', 'export'].includes(f[0] as string)) throw Error('form ' + f[0]);
 }
 globals.delete('$tokens'); consts.set('$tokens', '2'); // byte records only: no HTML, UTF-16 lines or live documents
-STUCK.forEach(unstick);
+Object.entries(STUCK).forEach(unstick);
 const roots = ['$streamChunk', '$recStreamEnd', '$lvCaptureBlob', '$lvTrimBlob', '$lvRestoreBlob', '$lvResetCaptured', exports.get('highlight')!];
 const used = new Set<string>(); const usedG = new Set<string>();
 const reach = (n: string) => { if (used.has(n)) return; used.add(n); if (imports.has(n)) return; const f = funcs.get(n); if (!f) throw Error('no func ' + n); const w = (x: Node) => { if (!Array.isArray(x)) return; if (x[0] === 'call') reach(x[1] as string); if (x[0] === 'call_indirect') table.forEach(reach); if (x[0] === 'global.get' || x[0] === 'global.set') usedG.add(x[1] as string); x.forEach(w); }; w(f); };
