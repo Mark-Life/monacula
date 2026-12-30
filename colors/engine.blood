@@ -118,7 +118,7 @@ fn Engine.rewind(mut e: Engine) {
 /// It stops between two tokens of the outer language. A script inside HTML or a fence in Markdown runs to its end.
 pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
     if e.wide > 0 {
-        e.add(NONE, e.wide, mut out)
+        push(NONE, e.wide, mut out)
         e.wide = 0
         return true
     }
@@ -146,39 +146,53 @@ fn Engine.ink_end(e: Engine) -> u64 {
     n
 }
 
+/// Turns the records of this run into tokens. The token at hand is kept out of `out` until the next kind starts.
 fn Engine.take(mut e: Engine, mut out: Vec<Token>) {
     let end = e.ink_end()
     let at = records_at(e.size)
-    let to_byte = e.g.out.to_u64()
-    while at < to_byte {
+    let stop = e.g.out.to_u64()
+    let done = e.done
+    let last = e.last
+    let kind = NONE
+    let len: u64 = 0
+    if !e.fresh && out.len() > 0 {
+        let t = out[out.len() - 1]
+        kind = t.kind()
+        len = t.len()
+        out.truncate(out.len() - 1)
+    }
+    while at < stop {
         let to = std.num.min(std.bytes.load_u32_le(e.m, at).to_u64(), end)
         // A token ends between two characters, as in Pierre's live documents.
         while to < end && (e.m[TEXT + to] & 0xc0) == 0x80 { to += 1 }
         let id = std.bytes.load_u16_le(e.m, at + 4)
         at += 6
         // A gap continues the token before it, also one that a pause has already taken out.
-        let kind = if id == GAP { e.last } else { Kind { id: id.to_u8() } }
-        e.last = kind
-        if to <= e.done { continue }
-        e.add(kind, to - e.done, mut out)
-        e.done = to
+        if id != GAP { last = Kind { id: id.to_u8() } }
+        if to <= done { continue }
+        if last != kind {
+            if len > 0 { push(kind, len, mut out) }
+            kind = last
+            len = 0
+        }
+        len += to - done
+        done = to
     }
+    if len > 0 {
+        push(kind, len, mut out)
+        e.fresh = false
+    }
+    e.done = done
+    e.last = last
 }
 
-fn Engine.add(mut e: Engine, kind: Kind, len: u64, mut out: Vec<Token>) {
+priv fn push(kind: Kind, len: u64, mut out: Vec<Token>) {
     let left = len
-    let n = out.len()
-    if !e.fresh && n > 0 && out[n - 1].kind() == kind {
-        let more = std.num.min(left, LONGEST - out[n - 1].len())
-        out[n - 1] = Token.of(kind, out[n - 1].len() + more)
-        left -= more
+    while left > LONGEST {
+        out.push(Token.of(kind, LONGEST))
+        left -= LONGEST
     }
-    while left > 0 {
-        let take = std.num.min(left, LONGEST)
-        out.push(Token.of(kind, take))
-        left -= take
-    }
-    e.fresh = false
+    out.push(Token.of(kind, left))
 }
 
 /// The state after a line that is done.

@@ -31,3 +31,37 @@ pub fn timing(src: [u8], name: str) -> str {
     let new = (std.perf.now_ns() - news) / 100
     "lines ${lines.len()} tokens $made median ${all[40] / 1000} us fastest ${all[0] / 1000} us ${all[40] / lines.len()} ns/line ids $states | new engine $new ns, ${memory / 100} bytes\n"
 }
+
+/// The file, repeated up to `n` bytes with no line breaks or line comments left, as one line in slices of 4 KB.
+pub fn one_line_timing(src: [u8], name: str, n: u64) -> str {
+    let t: Vec<u8> = []
+    while t.len() < n { t.push_bytes(src) }
+    for i in 0..t.len() { if t[i] == '\n' || t[i] == '\r' || (i + 1 < t.len() && t[i] == '/' && t[i + 1] == '/') { t[i] = ' ' } }
+    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let all: Vec<u64> = []
+    let worst: Vec<u64> = []
+    let slices: u64 = 0
+    for _ in 0..20 {
+        let tokens: Vec<monacula.colors.Token> = []
+        let start = std.perf.now_ns()
+        e.open(s, lang, monacula.colors.START, t.len())
+        e.put(t)
+        let slowest: u64 = 0
+        slices = 0
+        let done = false
+        while !done {
+            let a = std.perf.now_ns()
+            done = e.run(4096, mut tokens)
+            slowest = std.num.max(slowest, std.perf.now_ns() - a)
+            slices += 1
+        }
+        let _ = e.close(mut s)
+        all.push(std.perf.now_ns() - start)
+        worst.push(slowest)
+    }
+    all.sort()
+    worst.sort()
+    "one line of ${t.len()} bytes, $slices slices: median ${all[10] / 1000} us, slowest slice (median of 20) ${worst[10] / 1000} us, engine ${e.memory()} bytes\n"
+}
