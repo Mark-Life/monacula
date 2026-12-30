@@ -4,11 +4,11 @@ namespace monacula.view.paint
 @derive(Copy)
 struct Msg {}
 
-struct Frame { c: monacula.code.Code, pane: monacula.view.Pane, caret: bool }
+struct Frame { c: monacula.code.Code, pane: monacula.view.Pane, caret: bool, look: monacula.view.Look = look(), theme: monacula.colors.Theme = theme() }
 
 /// In rows and columns after the line numbers. A place between two of them shows as a fraction.
 @derive(Eq)
-struct Ink { row: f32, column: f32, text: str, color: [u8; 3] }
+struct Ink { row: f32, column: f32, text: str, color: [u8; 3], face: u8 = ui.FACE_MONO }
 
 const W: f32 = 400.0
 const H: f32 = 180.0
@@ -16,7 +16,7 @@ const H: f32 = 180.0
 fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
 fn theme() -> monacula.colors.Theme { monacula.colors.Theme.dark() }
 fn draw(f: Frame, mut v: ui.View<Msg>) {
-    if f.caret { monacula.view.edit(mut v, "code", f.c, f.pane, look(), theme(), { move _ => Msg {} }) } else { monacula.view.read(mut v, "code", f.c, f.pane, look(), theme(), { move _ => Msg {} }) }
+    if f.caret { monacula.view.edit(mut v, "code", f.c, f.pane, f.look, f.theme, { move _ => Msg {} }) } else { monacula.view.read(mut v, "code", f.c, f.pane, f.look, f.theme, { move _ => Msg {} }) }
 }
 
 fn painted(f: Frame) -> (ui.engine.FrameBuffers, str) {
@@ -47,14 +47,14 @@ fn frame(move c: monacula.code.Code, caret: bool) -> Frame {
 /// The runs right of the line numbers, or the line numbers.
 fn inks(f: Frame, numbers: bool) -> Vec<Ink> {
     let (fb, text) = painted(f)
-    let gutter = f.pane.gutter(f.c, look())
+    let gutter = f.pane.gutter(f.c, f.look)
     let r: Vec<Ink> = []
     for x in fb.runs {
         let at = std.simd.f32x4.to_array(x.rect)
         if (at[0] < gutter - 16.0) != numbers { continue }
         let from = x.byte_off.to_u64()
         // A 12 point run is 14 high and stands 2 below the top of its row of 18.
-        r.push(Ink { row: (at[1] - 2.0) / 18.0, column: (at[0] - gutter) / 8.0, text: text[from..from + x.byte_len.to_u64()].clone(), color: [x.rgba[0], x.rgba[1], x.rgba[2]] })
+        r.push(Ink { row: (at[1] - 2.0) / 18.0, column: (at[0] - gutter) / 8.0, text: text[from..from + x.byte_len.to_u64()].clone(), color: [x.rgba[0], x.rgba[1], x.rgba[2]], face: x.face })
     }
     r
 }
@@ -67,7 +67,7 @@ fn ink(row: f32, column: f32, text: str, color: [u8; 3]) -> Ink { Ink { row, col
 /// Rectangles over the ground: x, y, width, height, x counted from the end of the line numbers.
 fn rects(f: Frame) -> Vec<[f32; 4]> {
     let (fb, _) = painted(f)
-    let gutter = f.pane.gutter(f.c, look())
+    let gutter = f.pane.gutter(f.c, f.look)
     let r: Vec<[f32; 4]> = []
     for i in 1..fb.quads.len() {
         let at = std.simd.f32x4.to_array(fb.quads[i].rect)
@@ -94,8 +94,8 @@ test "each word is painted in its row, its column and its color" {
 
 test "a name that still grows is painted plain" {
     let all = inks(frame(code(TWO, true), false), false)
-    assert kind("keyword.control") != rgb(theme().text) && all[0].color == kind("keyword.declaration")
-    assert all[4] == ink(1.0, 4.0, "if", rgb(theme().text))
+    assert kind("keyword.control") != rgb(theme().text()) && all[0].color == kind("keyword.declaration")
+    assert all[4] == ink(1.0, 4.0, "if", rgb(theme().text()))
 }
 
 test "scrolled text starts at the line and column under the corner" {
@@ -123,4 +123,136 @@ test "the selection covers its bytes and the breaks between them, the caret stan
     assert rects(f) == [line, start]
     f.caret = false
     assert rects(f).is_empty()
+}
+
+test "bold, italic and both have faces of their own, an underline lies below its text" {
+    let f = frame(code(TWO, false), false)
+    f.look = monacula.view.Look { cell: 8.0, face: 20, bold: 21, italic: 22, bold_italic: 23 }
+    let c = f.theme.ink(monacula.colors.NONE).color
+    let _ = f.theme.paint("keyword", monacula.colors.Ink { color: c, bold: true })
+    let _ = f.theme.paint("string", monacula.colors.Ink { color: c, italic: true, underline: true })
+    let _ = f.theme.paint("operator", monacula.colors.Ink { color: c, bold: true, italic: true })
+    assert inks(f, false).map { i => i.face } == [21, 20, 23, 22, 21]
+    let line: [f32; 4] = [64.0, 16.0, 24.0, 1.0]
+    assert rects(f) == [line]
+}
+
+test "the caret as a bar, a block and a line; the character on a block takes the color of the ground" {
+    let f = frame(code("ab日cd", false), true)
+    f.pane.focused = true
+    f.pane.go(2, 2)
+    let row: [f32; 4] = [0.0, 0.0, W, 18.0]
+    let bar: [f32; 4] = [15.0, 1.0, 2.0, 16.0]
+    let block: [f32; 4] = [16.0, 1.0, 16.0, 16.0]
+    let under: [f32; 4] = [16.0, 15.0, 16.0, 2.0]
+    assert rects(f) == [row, bar]
+    f.look.caret = .Underline
+    assert rects(f) == [row, under]
+    f.look.caret = .Block
+    assert rects(f) == [row, block]
+    f.pane.go(1, 1)
+    let all = inks(f, false)
+    let plain = kind("variable")
+    assert all == [ink(0.0, 0.0, "a", plain), ink(0.0, 1.0, "b", rgb(f.theme.ground)), ink(0.0, 2.0, "日", plain), ink(0.0, 4.0, "cd", plain)]
+    let end = f.c.text().len()
+    f.pane.go(end, end)
+    let last: [f32; 4] = [48.0, 1.0, 8.0, 16.0]
+    assert rects(f) == [row, last]
+}
+
+test "free space around the text: drawn there, clicked there, scrolled along" {
+    let s = ""
+    for i in 0..40u64 { s.push("x$i\n") }
+    let f = frame(code(s, false), false)
+    let bare = f.pane.gutter(f.c, f.look)
+    f.look.pad_x = 8.0
+    f.look.pad_y = 9.0
+    assert f.pane.gutter(f.c, f.look) == bare + 8.0
+    f.pane.apply(f.c, f.look, .Size(ui.Size { w: W, h: H }))
+    assert inks(f, false)[0].row == 0.5 && inks(f, false)[0].column == 0.0
+    let at = f.pane.at(f.c, f.look, bare + 8.0, 9.0 + 18.0 + 1.0)
+    assert f.c.text().line_of(at) == 1 && f.c.text().line(1).from == at
+    assert f.pane.at(f.c, f.look, 0.0, 0.0) == 0
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 100_000.0 })
+    assert f.pane.top == 41.0 * 18.0 + 18.0 - H.to_f64()
+    assert f.pane.lines(f.c, f.look).to == 41
+    f.pane.go(0, 0)
+    f.pane.reveal(f.c, f.look)
+    assert f.pane.top == 0.0
+}
+
+test "a new size of the text keeps the line at the top" {
+    let s = ""
+    for i in 0..400u64 { s.push("x$i\n") }
+    let f = frame(code(s, false), false)
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 100.0 * 18.0 })
+    let now = monacula.view.Look { size_pt: 20.0, cell: 12.0 }
+    f.pane.restyle(f.c, f.look, now)
+    assert f.pane.lines(f.c, f.look).from != 100 && f.pane.lines(f.c, now).from == 100
+}
+
+test "a new space above the text keeps the line at the top too, also with a new size" {
+    let s = ""
+    for i in 0..400u64 { s.push("x$i\n") }
+    let f = frame(code(s, false), false)
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 100.0 * 18.0 })
+    let looks = [look(), monacula.view.Look { cell: 8.0, pad_y: 60.0 }, monacula.view.Look { size_pt: 20.0, cell: 12.0, pad_y: 8.0 }, monacula.view.Look { size_pt: 13.0, cell: 8.7, pad_y: 8.0 }, look()]
+    for i in 1..looks.len {
+        f.pane.restyle(f.c, looks[i - 1], looks[i])
+        assert f.pane.lines(f.c, looks[i]).from == 100 && f.pane.top == 100.0 * looks[i].row().to_f64() + looks[i].pad_y.to_f64()
+    }
+    f.pane.top = 0.0
+    f.pane.restyle(f.c, looks[0], looks[1])
+    assert f.pane.top == 0.0
+}
+
+test "the scroll thumb counts the free space: it ends at the end and shows whenever the text scrolls" {
+    let f = frame(code("a\nb\nc\nd\ne\nf\ng\nh\ni", false), false)
+    assert rects(f).is_empty()
+    f.look.pad_y = 20.0
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 1000.0 })
+    let all = rects(f)
+    assert f.pane.top == 22.0 && all.len() == 1 && std.num.max(all[0][1] + all[0][3] - H, H - all[0][1] - all[0][3]) < 0.01
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: -1000.0 })
+    assert rects(f)[0][1] == 0.0
+}
+
+test "one change of the theme changes all it names: the text, and the ground with the gutter" {
+    let f = frame(code("let a = b;", false), false)
+    let was = inks(f, false)
+    f.theme.ground = .hex(0x000000)
+    f.theme.recolor_text(.hex(0xff0000))
+    for i in inks(f, false) { assert (i.color == [255, 0, 0]) == (i.text == "a" || i.text == "b") }
+    assert was.len() == inks(f, false).len() && rects(f).is_empty()
+    f.theme.gutter = .Some(.hex(0x102030))
+    assert rects(f).len() == 1
+    f.theme.set_ink(monacula.colors.NONE, monacula.colors.Ink { color: .hex(0x00ff00) })
+    let open = frame(code(TWO, true), false)
+    open.theme = f.theme.clone()
+    let all = inks(open, false)
+    assert all[4].text == "if" && all[4].color == [0, 255, 0]
+}
+
+/// `Code` is only lent to the view, so a frame cannot change a token. This also asks for work: there is none.
+test "a new theme in a file of 100,000 lines: the next frame is all new, and no line is lexed again" {
+    let s = ""
+    for i in 0..100_000u64 { s.push("let x$i = \"$i\" // n\n") }
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, std.bytes.of_str(s))
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 1_000_000) {}
+    let f = frame(move c, true)
+    f.pane.focused = true
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 50_000.0 * 18.0 })
+    let was = inks(f, false)
+    f.theme = monacula.colors.Theme.light()
+    let now = inks(f, false)
+    assert was.len() == now.len() && was.len() > 40
+    let light: Vec<[u8; 3]> = []
+    for k in 0..monacula.colors.Kind.count() { light.push(rgb(f.theme.ink(monacula.colors.Kind.at(k)).color)) }
+    for i in 0..now.len() {
+        assert now[i].text == was[i].text && now[i].row == was[i].row && now[i].column == was[i].column
+        assert now[i].color != was[i].color && light.contains(now[i].color)
+    }
+    for n in inks(f, true) { assert n.color == rgb(f.theme.number) || n.color == rgb(f.theme.number_here) }
+    assert f.c.work(mut e, f.pane.lines(f.c, f.look), 1)
 }

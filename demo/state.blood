@@ -2,7 +2,7 @@
 namespace monacula.demo
 
 @derive(Eq)
-pub enum Need { Copy(str), Paste }
+pub enum Need { Copy(str), Paste, Measure }
 
 pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work }
 
@@ -21,7 +21,9 @@ pub struct Block {
 pub struct State {
     pub engine: monacula.colors.Engine
     pub theme: monacula.colors.Theme
-    pub look: monacula.view.Look = monacula.view.Look {}
+    /// The place of `theme` among the two of the core and those of the add-on.
+    priv chosen: u64 = 0
+    pub look: monacula.view.Look = monacula.view.Look { pad_x: 4.0, pad_y: 8.0 }
     pub size: ui.Size = ui.Size { w: 1440.0, h: 900.0 }
     pub blocks: Vec<Block>
     /// The text that streams into the second pane, and how much of it is there.
@@ -83,6 +85,8 @@ pub fn State.color(mut s: State, i: u64) -> bool {
 
 priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { b.pane.apply(b.code, look, e) }
 
+priv fn Block.restyle(mut b: Block, was: monacula.view.Look, now: monacula.view.Look) { b.pane.restyle(b.code, was, now) }
+
 priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.Change, own: bool) {
     b.pane.moved(b.code, look, x)
     if own {
@@ -123,7 +127,38 @@ priv fn State.undo(mut s: State, i: u64, again: bool) {
     if again { s.blocks[i].undo.push(move r) } else { s.blocks[i].redo.push(move r) }
 }
 
+/// The next theme, or the one before. No text and no color of a token changes.
+pub fn State.turn_theme(mut s: State, back: bool) {
+    let n = monacula.themes.IDS.len + 2
+    s.chosen = (s.chosen + (if back { n - 1 } else { 1 })) % n
+    s.theme = if s.chosen == 0 { monacula.colors.Theme.dark() } else if s.chosen == 1 { monacula.colors.Theme.light() } else { monacula.themes.named(monacula.themes.IDS[s.chosen - 2]) ?? monacula.colors.Theme.dark() }
+}
+
+pub fn State.set_look(mut s: State, now: monacula.view.Look) {
+    let was = s.look
+    s.look = now
+    for i in 0..s.blocks.len() { s.blocks[i].restyle(was, now) }
+}
+
+/// Command and T: next theme. Command and plus or minus: size of the text. Command and L: line numbers. Command and K: shape of the caret.
+priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
+    let look = s.look
+    if ch == 't' { s.turn_theme(back); return true }
+    if ch == 'l' { look.numbers = !look.numbers } else if ch == 'k' {
+        look.caret = match look.caret { .Bar => .Block, .Block => .Underline, .Underline => .Bar }
+    } else if ch == '+' || ch == '=' || ch == '-' {
+        look.size_pt = std.num.clamp(look.size_pt + (if ch == '-' { -1.0 } else { 1.0 }), 8.0, 32.0)
+        look.cell = look.cell / s.look.size_pt * look.size_pt
+        s.needs_host.push(.Measure)
+    } else { return false }
+    s.set_look(look)
+    true
+}
+
 fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
+    if e is .Key { key, mods } {
+        if key is .Char { ch } && mods.cmd && s.style(ch, mods.shift) { return }
+    }
     let look = s.look
     let wish = s.blocks[i].pane.wish(s.blocks[i].code, look, e)
     let chosen = s.blocks[i].pane.select
@@ -174,7 +209,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let ground = monacula.view.color(s.theme.ground)
-    let text = monacula.view.color(s.theme.text)
+    let text = monacula.view.color(s.theme.text())
     let edge = ui.Color.mix_srgb(ground, text, 0.12)
     let root = v.style(ui.Style { bg: .Some(edge) })
     let bar = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.05)), pad: ui.Insets.xy(12.0, 8.0) })
@@ -185,7 +220,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
             v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
                 v.row("bar", ui.Box { h: .Fixed(HEAD), style: if i == 0 { first } else { bar } }) { mut v =>
-                    v.text("title", "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines", title)
+                    v.text("title", "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}", title)
                 }
                 if s.blocks[i].editable { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
             }
