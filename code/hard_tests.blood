@@ -24,6 +24,44 @@ test "long lines pause, wait and go on under edits around them" {
     }
 }
 
+test "a long line gets colors while it still arrives" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.stream(typescript())
+    let _ = c.push(std.bytes.of_str("let a = 1\n"))
+    let seen: u64 = 0
+    for _ in 0..3000u64 {
+        let _ = c.push(std.bytes.of_str("f(a, 'b') + "))
+        let _ = c.work(mut e, screen(0), 4096)
+        if c.tokens(1).len > 100 { seen += 1 }
+    }
+    assert seen > 2000
+    let _ = c.push(std.bytes.of_str("`\nend\n"))
+    c.finish()
+    let seed: u64 = 3
+    finish(mut c, mut e, mut seed)
+    assert right(c, mut e)
+}
+
+test "a stream and edits take turns with pauses at any place" {
+    for start in 1..13u64 {
+        let seed = start * 7
+        let e = monacula.colors.Engine.new()
+        let c = monacula.code.Code.stream(typescript())
+        for k in 0..900u64 {
+            let bits = ["f(a, 'b') + ", "/* x */", "`", "$${ 1 }", if k % 29 == 0 { "\n" } else { "z" }]
+            let _ = c.push(std.bytes.of_str(bits[next(mut seed, 5)]))
+            if next(mut seed, 40) == 0 {
+                let at = c.text().line(next(mut seed, c.text().lines())).from
+                let _ = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(if k % 2 == 0 { "`" } else { "/*" }))
+            }
+            if k > 300 { let _ = c.push(std.bytes.of_str("a + 1 + c + 'd' + 3333 + e + ")) }
+            if next(mut seed, 3) == 0 { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 4096) }
+        }
+        finish(mut c, mut e, mut seed)
+        assert right(c, mut e)
+    }
+}
+
 test "states in use are never forgotten" {
     let b: Vec<u8> = []
     for i in 0..4000u64 { b.push_str(if i % 3 == 0 { "`$${ [\n" } else { "{ f(\n" }) }

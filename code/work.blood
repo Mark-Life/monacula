@@ -56,7 +56,7 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
         let room = c.pages.room(p.from)
         let first = p.from
         let done = false
-        let paused = false
+        let halt = false
         rows.clear()
         while p.from < room.to && left > 0 && !done && p.from < p.until {
             let i = p.from
@@ -64,7 +64,8 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
             let near = w.reach(c.text, at)
             let next = near ?? c.text.line(i).next
             let n = next - at
-            if !c.resume(i, before, mut e, mut rows.tokens) {
+            let resumed = c.resume(i, before, mut e, mut rows.tokens)
+            if !resumed {
                 if follows { e.next(n) } else { e.open(c.states, c.lang, before, n) }
                 if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
             }
@@ -72,9 +73,16 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
                 let engine = std.mem.replace(mut e, monacula.colors.Engine.new())
                 c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: rows.tokens.slice(start, rows.tokens.len()) }))
                 c.paused_line = i
+                c.outgrown = resumed && c.outgrown
                 rows.tokens.truncate(start)
                 left = 0
-                paused = true
+                halt = true
+                break
+            }
+            if resumed && c.outgrown {
+                rows.end_line(monacula.colors.START)
+                left = left.saturating_sub(n)
+                halt = true
                 break
             }
             // No line comes after the last one, so its state is not kept: a stream would leave one behind for each chunk.
@@ -91,7 +99,7 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
         }
         c.pages.put(room, first, rows)
         if done { return left }
-        if left == 0 || p.from >= p.until || paused {
+        if left == 0 || p.from >= p.until || halt {
             c.todo.put(p.from, p.to)
             return left
         }
