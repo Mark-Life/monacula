@@ -5,6 +5,7 @@ set -eu
 tools=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
+find "$work" -name '*.blood' -type f -delete
 mkdir -p "$work/colors/gen" "$work/checker"
 cp "$tools"/../*.blood "$work/colors/"
 cp "$tools"/../gen/*.blood "$work/colors/gen/"

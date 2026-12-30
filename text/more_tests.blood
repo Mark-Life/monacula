@@ -60,8 +60,6 @@ priv fn big_session(start: u64, size: u64, steps: u64) fails { std.NotFound } {
     let t = monacula.text.Text.of(b.clone())
     let undos: Vec<monacula.text.Undo> = []
     let past: Vec<Vec<u8>> = []
-    let snaps: Vec<monacula.text.Snapshot> = []
-    let kept: Vec<Vec<u8>> = []
     for step in 0..steps {
         if undos.len() > 0 && next(mut seed, 4) == 0 {
             let e = t.undo(undos.pop()?)
@@ -84,61 +82,18 @@ priv fn big_session(start: u64, size: u64, steps: u64) fails { std.NotFound } {
             past.push(move b)
             b = move after
         }
-        if next(mut seed, 12) == 0 { snaps.push(t.snapshot()); kept.push(b.clone()) }
-        if snaps.len() > 0 && next(mut seed, 14) == 0 {
-            let i = next(mut seed, snaps.len())
-            let s = snaps[i]
-            let got: Vec<u8> = []
-            t.parts_at(s, monacula.text.Range { from: 0, to: t.len_at(s) }) { p => got.push_bytes(p); true }
-            assert got == kept[i]
-            t.release(s)
-            let _ = try snaps.remove_copy(i)
-            let _ = try kept.remove(i)
-        }
         assert t.pieces.audit()
         check_places(t, b, seed + step)
         if step % 16 == 0 { assert all(t) == b }
     }
-    for i in 0..snaps.len() {
-        let got: Vec<u8> = []
-        t.parts_at(snaps[i], monacula.text.Range { from: 0, to: t.len_at(snaps[i]) }) { p => got.push_bytes(p); true }
-        assert got == kept[i]
-        t.release(snaps[i])
-    }
-    assert t.pieces.retired.len() == 0
 }
 
-test "random edits, undo and snapshots on small texts" (seed: u64) {
+test "random edits and undo on small texts" (seed: u64) {
     big_session(seed, 40, 300)?
 }
 
-test "random edits, undo and snapshots on texts longer than a mark block" {
+test "random edits and undo on texts longer than a mark block" {
     for start in 1..4u64 { big_session(start + 1000, 2500, 250)? }
-}
-
-test "many cursors and their undo" (seed: u64) {
-    let r = seed * 31 + 7
-    let b = some(mut r, 900)
-    let t = monacula.text.Text.of(b.clone())
-    let cuts: Vec<monacula.text.Cut> = []
-    let text: Vec<u8> = []
-    let want: Vec<u8> = []
-    let at: u64 = 0
-    while at + 80 < b.len() {
-        let from = floor(b, at + next(mut r, 30))
-        let to = floor(b, from + next(mut r, 8))
-        let put = some(mut r, next(mut r, 3))
-        want.push_bytes(b.view_of()[at..from])
-        want.push_bytes(put)
-        cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to }, from: text.len(), to: text.len() + put.len() })
-        text.push_bytes(put)
-        at = to
-    }
-    want.push_bytes(b.view_of()[at..b.len()])
-    let edits = t.edit_all(cuts, text)
-    assert all(t) == want && t.pieces.audit()
-    while edits.len() > 0 { let e = edits.pop()?; let _ = t.undo(move e.undo) }
-    assert all(t) == b && t.pieces.audit()
 }
 
 test "a line break split over two pieces, and a lone return" {
@@ -199,37 +154,7 @@ test "parts allocates nothing" {
     assert walk(t, 100) == 500
 }
 
-test "places follow the text and come back on undo" (seed: u64) {
-    let r = seed * 131 + 3
-    let b = some(mut r, 200)
-    let t = monacula.text.Text.of(b.clone())
-    let a = monacula.text.Anchors {}
-    for _ in 0..50u64 { let _ = a.add(next(mut r, b.len() + 1)) }
-    for i in 1..a.at.len() { assert a.at[i - 1] <= a.at[i] }
-    let start = a.at.clone()
-    let undos: Vec<monacula.text.Undo> = []
-    let pulls: Vec<monacula.text.Pulled> = []
-    for _ in 0..80u64 {
-        let from = next(mut r, t.len() + 1)
-        let to = std.num.min(t.len(), from + next(mut r, 3) * next(mut r, 40))
-        let before = a.at.clone()
-        let e = t.edit(monacula.text.Range { from, to }, some(mut r, next(mut r, 3)))
-        pulls.push(a.apply(e.change))
-        for i in 0..a.at.len() {
-            let x = before[i]
-            let y = if x < from { x } else if to > from && x <= to { e.change.new_to } else { x + e.change.new_to - to }
-            assert a.at[i] == y
-        }
-        undos.push(move e.undo)
-    }
-    while undos.len() > 0 {
-        let e = t.undo(undos.pop()?)
-        a.revert(e.change, pulls.pop()?)
-    }
-    assert a.at == start
-}
-
-test "the tree splices, grows and rebuilds by each of its sums" (seed: u64) {
+test "the tree splices and grows by each of its sums" (seed: u64) {
     let r = seed * 17 + 11
     let t = monacula.text.tree.Tree.new()
     let want: Vec<monacula.text.tree.Item> = []
@@ -262,20 +187,19 @@ test "the tree splices, grows and rebuilds by each of its sums" (seed: u64) {
             want[k].b += 1
             want[k].c += 1
         }
-        if step % 97 == 96 { t.rebuild(want) }
         assert t.audit()
         let got: Vec<monacula.text.tree.Item> = []
-        t.each(t.root, .A, 0) { h => got.push(h.item); true }
+        t.each(.A, 0) { h => got.push(h.item); true }
         assert got.len() == want.len()
         for k in 0..want.len() { assert got[k] == want[k] }
         if want.len() > 0 {
             let k = next(mut r, want.len())
             let before = monacula.text.tree.Item {}
             for q in 0..k { before.a += want[q].a; before.b += want[q].b; before.c += want[q].c }
-            assert t.seek(t.root, .A, before.a) == (monacula.text.tree.Hit { item: want[k], before })
-            assert t.seek(t.root, .B, before.b) == (monacula.text.tree.Hit { item: want[k], before })
-            assert t.seek(t.root, .C, before.c) == (monacula.text.tree.Hit { item: want[k], before })
-            assert t.seek_end(t.root, .A, before.a + want[k].a) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek(.A, before.a) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek(.B, before.b) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek(.C, before.c) == (monacula.text.tree.Hit { item: want[k], before })
+            assert t.seek_end(.A, before.a + want[k].a) == (monacula.text.tree.Hit { item: want[k], before })
         }
     }
 }

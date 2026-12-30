@@ -1,0 +1,124 @@
+/// The gate on real texts. usage: gate <file made by colors/tools/cases.ts>. Whole, streamed in random chunks, edited at random and undone:
+/// all must equal the lexer run line by line, which `colors/tools/checker` compares with Pierre.
+namespace monacula.code.gate
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn screen(from: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + 40 } }
+fn word(b: [u8], mut at: u64) -> u64 { at += 4; std.bytes.load_u32_le(b, at - 4).to_u64() }
+
+/// The file is whole and of the right kind: its cases end where it ends.
+fn is_cases(b: [u8]) -> bool {
+    if b.len < 4 { return false }
+    let at: u64 = 4
+    for _ in 0..std.bytes.load_u32_le(b, 0).to_u64() {
+        if b.len - at < 16 { return false }
+        let mode = word(b, mut at)
+        let lang = word(b, mut at)
+        let n = word(b, mut at)
+        let lines = word(b, mut at)
+        if mode > 7 || lang >= monacula.colors.gen.LANGS.len || n > b.len - at { return false }
+        at += n
+        for _ in 0..lines {
+            if b.len - at < 4 { return false }
+            let k = word(b, mut at)
+            if 8 * k > b.len - at { return false }
+            at += 8 * k
+        }
+    }
+    at == b.len
+}
+
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine, mut seed: u64) {
+    while !c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 30_000)) {}
+}
+
+fn right(c: monacula.code.Code, mut e: monacula.colors.Engine) -> bool {
+    let s = monacula.colors.States.new()
+    let b: Vec<u8> = []
+    c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut b)
+    let from: u64 = 0
+    let state = monacula.colors.START
+    for i in 0..c.text().lines() {
+        let to = std.num.min(std.bytes.find_byte(b, from, b.len(), '\n') + 1, b.len())
+        let out: Vec<monacula.colors.Token> = []
+        e.open(s, c.lang(), state, to - from)
+        e.put(b.view_of()[from..to])
+        while !e.run(std.u64.MAX, mut out) {}
+        state = e.close(mut s)
+        if !std.slice.eq(out.view_of(), c.tokens(i)) || !c.is_sure(i) { return false }
+        from = to
+    }
+    c.audit()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let b = if args.len() == 1 { std.sys.Fs.read(args[0])? } else { [] }
+        if !is_cases(b) {
+            std.sys.Stdio.eprintln("usage: gate FILE, made by colors/tools/cases.ts")
+            return 2
+        }
+        let at: u64 = 4
+        let e = monacula.colors.Engine.new()
+        let seed: u64 = 11
+        let langs: Set<str> = Set.new()
+        let (texts, whole, streamed, edited, undone): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        let edits: u64 = 0
+        for _ in 0..std.bytes.load_u32_le(b, 0).to_u64() {
+            let mode = word(b, mut at) & 3
+            let lang = monacula.colors.Lang.named(monacula.colors.gen.LANGS[word(b, mut at)]) ?? monacula.colors.PLAIN
+            let n = word(b, mut at)
+            let lines = word(b, mut at)
+            let src = b.view_of()[at..at + n].to_vec()
+            at += n
+            for _ in 0..lines { let k = word(b, mut at); at += 8 * k }
+            if mode != 0 { continue }
+            texts += 1
+            let _ = langs.insert(lang.name())
+            let w = monacula.code.Code.of(lang, src.clone())
+            while !w.work(mut e, screen(0), std.u64.MAX) {}
+            if right(w, mut e) { whole += 1 }
+            let c = monacula.code.Code.stream(lang)
+            let k: u64 = 0
+            while k < src.len() {
+                let to = std.num.min(src.len(), k + 1 + next(mut seed, 1 + src.len() / 30))
+                let _ = c.push(src.view_of()[k..to])
+                k = to
+                if next(mut seed, 3) > 0 { let _ = c.work(mut e, screen(c.text().lines().saturating_sub(30)), 1 + next(mut seed, 3000)) }
+            }
+            c.finish()
+            finish(mut c, mut e, mut seed)
+            if right(c, mut e) { streamed += 1 }
+            let undo: Vec<monacula.text.Undo> = []
+            for _ in 0..25u64 {
+                let from = next(mut seed, c.text().len() + 1)
+                let to = std.num.min(c.text().len(), from + next(mut seed, 2) * next(mut seed, 90))
+                let a = next(mut seed, src.len() + 1)
+                let z = std.num.min(src.len(), a + next(mut seed, 3) * next(mut seed, 30))
+                let x = c.edit(monacula.text.Range { from, to }, src.view_of()[a..z])
+                undo.push(move x.undo)
+                edits += 1
+                if next(mut seed, 3) > 0 { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 3000)) }
+            }
+            finish(mut c, mut e, mut seed)
+            if right(c, mut e) { edited += 1 }
+            loop {
+                let .Some(u) = undo.try_pop() else { break }
+                let _ = c.undo(move u)
+                if next(mut seed, 4) == 0 { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 3000)) }
+            }
+            finish(mut c, mut e, mut seed)
+            let same = true
+            for i in 0..w.text().lines() { if !std.slice.eq(w.tokens(i), c.tokens(i)) { same = false } }
+            if same && c.text().lines() == w.text().lines() { undone += 1 }
+        }
+        std.sys.Stdio.write_out("languages ${langs.len()} texts $texts whole $whole streamed $streamed edited $edited undone $undone, $edits edits\n")?
+        if whole + streamed + edited + undone == 4 * texts { 0 } else { 1 }
+    }
+}

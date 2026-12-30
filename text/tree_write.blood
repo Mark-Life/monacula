@@ -32,12 +32,6 @@ fn Tree.add(mut t: Tree, id: u64, k: u64, x: Item) {
 }
 
 @inline
-fn Tree.set_child(mut t: Tree, id: u64, k: u64, child: u64) {
-    let page = t.page_mut(id)
-    page[row(id)].d[k] = child
-}
-
-@inline
 fn Tree.set_len(mut t: Tree, id: u64, n: u64) {
     let page = t.page_mut(id)
     page[row(id)].n = n
@@ -62,17 +56,14 @@ fn Tree.add_sum(mut t: Tree, x: Item) {
 /// Adds `by` to the item that ends at `at` of sum `a`: the shape of the tree stays.
 @overflow(wrap)
 pub fn Tree.grow(mut t: Tree, at: u64, by: Item) {
-    let id = t.own(t.root)
-    t.root = id
+    let id = t.root
     let left = at
     loop {
         let s = t.slot_of(id, 0, left, 1)
         left -= s.before
         t.add(id, s.k, by)
         if t.page(id)[row(id)].leaf { break }
-        let child = t.own(t.page(id)[row(id)].d[s.k])
-        t.set_child(id, s.k, child)
-        id = child
+        id = t.page(id)[row(id)].d[s.k]
     }
     t.add_sum(by)
 }
@@ -95,7 +86,7 @@ pub fn Tree.splice(mut t: Tree, by: By, from: u64, to: u64, items: [Item]) {
         while !t.page(t.root)[row(t.root)].leaf && t.page(t.root)[row(t.root)].n == 1 {
             let old = t.root
             t.root = t.page(old)[row(old)].d[0]
-            t.drop_node(old)
+            t.free.push(old)
         }
     }
     let top = t.entry(t.root)
@@ -136,14 +127,11 @@ fn Tree.splice_leaf(mut t: Tree, by: u64, from: u64, to: u64, items: [Item]) -> 
         plus.b -= x.b
         plus.c -= x.c
     }
-    let up = t.own(t.root)
-    t.root = up
+    let up = t.root
     for l in 0..depth {
         let k = slots[l]
         t.add(up, k, plus)
-        let child = t.own(t.page(up)[row(up)].d[k])
-        t.set_child(up, k, child)
-        up = child
+        up = t.page(up)[row(up)].d[k]
     }
     t.add_sum(plus)
     let end = i + items.len
@@ -207,10 +195,9 @@ fn Tree.heal(mut t: Tree, mut list: Vec<Item>, from: u64, to: u64) {
         let ln = t.page(l)[row(l)].n
         let rn = t.page(r)[row(r)].n
         if (ln < LOW || rn < LOW) && ln + rn <= F {
-            l = t.own(l)
             for q in 0..rn { let x = t.item(r, q); t.set(l, ln + q, x) }
             t.set_len(l, ln + rn)
-            t.drop_node(r)
+            t.free.push(r)
             list[k] = t.entry(l)
             for q in k + 1..list.len() - 1 { list[q] = list[q + 1] }
             list.truncate(list.len() - 1)
@@ -222,10 +209,10 @@ fn Tree.heal(mut t: Tree, mut list: Vec<Item>, from: u64, to: u64) {
 /// Writes `list` into node `id` and as many new nodes as it needs. `tail` fills the left ones, for appends.
 fn Tree.store(mut t: Tree, id: u64, move list: Vec<Item>, tail: bool, mut out: Vec<Item>) {
     let left = list.len()
-    if left == 0 { t.drop_node(id); return }
+    if left == 0 { t.free.push(id); return }
     let leaf = t.page(id)[row(id)].leaf
     let at: u64 = 0
-    let node = t.own(id)
+    let node = id
     let fresh = true
     while left > 0 {
         let take = if left <= F { left } else if left <= 2 * F { if tail { F } else { left / 2 } } else { FILL }
@@ -236,29 +223,4 @@ fn Tree.store(mut t: Tree, id: u64, move list: Vec<Item>, tail: bool, mut out: V
         at += take
         left -= take
     }
-}
-
-/// Replaces everything, in one pass.
-pub fn Tree.rebuild(mut t: Tree, items: [Item]) {
-    let root = t.root
-    t.drop_all(root)
-    let leaf = true
-    let level: Vec<Item> = items.to_vec()
-    loop {
-        let up: Vec<Item> = Vec.with_capacity(level.len() / FILL + 1)
-        let at: u64 = 0
-        while at < level.len() {
-            let take = std.num.min(FILL, level.len() - at)
-            let id = t.alloc(leaf)
-            t.fill(id, level.view_of()[at..at + take])
-            up.push(t.entry(id))
-            at += take
-        }
-        if up.is_empty() { t.root = t.alloc(true); break }
-        level = move up
-        leaf = false
-        if level.len() == 1 { t.root = level[0].d; break }
-    }
-    let top = t.entry(t.root)
-    t.sum = Item { a: top.a, b: top.b, c: top.c, d: 0 }
 }

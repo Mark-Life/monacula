@@ -32,14 +32,6 @@ pub struct Undo { priv at: u64 = 0, priv ins: u64 = 0, priv pieces: Vec<monacula
 
 pub struct Edited { pub change: Change, pub undo: Undo }
 
-/// Replace `at` by `[from, to)` of the typed bytes of the same call.
-@derive(Copy, Eq)
-pub struct Cut { pub at: Range = Range {}, pub from: u64 = 0, pub to: u64 = 0 }
-
-/// The text as it was. Release it when done: nodes it holds are kept until then.
-@derive(Copy, Eq)
-pub struct Snapshot { pub rev: Rev = Rev {}, priv tree: monacula.text.tree.Snap }
-
 pub struct Text {
     priv pieces: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
     priv rev: Rev = Rev {}
@@ -75,7 +67,7 @@ pub fn Text.memory(t: Text) -> u64 {
 /// The byte at `at`, which is before the end.
 @overflow(wrap)
 fn Text.byte_at(t: Text, at: u64) -> u8 {
-    let h = t.pieces.seek(t.pieces.root, .A, at)
+    let h = t.pieces.seek(.A, at)
     t.source(h.item)[start_of(h.item) + at - h.before.a]
 }
 
@@ -83,14 +75,13 @@ fn Text.byte_at(t: Text, at: u64) -> u8 {
 @overflow(wrap)
 pub fn Text.line(t: Text, n: u64) -> Line {
     let last = t.pieces.sum.b
-    let root = t.pieces.root
     let from: u64 = 0
     let len = t.len()
     let h = monacula.text.tree.Hit {}
     let at: u64 = 0
     if n > 0 && last > 0 {
         let k = std.num.min(n, last)
-        h = t.pieces.seek_end(root, .B, k)
+        h = t.pieces.seek_end(.B, k)
         at = t.after_newline(h.item, 0, k - h.before.b)
         from = h.before.a + at
     }
@@ -99,7 +90,7 @@ pub fn Text.line(t: Text, n: u64) -> Line {
     if n > 0 && n + 1 <= h.before.b + h.item.b {
         next = h.before.a + t.after_newline(h.item, at, 1)
     } else {
-        h = t.pieces.seek_end(root, .B, n + 1)
+        h = t.pieces.seek_end(.B, n + 1)
         next = h.before.a + t.after_newline(h.item, 0, n + 1 - h.before.b)
     }
     let to = next - 1
@@ -114,14 +105,14 @@ pub fn Text.line(t: Text, n: u64) -> Line {
 /// The line that holds byte `at`; the end of the text is in the last line.
 @overflow(wrap)
 pub fn Text.line_of(t: Text, at: u64) -> u64 {
-    let h = t.pieces.seek(t.pieces.root, .A, at)
+    let h = t.pieces.seek(.A, at)
     h.before.b + t.count_in(h.item, 0, std.num.min(at - h.before.a, h.item.a)).lines
 }
 
 /// UTF-16 units before byte `at`, for language servers and input methods.
 @overflow(wrap)
 pub fn Text.units_before(t: Text, at: u64) -> u64 {
-    let h = t.pieces.seek(t.pieces.root, .A, at)
+    let h = t.pieces.seek(.A, at)
     h.before.c + t.count_in(h.item, 0, std.num.min(at - h.before.a, h.item.a)).units
 }
 
@@ -129,7 +120,7 @@ pub fn Text.units_before(t: Text, at: u64) -> u64 {
 @overflow(wrap)
 pub fn Text.at_units(t: Text, units: u64) -> u64 {
     if units >= t.pieces.sum.c { return t.len() }
-    let h = t.pieces.seek(t.pieces.root, .C, units)
+    let h = t.pieces.seek(.C, units)
     let p = h.item
     let s = start_of(p)
     let left = units - h.before.c
@@ -137,12 +128,13 @@ pub fn Text.at_units(t: Text, units: u64) -> u64 {
     h.before.a + end - s
 }
 
+/// The stored bytes of `r`, piece by piece, without a copy, until `f` gives false.
 @overflow(wrap)
-fn Text.parts_of(t: Text, root: u64, len: u64, r: Range, f: |[u8]| -> bool) {
+pub fn Text.parts(t: Text, r: Range, f: |[u8]| -> bool) {
     let from = r.from
-    let to = std.num.min(r.to, len)
+    let to = std.num.min(r.to, t.len())
     if from >= to { return }
-    t.pieces.each(root, .A, from) { h =>
+    t.pieces.each(.A, from) { h =>
         let at = h.before.a
         let lo = if from > at { from - at } else { 0 }
         let hi = std.num.min(h.item.a, to - at)
@@ -150,9 +142,6 @@ fn Text.parts_of(t: Text, root: u64, len: u64, r: Range, f: |[u8]| -> bool) {
         f(t.source(h.item)[s + lo..s + hi]) && at + h.item.a < to
     }
 }
-
-/// The stored bytes of `r`, piece by piece, without a copy, until `f` gives false.
-pub fn Text.parts(t: Text, r: Range, f: |[u8]| -> bool) { t.parts_of(t.pieces.root, t.len(), r, f) }
 
 /// Adds the bytes of `r` to `out`.
 pub fn Text.read(t: Text, r: Range, mut out: Vec<u8>) {
@@ -173,7 +162,7 @@ pub fn Text.edit(mut t: Text, at: Range, bytes: [u8]) -> Edited {
     if bytes.len == 0 { return t.swap(from, to, [], false) }
     let p = t.keep(bytes)
     if from == to && from > 0 {
-        let h = t.pieces.seek_end(t.pieces.root, .A, from)
+        let h = t.pieces.seek_end(.A, from)
         if h.before.a + h.item.a == from && h.item.d + h.item.a == p.d {
             t.pieces.grow(from, p)
             let change = t.changed(from, from, bytes.len, h.before.b + h.item.b, 0, p.b)
@@ -183,22 +172,4 @@ pub fn Text.edit(mut t: Text, at: Range, bytes: [u8]) -> Edited {
     t.swap(from, to, [p], false)
 }
 
-/// Many places at once. `cuts` are sorted, do not overlap and use offsets from before the call.
-/// The changes come in the order they were made, last place first, so undo runs through them backwards.
-pub fn Text.edit_all(mut t: Text, cuts: [Cut], bytes: [u8]) -> Vec<Edited> {
-    let out: Vec<Edited> = Vec.with_capacity(cuts.len)
-    let i = cuts.len
-    while i > 0 {
-        i -= 1
-        let c = cuts[i]
-        out.push(t.edit(c.at, bytes[c.from..c.to]))
-    }
-    out
-}
-
 pub fn Text.undo(mut t: Text, move u: Undo) -> Edited { t.swap(u.at, u.at + u.ins, u.pieces, true) }
-
-pub fn Text.snapshot(mut t: Text) -> Snapshot { Snapshot { rev: t.rev, tree: t.pieces.snapshot() } }
-pub fn Text.release(mut t: Text, s: Snapshot) { t.pieces.release(s.tree) }
-pub fn Text.len_at(_t: Text, s: Snapshot) -> u64 { s.tree.sum.a }
-pub fn Text.parts_at(t: Text, s: Snapshot, r: Range, f: |[u8]| -> bool) { t.parts_of(s.tree.root, s.tree.sum.a, r, f) }
