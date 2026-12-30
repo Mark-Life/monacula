@@ -1,0 +1,115 @@
+/// Rules that hold for any input. Each of the small texts here once gave other colors than Pierre.
+namespace monacula.colors.lexing
+
+priv fn lang(name: str) -> monacula.colors.Lang { monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN }
+
+/// Line by line, paused each `step` bytes. Gives the tokens as `kind:length`, one row a line.
+priv fn lex(name: str, src: [u8], step: u64) -> Vec<str> {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let before = monacula.colors.START
+    let rows: Vec<str> = []
+    let at: u64 = 0
+    while at < src.len {
+        let to = std.num.min(std.bytes.find_byte(src, at, src.len, '\n') + 1, src.len)
+        e.open(s, lang(name), before, to - at)
+        e.put(src[at..to])
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run(step, mut tokens) {}
+        before = e.close(mut s)
+        let row = ""
+        for t in tokens { row.push(" ${t.kind().name()}:${t.len()}") }
+        rows.push(row)
+        at = to
+    }
+    rows
+}
+
+priv fn of(name: str, text: str, step: u64) -> Vec<str> { lex(name, std.bytes.of_str(text), step) }
+
+test "a comment stays open after quotes inside it" {
+    assert of("fsharp", "(*\"\"\"\"\"\"\ne", std.u64.MAX) == [" comment:8", " comment:1"]
+}
+
+test "bytes that are no UTF-8 and spell a letter are part of a name" {
+    let bytes: Vec<u8> = [0xe0, 0x01, 0x86]
+    assert lex("jsx", bytes, std.u64.MAX) == [" variable:3"]
+}
+
+test "a token never ends inside a character" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let line: Vec<u8> = [0xc3, 0xa9, 0x80, 0x80, ' ', 0xf0, 0x9f, 0x8e, 0x88, '=', 0x8f, ' ', 'x', 0xab, '"']
+    for name in ["typescript", "json", "abap", "rust"] {
+        e.open(s, lang(name), monacula.colors.START, line.len())
+        e.put(line)
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run(1, mut tokens) {}
+        let at: u64 = 0
+        for t in tokens {
+            at += t.len()
+            assert at == line.len() || (line[at] & 0xc0) != 0x80
+        }
+        assert at == line.len()
+        let _ = e.close(mut s)
+    }
+}
+
+test "blanks after a pause take the color they take without one" {
+    let text = "{ \"version\" \x0f   \"1.0.0\",   \"private\": true }  x  y"
+    for name in ["json", "typescript", "sql", "c"] {
+        let whole = of(name, text, std.u64.MAX)
+        for step in [1u64, 2, 5] { assert of(name, text, step) == whole }
+    }
+}
+
+test "a line with no bytes and a line of only a break give no more than their state" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    for name in ["typescript", "markdown", "plain"] {
+        for n in [0u64, 1] {
+            e.open(s, lang(name), monacula.colors.START, n)
+            e.put(std.bytes.of_str("\n")[0..n])
+            let tokens: Vec<monacula.colors.Token> = []
+            assert e.run(std.u64.MAX, mut tokens) && tokens.len() == 0
+            let _ = e.close(mut s)
+        }
+    }
+}
+
+test "wrong calls give no trap" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let other = monacula.colors.States.new()
+    e.open(s, lang("typescript"), monacula.colors.START, 4)
+    e.put(std.bytes.of_str("let a = 1;"))
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(std.u64.MAX, mut tokens) {}
+    let id = e.close(mut s)
+    e.open(s, lang("typescript"), id, 40)
+    e.put(std.bytes.of_str("half"))
+    let _ = e.run(1, mut tokens)
+    e.open(other, lang("css"), id, 2)
+    let _ = e.close(mut other)
+    e.next(3)
+    let _ = e.close(mut other)
+    let none: Vec<bool> = []
+    s.keep(none)
+    assert s.bound() > 1
+}
+
+test "a line too wide for the lexers is plain and keeps no memory for itself" {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let was = e.memory()
+    e.open(s, lang("typescript"), monacula.colors.START, 1_000_000_000)
+    let tokens: Vec<monacula.colors.Token> = []
+    e.put(std.bytes.of_str("let"))
+    assert e.run(1, mut tokens) && e.memory() == was
+    let sum: u64 = 0
+    for t in tokens {
+        assert t.kind() == monacula.colors.NONE
+        sum += t.len()
+    }
+    assert sum == 1_000_000_000
+}

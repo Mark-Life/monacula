@@ -17,6 +17,9 @@ function parse(text: string): Node[] {
 }
 const RESERVED = new Set('if else while loop for match let fn pub priv struct enum trait service break continue return fail fails needs provide region recur test move mut in is as true false const linear type use namespace catch try scope fork defer errdefer dbg assert m g j all race where impl extern layer view requires ensures unloaded'.split(' '));
 const name = (s: string) => { const n = s.replace(/^\$/, '').replace(/\W/g, '_').replace(/^_+/, 'x'); const l = /^[A-Z]/.test(n) ? 'x' + n : n; return RESERVED.has(l) ? l + '_' : l; };
+/** `Number` and `BigInt` refuse a signed hex literal such as `-0x10`. */
+const int = (s: string): bigint => { const t = s.replaceAll('_', ''); return t.startsWith('-') ? -BigInt(t.slice(1)) : BigInt(t); };
+const u32 = (s: string) => Number(BigInt.asUintN(32, int(s)));
 const TY: Record<string, T> = { i32: 'u32', i64: 'u64', v128: 'vec' };
 const blood = (t: T) => (t === 'vec' ? 'simd<u8, 16>' : t);
 const zero = (t: T) => (t === 'vec' ? 'std.simd.u8x16.splat(0)' : '0');
@@ -61,10 +64,10 @@ class Fn {
     if (!Array.isArray(n)) throw Error(`${this.n}: atom ${n}`);
     const op = n[0] as string; const [ty, act] = op.split('.');
     switch (op) {
-      case 'i32.const': return { s: String(Number(n[1]) >>> 0), t: 'u32', fixed: true };
-      case 'i64.const': return { s: String(BigInt.asUintN(64, BigInt(n[1] as string))), t: 'u64', fixed: true };
+      case 'i32.const': return { s: String(u32(n[1] as string)), t: 'u32', fixed: true };
+      case 'i64.const': return { s: String(BigInt.asUintN(64, int(n[1] as string))), t: 'u64', fixed: true };
       case 'local.get': return { s: name(n[1] as string), t: this.locals.get(n[1] as string)! };
-      case 'global.get': { const c = consts.get(n[1] as string); return c !== undefined ? { s: String(Number(c) >>> 0), t: 'u32', fixed: true } : { s: 'g.' + name(n[1] as string), t: globals.get(n[1] as string)!.t }; }
+      case 'global.get': { const c = consts.get(n[1] as string); return c !== undefined ? { s: String(u32(c)), t: 'u32', fixed: true } : { s: 'g.' + name(n[1] as string), t: globals.get(n[1] as string)!.t }; }
       case 'local.tee': { this.stmt(['local.set', n[1], n[2]]); return { s: name(n[1] as string), t: this.locals.get(n[1] as string)! }; }
       case 'memory.size': return { s: '(m.len() >> 16).to_u32()', t: 'u32' };
       case 'memory.grow': this.operands(n.slice(1)); return { s: '4294967295', t: 'u32', fixed: true };
@@ -230,7 +233,7 @@ const mem = new Uint8Array(inputPtr); for (const [a, b] of data) mem.set(b, a);
 const segs: string[] = []; const hex = (b: Uint8Array) => [...b].map(x => '\\x' + x.toString(16).padStart(2, '0')).join('');
 for (let a = 0; a < mem.length; ) { if (!mem[a]) { a++; continue; } let e = a, z = 0; for (let i = a; i < mem.length && z < 16 && i - a < 1024; i++) { if (mem[i]) { e = i + 1; z = 0; } else z++; } segs.push(`    put(mut m, ${a}, b"${hex(mem.subarray(a, e))}")`); a = e; }
 const arms = new Map<string, number[]>(); table.forEach((f, i) => { if (f !== table[0]) (arms.get(f) ?? arms.set(f, []).get(f)!).push(i); });
-out.set(`state.blood`, head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, BigInt(v.init)) : Number(v.init) >>> 0}`).join('\n')}\n}\n\npub fn dispatch(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${[...arms].map(([f, is]) => `        ${is.join(' | ')} => ${name(f)}(mut m, mut g)`).join('\n')}\n        _ => ${name(table[0])}(mut m, mut g)\n    }\n}\n`);
+out.set(`state.blood`, head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, int(v.init)) : u32(v.init)}`).join('\n')}\n}\n\npub fn dispatch(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${[...arms].map(([f, is]) => `        ${is.join(' | ')} => ${name(f)}(mut m, mut g)`).join('\n')}\n        _ => ${name(table[0])}(mut m, mut g)\n    }\n}\n`);
 out.set(`data.blood`, head + `priv fn put(mut m: [u8], at: u64, xs: [u8]) {\n    let _ = std.slice.copy_from(mut m[at..at + xs.len()], xs)\n}\n\npub fn load_data(mut m: [u8]) {\n${segs.join('\n')}\n}\n`);
 return out;
 }

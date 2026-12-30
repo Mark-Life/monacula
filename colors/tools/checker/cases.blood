@@ -28,13 +28,72 @@ priv fn expected(b: [u8], mut r: Read, lines: u64, k: Vec<monacula.colors.Kind>)
     all
 }
 
+priv fn shown(t: Vec<monacula.colors.Token>) -> str {
+    let r = ""
+    for x in t { r.push(" ${x.kind().name()}:${x.len()}") }
+    r
+}
+
+/// One kind for each byte.
+priv fn spread(t: Vec<monacula.colors.Token>) -> Vec<monacula.colors.Kind> {
+    let r: Vec<monacula.colors.Kind> = []
+    for x in t { for _ in 0..x.len() { r.push(x.kind()) } }
+    r
+}
+
+priv fn same(lines: Vec<Vec<u8>>, got: Vec<Vec<monacula.colors.Token>>, want: Vec<Vec<monacula.colors.Token>>, blanks_free: bool) -> bool {
+    if !blanks_free { return got == want }
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if got[i] == want[i] { continue }
+        let a = spread(got[i])
+        let b = spread(want[i])
+        if a.len() != b.len() { return false }
+        let from: u64 = 0
+        while from < a.len() && (lines[i][from] == ' ' || lines[i][from] == '\t') { from += 1 }
+        for k in from..a.len() { if a[k] != b[k] { return false } }
+    }
+    true
+}
+
+/// The first line that differs, for the report.
+priv fn first(src: [u8], got: Vec<Vec<monacula.colors.Token>>, want: Vec<Vec<monacula.colors.Token>>, loose: bool) -> str {
+    let lines = cut(src)
+    for i in 0..std.num.min(got.len(), want.len()) {
+        if !same([lines[i].clone()], [got[i].clone()], [want[i].clone()], loose) {
+            let head: Vec<u8> = []
+            let j: u64 = 0
+            while j < lines[i].len() && j < 200 { head.push(lines[i][j]); j += 1 }
+            return "line $i of ${lines.len()} bytes ${lines[i].len()} ${std.enc.hex_str(head.view_of())}\n got${shown(got[i])}\n want${shown(want[i])}"
+        }
+    }
+    "line counts ${got.len()} ${want.len()}"
+}
+
 priv fn count(mut into: Map<str, u64>, key: str) {
     let n = into.lookup(key) ?? 0
     into.insert(key.clone(), n + 1)
 }
 
+/// Where two runs over one long line part.
+priv fn apart(src: [u8], got: Vec<monacula.colors.Token>, want: Vec<monacula.colors.Token>) -> str {
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < got.len() && i < want.len() && got[i] == want[i] {
+        at += got[i].len()
+        i += 1
+    }
+    let to = std.num.min(at + 60, src.len)
+    let from = if at > 60 { at - 60 } else { 0 }
+    let a: Vec<monacula.colors.Token> = []
+    let b: Vec<monacula.colors.Token> = []
+    for k in i..std.num.min(i + 5, got.len()) { a.push(got[k]) }
+    for k in i..std.num.min(i + 5, want.len()) { b.push(want[k]) }
+    "at $at of ${src.len} : ${std.enc.hex_str(src[from..to])}\n got${shown(a)}\n want${shown(b)}"
+}
+
 /// The text as one line: equal to Pierre, and the same with a pause every 1, 7 and 100 bytes.
-priv fn one_line(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, src: [u8], want: Vec<monacula.colors.Token>, mut ok: Map<str, u64>, mut bad: Map<str, u64>) {
+priv fn one_line(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, src: [u8], want: Vec<monacula.colors.Token>, mut ok: Map<str, u64>, mut bad: Map<str, u64>, mut shows: Map<str, str>) {
     let s = monacula.colors.States.new()
     e.open(s, lang, monacula.colors.START, src.len)
     feed(mut e, src)
@@ -46,7 +105,10 @@ priv fn one_line(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, src:
         e.open(s, lang, monacula.colors.START, src.len)
         feed(mut e, src)
         let paused = lex(mut e, step)
-        if paused == got && e.close(mut s) == state { count(mut ok, "pause every $step") } else { count(mut bad, "pause every $step differs ${lang.name()}") }
+        if paused == got && e.close(mut s) == state { count(mut ok, "pause every $step") } else {
+            count(mut bad, "pause every $step differs ${lang.name()}")
+            if !shows.contains("pause ${lang.name()}") { shows.insert("pause ${lang.name()}", apart(src, paused, got)) }
+        }
     }
 }
 
@@ -59,8 +121,11 @@ pub fn cases(b: [u8]) -> (str, bool) {
     let ok: Map<str, u64> = Map.new()
     let bad: Map<str, u64> = Map.new()
     let langs: Map<str, u64> = Map.new()
+    let shows: Map<str, str> = Map.new()
     for _ in 0..std.bytes.load_u32_le(b, 0).to_u64() {
-        let mode = number(b, mut r)
+        let flags = number(b, mut r)
+        let mode = flags & 3
+        let loose = flags >= 4
         let lang = monacula.colors.Lang.named(monacula.colors.gen.LANGS[number(b, mut r)]) ?? monacula.colors.PLAIN
         let n = number(b, mut r)
         let lines = number(b, mut r)
@@ -68,18 +133,26 @@ pub fn cases(b: [u8]) -> (str, bool) {
         r.at += n
         let want = expected(b, mut r, lines, k)
         count(mut langs, lang.name())
-        if mode == 1 { one_line(mut e, lang, src, want[0], mut ok, mut bad) } else if mode == 0 {
+        if mode == 1 { one_line(mut e, lang, src, want[0], mut ok, mut bad, mut shows) } else if mode == 0 {
             s = monacula.colors.States.new()
+            e = monacula.colors.Engine.new()
             doc = pass(mut e, mut s, lang, cut(src))
-            if doc.tokens == want { count(mut ok, "by line equals Pierre") } else { count(mut bad, "by line differs ${lang.name()}") }
+            if same(doc.lines, doc.tokens, want, loose) { count(mut ok, "by line equals Pierre") } else {
+                count(mut bad, "by line differs ${lang.name()}")
+                if !shows.contains(lang.name()) { shows.insert(lang.name(), first(src, doc.tokens, want, loose)) }
+            }
             if alone(mut e, mut s, lang, doc) { count(mut ok, "each line alone") } else { count(mut bad, "line alone differs ${lang.name()}") }
         } else {
             doc = edit(mut e, mut s, lang, doc, cut(src))
-            if doc.tokens == want { count(mut ok, "after an edit equals Pierre") } else { count(mut bad, "after an edit differs ${lang.name()}") }
+            if same(doc.lines, doc.tokens, want, loose) { count(mut ok, "after an edit equals Pierre") } else {
+                count(mut bad, "after an edit differs ${lang.name()}")
+                if !shows.contains(lang.name()) { shows.insert(lang.name(), first(src, doc.tokens, want, loose)) }
+            }
         }
     }
     let text = "languages ${langs.len()}\n"
     ok.for_each { key, v => text.push("$key: $v\n") }
     bad.for_each { key, v => text.push("BAD $key: $v\n") }
+    shows.for_each { key, v => text.push("FIRST $key: $v\n") }
     (text, bad.len() == 0)
 }

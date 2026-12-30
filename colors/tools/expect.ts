@@ -44,6 +44,9 @@ const words = (xs: number[]) => new Uint8Array(new Uint32Array(xs).buffer);
 
 /** `stream`: a text lexed line by line. `whole`: the text as one line. `next`: the text of the case before, edited. */
 export const MODE = { stream: 0, whole: 1, next: 2 } as const;
+/** Added to a mode: the kind of the blanks a line starts with is not compared. Pierre's live documents give them the kind
+ *  the line above ended with, its streams give none, and `colors` follows the streams. */
+export const BLANKS_FREE = 4;
 export type Case = { mode: number; lang: number; src: Uint8Array; lines: Token[][] };
 
 export function encode(cases: Case[]): Uint8Array {

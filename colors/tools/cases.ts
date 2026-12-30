@@ -3,7 +3,7 @@
 //        bun cases.ts <pierre highlights folder> random <out> <seed> <rounds>
 import { isUtf8 } from 'node:buffer';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { concat, encode, fromRecords, inkEnd, lines, MODE, tokens, type Case, type Token } from './expect.ts';
+import { BLANKS_FREE, concat, encode, fromRecords, inkEnd, lines, MODE, tokens, type Case, type Token } from './expect.ts';
 import { load, type Pierre } from './pierre.ts';
 import { random } from './random.ts';
 
@@ -15,7 +15,20 @@ export const stream = (p: Pierre, lang: number, src: Uint8Array, h = p.instance(
 /** A text as one line: only a break at its very end is left out. */
 export const whole = (p: Pierre, lang: number, src: Uint8Array): Token[][] => [fromRecords(src, p.instance().whole(lang, src))];
 
-/** The three edits of the reference, made again in Pierre's live document: its own lines, its own tokens. */
+/** UTF-16 column to byte offset, counted as Pierre counts it: also for bytes that are no UTF-8. */
+function byteColumns(line: Uint8Array): (units: number) => number {
+  const at = [0];
+  line.forEach((b, i) => {
+    if ((b & 0xc0) === 0x80) return;
+    let next = i + 1;
+    while (next < line.length && (line[next] & 0xc0) === 0x80) next++;
+    at.push(...(b >= 0xf0 ? [next, next] : [next]));
+  });
+  return units => at[Math.min(units, at.length - 1)];
+}
+
+/** The three edits of the reference, made again in Pierre's live document: its own lines, its own tokens. The reference
+ *  passes the edit header as the typed text, so those are the bytes the documents hold. */
 function live(p: Pierre, lang: number, src: Uint8Array, expected: Uint8Array) {
   const { ex } = p.instance();
   const memory = () => new Uint8Array(ex.memory.buffer);
@@ -34,15 +47,15 @@ function live(p: Pierre, lang: number, src: Uint8Array, expected: Uint8Array) {
       const head = new Uint32Array([length, n]);
       made.push(new Uint8Array(head.buffer), memory().slice(tokenAt, tokenAt + n * (wide ? 8 : 4)));
       const view = new DataView(ex.memory.buffer);
-      const chars = new TextDecoder('utf-8', { ignoreBOM: true }).decode(content);
+      const column = byteColumns(content);
       expectedLines.push(tokens(rows[i], Array.from({ length: n }, (_, k): [number, number] => {
         const x = view.getUint32(tokenAt + k * (wide ? 8 : 4), true);
         const end = wide ? x : x & 0xffffff, kind = wide ? view.getUint32(tokenAt + k * 8 + 4, true) & 0xffff : x >>> 24;
-        return [enc.encode(chars.slice(0, end)).length, kind === 255 ? 0xffff : kind];
+        return [column(end), kind === 255 ? 0xffff : kind];
       })));
     }
     const code = concat(rows);
-    versions.push({ mode, lang, src: code, lines: expectedLines.slice(0, lines(code).length) });
+    versions.push({ mode: mode | BLANKS_FREE, lang, src: code, lines: expectedLines.slice(0, lines(code).length) });
   };
   let at = ex.liveStage(src.length);
   memory().set(src, at); ex.liveInitDoc(at, src.length, lang); ex.liveRun(0x7fffffff, 0, 0); look(MODE.stream);
