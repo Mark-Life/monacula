@@ -2,8 +2,11 @@
 /// Whatever is missing or broken is left out, and made from the ground and the text color instead.
 namespace monacula.zed_theme
 
+/// No real file comes near it. A hostile one could keep the reader busy for seconds.
+const MOST: u64 = 256
+
 /// All themes of a file, or the one theme that stands alone in it. Fails only if the text is no JSON,
-/// comments and trailing commas aside.
+/// comments and trailing commas aside. Stops after `MOST` themes.
 pub fn read(file: [u8]) -> Vec<monacula.colors.Theme> fails { std.json.Bad } {
     let json = to_json(file)
     let all = std.json.Cursor.new(json)
@@ -15,7 +18,7 @@ pub fn read(file: [u8]) -> Vec<monacula.colors.Theme> fails { std.json.Bad } {
     if family is .Some(list) {
         if !is(list, .Array) { return r }
         let left = list
-        loop {
+        while r.len() < MOST {
             let .Some(one) = left.next_elem()? else { break }
             if theme(one) is .Some(t) { r.push(t) }
         }
@@ -69,9 +72,9 @@ priv fn Parts.get(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
 }
 
 /// The same, but a color nobody could see counts as missing.
-priv fn Parts.seen(p: Parts, names: [str], other: monacula.colors.Rgb) -> monacula.colors.Rgb {
-    let c = p.get(names) ?? other
-    if c == p.ground { other } else { c }
+priv fn Parts.seen(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
+    let c = p.get(names) ?? p.ground
+    if c == p.ground { .None } else { .Some(c) }
 }
 
 priv fn theme(c: std.json.Cursor) -> Option<monacula.colors.Theme> {
@@ -85,26 +88,24 @@ priv fn theme(c: std.json.Cursor) -> Option<monacula.colors.Theme> {
     let base = if dark { monacula.colors.Theme.dark() } else { monacula.colors.Theme.light() }
     let p = Parts { style, ground: ground ?? base.ground }
     let name = if member(c, "name") is .Some(n) { text(n) ?? "" } else { "" }
-    let t = monacula.colors.Theme.plain(name, dark, p.ground, p.seen(["editor.foreground", "text", "foreground"], base.text))
+    let t = monacula.colors.Theme.plain(name, dark, p.ground, p.seen(["editor.foreground", "text", "foreground"]) ?? base.text())
     t.line = p.get(["editor.active_line.background"]) ?? t.line
-    t.gutter = p.get(["editor.gutter.background"]) ?? t.gutter
-    t.number = p.seen(["editor.line_number"], t.number)
-    t.number_here = p.seen(["editor.active_line_number"], t.number_here)
+    t.gutter = p.seen(["editor.gutter.background"])
+    t.number = p.seen(["editor.line_number"]) ?? t.number
+    t.number_here = p.seen(["editor.active_line_number"]) ?? t.number_here
     if player_one(style) is .Some(one) {
         let player = Parts { style: one, ground: p.ground }
-        t.caret = player.seen(["cursor"], t.caret)
-        t.select = player.seen(["selection"], t.select)
+        t.caret = player.seen(["cursor"]) ?? t.caret
+        t.select = player.seen(["selection"]) ?? t.select
         t.select_idle = p.ground.mix(t.select, 160)
     }
-    if p.get(["search.match_background"]) is .Some(find) {
-        if find != p.ground { t.find = find; t.find_here = find.mix(t.text, 50) }
-    }
-    t.find_here = p.seen(["search.active_match_background"], t.find_here)
-    t.bracket = p.seen(["editor.document_highlight.bracket_background"], t.bracket)
-    if p.get(["version_control.added", "created"]) is .Some(x) { t.added = p.ground.mix(x, 34); one_ink(mut t, "diff.plus", x) }
-    if p.get(["version_control.deleted", "deleted"]) is .Some(x) { t.removed = p.ground.mix(x, 34); one_ink(mut t, "diff.minus", x) }
-    t.error = p.seen(["error"], t.error)
-    t.warning = p.seen(["warning"], t.warning)
+    if p.seen(["search.match_background"]) is .Some(find) { t.find = find; t.find_here = find.mix(t.text(), 50) }
+    t.find_here = p.seen(["search.active_match_background"]) ?? t.find_here
+    t.bracket = p.seen(["editor.document_highlight.bracket_background"]) ?? t.bracket
+    if p.seen(["version_control.added", "created"]) is .Some(x) { t.added = p.ground.mix(x, 34); one_ink(mut t, "diff.plus", x) }
+    if p.seen(["version_control.deleted", "deleted"]) is .Some(x) { t.removed = p.ground.mix(x, 34); one_ink(mut t, "diff.minus", x) }
+    t.error = p.seen(["error"]) ?? t.error
+    t.warning = p.seen(["warning"]) ?? t.warning
     if member(style, "syntax") is .Some(syntax) { kinds(mut t, syntax) }
     .Some(t)
 }

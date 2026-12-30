@@ -94,8 +94,8 @@ test "each word is painted in its row, its column and its color" {
 
 test "a name that still grows is painted plain" {
     let all = inks(frame(code(TWO, true), false), false)
-    assert kind("keyword.control") != rgb(theme().text) && all[0].color == kind("keyword.declaration")
-    assert all[4] == ink(1.0, 4.0, "if", rgb(theme().text))
+    assert kind("keyword.control") != rgb(theme().text()) && all[0].color == kind("keyword.declaration")
+    assert all[4] == ink(1.0, 4.0, "if", rgb(theme().text()))
 }
 
 test "scrolled text starts at the line and column under the corner" {
@@ -189,6 +189,48 @@ test "a new size of the text keeps the line at the top" {
     let now = monacula.view.Look { size_pt: 20.0, cell: 12.0 }
     f.pane.restyle(f.c, f.look, now)
     assert f.pane.lines(f.c, f.look).from != 100 && f.pane.lines(f.c, now).from == 100
+}
+
+test "a new space above the text keeps the line at the top too, also with a new size" {
+    let s = ""
+    for i in 0..400u64 { s.push("x$i\n") }
+    let f = frame(code(s, false), false)
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 100.0 * 18.0 })
+    let looks = [look(), monacula.view.Look { cell: 8.0, pad_y: 60.0 }, monacula.view.Look { size_pt: 20.0, cell: 12.0, pad_y: 8.0 }, monacula.view.Look { size_pt: 13.0, cell: 8.7, pad_y: 8.0 }, look()]
+    for i in 1..looks.len {
+        f.pane.restyle(f.c, looks[i - 1], looks[i])
+        assert f.pane.lines(f.c, looks[i]).from == 100 && f.pane.top == 100.0 * looks[i].row().to_f64() + looks[i].pad_y.to_f64()
+    }
+    f.pane.top = 0.0
+    f.pane.restyle(f.c, looks[0], looks[1])
+    assert f.pane.top == 0.0
+}
+
+test "the scroll thumb counts the free space: it ends at the end and shows whenever the text scrolls" {
+    let f = frame(code("a\nb\nc\nd\ne\nf\ng\nh\ni", false), false)
+    assert rects(f).is_empty()
+    f.look.pad_y = 20.0
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: 1000.0 })
+    let all = rects(f)
+    assert f.pane.top == 22.0 && all.len() == 1 && std.num.max(all[0][1] + all[0][3] - H, H - all[0][1] - all[0][3]) < 0.01
+    f.pane.apply(f.c, f.look, .Scroll { dx: 0.0, dy: -1000.0 })
+    assert rects(f)[0][1] == 0.0
+}
+
+test "one change of the theme changes all it names: the text, and the ground with the gutter" {
+    let f = frame(code("let a = b;", false), false)
+    let was = inks(f, false)
+    f.theme.ground = .hex(0x000000)
+    f.theme.recolor_text(.hex(0xff0000))
+    for i in inks(f, false) { assert (i.color == [255, 0, 0]) == (i.text == "a" || i.text == "b") }
+    assert was.len() == inks(f, false).len() && rects(f).is_empty()
+    f.theme.gutter = .Some(.hex(0x102030))
+    assert rects(f).len() == 1
+    f.theme.set_ink(monacula.colors.NONE, monacula.colors.Ink { color: .hex(0x00ff00) })
+    let open = frame(code(TWO, true), false)
+    open.theme = f.theme.clone()
+    let all = inks(open, false)
+    assert all[4].text == "if" && all[4].color == [0, 255, 0]
 }
 
 /// `Code` is only lent to the view, so a frame cannot change a token. This also asks for work: there is none.

@@ -6,7 +6,22 @@ Pierre Computer Company). Pierre took them from the pinned sources below, cut th
 with colors of the same theme from tm-themes 1.12.10 (each theme there under MIT or Apache-2.0).
 
 What we changed: see-through colors are laid over the ground, only the parts our view knows are kept, and
-missing parts are mixed from the ground and the text color.
+missing parts are mixed from the ground and the text color. Two themes differ on purpose:
+
+- `dracula`: doc comments have the palette's one color for comments. The Zed port has them in the pink of keywords.
+- `andromeeda`: added and removed text has its full color. The source has a quarter of it, which is meant for a ground.
+
+All other colors are as their authors chose them, and some are hard to read. The weakest, as WCAG contrast (1 is invisible):
+
+| Theme | What | Contrast |
+|---|---|---:|
+| `slack-ochin` | hints | 1.05 |
+| `pierre-light-soft` | constants | 1.53 |
+| `solarized-light` | hints | 1.63 |
+| `nord` | comments | 1.69 |
+| `min-light` | comments; when selected | 1.76; 1.12 |
+| `material-theme-darker`, `material-theme` | comments when selected | 1.05, 1.22 |
+| `github-dark` | the selection against the ground | 1.06 |
 
 The license of each source, and of the original theme behind it, was checked on 31 December 2026: with the license
 that GitHub finds in the repository at the pinned commit, or by reading the file.

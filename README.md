@@ -34,14 +34,24 @@ The core has one dark and one light theme. All others are add-ons: an app that d
 
 ```blood
 let theme = monacula.colors.Theme.dark()                       // or Theme.light()
-theme.ground = .hex(0x000000)                                  // one part
+theme.ground = .hex(0x000000)                                  // one part; the gutter follows unless it has a color of its own
+theme.recolor_text(.hex(0xffffff))                             // the text, and all kinds that looked like it
 let _ = theme.paint("string", monacula.colors.Ink { color: .hex(0xf1fa8c), italic: true })
 
 let theme = monacula.themes.dracula()                          // from the add-on
 let all = monacula.zed_theme.read(file)?                       // all themes of a Zed file
 
 let look = monacula.view.Look { size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block }
+look.face = ui.FACE_USER                                       // your fonts, as registered with the window
+look.bold = ui.FACE_USER + 1
+look.italic = ui.FACE_USER + 2
+look.bold_italic = ui.FACE_USER + 3
+look.cell = window.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
 ```
+
+`cell` is the width of one character. Measure it again after each change of the font or its size, or letters and caret drift apart. Without fonts of their own, bold and slanted text look like plain text. The demo does both: `faces` and `State.measure` in [demo/main.blood](demo/main.blood).
+
+The other parts keep their colors when you change the ground. For a very different ground start with `Theme.plain(name, dark, ground, text)`, which mixes them from your two colors.
 
 Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
 
