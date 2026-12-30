@@ -18,7 +18,7 @@ fn Page.memory(p: Page) -> u64 { p.ends.cap() * 4 + p.tokens.cap() * 4 + p.after
 fn Page.clear(mut p: Page) { p.marks.clear(); p.ends.clear(); p.tokens.clear(); p.after.clear() }
 
 /// Puts marks along a long line.
-fn Page.mark(mut p: Page) { if p.lines() == 1 && p.tokens.len() > HEAVY { p.marks = marks_of(p.tokens.view_of()) } }
+fn Page.mark(mut p: Page) { if p.lines() == 1 && p.tokens.len() > HEAVY { p.marks = marks_of(p.tokens.view_of(), Place {}) } }
 
 /// The token of a line that holds byte `at`.
 fn Page.token_at(p: Page, line: u64, at: u64) -> Place { find(p.tokens.view_of()[p.start(line)..p.start(line + 1)], nearest(p.marks, at), at, 0) }
@@ -68,36 +68,48 @@ fn Page.swap(mut p: Page, from: u64, to: u64, x: Page) {
 }
 
 /// Moves the tokens of one line with an edit in it: `old` bytes at `col` became `new` bytes, in the kind they were typed into.
-@overflow(wrap)
 fn Page.retype(mut p: Page, line: u64, col: u64, old: u64, new: u64) {
+    if p.start(line) == p.start(line + 1) { return }
+    let tokens = p.tokens.view_of()[p.start(line)..p.start(line + 1)]
+    let l = find(tokens, nearest(p.marks, col), col, 1)
+    let mid: Vec<monacula.colors.Token> = []
+    add(if col == 0 || l.k == tokens.len { monacula.colors.NONE } else { tokens[l.k].kind() }, new, mut mid)
+    p.patch(line, col, col + old, mid)
+}
+
+/// Bytes `[from, to)` of a line became bytes with the tokens `mid`.
+@overflow(wrap)
+fn Page.patch(mut p: Page, line: u64, from: u64, to: u64, mid: [monacula.colors.Token]) {
     let a = p.start(line)
     let tokens = p.tokens.view_of()[a..p.start(line + 1)]
-    if tokens.len == 0 { return }
-    let l = find(tokens, nearest(p.marks, col), col, 1)
-    let r = find(tokens, l, col + old, 0)
+    let l = find(tokens, nearest(p.marks, from), from, 1)
+    let near = nearest(p.marks, to)
+    let r = find(tokens, if near.k > l.k { near } else { l }, to, 0)
     let part: Vec<monacula.colors.Token> = []
-    if col > l.at { add(if l.k < tokens.len { tokens[l.k].kind() } else { monacula.colors.NONE }, col - l.at, mut part) }
-    add(if col == 0 { monacula.colors.NONE } else { part[part.len() - 1].kind() }, new, mut part)
-    let to = r.k
-    if to < tokens.len {
-        add(tokens[to].kind(), r.at + tokens[to].len() - col - old, mut part)
-        to += 1
+    if from > l.at { add(if l.k < tokens.len { tokens[l.k].kind() } else { monacula.colors.NONE }, from - l.at, mut part) }
+    join(mut part, mid)
+    let end = r.k
+    if end < tokens.len {
+        if r.at + tokens[end].len() > to { add(tokens[end].kind(), r.at + tokens[end].len() - to, mut part) }
+        end += 1
     }
-    // A cut can bring two tokens of one kind together.
-    if to < tokens.len && part.len() > 0 && part[part.len() - 1].kind() == tokens[to].kind() {
-        add(tokens[to].kind(), tokens[to].len(), mut part)
-        to += 1
+    // The next token may be of the same kind.
+    if end < tokens.len && part.len() > 0 && part[part.len() - 1].kind() == tokens[end].kind() {
+        add(tokens[end].kind(), tokens[end].len(), mut part)
+        end += 1
     }
-    splice(mut p.tokens, a + l.k, a + to, part)
-    let by = part.len() - (to - l.k)
+    let more = marks_of(part, l)
+    let grown = size(mid) - (std.num.min(to, if r.k < tokens.len { to } else { r.at }) - from)
+    splice(mut p.tokens, a + l.k, a + end, part)
+    let by = part.len() - (end - l.k)
     let far = p.ends.slice_mut(line, p.ends.len())
     for e in mut far { e += by.to_u32() }
-    if p.marks.is_empty() { return }
+    if p.lines() > 1 || (p.marks.is_empty() && more.is_empty()) { return }
     let kept = std.slice.partition_point(p.marks.view_of()) { m => m.k <= l.k }
-    let next = std.slice.partition_point(p.marks.view_of()) { m => m.k < to }
-    splice(mut p.marks, kept, next, [])
-    let after = p.marks.slice_mut(kept, p.marks.len())
-    for m in mut after { m.k += by; m.at += new - old }
+    let next = std.slice.partition_point(p.marks.view_of()) { m => m.k < end }
+    let after = p.marks.slice_mut(next, p.marks.len())
+    for m in mut after { m.k += by; m.at += grown }
+    splice(mut p.marks, kept, next, more)
 }
 
 /// Takes the lines from `line` on out into a page of their own.

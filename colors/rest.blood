@@ -1,0 +1,99 @@
+/// Places inside a long line where a lexer written by hand can go on, so an edit does not lex the line from its start.
+/// Such a lexer looks ahead, but not far: see `STEP_OVER` and "Long lines" in DESIGN.md.
+namespace monacula.colors
+
+/// The state of a lexer between two tokens. All places in it are counted from `at`, so it stays good when text before it grows.
+pub struct Rest { pub at: u64 = 0, priv hand: Hand = .No, priv json: Json = Json {}, priv js: Js = Js {}, priv pen: Pen = Pen {} }
+
+/// `Short`: the window may have cut something the lexer looked at. `Refused`: HTML or CSS in a template, which only an engine can lex.
+@derive(Copy, Eq)
+pub enum Step { Paused, Ended, Short, Refused }
+
+/// No lexer written by hand looks further ahead than this and then on to the next byte that `stops` a search.
+pub const STEP_OVER: u64 = 256
+/// Bytes read behind the one that stops.
+priv const SPARE: u64 = 16
+
+/// Every open search, forward and backward, runs over blanks and the letters of names only.
+@inline
+priv fn stops(c: u8) -> bool { !(is_space(c) || starts_tag(c) || is_digit(c) || c == '.' || c == ':' || c == '-') }
+
+/// A search that reaches `b` from either side ends in it.
+pub fn ends_search(b: [u8]) -> bool { std.slice.any(b) { c => stops(c) } }
+
+/// True if nothing in front of `at` can have looked at byte `edit` or behind it. `b` is the text from `at + STEP_OVER` on.
+pub fn is_out_of_sight(at: u64, edit: u64, b: [u8]) -> bool {
+    let from = at + STEP_OVER + SPARE
+    edit > from && ends_search(b[0..std.num.min(edit - from, b.len)])
+}
+
+/// The start of a line, if the language has a lexer that can rest.
+pub fn Engine.line_start(mut e: Engine, states: States, lang: Lang, before: StateId) -> Option<Rest> {
+    if Hand.of(lang) == .No || e.only_translated { return .None }
+    e.open(states, lang, before, 0)
+    .Some(if e.hand == .Script { Rest { hand: e.hand, js: e.js.clone() } } else { Rest { hand: e.hand, json: e.json.clone() } })
+}
+
+@inline
+@overflow(wrap)
+priv fn Rest.shift(mut r: Rest, by: u64) {
+    r.json.at += by
+    r.js.at += by
+    r.js.source += by
+    r.js.ahead.from += by
+    r.js.ahead.to += by
+    r.pen.done += by
+    r.pen.to += by
+}
+
+/// The first byte that is not lexed yet; one token may be read already. Nothing in front of the nearest byte that `stops` before it matters any more.
+@overflow(wrap)
+pub fn Rest.base(r: Rest) -> u64 { if r.js.has_ahead { r.at + r.js.ahead.from } else { r.at } }
+
+/// The bytes that have their tokens.
+@overflow(wrap)
+pub fn Rest.done(r: Rest) -> u64 { r.at + r.pen.done }
+
+/// Lexes on to the first pause at or after byte `until` of the line. `b` holds the line from byte `start` on and 32 zero bytes;
+/// `whole` tells that it reaches the end of the line. `ink` is the length of the line without its break.
+@overflow(wrap)
+pub fn Rest.run(mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: u64, mut out: Vec<Token>) -> Step {
+    r.shift(r.at - start)
+    r.pen.ink = ink - start
+    let n = b.len - AFTER
+    let fuel = std.num.min(ROUNDS + ROUNDS_PER_BYTE * n, 0xffff_ffff).to_u32()
+    let stop = until - start
+    let ended = if r.hand == .Script {
+        match r.js.run(b, stop, mut fuel, mut r.pen, mut out) {
+            .End => true
+            .Pause => false
+            .Hole => return .Refused
+        }
+    } else { r.json.run(b, stop, mut fuel, mut r.pen, mut out) }
+    if fuel == 0 { return .Refused }
+    let at = if r.hand == .Script { r.js.at } else { r.json.at }
+    r.shift(0 - at)
+    r.at = start + at
+    if whole { return if ended { .Ended } else { .Paused } }
+    if ended || !is_out_of_sight(at, n, b[std.num.min(at + STEP_OVER, n)..n]) { .Short } else { .Paused }
+}
+
+/// Two rests from which equal text gives equal tokens and an equal state.
+pub fn Rest.same(a: Rest, b: Rest) -> bool {
+    if a.pen.kind != b.pen.kind || a.pen.last != b.pen.last || a.pen.done != b.pen.done || a.pen.to != b.pen.to { return false }
+    if a.js.has_ahead != b.js.has_ahead || a.js.newline != b.js.newline || a.js.begun != b.js.begun { return false }
+    let (x, y) = (a.js.ahead, b.js.ahead)
+    if a.js.has_ahead && (x.t != y.t || x.word != y.word || x.from != y.from || x.to != y.to) { return false }
+    std.slice.eq(a.image().view_of(), b.image().view_of())
+}
+
+priv fn Rest.image(r: Rest) -> std.bytes.Bytes {
+    let image = std.bytes.Bytes.new()
+    if r.hand == .Script { r.js.save(mut image) } else { r.json.save(mut image) }
+    image
+}
+
+/// The state after the line, once it has ended.
+pub fn Rest.close(r: Rest, mut states: States, before: StateId) -> StateId { states.id_of(before, r.image().view_of()) }
+
+pub fn Rest.memory(r: Rest) -> u64 { std.mem.size_of<Rest>() + r.json.stack.cap() + r.js.brackets.cap() + 4 * (r.js.holes.cap() + r.js.insides.cap()) + 8 * r.js.tags.cap() }

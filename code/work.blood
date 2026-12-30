@@ -36,7 +36,7 @@ pub fn Code.work(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.tex
     while !c.todo.is_empty() && left > 0 {
         let pass = c.todo.take(lines)
         left = c.lex(mut e, pass, left)
-        if e.memory() > BIG_ENGINE { e = monacula.colors.Engine.new() }
+        if e.memory() > BIG_ENGINE { e = e.fresh() }
     }
     c.todo.is_empty()
 }
@@ -65,13 +65,35 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
             let n = next - at
             // A line that may pause goes into `put` alone: its tokens are moved from step to step, never copied.
             if n > SHORT && i > first { break }
+            if !c.waits(i) {
+                if n >= LONG_LINE && n <= monacula.colors.WIDEST {
+                    if c.mend(i, at, n, before, mut e, left) is .Some(m) {
+                        // The line has a page of its own now, and `e` has lexed something else.
+                        follows = false
+                        left = m.left.saturating_sub(LINE_COST)
+                        let .Some(after) = m.after else {
+                            halt = true
+                            break
+                        }
+                        let same = after == c.pages.after(i)
+                        c.pages.set_after(i, after)
+                        before = after
+                        at = next
+                        p.from = i + 1
+                        c.todo.absorb(mut p)
+                        if p.from >= p.to { if same || p.from == count { done = true } else { p.to = p.from + 1 } }
+                        break
+                    }
+                } else if !c.long.is_empty() { c.long.retain() { l => l.line != i } }
+            }
             let resumed = c.resume(i, before, mut e, mut rows.tokens)
             if !resumed {
                 if follows { e.next(n) } else { e.open(c.states, c.lang, before, n) }
                 if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
             }
             if !e.run(std.num.max(left, SHORT), mut rows.tokens) {
-                let engine = std.mem.replace(mut e, monacula.colors.Engine.new())
+                let fresh = e.fresh()
+                let engine = std.mem.replace(mut e, move fresh)
                 let tokens = std.mem.replace(mut rows.tokens, [])
                 // Room for the rest of the line, so that the list does not move as it grows.
                 if !resumed { tokens.reserve(tokens.len() * (n / std.num.max(left, SHORT) + 1) * 11 / 10) }
@@ -110,6 +132,9 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
     }
 }
 
+/// This line waits with an engine of its own.
+priv fn Code.waits(c: Code, line: u64) -> bool { c.paused_line == line && c.paused.is_some() }
+
 /// Goes on with the paused line if this is the one and nothing changed for it. `out` is empty.
 priv fn Code.resume(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) -> bool {
     if c.paused_line != line { return false }
@@ -127,6 +152,7 @@ priv fn Code.forget(mut c: Code) {
     let used = Vec.filled(c.states.bound(), false)
     c.pages.each() { p => for id in p.after { used[id.index()] = true } }
     if c.paused is .Some(p) { used[p.view().before.index()] = true }
+    for l in c.long { used[l.before.index()] = true }
     c.states.keep(used)
     c.crowd = std.num.max(CROWD, c.states.count() * 2)
 }
