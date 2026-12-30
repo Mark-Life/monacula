@@ -1,0 +1,85 @@
+/// Every case against what Pierre gives, and against the rules of the engine itself.
+namespace monacula.colors.checker
+
+priv struct Read { at: u64 = 4 }
+
+priv fn number(b: [u8], mut r: Read) -> u64 {
+    let n = std.bytes.load_u32_le(b, r.at).to_u64()
+    r.at += 4
+    n
+}
+
+priv fn kinds() -> Vec<monacula.colors.Kind> {
+    let r: Vec<monacula.colors.Kind> = []
+    for name in monacula.colors.gen.KINDS { r.push(monacula.colors.Kind.named(name) ?? monacula.colors.NONE) }
+    r
+}
+
+priv fn expected(b: [u8], mut r: Read, lines: u64, k: Vec<monacula.colors.Kind>) -> Vec<Vec<monacula.colors.Token>> {
+    let all: Vec<Vec<monacula.colors.Token>> = []
+    for _ in 0..lines {
+        let line: Vec<monacula.colors.Token> = []
+        for _ in 0..number(b, mut r) {
+            let kind = number(b, mut r)
+            line.push(monacula.colors.Token.of(k[kind], number(b, mut r)))
+        }
+        all.push(move line)
+    }
+    all
+}
+
+priv fn count(mut into: Map<str, u64>, key: str) {
+    let n = into.lookup(key) ?? 0
+    into.insert(key.clone(), n + 1)
+}
+
+/// The text as one line: equal to Pierre, and the same with a pause every 1, 7 and 100 bytes.
+priv fn one_line(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, src: [u8], want: Vec<monacula.colors.Token>, mut ok: Map<str, u64>, mut bad: Map<str, u64>) {
+    let s = monacula.colors.States.new()
+    e.open(s, lang, monacula.colors.START, src.len)
+    feed(mut e, src)
+    let got = lex(mut e, std.u64.MAX)
+    let state = e.close(mut s)
+    if got == want { count(mut ok, "whole equals Pierre") } else { count(mut bad, "whole differs ${lang.name()}") }
+    for step in [1u64, 7, 100] {
+        if step == 1 && src.len > 4096 { continue }
+        e.open(s, lang, monacula.colors.START, src.len)
+        feed(mut e, src)
+        let paused = lex(mut e, step)
+        if paused == got && e.close(mut s) == state { count(mut ok, "pause every $step") } else { count(mut bad, "pause every $step differs ${lang.name()}") }
+    }
+}
+
+pub fn cases(b: [u8]) -> (str, bool) {
+    let r = Read {}
+    let k = kinds()
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let doc = Doc {}
+    let ok: Map<str, u64> = Map.new()
+    let bad: Map<str, u64> = Map.new()
+    let langs: Map<str, u64> = Map.new()
+    for _ in 0..std.bytes.load_u32_le(b, 0).to_u64() {
+        let mode = number(b, mut r)
+        let lang = monacula.colors.Lang.named(monacula.colors.gen.LANGS[number(b, mut r)]) ?? monacula.colors.PLAIN
+        let n = number(b, mut r)
+        let lines = number(b, mut r)
+        let src = b[r.at..r.at + n]
+        r.at += n
+        let want = expected(b, mut r, lines, k)
+        count(mut langs, lang.name())
+        if mode == 1 { one_line(mut e, lang, src, want[0], mut ok, mut bad) } else if mode == 0 {
+            s = monacula.colors.States.new()
+            doc = pass(mut e, mut s, lang, cut(src))
+            if doc.tokens == want { count(mut ok, "by line equals Pierre") } else { count(mut bad, "by line differs ${lang.name()}") }
+            if alone(mut e, mut s, lang, doc) { count(mut ok, "each line alone") } else { count(mut bad, "line alone differs ${lang.name()}") }
+        } else {
+            doc = edit(mut e, mut s, lang, doc, cut(src))
+            if doc.tokens == want { count(mut ok, "after an edit equals Pierre") } else { count(mut bad, "after an edit differs ${lang.name()}") }
+        }
+    }
+    let text = "languages ${langs.len()}\n"
+    ok.for_each { key, v => text.push("$key: $v\n") }
+    bad.for_each { key, v => text.push("BAD $key: $v\n") }
+    (text, bad.len() == 0)
+}

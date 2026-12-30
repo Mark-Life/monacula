@@ -1,0 +1,55 @@
+/// Inputs made to break a lexer: deep nesting, huge lines, bytes that are no text. Nothing may trap.
+namespace monacula.colors.checker
+
+const PIECES: [str; 48] = ["(", "[", "{", "<a>", "<", "`", "$${`", "\"", "'", "/*", "<!--", "```js\n", "~~~\n", "{{", "{%", "<?php ", "<script>", "<style>", "\\", "\0",
+    "\r", "\n", "- ", "> ", "  ", "#{", "$$(", "((", "[[", "%{", "r#\"", "\"\"\"", "'''", "<<EOF\n", "(*", "{-", "=begin\n", "@\"", "`$${", "</", "/>", "?>", "(a ", "a.", "\\begin{a}", "#if ", "x: |\n", "é"]
+
+priv struct Random { at: u64 = 1 }
+
+@overflow(wrap)
+priv fn below(mut r: Random, n: u64) -> u64 {
+    r.at = r.at ^ (r.at << 13)
+    r.at = r.at ^ (r.at >> 7)
+    r.at = r.at ^ (r.at << 17)
+    r.at % n
+}
+
+priv fn input(mut r: Random) -> Vec<u8> {
+    let t: Vec<u8> = []
+    let want = 1 + below(mut r, if below(mut r, 8) == 0 { 300_000 } else { 4_000 })
+    let kind = below(mut r, 4)
+    let a = PIECES[below(mut r, PIECES.len)]
+    let c = PIECES[below(mut r, PIECES.len)]
+    while t.len() < want {
+        if kind == 0 { t.push_bytes(std.bytes.of_str(a)) } else if kind == 1 { t.push_bytes(std.bytes.of_str(if below(mut r, 2) == 0 { a } else { c })) } else if kind == 2 { t.push_bytes(std.bytes.of_str(PIECES[below(mut r, PIECES.len)])) } else { t.push(below(mut r, 256).to_u8()) }
+    }
+    t
+}
+
+/// Each input as one paused line and then line by line, in one engine and one set of states.
+pub fn stress(seed: u64, rounds: u64) -> str {
+    let r = Random { at: seed * 0x9E37 + 1 }
+    let e = monacula.colors.Engine.new()
+    let (inputs, bytes, lines): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..rounds {
+        for name in monacula.colors.gen.LANGS {
+            let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+            let t = input(mut r)
+            let s = monacula.colors.States.new()
+            e.open(s, lang, monacula.colors.START, t.len())
+            feed(mut e, t)
+            let _ = lex(mut e, 1 + below(mut r, 5_000))
+            let last = e.close(mut s)
+            e.open(s, lang, last, t.len())
+            feed(mut e, t)
+            let _ = lex(mut e, std.u64.MAX)
+            let _ = e.close(mut s)
+            let d = pass(mut e, mut s, lang, cut(t))
+            inputs += 1
+            bytes += t.len()
+            lines += d.lines.len()
+            if e.memory() > 16_000_000 { e = monacula.colors.Engine.new() }
+        }
+    }
+    "no trap: $inputs inputs in ${monacula.colors.gen.LANGS.len} languages, $bytes bytes, $lines lines\n"
+}
