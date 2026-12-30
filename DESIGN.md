@@ -18,6 +18,7 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
 | `demo` | `monacula.demo` | all, `ui` | - |
+| `bench` | `monacula.bench` | all, `ui`, own C code | being used by another package, or a member of the workspace |
 
 ## Main types
 
@@ -140,7 +141,7 @@ Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4
 - Going on from a saved point inside the line would take 0.1 to 0.2 ms, but it is not safe: a lexer looks ahead, so tokens before the edit can change too. Not built.
 - A script in HTML or a fence in Markdown cannot pause. One 1 MB script line takes 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
-- The view draws only the columns on screen.
+- The view draws only the columns on screen, but it counts columns from the start of the line. A key at the end of the line does this three times: once to scroll to the caret, twice to draw. One count over 1 MB takes 0.03 ms for plain ASCII, 2.0 ms with tabs and 3.1 ms with accents on the Mac, and 0.04, 4.0 and 7.2 ms on Linux (31 counts, 3 runs). The times for keys below do not hold this.
 - **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
 One line of TypeScript with a token every 3 bytes, Linux, median of 3 runs, before and after tokens were moved instead of copied:
@@ -188,37 +189,104 @@ ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
 
 - `view.read` shows, `view.edit` also takes keys and text. The view never changes a text.
 - `Pane.top` and `left` are `f64`: `f32` loses pixels in a file with a million lines.
+- Sideways, scrolling stops at the end of the widest line on screen, not of the whole text: the view does not know the other lines. Scrolling up or down never moves the text sideways.
 - Attach input handlers after the container closes. Inside it they do nothing.
 
-Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, exact caret places in right-to-left text.
+Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Measured
 
-Microseconds, median of a run, TypeScript. Linux: AMD EPYC 9645, shared, median of 5 runs, the build before the lexers written by hand and the one with them taking turns, 31 Dec 2026. Mac: MacBook Air M4 on AC power, median of 3 runs, before rule 10 and with the translated lexers, not measured again. Blood 0.0.28. The timing programs are not in this repo.
+Microseconds, median of a run, TypeScript. Linux: AMD EPYC 9645, shared, median of 5 runs, the build before the lexers written by hand and the one with them taking turns, 31 Dec 2026. Mac: MacBook Air M4 on AC power, macOS 27.0.1, median of 3 runs, 30 Dec 2026, with the translated lexers only, not measured again. Blood 0.0.28. The programs for this table are not in this repo.
 
 | What | Linux, before | Linux, now | Mac, before |
 |---|---:|---:|---:|
 | Chunk of 20 bytes to colors, 100k lines | 1.7 | 1.7 | 0.8 |
 | Key at a random place to colors, 10k lines | 5.5 | 3.8 | 2.2 |
-| The same, 100k lines | 5.1 | 5.5 | 2.6 |
-| Open and color all, 10k lines | 7,365 | 3,389 | 3,213 |
-| The same, 100k lines | 78,478 | 39,582 | 31,846 |
-| The same, 1M lines | 791,332 | 365,464 | 298,616 |
-| 1M lines: open only | 2,380 | 2,297 | 1,523 |
+| The same, 100k lines | 5.1 | 5.5 | 2.5 |
+| Open and color all, 10k lines | 7,365 | 3,389 | 3,331 |
+| The same, 100k lines | 78,478 | 39,582 | 33,011 |
+| The same, 1M lines | 791,332 | 365,464 | 307,254 |
+| 1M lines: open only | 2,380 | 2,297 | 1,522 |
 | 1M lines: first colors of a far screen | 703 | 640 | 13.8 |
-| Backtick in line 3 of 100k: screen right | 474 | 241 | 269 |
-| The same: slowest step | 867 | 495 | 313 |
-| The same: whole file | 72,297 | 36,553 | 31,368 |
-| 1 MB line: open and color | 6,442 | 5,011 | 3,800 |
-| 1 MB line: key in the middle | 6,613 | 5,071 | 4,067 |
-| 100 KB line streamed: one chunk | 221 | 150 | 117 |
-| 200 blocks of 2 KB, 3 streaming: a round | 3.6 | 2.3 | 1.9 |
+| Backtick in line 3 of 100k: screen right | 474 | 241 | 273 |
+| The same: slowest step | 867 | 495 | 321 |
+| The same: whole file | 72,297 | 36,553 | 32,113 |
+| 1 MB line: open and color | 6,442 | 5,011 | 3,803 |
+| 1 MB line: key in the middle | 6,613 | 5,071 | 3,771 |
+| 100 KB line streamed: one chunk | 221 | 150 | 122 |
+| 200 blocks of 2 KB, 3 streaming: a round | 3.6 | 2.3 | 2.0 |
 | Colors of 100k lines | 4.4 MB | 4.3 MB | 4.4 MB |
 | 200 blocks of 2 KB: text and colors | 5.1 MB | 2.9 MB | 5.1 MB |
 
-Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.2 to 2.8 ms. Describe and lay out is 0.06 to 0.10 ms of it.
 The first and third row show no gain on Linux: the runs differ by more than it. Their fastest runs went from 1.54 to 1.10 and from 4.77 to 4.56.
-Not measured: a real window, the time from a key to the screen.
+
+On the Mac a whole file takes about 4% longer to color than before the work on rule 10: the old and the new source took turns, 3 runs each. In Low Power Mode on battery all times are about twice as long.
+
+Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.7 to 4.6 ms. Describe and lay out is 0.06 to 0.11 ms of it.
+
+## In a real window
+
+The times in this part are from before the lexers written by hand.
+
+`bench` runs the demo app in a window on macOS and sends keys, mouse and trackpad events to it. Those start inside the app, so the keyboard, the trackpad and the way through the system are not in the times. The end is `presentedTime`, which macOS reports, not light from the screen.
+
+MacBook Air M4, 60 Hz, AC power, Low Power Mode off, window of 1440 x 820 and in front, a file of 108,251 lines on the left and in the editor. "Changed `ui`" is a local copy of Blood's `ui`, not in this repo: it lets a new frame replace the one that still waits for the screen. "Blood's `ui`" is an unchanged copy, built the same way. 7 runs each, 3 with text streaming, taking turns.
+
+How long an event waits depends on its place between two refreshes. So a run has 8 flings, each at another place. Steady scroll has 2 events a refresh and uses 2 places a run.
+
+Event to screen, ms. p50 and p99 of all events, then the lowest and highest p50 of a block:
+
+| Input | Blocks | Blood's `ui` | Changed `ui` |
+|---|---:|---:|---:|
+| Single keys | 4 | 38 / 58, 34 to 54 | 31 / 50, 25 to 42 |
+| Key repeat, 30 ms apart | 10 | 33 / 47, 31 to 36 | 27 / 51, 25 to 44 |
+| Keys 8 ms apart | 4 | 73 / 81, 73 to 73 | 40 / 63, 37 to 56 |
+| Steady scroll, 120 events/s | 14 | 73 / 82, 73 to 73 | 29 / 56, 24 to 49 |
+| Flings, 60 events/s, 500 points an event at the start | 80 | 37 / 50, 27 to 47 | 28 / 50, 20 to 50 |
+| A new page at each refresh | 32 | 39 / 50, 29 to 48 | 30 / 52, 22 to 50 |
+| Keys 8 ms apart while text streams | 3 | 86 / 98, 73 to 90 | 52 / 64, 40 to 58 |
+| Steady scroll while text streams | 6 | 88 / 98, 73 to 90 | 55 / 64, 40 to 56 |
+| Flings while text streams | 24 | 86 / 98, 67 to 95 | 43 / 57, 23 to 54 |
+
+**In some runs every delay is one refresh longer.** With the stream this was so in 2 of 3 runs of both versions. Without it, in 1 of 7 runs of the changed `ui`: steady scroll then took 40 to 49 ms. In an earlier set, with the app not in front, it took 53 ms (3 runs). The cause is not known.
+
+Refreshes without a new frame:
+
+| Case | Blood's `ui` | Changed `ui` |
+|---|---:|---:|
+| Steady scroll | 0 of 3,276 | 1 of 3,276 |
+| Flings | 5 of 4,345 | 304 of 4,330 |
+| The same: blocks with one or more | 5 of 80 | 41 of 80 |
+| A new page at each refresh | 2 of 970 | 70 of 965 |
+| Steady scroll while text streams | 0 of 1,404 | 0 of 1,404 |
+| Flings while text streams | 0 of 1,303 | 7 of 1,303 |
+| Window size changes at each refresh (time of drawing, 3 runs) | 16 of 535 | 23 of 546 |
+
+303 of the 304 come when the events fall into the second half of the time between two refreshes: there up to 1 refresh in 4 has no new frame.
+
+The price of steady scroll:
+
+| What | Blood's `ui` | Changed `ui` |
+|---|---:|---:|
+| Frames drawn for 3,276 refreshes | 3,398 | 6,715 |
+| CPU time of all threads in a second | 138 ms | 223 ms |
+
+With each frame made heavier on purpose, steady scroll. This is an earlier set with the window in front, 3 runs each, at whatever place between two refreshes a run started. The two versions of `ui` were not built in quite the same way there:
+
+| Extra work a frame | p50, Blood's / changed | Refreshes without a new frame | Refreshes that move by exactly the same distance |
+|---|---:|---:|---:|
+| None (the runs above) | 73 / 29 ms | 0 / 1 of 3,276 | 81% / 100% |
+| 10 ms CPU | 73 / 39 ms | 0 / 0 | 99% / 36% |
+| 12 ms GPU | 90 / 61 ms | 6 / 14 of 519 | 78% / 40% |
+| 20 ms GPU | 105 / 85 ms | 124 / 144 of 519 | 40% / 18% |
+
+- Main thread CPU for a frame, Blood's `ui`: 1.6 ms while typing and scrolling, 2.0 ms for a new page, slowest 1% 2.0 to 3.1 ms. With a stream 2.4 to 2.7 ms.
+- **The change helps** most when input comes faster than the screen refreshes, or while text streams. Blood's `ui` then has up to three frames waiting. For single keys, key repeat and flings it saves about 6 to 10 ms.
+- **It does nothing** for window resize.
+- **It hurts** even motion in flings and paging, and in steady scroll when a frame takes 10 ms or more. Two frames can fall into one refresh and none into the next. It also draws twice as many frames when input is faster than the screen, for 62% more CPU time. So it needs a limit of one frame a refresh before we use it.
+- Every shown time falls on a refresh, with and without the change. Tearing was not checked by eye.
+
+Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens, a very long line in the window.
 
 Checks of the parts, from programs that are not in this repo:
 
@@ -241,11 +309,13 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 97 pass on Linux. Not run on the Mac since rule 10 |
+| `tools/test.sh` | 101 pass on Linux. Not run on the Mac with the lexers written by hand |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
+
+`bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass, with both versions of `ui`. Copy and paste are not in it: they would change the clipboard of the user.
 
 More runs by hand, after `tools/gate.sh`:
 

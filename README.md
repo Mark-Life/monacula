@@ -7,9 +7,9 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 ## State
 
-Early: not run in a real window yet.
+Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
 
-Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, exact caret places in right-to-left text.
+Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Packages
 
@@ -20,6 +20,7 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
+| `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
 How it works and measured times: [DESIGN.md](DESIGN.md).
 
@@ -41,16 +42,34 @@ The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned 
 
 To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
 
-## Demo picture
-
-On macOS, without a window:
+## Demo
 
 ```sh
 blood build monacula.demo.main -o .deps/demo
-.deps/demo --shot docs/demo.png docs/sample/queue.ts docs/sample/answer.md
+.deps/demo docs/sample/queue.ts docs/sample/answer.md                    # a window
+.deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
 ```
 
 On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
+
+## Times in a real window
+
+On macOS. A window opens, takes the focus and gets keys and scrolling from the program itself. Each run stops after 60 s at most.
+
+```sh
+sh bench/build.sh .deps/stock
+sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
+F="fling 1,fling 1,fling 1,fling 1"
+FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 30,fast 250,steady 4,steady 4,$F,$F,resize 3" >.deps/times.txt
+bun bench/report.ts .deps/times.txt
+STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
+```
+
+- `FILE` and `STREAM` name the texts. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier.
+- `check` leaves the clipboard alone. `run.sh` fails if a step fails.
+- Eight blocks of `fling` or `page` try eight places between two refreshes. One block alone says little.
+- To compare with a changed `ui`: `sh bench/build.sh .deps/changed FOLDER`, where the folder is a changed copy of Blood's `pkg`. Build the other side the same way from an unchanged copy.
+- "In front" in the table counts the blocks in which the app was active and its window could be seen. Do not trust the others.
 
 ## License
 
