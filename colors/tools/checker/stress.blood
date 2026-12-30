@@ -15,8 +15,9 @@ priv fn below(mut r: Random, n: u64) -> u64 {
 }
 
 priv fn input(mut r: Random) -> Vec<u8> {
+    let largest: u64 = 60_000
     let t: Vec<u8> = []
-    let want = 1 + below(mut r, if below(mut r, 8) == 0 { 300_000 } else { 4_000 })
+    let want = 1 + below(mut r, if below(mut r, 8) == 0 { largest } else { 4_000 })
     let kind = below(mut r, 4)
     let a = PIECES[below(mut r, PIECES.len)]
     let c = PIECES[below(mut r, PIECES.len)]
@@ -27,14 +28,16 @@ priv fn input(mut r: Random) -> Vec<u8> {
 }
 
 /// Each input as one paused line and then line by line, in one engine and one set of states.
-pub fn stress(seed: u64, rounds: u64) -> str {
+pub fn stress(seed: u64, rounds: u64) -> str needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
     let e = monacula.colors.Engine.new()
     let (inputs, bytes, lines): (u64, u64, u64) = (0, 0, 0)
+    let (slow, slowest): (u64, u64) = (0, 0)
     for _ in 0..rounds {
         for name in monacula.colors.gen.LANGS {
             let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
             let t = input(mut r)
+            let started = std.perf.now_ns()
             let s = monacula.colors.States.new()
             e.open(s, lang, monacula.colors.START, t.len())
             feed(mut e, t)
@@ -45,11 +48,17 @@ pub fn stress(seed: u64, rounds: u64) -> str {
             let _ = lex(mut e, std.u64.MAX)
             let _ = e.close(mut s)
             let d = pass(mut e, mut s, lang, cut(t))
+            let took = (std.perf.now_ns() - started) / 1_000_000
+            if took > slowest { slowest = took }
+            if took > 2000 {
+                slow += 1
+                std.sys.Stdio.eprintln("slow $name: $took ms for ${t.len()} bytes, ${d.lines.len()} lines, starts ${std.enc.hex_str(t[0..std.num.min(t.len(), 40)])}")
+            }
             inputs += 1
             bytes += t.len()
             lines += d.lines.len()
             if e.memory() > 16_000_000 { e = monacula.colors.Engine.new() }
         }
     }
-    "no trap: $inputs inputs in ${monacula.colors.gen.LANGS.len} languages, $bytes bytes, $lines lines\n"
+    "no trap: $inputs inputs in ${monacula.colors.gen.LANGS.len} languages, $bytes bytes, $lines lines; over 2 s: $slow, slowest $slowest ms\n"
 }

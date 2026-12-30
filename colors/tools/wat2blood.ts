@@ -197,6 +197,29 @@ class Fn {
     let depth = 0; return [...head, ...this.lines, '}'].map(l => { if (l.startsWith('}')) depth--; const s = '    '.repeat(depth) + l; if (l.endsWith('{') ) depth++; return s; }).join('\n');
   }
 }
+/** These two lexers loop for ever on a vertical tab or a form feed in the middle of a line: their "is a blank" test knows
+ *  both, the skip that follows only space and tab. Skipping from the next byte changes nothing for those two. */
+const STUCK = ['$hlRst', '$hlAsciidoc'];
+const BLANK = JSON.stringify(['call', '$lexIsSpace', ['local.get', '$c']]);
+const SKIP = JSON.stringify(['global.set', '$ptr', ['call', '$lexSkipSpaceAt', ['local.get', '$lhs']]]);
+
+function unstick(name: string) {
+  let found = 0;
+  const walk = (n: Node): Node => {
+    if (!Array.isArray(n)) return n;
+    const [op, cond, then] = n as Node[];
+    if (op === 'if' && JSON.stringify(cond) === BLANK && Array.isArray(then) && JSON.stringify(then[1]) === SKIP) {
+      found++;
+      const next = ['global.set', '$ptr', ['call', '$lexSkipSpaceAt', ['i32.add', ['local.get', '$lhs'], ['i32.const', '1']]]];
+      return [op, cond, [then[0], next, ...then.slice(2)], ...n.slice(3)];
+    }
+    return n.map(walk);
+  };
+  const body = funcs.get(name)!.map(walk);
+  if (found !== 1) throw Error(`${name}: ${found} places to fix, expected 1: has the source changed?`);
+  funcs.set(name, body);
+}
+
 /** Replaced by a function of the same name in runtime.blood: the original grows memory and traps. */
 const REPLACED = ['$ensureCap'];
 
@@ -215,6 +238,7 @@ for (const f of forms) {
   else if (!['type', 'memory', 'export'].includes(f[0] as string)) throw Error('form ' + f[0]);
 }
 globals.delete('$tokens'); consts.set('$tokens', '2'); // byte records only: no HTML, UTF-16 lines or live documents
+STUCK.forEach(unstick);
 const roots = ['$streamChunk', '$recStreamEnd', '$lvCaptureBlob', '$lvTrimBlob', '$lvRestoreBlob', '$lvResetCaptured', exports.get('highlight')!];
 const used = new Set<string>(); const usedG = new Set<string>();
 const reach = (n: string) => { if (used.has(n)) return; used.add(n); if (imports.has(n)) return; const f = funcs.get(n); if (!f) throw Error('no func ' + n); const w = (x: Node) => { if (!Array.isArray(x)) return; if (x[0] === 'call') reach(x[1] as string); if (x[0] === 'call_indirect') table.forEach(reach); if (x[0] === 'global.get' || x[0] === 'global.set') usedG.add(x[1] as string); x.forEach(w); }; w(f); };
