@@ -1,0 +1,71 @@
+/// Up to 128 lines with their tokens and the lexer state after each.
+namespace monacula.code
+
+const FULL: u64 = 128
+
+/// `ends[i]` is the index after the last token of line `i`, `after[i]` the state after the line.
+struct Page { ends: Vec<u32> = [], tokens: Vec<monacula.colors.Token> = [], after: Vec<monacula.colors.StateId> = [] }
+
+@inline
+fn Page.lines(p: Page) -> u64 { p.ends.len() }
+
+@inline
+fn Page.start(p: Page, line: u64) -> u64 { if line == 0 { 0 } else { p.ends[line - 1].to_u64() } }
+
+fn Page.memory(p: Page) -> u64 { p.ends.cap() * 4 + p.tokens.cap() * 4 + p.after.cap() * 4 }
+
+fn Page.clear(mut p: Page) { p.ends.clear(); p.tokens.clear(); p.after.clear() }
+
+/// Closes a line whose tokens are already in `tokens`.
+@inline
+fn Page.end_line(mut p: Page, after: monacula.colors.StateId) {
+    p.ends.push(p.tokens.len().to_u32())
+    p.after.push(after)
+}
+
+/// Replaces `[from, to)` by `part`.
+fn splice<T: std.Copy>(mut v: Vec<T>, from: u64, to: u64, part: Vec<T>) {
+    let n = v.len()
+    let now = n - (to - from) + part.len()
+    if to == n {
+        v.truncate(from)
+        v.append_copy(part)
+        return
+    }
+    if now > n {
+        v.append_copy(part)
+        v.truncate(now)
+    }
+    v.copy_within(from + part.len(), to, n - to)
+    let hole = v.items.slice_mut(from, from + part.len())
+    let _ = std.slice.copy_from(mut hole, part.view_of())
+    v.truncate(now)
+}
+
+/// Replaces lines `[from, to)` by the lines of `x`.
+@overflow(wrap)
+fn Page.swap(mut p: Page, from: u64, to: u64, x: Page) {
+    let a = p.start(from)
+    let b = p.start(to)
+    splice(mut p.tokens, a, b, x.tokens)
+    splice(mut p.ends, from, to, x.ends)
+    splice(mut p.after, from, to, x.after)
+    let near = p.ends.slice_mut(from, from + x.lines())
+    for e in mut near { e += a.to_u32() }
+    let by = (x.tokens.len() - (b - a)).to_u32()
+    if by != 0u32 {
+        let far = p.ends.slice_mut(from + x.lines(), p.ends.len())
+        for e in mut far { e += by }
+    }
+}
+
+/// Takes the lines from `line` on out into a page of their own.
+fn Page.split(mut p: Page, line: u64) -> Page {
+    let a = p.start(line)
+    let r = Page { ends: p.ends.slice(line, p.ends.len()), tokens: p.tokens.slice(a, p.tokens.len()), after: p.after.slice(line, p.after.len()) }
+    for e in mut r.ends { e -= a.to_u32() }
+    p.ends.truncate(line)
+    p.tokens.truncate(a)
+    p.after.truncate(line)
+    r
+}

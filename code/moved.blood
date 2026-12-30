@@ -1,0 +1,53 @@
+/// Tokens of an edited line until it is lexed again: the old ones, moved by the edit.
+namespace monacula.code
+
+/// Adds a token, joined with the last one when the kind is the same.
+priv fn add(kind: monacula.colors.Kind, len: u64, mut out: Vec<monacula.colors.Token>) {
+    let left = len
+    let n = out.len()
+    if n > 0 && out[n - 1].kind() == kind {
+        left += out[n - 1].len()
+        out.truncate(n - 1)
+    }
+    while left > 0 {
+        let n = std.num.min(left, monacula.colors.LONGEST)
+        out.push(monacula.colors.Token.of(kind, n))
+        left -= n
+    }
+}
+
+/// Adds the tokens of bytes `[from, to)` of a line.
+priv fn cut(line: [monacula.colors.Token], from: u64, to: u64, mut out: Vec<monacula.colors.Token>) {
+    let at: u64 = 0
+    for t in line {
+        let end = at + t.len()
+        let a = std.num.max(at, from)
+        let b = std.num.min(end, to)
+        if a < b { add(t.kind(), b - a, mut out) }
+        at = end
+        if at >= to { return }
+    }
+}
+
+fn size(line: [monacula.colors.Token]) -> u64 {
+    let n: u64 = 0
+    for t in line { n += t.len() }
+    n
+}
+
+/// The part of `line` before `col`, then `n` new bytes. They take the kind they were typed into.
+fn head(line: [monacula.colors.Token], col: u64, n: u64) -> Vec<monacula.colors.Token> {
+    let out: Vec<monacula.colors.Token> = []
+    cut(line, 0, col, mut out)
+    let had = size(out)
+    if had < col { add(monacula.colors.NONE, col - had, mut out) }
+    add(if out.is_empty() { monacula.colors.NONE } else { out[out.len() - 1].kind() }, n, mut out)
+    out
+}
+
+/// Adds the last `n` bytes of `line`.
+fn tail(line: [monacula.colors.Token], n: u64, mut out: Vec<monacula.colors.Token>) {
+    let all = size(line)
+    if n > all { add(monacula.colors.NONE, n - all, mut out) }
+    cut(line, all.saturating_sub(n), all, mut out)
+}

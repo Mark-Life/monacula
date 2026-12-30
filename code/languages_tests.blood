@@ -1,0 +1,112 @@
+/// Whole, streamed in random chunks and randomly edited: equal colors, in real samples and in all languages.
+namespace monacula.code.languages
+
+const SAMPLES: [(str, str); 16] = [
+    ("typescript", "import { a } from \"b\"\n/* one\n   two */\nconst f = <T,>(x: T) => `n $${x} $${`in\nside`} end`\nclass A { b = /re[/]/g }\n")
+    ("tsx", "export const Row = ({ n }: { n: number }) => (\n  <li className=\"row\" onClick={() => go(n)}>\n    {/* note */}\n    {n > 1 ? <b>many &amp; more</b> : `one $${n}`}\n  </li>\n)\n")
+    ("python", "@cached\ndef f(a: int, *b) -> str:\n    \"\"\"Doc\n    more\"\"\"\n    return f\"x {a!r:>{b[0]}} y\" + r'\\d'  # end\n")
+    ("rust", "/* a /* nested */ b */\nfn f<'a>(x: &'a str) -> Option<u8> {\n    let s = r#\"raw \"quote\"\n  goes on\"#;\n    match x { \"a\" => Some(b'\\n'), _ => None }\n}\n")
+    ("go", "package main\n\nvar s = `raw\ntext`\n\nfunc (t *T) f(a, b int) (x string, err error) {\n\treturn fmt.Sprintf(\"%d\\n\", a+b), nil // ok\n}\n")
+    ("c", "#define ADD(a, b) \\\n    ((a) + (b))\n/* note\n */\nstatic const char *s = \"a\\\nb\";\nint main(void) { return ADD(0x1f, 'c'); }\n")
+    ("java", "/** Doc {@link A} */\npublic final class A<T extends B> {\n  String s = \"\"\"\n    block \\\"\"\"\n    \"\"\";\n  @Override int f() { return 1_000; }\n}\n")
+    ("ruby", "class A < B\n  def f(x) = puts <<~TXT\n    text #{x + 1} more\n  TXT\n  R = %r{a/b}i\n  s = :sym # note\nend\n=begin\nlong\n=end\n")
+    ("bash", "#!/bin/bash\ncat <<'EOF' > out\n$$not a var\nEOF\nfor f in *.txt; do echo \"$${f%.txt} $$(ls \"$$f\")\"; done # end\n")
+    ("html", "<!doctype html>\n<!-- a\n b -->\n<style>\nb { color: #fff }\n</style>\n<script>\nconst a = `x\n$${1}`; // c\n</script>\n<p class='x' id=y>t &lt;</p>\n")
+    ("css", "@media (min-width: 40em) {\n  .a:hover > b::after { content: \"\\201C\"; width: calc(1px + 2%) }\n}\n/* over\n lines */\n")
+    ("json", "{\n  \"a\": [1, -2.5e3, true, null],\n  \"b\": { \"c\\n\": \"d\" }\n}\n")
+    ("yaml", "a: &x\n  - 'one'\n  - |\n    block: not a key\n    more\nb: *x # note\nc: \"two\n  lines\"\n")
+    ("markdown", "# Title\n\nSome *text* and `code`.\n\n```ts\nconst a = `b\nc`\n```\n\n- [link](http://x.y) **bold\n  still**\n")
+    ("sql", "SELECT a, 'it''s' AS b -- note\nFROM \"t\" /* long\n one */\nWHERE a >= 1.5 AND b LIKE '%x';\n")
+    ("php", "<h1><?= $$a ?></h1>\n<?php\n$$s = <<<EOT\n  text {$$a['b']}\nEOT;\nfunction f(int $$x): ?string { return \"a $$x\"; } // n\n")
+]
+const BITS: [str; 14] = ["\"", "'", "/*", "*/", "\n", "`", "}", "x", "\r\n", "(", "#", "<", "\u{e9}", "```\n"]
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn screen(from: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + 20 } }
+
+priv fn all_text(c: monacula.code.Code) -> Vec<u8> {
+    let r: Vec<u8> = []
+    c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut r)
+    r
+}
+
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine, mut seed: u64) {
+    while !c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 20_000)) {}
+}
+
+/// The lexer alone, line by line from the top: no pages, no order, no pause.
+fn right(c: monacula.code.Code, mut e: monacula.colors.Engine) -> bool {
+    let s = monacula.colors.States.new()
+    let b = all_text(c)
+    let from: u64 = 0
+    let i: u64 = 0
+    let state = monacula.colors.START
+    while i < c.text().lines() {
+        let to = std.num.min(std.bytes.find_byte(b, from, b.len(), '\n') + 1, b.len())
+        let out: Vec<monacula.colors.Token> = []
+        e.open(s, c.lang(), state, to - from)
+        e.put(b.view_of()[from..to])
+        while !e.run(std.u64.MAX, mut out) {}
+        state = e.close(mut s)
+        if !std.slice.eq(out.view_of(), c.tokens(i)) || !c.is_sure(i) { return false }
+        from = to
+        i += 1
+    }
+    c.audit()
+}
+
+/// One text, streamed and edited, with work in random order between.
+priv fn session(lang: monacula.colors.Lang, source: Vec<u8>, start: u64, edits: u64) -> bool {
+    let seed = start
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.stream(lang)
+    let at: u64 = 0
+    while at < source.len() {
+        let to = std.num.min(at + 1 + next(mut seed, 90), source.len())
+        let _ = c.push(source.view_of()[at..to])
+        at = to
+        if next(mut seed, 4) > 0 { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 600)) }
+    }
+    c.finish()
+    finish(mut c, mut e, mut seed)
+    if all_text(c) != source || !right(c, mut e) { return false }
+    let undo: Vec<monacula.text.Undo> = []
+    for _ in 0..edits {
+        let n = c.text().len()
+        let from = next(mut seed, n + 1)
+        let to = std.num.min(n, from + next(mut seed, 2) * next(mut seed, 60))
+        let x = c.edit(monacula.text.Range { from, to }, std.bytes.of_str(BITS[next(mut seed, BITS.len)]))
+        undo.push(move x.undo)
+        for _ in 0..next(mut seed, 3) { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 400)) }
+    }
+    finish(mut c, mut e, mut seed)
+    if !right(c, mut e) { return false }
+    loop {
+        let .Some(u) = undo.try_pop() else { break }
+        let _ = c.undo(move u)
+        if next(mut seed, 3) == 0 { let _ = c.work(mut e, screen(0), 300) }
+    }
+    finish(mut c, mut e, mut seed)
+    all_text(c) == source && right(c, mut e)
+}
+
+test "sixteen languages with their own samples" {
+    for x in SAMPLES {
+        let lang = monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN
+        assert lang != monacula.colors.PLAIN
+        let b: Vec<u8> = []
+        for _ in 0..4u64 { b.push_str(x.1) }
+        for seed in 1..13u64 { assert session(lang, b, seed * 7919, 40) }
+    }
+}
+
+test "every language, over a text mixed from all samples" {
+    let b: Vec<u8> = []
+    for x in SAMPLES { b.push_str(x.1) }
+    for name in monacula.colors.gen.LANGS { assert session(monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, b, 17, 30) }
+}

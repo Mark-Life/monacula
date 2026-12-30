@@ -1,0 +1,44 @@
+/// Long lines that pause and texts with thousands of states, against the lexer alone.
+namespace monacula.code.languages
+
+fn typescript() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+
+test "long lines pause, wait and go on under edits around them" {
+    let long: Vec<u8> = []
+    for _ in 0..900u64 { long.push_str("f(a, 'b') + ") }
+    let b: Vec<u8> = []
+    for _ in 0..4u64 { b.push_str("let q = 1\n"); b.push_bytes(long); b.push_str("\n") }
+    let bits = ["`", "/*", "*/", "x", "\n"]
+    for start in 1..9u64 {
+        let seed = start * 101
+        let e = monacula.colors.Engine.new()
+        let c = monacula.code.Code.of(typescript(), b.clone())
+        for _ in 0..60u64 {
+            let line = c.text().line(next(mut seed, c.text().lines()))
+            let at = std.num.min(line.from + next(mut seed, 12), line.to)
+            let _ = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(bits[next(mut seed, 5)]))
+            for _ in 0..next(mut seed, 5) { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 4096) }
+        }
+        finish(mut c, mut e, mut seed)
+        assert right(c, mut e)
+    }
+}
+
+test "states in use are never forgotten" {
+    let b: Vec<u8> = []
+    for i in 0..4000u64 { b.push_str(if i % 3 == 0 { "`$${ [\n" } else { "{ f(\n" }) }
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(typescript(), move b)
+    let seed: u64 = 5
+    finish(mut c, mut e, mut seed)
+    assert c.states.count() > 1024
+    assert right(c, mut e)
+    let bits = ["(", "`", "\n", ")"]
+    for _ in 0..40u64 {
+        let at = next(mut seed, c.text().len())
+        let _ = c.edit(monacula.text.Range { from: at, to: at + 1 }, std.bytes.of_str(bits[next(mut seed, 4)]))
+        let _ = c.work(mut e, screen(next(mut seed, 4000)), 4000)
+    }
+    finish(mut c, mut e, mut seed)
+    assert right(c, mut e)
+}

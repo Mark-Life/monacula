@@ -1,0 +1,195 @@
+/// The tokens and states of all lines: pages in the order of the tree. In a tree item `a` = lines, `d` = page.
+/// Lines never lexed are one item without a page: no tokens, and `START` as their state.
+namespace monacula.code
+
+const BLANK: u64 = std.u64.MAX
+
+struct Pages {
+    priv tree: monacula.text.tree.Tree
+    priv pages: Vec<Page> = []
+    priv free: Vec<u64> = []
+    priv none: Vec<monacula.colors.Token> = []
+}
+
+/// The lines around one line that `put` can take in one go.
+@derive(Copy)
+struct Room { from: u64, to: u64, page: u64 }
+
+priv fn item(lines: u64, page: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, d: page } }
+
+fn Pages.of(lines: u64) -> Pages {
+    let p = Pages { tree: monacula.text.tree.Tree.new() }
+    p.tree.splice(.A, 0, 0, [item(lines, BLANK)])
+    p
+}
+
+@inline
+fn Pages.at(p: Pages, line: u64) -> monacula.text.tree.Hit { p.tree.seek(p.tree.root, .A, line) }
+
+fn Pages.memory(p: Pages) -> u64 {
+    let n = p.tree.memory() + p.pages.cap() * std.mem.size_of<Page>() + p.free.cap() * 8
+    for x in p.pages { n += x.memory() }
+    n
+}
+
+fn Pages.each(p: Pages, f: |Page| -> ()) {
+    p.tree.each(p.tree.root, .A, 0) { h => if h.item.d != BLANK { f(p.pages[h.item.d]) }; true }
+}
+
+fn Pages.tokens(p: Pages, line: u64) -> [monacula.colors.Token] from { p } {
+    let h = p.at(line)
+    if h.item.d == BLANK || line >= h.before.a + h.item.a { return p.none.view_of() }
+    let k = line - h.before.a
+    p.pages[h.item.d].tokens.view_of()[p.pages[h.item.d].start(k)..p.pages[h.item.d].start(k + 1)]
+}
+
+fn Pages.after(p: Pages, line: u64) -> monacula.colors.StateId {
+    let h = p.at(line)
+    if h.item.d == BLANK { monacula.colors.START } else { p.pages[h.item.d].after[line - h.before.a] }
+}
+
+fn Pages.room(p: Pages, line: u64) -> Room {
+    let h = p.at(line)
+    let end = h.before.a + h.item.a
+    if h.item.d == BLANK { Room { from: line, to: std.num.min(end, line + FULL), page: BLANK } } else { Room { from: h.before.a, to: end, page: h.item.d } }
+}
+
+@inline
+fn Pages.stored(p: Pages, r: Room, line: u64) -> monacula.colors.StateId {
+    if r.page == BLANK { monacula.colors.START } else { p.pages[r.page].after[line - r.from] }
+}
+
+priv fn Pages.add(mut p: Pages, move x: Page) -> u64 {
+    if p.free.len() > 0 {
+        let id = p.free[p.free.len() - 1]
+        p.free.truncate(p.free.len() - 1)
+        p.pages[id] = move x
+        return id
+    }
+    p.pages.push(move x)
+    p.pages.len() - 1
+}
+
+priv fn Pages.drop_page(mut p: Pages, id: u64) {
+    p.pages[id] = Page {}
+    p.free.push(id)
+}
+
+/// Adds an item to a list, joined with the one before when both fit in one page.
+priv fn Pages.join(mut p: Pages, mut list: Vec<monacula.text.tree.Item>, x: monacula.text.tree.Item) {
+    if x.a == 0 {
+        if x.d != BLANK { p.drop_page(x.d) }
+        return
+    }
+    let n = list.len()
+    if n > 0 {
+        let l = list[n - 1]
+        if l.d == BLANK && x.d == BLANK { list[n - 1].a += x.a; return }
+        if l.d != BLANK && x.d != BLANK && l.a + x.a <= FULL {
+            let more = std.mem.replace(mut p.pages[x.d], Page {})
+            p.pages[l.d].swap(l.a, l.a, more)
+            p.free.push(x.d)
+            list[n - 1].a += x.a
+            return
+        }
+    }
+    list.push(x)
+}
+
+/// Puts `items` in place of the whole items in lines `[from, to)`, joined with their neighbors.
+priv fn Pages.replace(mut p: Pages, from: u64, to: u64, items: [monacula.text.tree.Item]) {
+    let list: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len + 2)
+    let lo = from
+    let hi = to
+    if from > 0 {
+        let l = p.at(from - 1)
+        lo = l.before.a
+        list.push(l.item)
+    }
+    for x in items { p.join(mut list, x) }
+    if to < p.tree.sum.a {
+        let r = p.at(to).item
+        hi = to + r.a
+        p.join(mut list, r)
+    }
+    p.tree.splice(.A, lo, hi, list)
+}
+
+/// New tokens and states for the lines from `line` on, all in the one `room` of `line`.
+fn Pages.put(mut p: Pages, r: Room, line: u64, x: Page) {
+    let n = x.lines()
+    if n == 0 { return }
+    if r.page != BLANK {
+        p.pages[r.page].swap(line - r.from, line - r.from + n, x)
+        return
+    }
+    let h = p.at(line)
+    let id = p.add(x.clone())
+    let end = h.before.a + h.item.a
+    p.replace(h.before.a, end, [item(line - h.before.a, BLANK), item(n, id), item(end - line - n, BLANK)])
+}
+
+/// `old` lines from `line` on became `new` lines. The first takes the tokens `first`; the last takes `last`
+/// and the state of the last old line. A single new line takes `first`.
+fn Pages.change(mut p: Pages, line: u64, old: u64, new: u64, first: Vec<monacula.colors.Token>, last: Vec<monacula.colors.Token>) {
+    let h = p.at(line)
+    let lo = h.before.a
+    let end = line + old
+    if h.item.d == BLANK && end <= lo + h.item.a {
+        if new != old { p.tree.splice(.A, lo, lo + h.item.a, [item(h.item.a + new - old, BLANK)]) }
+        return
+    }
+    let keep = p.after(end - 1)
+    let rows = Page { tokens: first.clone() }
+    rows.end_line(if new == 1 { keep } else { monacula.colors.START })
+    let few = new <= FULL / 2
+    if few && new > 1 {
+        for _ in 2..new { rows.end_line(monacula.colors.START) }
+        rows.tokens.append_copy(last)
+        rows.end_line(keep)
+    }
+    if few && h.item.d != BLANK && end <= lo + h.item.a && h.item.a - old + new <= FULL {
+        p.pages[h.item.d].swap(line - lo, end - lo, rows)
+        if new != old { p.tree.splice(.A, lo, lo + h.item.a, [item(h.item.a + new - old, h.item.d)]) }
+        return
+    }
+    let items: Vec<monacula.text.tree.Item> = []
+    let r = p.at(end - 1)
+    let hi = r.before.a + r.item.a
+    let tail = item(hi - end, BLANK)
+    if r.item.d != BLANK && hi > end {
+        let rest = p.pages[r.item.d].split(end - r.before.a)
+        tail.d = p.add(move rest)
+    }
+    if h.item.d == BLANK { items.push(item(line - lo, BLANK)) } else {
+        if h.before.a != r.before.a || line < end { let _ = p.pages[h.item.d].split(line - lo) }
+        items.push(item(line - lo, h.item.d))
+    }
+    let gone: Vec<u64> = []
+    if hi > lo + h.item.a { p.tree.each(p.tree.root, .A, lo + h.item.a) { x => if x.item.d != BLANK { gone.push(x.item.d) }; x.before.a + x.item.a < hi } }
+    for id in gone { p.drop_page(id) }
+    items.push(item(rows.lines(), p.add(move rows)))
+    if !few {
+        items.push(item(new - 2, BLANK))
+        let foot = Page { tokens: last.clone() }
+        foot.end_line(keep)
+        items.push(item(1, p.add(move foot)))
+    }
+    items.push(tail)
+    p.replace(lo, hi, items)
+}
+
+/// For tests: the tree is sound, every page is in it once and no page is too big.
+fn Pages.audit(p: Pages, lines: u64) -> bool {
+    let ok = p.tree.audit() && p.tree.sum.a == lines
+    let seen: u64 = 0
+    p.tree.each(p.tree.root, .A, 0) { h =>
+        if h.item.d != BLANK {
+            seen += 1
+            let x = p.pages[h.item.d].clone()
+            if x.lines() != h.item.a || x.after.len() != h.item.a || h.item.a > FULL || x.start(h.item.a) != x.tokens.len() { ok = false }
+        }
+        true
+    }
+    ok && seen + p.free.len() == p.pages.len()
+}

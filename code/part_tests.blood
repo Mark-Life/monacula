@@ -1,0 +1,182 @@
+/// The parts of `code` against plain models, and rules the contract tests do not reach.
+namespace monacula.code.parts
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+fn lines_from(from: u64, n: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + n } }
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine) { while !c.work(mut e, lines_from(0, 50), 65_536) {} }
+
+fn many(line: str, n: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    for _ in 0..n { r.push_str(line) }
+    r
+}
+
+/// Marks of the ranges, one per line.
+fn spread(t: monacula.code.Todo, lines: u64) -> Vec<bool> {
+    let r = Vec.filled(lines, false)
+    for s in t.left { for i in s.from..s.to { r[i] = true } }
+    for s in t.right { for i in lines - s.from..lines - s.to { r[i] = true } }
+    r
+}
+
+test "the lines to do follow edits and passes like a list of marks" {
+    for start in 1..40u64 {
+        let seed = start * 77
+        let model = Vec.filled(30u64, true)
+        let t = monacula.code.Todo.all(30)
+        for _ in 0..300u64 {
+            if next(mut seed, 2) == 0 && !t.is_empty() {
+                let from = next(mut seed, model.len())
+                let p = t.take(lines_from(from, 5))
+                let n = next(mut seed, p.to - p.from + 1)
+                for _ in 0..n {
+                    model[p.from] = false
+                    p.from += 1
+                    t.absorb(mut p)
+                }
+                t.put(p.from, p.to)
+            } else {
+                let line = next(mut seed, model.len())
+                let old = 1 + next(mut seed, std.num.min(6, model.len() - line))
+                let new = 1 + next(mut seed, 6)
+                let m = model.slice(0, line)
+                for _ in 0..new { m.push(true) }
+                m.append_copy(model.slice(line + old, model.len()))
+                model = move m
+                t.change(line, old, new)
+            }
+            assert spread(t, model.len()) == model
+            assert t.first() == (model.find_index { x => x } ?? std.u64.MAX)
+        }
+    }
+}
+
+test "work begins at the screen, and near above it at the top of the range" {
+    let t = monacula.code.Todo.all(1000)
+    assert t.take(lines_from(500, 40)) == (monacula.code.Pass { from: 500, to: 1000, until: 540 })
+    t.put(540, 1000)
+    assert t.take(lines_from(500, 40)) == (monacula.code.Pass { from: 0, to: 500, until: std.u64.MAX })
+    let u = monacula.code.Todo.all(1000)
+    assert u.take(lines_from(20, 40)) == (monacula.code.Pass { from: 0, to: 1000, until: std.u64.MAX })
+}
+
+test "pages stay sound under random edits and small steps" {
+    let source = many("let a = 1\nf(\"x\") /* y\n*/ + 2\n", 200)
+    let bits = ["\n", "q", "\"", "/*", "\n\n", "*/"]
+    for start in 1..9u64 {
+        let seed = start * 31
+        let e = monacula.colors.Engine.new()
+        let c = monacula.code.Code.of(ts(), source.clone())
+        for round in 0..150u64 {
+            let n = c.text().len()
+            let from = next(mut seed, n + 1)
+            let far = if round % 10 == 0 { 3000u64 } else { 20 }
+            let to = std.num.min(n, from + next(mut seed, 2) * next(mut seed, far))
+            let part = if round % 7 == 0 { many("x = 2\n", next(mut seed, 300)) } else { bytes(bits[next(mut seed, 6)]) }
+            let _ = c.edit(monacula.text.Range { from, to }, part)
+            assert c.audit()
+            for _ in 0..next(mut seed, 3) {
+                let at = next(mut seed, c.text().lines())
+                let size = 1 + next(mut seed, 4000)
+                let _ = c.work(mut e, lines_from(at, 40), size)
+                assert c.audit()
+            }
+        }
+    }
+}
+
+test "typing into a colored line moves its colors before they are made anew" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), bytes("let a = \"bc\" + 1\nlet d = 2\n"))
+    finish(mut c, mut e)
+    let was = c.tokens(0).to_vec()
+    let _ = c.edit(monacula.text.Range { from: 10, to: 10 }, bytes("xyz"))
+    let now = c.tokens(0).to_vec()
+    assert now.len() == was.len()
+    let grown: u64 = 0
+    for i in 0..now.len() {
+        assert now[i].kind() == was[i].kind()
+        if now[i].len() != was[i].len() { grown += 1; assert now[i].kind().name() == "string" }
+    }
+    assert grown == 1
+    let _ = c.edit(monacula.text.Range { from: 15, to: 15 }, bytes("\n"))
+    assert c.tokens(0).len > 0 && c.tokens(1).len > 0
+}
+
+test "a change that alters nothing below it stops after its own line" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), many("const a = 1\n", 5000))
+    finish(mut c, mut e)
+    let _ = c.edit(monacula.text.Range { from: 6, to: 7 }, bytes("b"))
+    assert c.work(mut e, lines_from(0, 50), 100)
+}
+
+test "a stream keeps no states of unfinished lines" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.stream(ts())
+    for b in bytes("const text = call(1, 2, 3) + { a: [1, 2, { b: 'x' }] } /* half") {
+        let _ = c.push([b])
+        let _ = c.work(mut e, lines_from(0, 50), 65_536)
+    }
+    assert c.states.bound() == 1
+}
+
+test "states that no line needs any more are forgotten" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), many("a\n", 30))
+    finish(mut c, mut e)
+    for i in 0..6000u64 {
+        let line = c.text().line(3)
+        let _ = c.edit(monacula.text.Range { from: line.from, to: line.to }, many("{ (", 1 + i % 1500))
+        let _ = c.work(mut e, lines_from(0, 50), 65_536)
+    }
+    finish(mut c, mut e)
+    assert c.audit()
+    assert c.states.bound() <= 1100
+}
+
+test "a paused line goes on after a change below it, and starts anew after a change in it" {
+    let e = monacula.colors.Engine.new()
+    let long = many("f(a, 1) + ", 4000)
+    long.push_str("\nlet z = 1\n")
+    let c = monacula.code.Code.of(ts(), long.clone())
+    assert !c.work(mut e, lines_from(0, 5), 8192)
+    let _ = c.edit(monacula.text.Range { from: 40_001, to: 40_001 }, bytes("// "))
+    let steps: u64 = 0
+    while !c.work(mut e, lines_from(0, 5), 8192) { steps += 1 }
+    assert steps <= 4
+    let d = monacula.code.Code.of(ts(), move long)
+    assert !d.work(mut e, lines_from(0, 5), 8192)
+    let _ = d.edit(monacula.text.Range { from: 0, to: 0 }, bytes("/*"))
+    finish(mut d, mut e)
+    assert d.tokens(0).len == 1 && d.tokens(1).len == 1
+}
+
+test "another language colors everything anew" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), bytes("def f(a):\n    return None # x\n"))
+    finish(mut c, mut e)
+    c.relang(monacula.colors.Lang.named("python") ?? monacula.colors.PLAIN)
+    assert c.tokens(1).len == 0
+    finish(mut c, mut e)
+    assert c.tokens(1)[c.tokens(1).len - 1].kind().name() == "comment"
+}
+
+test "strings, comments, numbers and JSON are not held" {
+    let e = monacula.colors.Engine.new()
+    let cases = [("typescript", "a = \"he", false), ("typescript", "a = 0xff", false), ("typescript", "// no", false), ("typescript", "a = he", true), ("json", "[tru", false), ("css", "a { font-we", true)]
+    for x in cases {
+        let c = monacula.code.Code.stream(monacula.colors.Lang.named(x.0) ?? monacula.colors.PLAIN)
+        let _ = c.push(bytes(x.1))
+        finish(mut c, mut e)
+        assert (c.hold() < c.text().len()) == x.2
+        if x.0 == "css" { assert c.hold() == 4 }
+    }
+}

@@ -1,0 +1,120 @@
+/// Lexing in small steps: one line at a time, from the stored state before it.
+namespace monacula.code
+
+/// A shorter line is never cut: a pause costs a new engine.
+const SHORT: u64 = 4096
+/// What a line costs beside its bytes, in bytes.
+const LINE_COST: u64 = 32
+/// An engine that grew past this for a long line is given back.
+const BIG_ENGINE: u64 = 2_097_152
+const FIRST_READ: u64 = 512
+const LAST_READ: u64 = 32_768
+
+/// Bytes of the text around the line in work, so that not each line has to be looked up in the tree.
+struct Window { bytes: Vec<u8> = [], at: u64 = 0, size: u64 = FIRST_READ }
+
+/// The end of the line, break included, that starts at `from`. False when the line does not fit in the window.
+fn Window.reach(mut w: Window, t: monacula.text.Text, from: u64) -> Option<u64> {
+    let len = t.len()
+    if from >= w.at && from <= w.at + w.bytes.len() {
+        let k = std.bytes.find_byte(w.bytes, from - w.at, w.bytes.len(), '\n')
+        if k < w.bytes.len() { return .Some(w.at + k + 1) }
+        if w.at + k == len { return .Some(len) }
+    }
+    w.bytes.clear()
+    w.at = from
+    t.read(monacula.text.Range { from, to: from + w.size }, mut w.bytes)
+    w.size = std.num.min(w.size * 4, LAST_READ)
+    let k = std.bytes.find_byte(w.bytes, 0, w.bytes.len(), '\n')
+    if k < w.bytes.len() { .Some(from + k + 1) } else if from + k == len { .Some(len) } else { .None }
+}
+
+/// Lexes about `bytes` bytes: first in `lines`, the ones on screen, then from the top. True when nothing is left.
+/// Any order of calls and any sizes end in the same colors.
+pub fn Code.work(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.text.Range, bytes: u64) -> bool {
+    let left = bytes
+    while !c.todo.is_empty() && left > 0 {
+        let pass = c.todo.take(lines)
+        left = c.lex(mut e, pass, left)
+        if e.memory() > BIG_ENGINE { e = monacula.colors.Engine.new() }
+    }
+    c.todo.is_empty()
+}
+
+/// Works on one range. Gives the bytes of the budget that are left.
+priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget: u64) -> u64 {
+    let p = pass
+    let left = budget
+    let count = c.text.lines()
+    let at = c.text.line(p.from).from
+    let before = if p.from == 0 { monacula.colors.START } else { c.pages.after(p.from - 1) }
+    let follows = false
+    let w = Window {}
+    let rows = Page {}
+    loop {
+        c.forget()
+        let room = c.pages.room(p.from)
+        let first = p.from
+        let done = false
+        let paused = false
+        rows.clear()
+        while p.from < room.to && left > 0 && !done && p.from < p.until {
+            let i = p.from
+            let start = rows.tokens.len()
+            let near = w.reach(c.text, at)
+            let next = near ?? c.text.line(i).next
+            let n = next - at
+            if !c.resume(i, before, mut e, mut rows.tokens) {
+                if follows { e.next(n) } else { e.open(c.states, c.lang, before, n) }
+                if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
+            }
+            if !e.run(std.num.max(left, SHORT), mut rows.tokens) {
+                let engine = std.mem.replace(mut e, monacula.colors.Engine.new())
+                c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: rows.tokens.slice(start, rows.tokens.len()) }))
+                c.paused_line = i
+                rows.tokens.truncate(start)
+                left = 0
+                paused = true
+                break
+            }
+            // No line comes after the last one, so its state is not kept: a stream would leave one behind for each chunk.
+            let after = if i + 1 == count { monacula.colors.START } else { e.close(mut c.states) }
+            let same = after == c.pages.stored(room, i)
+            follows = true
+            before = after
+            at = next
+            rows.end_line(after)
+            left = left.saturating_sub(n + LINE_COST)
+            p.from = i + 1
+            c.todo.absorb(mut p)
+            if p.from >= p.to { if same || p.from == count { done = true } else { p.to = p.from + 1 } }
+        }
+        c.pages.put(room, first, rows)
+        if done { return left }
+        if left == 0 || p.from >= p.until || paused {
+            c.todo.put(p.from, p.to)
+            return left
+        }
+    }
+}
+
+/// Goes on with the paused line if this is the one and nothing changed for it.
+priv fn Code.resume(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) -> bool {
+    if c.paused_line != line { return false }
+    let .Some(b) = std.mem.replace(mut c.paused, .None) else { return false }
+    let p = Box.into_inner(move b)
+    if p.before != before { return false }
+    e = move p.engine
+    out.append_copy(p.tokens)
+    true
+}
+
+/// Drops the states that no line needs any more, each time their number has doubled.
+priv fn Code.forget(mut c: Code) {
+    if c.states.count() < c.crowd { return }
+    let used = Vec.filled(c.states.bound(), false)
+    c.pages.each() { p => for id in p.after { used[id.index()] = true } }
+    if c.paused is .Some(p) { used[p.view().before.index()] = true }
+    c.states.keep(used)
+    c.crowd = std.num.max(CROWD, c.states.count() * 2)
+}

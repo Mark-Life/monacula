@@ -1,0 +1,112 @@
+/// Lines to lex: ranges, sorted, never overlapping. They are cut in two lists at the place of the last change,
+/// and the right list counts from the end of the text, so an edit moves nothing.
+namespace monacula.code
+
+@derive(Copy, Eq)
+struct Span { from: u64, to: u64 }
+
+/// The range in work: `[from, to)` is left to do, and the pass gives way at line `until`.
+@derive(Copy, Eq)
+struct Pass { from: u64, to: u64, until: u64 }
+
+/// So near above the screen it costs less to start at the top of the range than to guess.
+const NEAR: u64 = 64
+
+struct Todo {
+    priv lines: u64 = 0
+    priv left: Vec<Span> = []
+    /// Distances to the end of the text; the first range is the last item.
+    priv right: Vec<Span> = []
+}
+
+fn Todo.all(lines: u64) -> Todo { Todo { lines, right: [Span { from: lines, to: 0 }] } }
+
+@inline
+fn Todo.is_empty(t: Todo) -> bool { t.left.is_empty() && t.right.is_empty() }
+
+@inline
+priv fn Todo.turned(t: Todo, s: Span) -> Span { Span { from: t.lines - s.from, to: t.lines - s.to } }
+
+/// The first line to lex, or a line past the end.
+fn Todo.first(t: Todo) -> u64 {
+    if t.left.len() > 0 { t.left[0].from } else if t.right.len() > 0 { t.lines - t.right[t.right.len() - 1].from } else { std.u64.MAX }
+}
+
+/// Ranges that start before `line` go left, the others right.
+priv fn Todo.cut_at(mut t: Todo, line: u64) {
+    while t.left.len() > 0 && t.left[t.left.len() - 1].from >= line {
+        let s = t.left[t.left.len() - 1]
+        t.left.truncate(t.left.len() - 1)
+        t.right.push(t.turned(s))
+    }
+    while t.right.len() > 0 && t.lines - t.right[t.right.len() - 1].from < line {
+        let s = t.right[t.right.len() - 1]
+        t.right.truncate(t.right.len() - 1)
+        t.left.push(t.turned(s))
+    }
+}
+
+/// `old` lines from `line` on became `new` lines: all of them are to do.
+fn Todo.change(mut t: Todo, line: u64, old: u64, new: u64) {
+    let end = line + old
+    let from = line
+    let to = end
+    t.cut_at(line)
+    if t.left.len() > 0 && t.left[t.left.len() - 1].to >= line {
+        let s = t.left[t.left.len() - 1]
+        t.left.truncate(t.left.len() - 1)
+        from = s.from
+        to = std.num.max(to, s.to)
+    }
+    while t.right.len() > 0 && t.lines - t.right[t.right.len() - 1].from <= to {
+        to = std.num.max(to, t.lines - t.right[t.right.len() - 1].to)
+        t.right.truncate(t.right.len() - 1)
+    }
+    t.lines = t.lines + new - old
+    t.put(from, to + new - old)
+}
+
+/// Gives back what is left of a pass.
+fn Todo.put(mut t: Todo, from: u64, to: u64) {
+    if from >= to { return }
+    let end = to
+    while t.right.len() > 0 && t.lines - t.right[t.right.len() - 1].from < end {
+        end = std.num.max(end, t.lines - t.right[t.right.len() - 1].to)
+        t.right.truncate(t.right.len() - 1)
+    }
+    t.right.push(t.turned(Span { from, to: end }))
+}
+
+/// Lengthens the pass by ranges that it has reached.
+@inline
+fn Todo.absorb(mut t: Todo, mut p: Pass) {
+    while t.right.len() > 0 && t.lines - t.right[t.right.len() - 1].from <= p.from {
+        p.to = std.num.max(p.to, t.lines - t.right[t.right.len() - 1].to)
+        t.right.truncate(t.right.len() - 1)
+    }
+}
+
+/// The first line of the first range that ends after `line`, or a line past the end.
+priv fn Todo.after(t: Todo, line: u64) -> u64 {
+    let i = std.slice.partition_point(t.left.view_of()) { s => s.to <= line }
+    if i < t.left.len() { return t.left[i].from }
+    let k = std.slice.partition_point(t.right.view_of()) { s => t.lines - s.to > line }
+    if k > 0 { t.lines - t.right[k - 1].from } else { std.u64.MAX }
+}
+
+/// Takes the next range out: one on screen if there is one, cut at the top of the screen; else the first.
+fn Todo.take(mut t: Todo, screen: monacula.text.Range) -> Pass {
+    let at = t.after(screen.from)
+    let seen = at < screen.to
+    t.cut_at(if seen { at } else { 0 })
+    let s = t.turned(t.right[t.right.len() - 1])
+    t.right.truncate(t.right.len() - 1)
+    if !seen { return Pass { from: s.from, to: s.to, until: std.u64.MAX } }
+    if s.from + NEAR < screen.from {
+        t.left.push(Span { from: s.from, to: screen.from })
+        s.from = screen.from
+    }
+    Pass { from: s.from, to: s.to, until: if t.left.is_empty() { std.u64.MAX } else { screen.to } }
+}
+
+fn Todo.memory(t: Todo) -> u64 { (t.left.cap() + t.right.cap()) * 16 }

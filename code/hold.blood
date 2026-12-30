@@ -1,0 +1,39 @@
+/// The half-typed name at the end of a stream.
+namespace monacula.code
+
+/// A longer run of letters is no name, such as base64.
+const LONGEST_NAME: u64 = 128
+const DASHED: [str; 9] = ["css", "scss", "less", "sass", "html", "xml", "vue", "svelte", "astro"]
+/// No name changes color here while it grows.
+const STEADY: [str; 5] = ["json", "jsonc", "json5", "jsonl", "plaintext"]
+const SETTLED: [str; 3] = ["string", "comment", "number"]
+
+priv fn one_of(names: [str], name: str) -> bool { std.slice.any(names) { x => x == name } }
+
+priv fn in_name(b: u8, dash: bool) -> bool {
+    let low = b | 32u8
+    b >= 0x80u8 || b == '_' || b == '$' || (b >= '0' && b <= '9') || (low >= 'a' && low <= 'z') || (dash && b == '-')
+}
+
+/// Where the half-typed name at the end of an open text starts, or the length of the text.
+/// From there on the view draws plain, so a name does not change color while it grows.
+/// Strings, comments and numbers are never held.
+pub fn Code.hold(c: Code) -> u64 {
+    let n = c.text.len()
+    let name = c.lang.name()
+    if !c.open || n == 0 || one_of(STEADY, name) { return n }
+    let from = n.saturating_sub(LONGEST_NAME)
+    let b: Vec<u8> = []
+    c.text.read(monacula.text.Range { from, to: n }, mut b)
+    let dash = one_of(DASHED, name)
+    let k = b.len()
+    while k > 0 && in_name(b[k - 1], dash) { k -= 1 }
+    if k == b.len() || (k == 0 && from > 0) || (b[k] >= '0' && b[k] <= '9') { return n }
+    let line = c.text.lines() - 1
+    let tokens = c.pages.tokens(line)
+    if tokens.len > 0 && c.is_sure(line) {
+        let kind = tokens[tokens.len - 1].kind().name()
+        for s in SETTLED { if kind.starts_with(s) { return n } }
+    }
+    from + k
+}
