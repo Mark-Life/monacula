@@ -1,0 +1,104 @@
+/// The slow and simple truth: a list of bytes, and a lexer that runs line by line from the top.
+namespace monacula.random
+
+struct Doc { c: monacula.code.Code, bytes: Vec<u8>, undos: Vec<monacula.text.Undo> = [], olds: Vec<Vec<u8>> = [], pane: monacula.view.Pane, look: monacula.view.Look }
+
+fn replaced(b: [u8], from: u64, to: u64, new: [u8]) -> Vec<u8> {
+    let r = b[0..from].to_vec()
+    r.push_bytes(new)
+    r.push_bytes(b[to..b.len])
+    r
+}
+
+fn all_of(t: monacula.text.Text) -> Vec<u8> {
+    let r: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut r)
+    r
+}
+
+fn starts(b: [u8]) -> Vec<u64> {
+    let r: Vec<u64> = [0]
+    for i in 0..b.len { if b[i] == '\n' { r.push(i + 1) } }
+    r
+}
+
+priv fn is_utf8(b: [u8]) -> bool { try { std.bytes.validate_utf8(b)?; true } catch { _ => false } }
+
+priv fn units_of(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b { n += if x >= 0xF0u8 { 2 } else if (x & 0xC0u8) == 0x80u8 { 0 } else { 1 } }
+    n
+}
+
+/// Bytes, lines and UTF-16 units of the text. `None` if all is right.
+fn text_is_wrong(d: Doc, mut seed: u64) -> Option<str> {
+    let t = d.c.text()
+    if all_of(t) != d.bytes { return .Some("the bytes of the text") }
+    let at = starts(d.bytes)
+    if t.lines() != at.len() || t.len() != d.bytes.len() { return .Some("the number of lines or bytes") }
+    for _ in 0..8u64 {
+        let n = next(mut seed, at.len())
+        let next_line = if n + 1 < at.len() { at[n + 1] } else { d.bytes.len() }
+        let end = next_line
+        if n + 1 < at.len() {
+            end -= 1
+            if end > at[n] && d.bytes[end - 1] == '\r' { end -= 1 }
+        }
+        if t.line(n) != (monacula.text.Line { from: at[n], to: end, next: next_line }) { return .Some("line $n") }
+        let p = next(mut seed, d.bytes.len() + 1)
+        let above: u64 = 0
+        for i in 0..p { if d.bytes[i] == '\n' { above += 1 } }
+        if t.line_of(p) != above { return .Some("the line of byte $p") }
+        if is_utf8(d.bytes) {
+            let s = std.text.from_utf8_lossy(d.bytes)
+            let k = std.text.floor_char_boundary(s, p)
+            let units = units_of(s[0..k])
+            if t.units_before(k) != units || t.at_units(units) != k { return .Some("the units before byte $k") }
+        }
+    }
+    .None
+}
+
+/// The place of the token that holds a byte, counted from the start of the line.
+fn place_is_wrong(c: monacula.code.Code, mut seed: u64) -> Option<str> {
+    let n = next(mut seed, c.text().lines())
+    let l = c.text().line(n)
+    let at = next(mut seed, l.to - l.from + 2)
+    let p = monacula.code.Place {}
+    for t in c.tokens(n) {
+        if p.at + t.len() > at { break }
+        p = monacula.code.Place { k: p.k + 1, at: p.at + t.len() }
+    }
+    if c.token_at(n, at) == p { .None } else { .Some("the token at byte $at of line $n") }
+}
+
+/// Rules 1, 3, 5, 8 and 11 of DESIGN.md. Only the lines above the first one that waits must be right already.
+fn colors_are_wrong(c: monacula.code.Code, b: [u8], mut e: monacula.colors.Engine) -> Option<str> {
+    if !c.audit() { return .Some("the pages do not fit the text") }
+    let s = monacula.colors.States.new()
+    let at = starts(b)
+    let state = monacula.colors.START
+    for i in 0..at.len() {
+        if !c.is_sure(i) { return .None }
+        let line = b[at[i]..if i + 1 < at.len() { at[i + 1] } else { b.len }]
+        let out: Vec<monacula.colors.Token> = []
+        e.open(s, c.lang(), state, line.len)
+        e.put(line)
+        while !e.run(std.u64.MAX, mut out) {}
+        state = e.close(mut s)
+        if !std.slice.eq(out.view_of(), c.tokens(i)) { return .Some("the colors of line $i") }
+        if !is_canonical(out, line) { return .Some("the shape of the tokens of line $i") }
+    }
+    .None
+}
+
+priv fn is_canonical(tokens: [monacula.colors.Token], line: [u8]) -> bool {
+    let sum: u64 = 0
+    for i in 0..tokens.len {
+        sum += tokens[i].len()
+        if tokens[i].len() == 0 || (i > 0 && tokens[i].kind() == tokens[i - 1].kind()) { return false }
+    }
+    let n = line.len
+    if n > 0 && line[n - 1] == '\n' { n -= 1; if n > 0 && line[n - 1] == '\r' { n -= 1 } }
+    sum == n
+}

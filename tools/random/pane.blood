@@ -1,0 +1,70 @@
+/// The pane against places counted from the start of each line.
+namespace monacula.random
+
+const W: f32 = 480.0
+const H: f32 = 300.0
+
+struct Msg {}
+
+fn height(d: Doc) -> f64 { d.look.row().to_f64() }
+
+fn column(d: Doc, at: u64) -> u64 {
+    let t = d.c.text()
+    let l = t.line(t.line_of(at))
+    monacula.view.seek(t, l, d.look.tab, at - l.from, std.u64.MAX).column
+}
+
+/// The scroll place is inside its limits and the selection inside the text.
+fn pane_is_wrong(d: Doc, mut seed: u64) -> Option<str> {
+    let t = d.c.text()
+    let low = std.num.max(t.lines().to_f64() * height(d) - H.to_f64(), 0.0)
+    if !(d.pane.top >= 0.0 && d.pane.top <= low && d.pane.left >= 0.0) { return .Some("the scroll place ${d.pane.top} ${d.pane.left}") }
+    if d.pane.select.from > d.pane.select.to || d.pane.select.to > t.len() { return .Some("the selection") }
+    let shown = d.pane.lines(d.c, d.look)
+    let first = std.f64.floor(d.pane.top / height(d)).to_u64()
+    if shown.from != first || shown.to < shown.from + 1 || shown.to > t.lines() { return .Some("the lines on screen") }
+    // A click on the left edge of a character finds that character.
+    let n = shown.from + next(mut seed, shown.to - shown.from)
+    let l = t.line(n)
+    let cell = d.look.cell.to_f64()
+    let from = std.f64.ceil(d.pane.left / cell).to_u64() + next(mut seed, 60)
+    let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, from)
+    let x = s.column.to_f64() * cell - d.pane.left
+    if x < 0.0 { return .None }
+    let y = (n.to_f64() + 0.5) * height(d) - d.pane.top
+    let hit = d.pane.at(d.c, d.look, d.pane.gutter(d.c, d.look) + x.to_f32() + 0.01, y.to_f32())
+    if hit != l.from + s.at { return .Some("a click in line $n, column ${s.column}: byte $hit, not ${l.from + s.at}") }
+    .None
+}
+
+/// After a key the caret is on screen.
+fn caret_is_hidden(d: Doc) -> Option<str> {
+    let t = d.c.text()
+    let y = t.line_of(d.pane.caret()).to_f64() * height(d)
+    if y < d.pane.top || y + height(d) > d.pane.top + H.to_f64() + 0.01 { return .Some("the caret is above or below the screen") }
+    let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64()
+    if x < d.pane.left - 0.01 || x > d.pane.left + (W - d.pane.gutter(d.c, d.look)).to_f64() { return .Some("the caret is left or right of the screen") }
+    .None
+}
+
+fn event(mut seed: u64) -> monacula.view.Event {
+    let (x, y) = (next(mut seed, 480).to_f32(), next(mut seed, 300).to_f32())
+    match next(mut seed, 5) {
+        0 => .Down { x, y, clicks: 1 + next(mut seed, 3).to_u32(), extend: one_in(mut seed, 3) }
+        1 => .Drag { x, y }
+        2 => .Up
+        _ => .Scroll { dx: (next(mut seed, 2000).to_f32() - 900.0) * (if one_in(mut seed, 8) { 40.0 } else { 0.3 }), dy: (next(mut seed, 2000).to_f32() - 900.0) * (if one_in(mut seed, 8) { 40.0 } else { 0.3 }) }
+    }
+}
+
+fn key(mut seed: u64) -> monacula.view.Event {
+    let keys: Vec<ui.KeyIn> = [ui.KeyIn.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown]
+    .Key { key: keys[next(mut seed, 8)].clone(), mods: ui.Mods { shift: one_in(mut seed, 3), cmd: one_in(mut seed, 5), opt: one_in(mut seed, 4) } }
+}
+
+/// Builds the picture as a window does.
+fn draw(d: Doc, theme: monacula.colors.Theme) needs { ui.WindowHost } {
+    let scene = ui.Scene.new<Msg>(W, H)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(d, mut host, ui.OutlineText {}, { d, mut v => monacula.view.edit(mut v, "code", d.c, d.pane, d.look, theme, { move _ => Msg {} }) })
+}

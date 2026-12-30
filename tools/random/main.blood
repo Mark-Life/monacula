@@ -1,0 +1,136 @@
+/// usage: random SECONDS [SEED]     sessions with seeds SEED, SEED + 1, ... until the time is over
+///        random one SEED          the session with this seed again
+/// Prints one line before each session, so the last one names the seed also when a trap ends the program.
+namespace monacula.random
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let one = args.len() == 2 && args[0] == "one"
+        let seconds = if one || args.len() == 0 { 0 } else { number(args[0]) }
+        let seed = if args.len() == 2 { number(args[1]) } else { std.perf.now_ns() % 1_000_000_000 * 1000 }
+        if !one && seconds == 0 {
+            std.sys.Stdio.eprintln("usage: random SECONDS [SEED] | random one SEED")
+            return 2
+        }
+        let from = std.perf.now_ns()
+        let count: u64 = 0
+        let steps: u64 = 0
+        let e = monacula.colors.Engine.new()
+        let checker = monacula.colors.Engine.new()
+        while (one && count == 0) || (!one && std.perf.now_ns() - from < seconds * 1_000_000_000) {
+            std.sys.Stdio.eprintln("seed $seed")
+            if session(seed, mut e, mut checker, mut steps) is .Some(wrong) {
+                std.sys.Stdio.eprintln("WRONG: $wrong\nagain with: random one $seed")
+                return 1
+            }
+            seed += 1
+            count += 1
+        }
+        std.sys.Stdio.eprintln("$count sessions, $steps steps, ${(std.perf.now_ns() - from) / 1_000_000_000} s: nothing wrong")
+        0
+    }
+}
+
+/// 0 if it is no number.
+priv fn number(s: str) -> u64 { try { std.num.parse_u64(s)? } catch { _ => 0 } }
+
+/// No single call may take longer.
+const SLOWEST: u64 = 2_000_000_000
+
+/// Three texts in different languages share one engine.
+fn session(start: u64, mut e: monacula.colors.Engine, mut checker: monacula.colors.Engine, mut steps: u64) -> Option<str> needs { ui.WindowHost } {
+    let seed = start
+    let docs: Vec<Doc> = []
+    for _ in 0..3u64 { docs.push(open(mut seed)) }
+    let theme = monacula.colors.Theme.dark()
+    let count = 20 + next(mut seed, 100)
+    for step in 0..count {
+        steps += 1
+        let i = next(mut seed, 3)
+        let at = std.perf.now_ns()
+        let wrong = turn(mut docs[i], mut e, mut seed)
+        if std.perf.now_ns() - at > SLOWEST { return .Some("step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms, ${docs[i].c.lang().name()}") }
+        if wrong is .None { wrong = pane_is_wrong(docs[i], mut seed) }
+        if wrong is .None { wrong = place_is_wrong(docs[i].c, mut seed) }
+        if one_in(mut seed, 10) { draw(docs[i], theme) }
+        if wrong is .None && one_in(mut seed, 12) { wrong = text_is_wrong(docs[i], mut seed) }
+        if wrong is .None && one_in(mut seed, 12) { wrong = colors_are_wrong(docs[i].c, docs[i].bytes, mut checker) }
+        if wrong is .Some(w) { return .Some("step $step of $count, ${docs[i].c.lang().name()}, ${docs[i].bytes.len()} bytes: $w") }
+    }
+    for d in mut docs {
+        while !d.c.work(mut e, d.pane.lines(d.c, d.look), 1 + next(mut seed, 60_000)) {}
+        let wrong = text_is_wrong(d, mut seed) ?? colors_are_wrong(d.c, d.bytes, mut checker) ?? ""
+        if wrong != "" { return .Some("at the end, ${d.c.lang().name()}, ${d.bytes.len()} bytes: $wrong") }
+    }
+    .None
+}
+
+fn open(mut seed: u64) -> Doc {
+    // Languages with a lexer that can rest in a long line come up more often.
+    let name = if one_in(mut seed, 3) { ["typescript", "javascript", "tsx", "jsx", "json", "jsonc", "json5", "jsonl"][next(mut seed, 8)] } else { monacula.colors.gen.LANGS[next(mut seed, monacula.colors.gen.LANGS.len)] }
+    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    let stream = one_in(mut seed, 3)
+    let bytes = if stream { [] } else { opening(mut seed) }
+    let c = if stream { monacula.code.Code.stream(lang) } else { monacula.code.Code.of(lang, bytes.clone()) }
+    let look = monacula.view.Look { cell: 7.25, tab: 1 + next(mut seed, 8) }
+    let pane = if one_in(mut seed, 2) { monacula.view.Pane.following() } else { monacula.view.Pane.new() }
+    pane.apply(c, look, .Size(ui.Size { w: W, h: H }))
+    Doc { c: move c, bytes: move bytes, pane: move pane, look }
+}
+
+/// One thing that a user, a stream or a frame does.
+fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str> {
+    match next(mut seed, 12) {
+        0 | 1 => {
+            let new = bits(mut seed, next(mut seed, 12), one_in(mut seed, 2))
+            let x = d.c.push(new)
+            // An undo is good only right after its change.
+            d.undos = []
+            d.olds = []
+            let end = d.bytes.len()
+            return changed(mut d, x, end, end, new)
+        }
+        2 | 3 | 4 => {
+            let from = if one_in(mut seed, 3) { d.pane.select.from } else { next(mut seed, d.bytes.len() + 1) }
+            let to = std.num.min(from + [0u64, 0, 1, 7, 300, 20_000][next(mut seed, 6)], d.bytes.len())
+            let new = bits(mut seed, [0u64, 1, 1, 5, 200][next(mut seed, 5)], one_in(mut seed, 2))
+            let x = d.c.edit(monacula.text.Range { from, to }, new)
+            d.undos.push(x.undo.clone())
+            d.olds.push(d.bytes.clone())
+            return changed(mut d, x.change, from, to, new)
+        }
+        5 => {
+            let Some(u) = d.undos.try_pop() else { return .None }
+            let old = d.olds.try_pop() ?? []
+            let now = d.bytes.clone()
+            let x = d.c.undo(move u)
+            d.bytes = move old
+            d.pane.moved(d.c, d.look, x.change)
+            if all_of(d.c.text()) != d.bytes { return .Some("an undo") }
+            if one_in(mut seed, 2) { return .None }
+            d.olds.push(d.bytes.clone())
+            let back = d.c.undo(x.undo.clone())
+            d.undos.push(back.undo.clone())
+            d.bytes = move now
+            d.pane.moved(d.c, d.look, back.change)
+            if all_of(d.c.text()) != d.bytes { return .Some("a redo") }
+        }
+        6 => { d.pane.apply(d.c, d.look, key(mut seed)); return caret_is_hidden(d) }
+        7 | 8 => d.pane.apply(d.c, d.look, event(mut seed))
+        _ => { let _ = d.c.work(mut e, d.pane.lines(d.c, d.look), 1 + next(mut seed, 30_000)) }
+    }
+    .None
+}
+
+fn shifted(at: u64, from: u64, to: u64, new: u64) -> u64 { if at <= from { at } else if at <= to { from + new } else { at - to + from + new } }
+
+/// Does the same to the model and compares what the change tells.
+fn changed(mut d: Doc, x: monacula.text.Change, from: u64, to: u64, new: [u8]) -> Option<str> {
+    let was = d.pane.select
+    d.bytes = replaced(d.bytes, from, to, new)
+    d.pane.moved(d.c, d.look, x)
+    if x.from != from || x.old_to != to || x.new_to != from + new.len { return .Some("the places in a change") }
+    if d.pane.select != (monacula.text.Range { from: shifted(was.from, from, to, new.len), to: shifted(was.to, from, to, new.len) }) { return .Some("the selection after a change") }
+    .None
+}
