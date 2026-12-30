@@ -9,7 +9,7 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
 
-Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, exact caret places in right-to-left text.
+Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Packages
 
@@ -59,13 +59,17 @@ On macOS. A window opens, takes the focus and gets keys and scrolling from the p
 ```sh
 sh bench/build.sh .deps/stock
 sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
-FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 40,fast 250,steady 4,fling 4,resize 3" >.deps/times.txt
+F="fling 1,fling 1,fling 1,fling 1"
+FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 30,fast 250,steady 4,steady 4,$F,$F,resize 3" >.deps/times.txt
 bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
 - `FILE` and `STREAM` name the texts. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier.
-- To compare with a changed `ui`: `sh bench/build.sh .deps/changed FOLDER`, where the folder is a copy of Blood's `pkg`.
+- `check` leaves the clipboard alone. `run.sh` fails if a step fails.
+- Eight blocks of `fling` or `page` try eight places between two refreshes. One block alone says little.
+- To compare with a changed `ui`: `sh bench/build.sh .deps/changed FOLDER`, where the folder is a changed copy of Blood's `pkg`. Build the other side the same way from an unchanged copy.
+- "In front" in the table counts the blocks in which the app was active and its window could be seen. Do not trust the others.
 
 ## License
 
