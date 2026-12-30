@@ -1,0 +1,129 @@
+/// Newline and UTF-16 counts over a byte store that only grows: one mark per block, SIMD inside a block.
+namespace monacula.text
+
+priv const BLOCK: u64 = 4096
+
+@derive(Copy, Eq)
+struct Count { lines: u64 = 0, units: u64 = 0 }
+
+struct Marks { priv marks: Vec<Count> = [], priv total: Count = Count {}, priv len: u64 = 0 }
+
+/// Newlines and UTF-16 units in `d`. Units are the bytes that start a character, plus one per 4-byte character.
+@overflow(wrap)
+fn count(d: [u8]) -> Count {
+    let lines: u64 = 0
+    let less: u64 = 0
+    let more: u64 = 0
+    let at: u64 = 0
+    let nl = std.simd.u8x32.splat('\n')
+    let hi = std.simd.u8x32.splat(0x80u8)
+    let top = std.simd.u8x32.splat(0xC0u8)
+    let four = std.simd.u8x32.splat(0xF0u8)
+    while at < d.len {
+        let v = if d.len - at >= 32 { std.simd.u8x32.load(d, at) } else { std.simd.u8x32.load_tail(d, at, 0u8) }
+        lines += (v == nl).bitmask().popcount().to_u64()
+        let wide = v & hi
+        if (wide == hi).any() {
+            less += ((v & top) == hi).bitmask().popcount().to_u64()
+            more += ((v & four) == four).bitmask().popcount().to_u64()
+        }
+        at += 32
+    }
+    Count { lines, units: d.len - less + more }
+}
+
+fn Marks.index(d: [u8]) -> Marks {
+    let m = Marks { marks: Vec.with_capacity(d.len / BLOCK + 2) }
+    let _ = m.push(d)
+    m
+}
+
+fn Marks.bytes(m: Marks) -> u64 { m.marks.cap() * std.mem.size_of<Count>() }
+
+/// Counts the bytes that were just added at the end of the store, and gives their counts.
+@overflow(wrap)
+fn Marks.push(mut m: Marks, d: [u8]) -> Count {
+    let was = m.total
+    let at: u64 = 0
+    if m.marks.is_empty() { m.marks.push(Count {}) }
+    while at < d.len {
+        let room = BLOCK - (m.len & (BLOCK - 1))
+        let take = std.num.min(room, d.len - at)
+        let c = count(d[at..at + take])
+        m.total.lines += c.lines
+        m.total.units += c.units
+        m.len += take
+        at += take
+        if take == room { m.marks.push(m.total) }
+    }
+    Count { lines: m.total.lines - was.lines, units: m.total.units - was.units }
+}
+
+@overflow(wrap)
+fn Marks.before(m: Marks, d: [u8], at: u64) -> Count {
+    let k = at / BLOCK
+    let mark = m.marks[k]
+    let c = count(d[k * BLOCK..at])
+    Count { lines: mark.lines + c.lines, units: mark.units + c.units }
+}
+
+@overflow(wrap)
+fn Marks.between(m: Marks, d: [u8], from: u64, to: u64) -> Count {
+    if to - from <= BLOCK { return count(d[from..to]) }
+    let a = m.before(d, from)
+    let b = m.before(d, to)
+    Count { lines: b.lines - a.lines, units: b.units - a.units }
+}
+
+/// The offset just past newline number `nth` (from 1) counted from `from`. It must exist.
+@overflow(wrap)
+fn Marks.after_newline(m: Marks, d: [u8], from: u64, nth: u64) -> u64 {
+    let at = from
+    let left = nth
+    let near = std.num.min(from + 256, d.len)
+    if count(d[from..near]).lines < nth {
+        let target = m.before(d, from).lines + nth
+        let k = std.slice.partition_point(m.marks.view_of()) { x => x.lines < target } - 1
+        at = k * BLOCK
+        left = target - m.marks[k].lines
+    }
+    let nl = std.simd.u8x32.splat('\n')
+    loop {
+        let v = if d.len - at >= 32 { std.simd.u8x32.load(d, at) } else { std.simd.u8x32.load_tail(d, at, 0u8) }
+        let mask = (v == nl).bitmask()
+        let c = mask.popcount().to_u64()
+        if c >= left {
+            while left > 1 { mask &= mask - 1u32; left -= 1 }
+            return at + mask.trailing_zeros().to_u64() + 1
+        }
+        left -= c
+        at += 32
+    }
+}
+
+/// The start of the character that holds UTF-16 unit `units`, counted from `from`; at most `to`.
+@overflow(wrap)
+fn Marks.at_units(m: Marks, d: [u8], from: u64, to: u64, units: u64) -> u64 {
+    let at = from
+    let left = units
+    if units > BLOCK {
+        let target = m.before(d, from).units + units
+        let k = std.slice.partition_point(m.marks.view_of()) { x => x.units <= target } - 1
+        at = k * BLOCK
+        left = target - m.marks[k].units
+    }
+    // Bytes that are not UTF-8 can count two units each, hence 64.
+    while at + 32 <= to && left >= 64 {
+        left -= count(d[at..at + 32]).units
+        at += 32
+    }
+    loop {
+        while at < to && (d[at] & 0xC0u8) == 0x80u8 { at += 1 }
+        if at >= to { return to }
+        let lead = d[at]
+        let wide: u64 = if lead >= 0xF0u8 { 2 } else { 1 }
+        if left < wide { return at }
+        left -= wide
+        at += 1
+    }
+}

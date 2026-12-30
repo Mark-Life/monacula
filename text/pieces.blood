@@ -1,0 +1,146 @@
+/// Pieces: each tree item is a run of bytes in the opened bytes or in a chunk of typed bytes.
+/// `a` = bytes, `b` = newlines, `c` = UTF-16 units, `d` = where the run starts.
+namespace monacula.text
+
+priv const ADDED: u64 = 0x8000_0000_0000_0000
+priv const CHUNK_SHIFT: u64 = 40
+priv const FIRST: u64 = 4096
+priv const LARGEST: u64 = 1_048_576
+
+/// Typed bytes never move: a full chunk stays as it is and the next one is opened.
+struct Chunk { bytes: Vec<u8>, marks: Marks }
+
+@inline
+@overflow(wrap)
+fn start_of(p: monacula.text.tree.Item) -> u64 { p.d & ((1u64 << CHUNK_SHIFT) - 1) }
+
+@inline
+@overflow(wrap)
+fn chunk_of(p: monacula.text.tree.Item) -> u64 { (p.d & (ADDED - 1)) >> CHUNK_SHIFT }
+
+@inline
+fn is_added(p: monacula.text.tree.Item) -> bool { p.d >= ADDED }
+
+@inline
+fn Text.source(t: Text, p: monacula.text.tree.Item) -> [u8] from { t } {
+    if is_added(p) { t.chunks[chunk_of(p)].bytes.view_of() } else { t.orig.view_of() }
+}
+
+/// Newlines and units of bytes `[from, to)` of a piece.
+@overflow(wrap)
+fn Text.count_in(t: Text, p: monacula.text.tree.Item, from: u64, to: u64) -> Count {
+    let s = start_of(p)
+    if is_added(p) { t.chunks[chunk_of(p)].marks.between(t.chunks[chunk_of(p)].bytes, s + from, s + to) } else { t.marks.between(t.orig, s + from, s + to) }
+}
+
+@overflow(wrap)
+fn Text.part(t: Text, p: monacula.text.tree.Item, from: u64, to: u64) -> monacula.text.tree.Item {
+    if from == 0 && to == p.a { return p }
+    let c = t.count_in(p, from, to)
+    monacula.text.tree.Item { a: to - from, b: c.lines, c: c.units, d: p.d + from }
+}
+
+/// The offset in the piece just past its newline number `nth`, counted from `from`.
+@overflow(wrap)
+fn Text.after_newline(t: Text, p: monacula.text.tree.Item, from: u64, nth: u64) -> u64 {
+    let s = start_of(p)
+    let end = if is_added(p) { t.chunks[chunk_of(p)].marks.after_newline(t.chunks[chunk_of(p)].bytes, s + from, nth) } else { t.marks.after_newline(t.orig, s + from, nth) }
+    end - s
+}
+
+/// Stores `bytes`, which are not empty, and gives the piece that shows them.
+fn Text.keep(mut t: Text, bytes: [u8]) -> monacula.text.tree.Item {
+    let n = t.chunks.len()
+    if n == 0 || t.chunks[n - 1].bytes.len() + bytes.len > t.chunks[n - 1].bytes.cap() {
+        let next = if n == 0 { FIRST } else { std.num.min(t.chunks[n - 1].bytes.cap() * 2, LARGEST) }
+        t.chunks.push(Chunk { bytes: Vec.with_capacity(std.num.max(next, bytes.len)), marks: Marks.index([]) })
+        n += 1
+    }
+    let at = t.chunks[n - 1].bytes.len()
+    t.chunks[n - 1].bytes.push_bytes(bytes)
+    let c = t.chunks[n - 1].marks.push(bytes)
+    monacula.text.tree.Item { a: bytes.len, b: c.lines, c: c.units, d: ADDED | ((n - 1) << CHUNK_SHIFT) | at }
+}
+
+/// Adds a piece to a list, joined with the one before when their bytes follow each other.
+@overflow(wrap)
+fn join(mut out: Vec<monacula.text.tree.Item>, p: monacula.text.tree.Item) {
+    let n = out.len()
+    if n > 0 && out[n - 1].d + out[n - 1].a == p.d {
+        out[n - 1].a += p.a
+        out[n - 1].b += p.b
+        out[n - 1].c += p.c
+    } else { out.push(p) }
+}
+
+/// Puts `items` in place of bytes `[from, to)`. `join_sides` also joins them with their neighbors.
+@overflow(wrap)
+fn Text.swap(mut t: Text, from: u64, to: u64, items: [monacula.text.tree.Item], join_sides: bool) -> Edited {
+    let undo = Undo { at: from }
+    let new_lines: u64 = 0
+    for p in items { undo.ins += p.a; new_lines += p.b }
+    let lines = t.pieces.sum.b
+    let line: u64 = 0
+    if t.len() == 0 { t.pieces.splice(.A, 0, 0, items) } else {
+        let root = t.pieces.root
+        let put: [monacula.text.tree.Item; 8] = [monacula.text.tree.Item {}; 8]
+        let n: u64 = 0
+        let lo = from
+        let hi = to
+        let l = t.pieces.seek_end(root, .A, from)
+        let end = l.before.a + l.item.a
+        if from > l.before.a && from < end {
+            lo = l.before.a
+            put[0] = t.part(l.item, 0, from - l.before.a)
+            n = 1
+            line = l.before.b + put[0].b
+        } else if from > 0 { line = l.before.b + l.item.b }
+        let right = monacula.text.tree.Item {}
+        if to > from || lo < from {
+            let r = if to <= end { l } else { t.pieces.seek_end(root, .A, to) }
+            if to < r.before.a + r.item.a {
+                hi = r.before.a + r.item.a
+                right = if to == from {
+                    monacula.text.tree.Item { a: l.item.a - put[0].a, b: l.item.b - put[0].b, c: l.item.c - put[0].c, d: l.item.d + put[0].a }
+                } else { t.part(r.item, to - r.before.a, r.item.a) }
+            }
+        }
+        if to > from {
+            t.pieces.each(root, .A, from) { h =>
+                let at = h.before.a
+                let x = if from > at { from - at } else { 0 }
+                let y = std.num.min(h.item.a, to - at)
+                undo.pieces.push(t.part(h.item, x, y))
+                at + h.item.a < to
+            }
+        }
+        if items.len <= 4 && !join_sides {
+            for p in items { put[n] = p; n += 1 }
+            if right.a > 0 { put[n] = right; n += 1 }
+            t.pieces.splice(.A, lo, hi, put[0..n])
+        } else {
+            let all: Vec<monacula.text.tree.Item> = []
+            if n > 0 { all.push(put[0]) } else if from > 0 {
+                lo = l.before.a
+                all.push(l.item)
+            }
+            for p in items { join(mut all, p) }
+            if right.a > 0 { join(mut all, right) } else if to < t.len() {
+                let r = t.pieces.seek(root, .A, to)
+                hi = to + r.item.a
+                join(mut all, r.item)
+            }
+            t.pieces.splice(.A, lo, hi, all)
+        }
+    }
+    let old_lines = lines + new_lines - t.pieces.sum.b
+    let change = t.changed(from, to, undo.ins, line, old_lines, new_lines)
+    Edited { change, undo: move undo }
+}
+
+/// Counts the revision up and tells what changed. The line counts are of newlines.
+@overflow(wrap)
+fn Text.changed(mut t: Text, from: u64, to: u64, ins: u64, line: u64, old: u64, new: u64) -> Change {
+    t.rev = Rev { n: t.rev.n + 1 }
+    Change { rev: t.rev, from, old_to: to, new_to: from + ins, line, old_lines: old + 1, new_lines: new + 1 }
+}
