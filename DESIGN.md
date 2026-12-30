@@ -18,6 +18,7 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
 | `demo` | `monacula.demo` | all, `ui` | - |
+| `bench` | `monacula.bench` | all, `ui`, own C code | being used by another package, or a member of the workspace |
 
 ## Main types
 
@@ -152,30 +153,78 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median of a run. Linux: AMD EPYC 9645, shared, median of 9 runs. Mac: MacBook Air M4 on AC power, median of 3 runs, before rule 10 and not measured again. Blood 0.0.28, 30 Dec 2026. The timing programs are not in this repo.
+Microseconds, median of a run. Linux: AMD EPYC 9645, shared, median of 9 runs. Mac: MacBook Air M4 on AC power, macOS 27.0.1, median of 3 runs. Blood 0.0.28, 30 Dec 2026. The programs for this table are not in this repo.
 
 | What | Linux | Mac |
 |---|---:|---:|
 | Chunk of 20 bytes to colors, 100k lines | 1.8 | 0.8 |
 | Key at a random place to colors, 10k lines | 4.4 | 2.2 |
-| The same, 100k lines | 5.3 | 2.6 |
-| Open and color all, 10k lines | 7,335 | 3,213 |
-| The same, 100k lines | 74,102 | 31,846 |
-| The same, 1M lines | 693,282 | 298,616 |
-| 1M lines: open only | 2,117 | 1,523 |
+| The same, 100k lines | 5.3 | 2.5 |
+| Open and color all, 10k lines | 7,335 | 3,331 |
+| The same, 100k lines | 74,102 | 33,011 |
+| The same, 1M lines | 693,282 | 307,254 |
+| 1M lines: open only | 2,117 | 1,522 |
 | 1M lines: first colors of a far screen | 647 | 13.8 |
-| Backtick in line 3 of 100k: screen right | 506 | 269 |
-| The same: slowest step | 895 | 313 |
-| The same: whole file | 73,932 | 31,368 |
-| 1 MB line: open and color | 6,864 | 3,800 |
-| 1 MB line: key in the middle | 7,032 | 4,067 |
-| 100 KB line streamed: one chunk | 214 | 117 |
-| 200 blocks of 2 KB, 3 streaming: a round | 3.7 | 1.9 |
+| Backtick in line 3 of 100k: screen right | 506 | 273 |
+| The same: slowest step | 895 | 321 |
+| The same: whole file | 73,932 | 32,113 |
+| 1 MB line: open and color | 6,864 | 3,803 |
+| 1 MB line: key in the middle | 7,032 | 3,771 |
+| 100 KB line streamed: one chunk | 214 | 122 |
+| 200 blocks of 2 KB, 3 streaming: a round | 3.7 | 2.0 |
 | Colors of 100k lines | 4.4 MB | 4.4 MB |
 | 200 blocks of 2 KB: text and colors | 5.1 MB | 5.1 MB |
 
-Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.2 to 2.8 ms. Describe and lay out is 0.06 to 0.10 ms of it.
-Not measured: a real window, the time from a key to the screen.
+On the Mac a whole file takes about 4% longer to color than before the work on rule 10: the old and the new source took turns, 3 runs each. In Low Power Mode on battery all times are about twice as long.
+
+Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.8 to 4.3 ms. Describe and lay out is 0.06 to 0.10 ms of it.
+
+## In a real window
+
+`bench` runs the demo app in a window on macOS and sends keys, mouse and trackpad events to it. Those start inside the app, so the keyboard, the trackpad and the way through the system are not in the times. The end is `presentedTime`, which macOS reports, not light from the screen.
+
+MacBook Air M4, 60 Hz, AC power, window of 1440 x 820, a file of 108,251 lines on the left and in the editor. 3 runs each, taking turns. "Changed `ui`" is a local copy of Blood's `ui`, not in this repo: it lets a new frame replace the one that still waits for the screen.
+
+Event to screen, ms:
+
+| Input | Stock `ui`, p50 / p99 | Changed `ui`, p50 / p99 |
+|---|---:|---:|
+| Single keys | 35 / 57 | 31 / 51 |
+| Key repeat, 30 ms apart | 33 / 44 | 25 / 36 |
+| Keys 8 ms apart | 73 / 81 | 40 / 62 |
+| Steady scroll, 120 events/s | 73 / 81 | 53 / 63 |
+| Flings, 60 events/s, 500 points an event at the start | 35 / 40 | 32 / 42 |
+| Steady scroll while text streams | 84 / 94 | 55 / 64 |
+| Flings while text streams | 95 / 98 | 42 / 45 |
+
+Refreshes without a new frame, and the price:
+
+| Case | Stock `ui` | Changed `ui` |
+|---|---:|---:|
+| Steady scroll | 0 of 699 | 2 of 699 |
+| Flings | 0 of 1,059 | 19 of 1,060 |
+| A new page at each refresh | 0 of 340 | 29 of 339 |
+| Steady scroll while text streams | 0 of 699 | 1 of 699 |
+| Window size changes at each refresh (time of drawing) | 6 of 531 | 7 of 531 |
+| Steady scroll: frames drawn for 699 refreshes shown | 727 | 1,434 |
+| Steady scroll: CPU time of all threads a frame | 2.4 ms | 1.9 ms |
+
+With each frame made heavier on purpose, steady scroll:
+
+| Extra work a frame | p50, stock / changed | Refreshes without a new frame | Refreshes that move by exactly the same distance |
+|---|---:|---:|---:|
+| 10 ms CPU | 73 / 39 ms | 0 / 0 | 99% / 36% |
+| 12 ms GPU | 90 / 61 ms | 6 / 14 of 519 | 78% / 40% |
+| 20 ms GPU | 105 / 85 ms | 124 / 144 of 519 | 40% / 18% |
+
+- Main thread CPU for a frame, stock: 1.5 to 1.9 ms while typing and scrolling, 2.5 ms for a new page, slowest 1% 2.2 to 3.4 ms, single keys 8.5 ms. With a stream 2.3 to 2.8 ms.
+- **The change helps** when input comes faster than the screen refreshes, or while text streams. Stock `ui` then has up to three frames waiting.
+- **It does nothing** for window resize.
+- **It hurts** even motion. Two frames can fall into one refresh and none into the next. It also draws about twice as many frames when input is faster than the screen. So it needs a limit of one frame a refresh before we use it.
+- Every shown time falls on a refresh, with and without the change. Tearing was not checked by eye.
+- The times move between runs: on battery in Low Power Mode steady scroll took 74 ms (stock) and 27 ms (changed).
+
+Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens.
 
 Checks of the parts, from programs that are not in this repo:
 
@@ -200,10 +249,12 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 84 pass on Linux. Not run on the Mac since rule 10 |
+| `tools/test.sh` | 84 pass on Linux and on the Mac |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
+
+`bench` also has a check in a real window, on macOS: 25 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, scroll). All pass.
 
 More runs by hand, after `tools/gate.sh`:
 
