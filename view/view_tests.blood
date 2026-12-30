@@ -1,0 +1,203 @@
+/// Columns, runs, caret and scroll, without a window.
+namespace monacula.view.tests
+
+const HARD: str = "a\tb 日本 e\u{301}x \u{e9}t\u{e9} \u{1f469}\u{200d}\u{1f4bb}! \u{5e9}\u{5dc}\u{5d5} \u{1}z"
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+
+fn code(s: str) -> monacula.code.Code {
+    let c = monacula.code.Code.of(ts(), std.bytes.of_str(s))
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 65_536) {}
+    c
+}
+
+fn pane(c: monacula.code.Code) -> monacula.view.Pane {
+    let p = monacula.view.Pane.new()
+    p.apply(c, monacula.view.Look {}, .Size(ui.Size { w: 400.0, h: 180.0 }))
+    p
+}
+
+fn press(mut p: monacula.view.Pane, c: monacula.code.Code, key: ui.KeyIn, mods: ui.Mods) { p.apply(c, monacula.view.Look {}, .Key { key, mods }) }
+
+fn look() -> monacula.view.Look { monacula.view.Look {} }
+
+fn many(n: u64) -> str {
+    let s = ""
+    for i in 0..n { s.push("line $i\n") }
+    s
+}
+
+test "tabs, wide letters, accents and joined emoji take their columns" {
+    let c = code(HARD)
+    let l = c.text().line(0)
+    for x in [("b", 4u64), ("\u{65e5}", 6), ("\u{672c}", 8), ("x", 12), ("t", 15), ("!", 20)] {
+        let byte = HARD.find(x.0) ?? 0
+        assert monacula.view.seek(c.text(), l, 4, byte, std.u64.MAX) == (monacula.view.Spot { at: byte, column: x.1 })
+        assert monacula.view.seek(c.text(), l, 4, std.u64.MAX, x.1).at == byte
+    }
+}
+
+test "a column inside a character gives the start of it" {
+    let c = code(HARD)
+    let l = c.text().line(0)
+    assert monacula.view.seek(c.text(), l, 4, std.u64.MAX, 2).at == 1
+    assert monacula.view.seek(c.text(), l, 4, std.u64.MAX, 7).at == 4
+}
+
+test "a place in a long line is found in strides as in one go" {
+    let s = ""
+    for i in 0..3000u64 { s.push(if i % 700 == 699 { HARD } else { "const abc = 1; " }) }
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(s))
+    let l = c.text().line(0)
+    let places: Vec<monacula.view.Spot> = []
+    monacula.view.cells(s, monacula.view.Spot {}, 4) { x => places.push(monacula.view.Spot { at: x.at, column: x.column }); true }
+    let seed: u64 = 4
+    for _ in 0..300u64 {
+        let p = places[next(mut seed, places.len())]
+        assert monacula.view.seek(c.text(), l, 4, p.at, std.u64.MAX) == p
+        assert monacula.view.seek(c.text(), l, 4, std.u64.MAX, p.column) == p
+    }
+}
+
+test "runs cover all ink once, in order, in the color of its token" {
+    let theme = monacula.colors.Theme.dark()
+    for s in [HARD, "const f = \"a b\" + /* c d */ 0x1f // end", "  \t  ", "", "\u{65e5}\u{672c} = '\u{e9}t\u{e9}'"] {
+        let c = code(s)
+        let all: Vec<monacula.view.Run> = []
+        monacula.view.runs(s, monacula.view.Spot {}, c.tokens(0), theme, 4, 1000, std.u64.MAX, mut all)
+        let b: [u8] = s
+        let kinds: Vec<monacula.colors.Kind> = []
+        for t in c.tokens(0) { for _ in 0..t.len() { kinds.push(t.kind()) } }
+        let at: u64 = 0
+        for r in all {
+            for k in at..r.from { assert b[k] <= ' ' }
+            assert monacula.view.seek(c.text(), c.text().line(0), 4, r.from, std.u64.MAX).column == r.column
+            assert monacula.view.seek(c.text(), c.text().line(0), 4, r.to, std.u64.MAX).column == r.column + r.cells
+            for k in r.from..r.to { if b[k] != ' ' { assert theme.ink(kinds[k]) == theme.ink(r.kind) } }
+            at = r.to
+        }
+        for k in at..b.len { assert b[k] <= ' ' }
+    }
+}
+
+test "held text and text past the last column are not colored or not drawn" {
+    let s = "const name"
+    let c = code(s)
+    let all: Vec<monacula.view.Run> = []
+    monacula.view.runs(s, monacula.view.Spot {}, c.tokens(0), monacula.colors.Theme.dark(), 4, 1000, 2, mut all)
+    assert all[0].to == 2 && all[1].kind == monacula.colors.NONE
+    all.clear()
+    monacula.view.runs(s, monacula.view.Spot {}, c.tokens(0), monacula.colors.Theme.dark(), 4, 3, std.u64.MAX, mut all)
+    assert all.len() == 1 && all[0].to == 3
+}
+
+test "bytes that are not UTF-8 become question marks, one for one" {
+    assert monacula.view.lossy([0x61, 0xff, 0xe6, 0x97, 0x62, 0xc3, 0xa9, 0xf0]) == "a???b\u{e9}?"
+    assert monacula.view.lossy([0x61, 0xe6, 0x97]) == "a??"
+    let seed: u64 = 1
+    for _ in 0..3000u64 {
+        let b: Vec<u8> = []
+        for _ in 0..12u64 { b.push([0x61u8, 0xc3, 0xa9, 0xe6, 0x97, 0xa5, 0xf0, 0x9f, 0x91, 0xff][next(mut seed, 10)]) }
+        assert monacula.view.lossy(move b).len() == 12
+    }
+}
+
+test "the caret steps over whole characters, words and lines" {
+    let c = code("ab e\u{301}\n  foo_bar(1)\n")
+    let p = pane(c)
+    p.go(3, 3)
+    press(mut p, c, .Right, ui.Mods {})
+    assert p.caret() == 6
+    press(mut p, c, .Right, ui.Mods {})
+    assert p.caret() == 7
+    press(mut p, c, .Left, ui.Mods {})
+    assert p.caret() == 6
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 11
+    press(mut p, c, .Right, ui.Mods { opt: true, shift: true })
+    assert p.selected(c) == "o_bar"
+    press(mut p, c, .Home, ui.Mods {})
+    assert p.caret() == 9
+    press(mut p, c, .Home, ui.Mods {})
+    assert p.caret() == 7
+    press(mut p, c, .Up, ui.Mods { cmd: true })
+    press(mut p, c, .Left, ui.Mods {})
+    assert p.caret() == 0
+    press(mut p, c, .Down, ui.Mods { cmd: true })
+    press(mut p, c, .Right, ui.Mods {})
+    assert p.caret() == c.text().len()
+}
+
+test "up and down keep the column over a short line" {
+    let c = code("abcdef\nx\nabcdef\n")
+    let p = pane(c)
+    p.go(5, 5)
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 8
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 14
+}
+
+test "a click finds the byte, a double click the word" {
+    let c = code("a\tfoo = 1\n")
+    let p = pane(c)
+    let x = p.gutter(c, look()) + 5.6 * look().cell
+    p.apply(c, look(), .Down { x, y: 4.0, clicks: 1, extend: false })
+    assert p.caret() == 4
+    p.apply(c, look(), .Down { x, y: 4.0, clicks: 2, extend: false })
+    assert p.selected(c) == "foo"
+}
+
+test "following stops with the first turn up and starts again at the end" {
+    let c = monacula.code.Code.stream(ts())
+    let p = monacula.view.Pane.following()
+    p.apply(c, look(), .Size(ui.Size { w: 400.0, h: 180.0 }))
+    for _ in 0..50u64 { let x = c.push(std.bytes.of_str("one\n")); p.moved(c, look(), x) }
+    assert p.lines(c, look()).to == 51
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: -1.0 })
+    let top = p.top
+    let x = c.push(std.bytes.of_str("two\nthree\n"))
+    p.moved(c, look(), x)
+    assert p.top == top && !p.follow
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 500.0 })
+    assert p.follow
+}
+
+test "an edit above the screen leaves the line at the top in place" {
+    let c = code(many(500))
+    let p = pane(c)
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 3600.0 })
+    let was = c.text().line(p.lines(c, look()).from)
+    let text = many(7)
+    let x = c.edit(monacula.text.Range { from: 0, to: 0 }, std.bytes.of_str(text))
+    p.moved(c, look(), x.change)
+    assert c.text().line(p.lines(c, look()).from).from == was.from + text.len()
+}
+
+test "a million lines still scroll by one point" {
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, Vec.filled(1_000_000u64, '\n'))
+    let p = pane(c)
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 17_000_000.0 })
+    let was = p.top
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 1.0 })
+    assert p.top == was + 1.0
+}
+
+test "keys that change the text give a wish with the right place" {
+    let c = code("  let e\u{301} = 1\n")
+    let p = pane(c)
+    p.go(9, 9)
+    let .Replace { at, text } = p.wish(c, look(), .Key { key: .Backspace, mods: ui.Mods {} }) else { assert false; return }
+    assert at == (monacula.text.Range { from: 6, to: 9 }) && text.is_empty()
+    let .Replace { at: here, text: line } = p.wish(c, look(), .Key { key: .Enter, mods: ui.Mods {} }) else { assert false; return }
+    assert here == (monacula.text.Range { from: 9, to: 9 }) && line == "\n  "
+    assert p.wish(c, look(), .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }) is .Undo
+    assert p.wish(c, look(), .Key { key: .Left, mods: ui.Mods {} }) is .Nothing
+}

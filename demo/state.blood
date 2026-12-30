@@ -1,0 +1,191 @@
+/// Three panes over one engine: a file, a stream, an editor.
+namespace monacula.demo
+
+@derive(Eq)
+pub enum Need { Copy(str), Paste }
+
+pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work }
+
+pub struct Block {
+    pub title: str
+    pub code: monacula.code.Code
+    pub pane: monacula.view.Pane
+    pub editable: bool = false
+    /// Steps of one group come back together.
+    priv undo: Vec<Vec<monacula.text.Undo>> = []
+    priv redo: Vec<Vec<monacula.text.Undo>> = []
+    /// Where the last typed letter ended, while more letters join its group.
+    priv typed: u64 = std.u64.MAX
+}
+
+pub struct State {
+    pub engine: monacula.colors.Engine
+    pub theme: monacula.colors.Theme
+    pub look: monacula.view.Look = monacula.view.Look {}
+    pub size: ui.Size = ui.Size { w: 1440.0, h: 900.0 }
+    pub blocks: Vec<Block>
+    /// The text that streams into the second pane, and how much of it is there.
+    pub source: Vec<u8> = []
+    pub sent: u64 = 0
+    pub chunk: u64 = 24
+    /// Clipboard work for the window loop.
+    pub needs_host: Vec<Need> = []
+    priv working: bool = false
+}
+
+pub const FILE: u64 = 0
+pub const STREAM: u64 = 1
+pub const EDITOR: u64 = 2
+const HEAD: f32 = 34.0
+const GAP: f32 = 1.0
+/// Bytes of one step of coloring: about half a millisecond.
+const STEP: u64 = 65_536
+/// How long coloring may hold back a frame, in nanoseconds.
+const PATIENCE: u64 = 4_000_000
+
+pub fn lang_of(path: str) -> monacula.colors.Lang { monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN }
+
+pub fn State.new(path: str, file: Vec<u8>, source_path: str, move source: Vec<u8>) -> State {
+    let lang = lang_of(path)
+    let note = monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN
+    let s = State {
+        engine: monacula.colors.Engine.new(), theme: monacula.colors.Theme.dark()
+        blocks: [
+            Block { title: std.path.file_name(path) ?? path.clone(), code: monacula.code.Code.of(lang, file.clone()), pane: monacula.view.Pane.new() }
+            Block { title: "stream", code: monacula.code.Code.stream(lang_of(source_path)), pane: monacula.view.Pane.following() }
+            Block { title: "editor", code: monacula.code.Code.of(note, std.bytes.of_str(HELLO)), pane: monacula.view.Pane.new(), editable: true }
+        ]
+        source: move source
+    }
+    s.lay_out()
+    s
+}
+
+const HELLO: str = "// Type here. Undo and redo work, and so do words, lines and pages.\nexport const greet = (name: string, times = 3) => {\n  const line = `Hello, $${name.trim()}!`\n  return Array.from({ length: times }, () => line)\n}\n\n/* Wide text keeps its columns: 日本語, 한국어, emoji 👩‍💻 and é. */\nconst cells = { \"日本\": 2, tab:\t'stop', ok: /^[a-z]+$$/i }\n\n"
+
+/// Gives each pane a third of the window.
+pub fn State.lay_out(mut s: State) {
+    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
+    for i in 0..s.blocks.len() { s.blocks[i].apply(s.look, .Size(ui.Size { w, h: std.num.max(s.size.h - HEAD, 0.0) })) }
+}
+
+/// Colors what a pane shows, then the rest, for as long as a frame can wait. True when nothing is left.
+pub fn State.color(mut s: State, i: u64) -> bool {
+    let start = std.perf.now_ns()
+    loop {
+        let lines = s.blocks[i].pane.lines(s.blocks[i].code, s.look)
+        if s.blocks[i].code.work(mut s.engine, lines, STEP) { return true }
+        if std.perf.now_ns() - start > PATIENCE { return false }
+    }
+}
+
+priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { b.pane.apply(b.code, look, e) }
+
+priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.Change, own: bool) {
+    b.pane.moved(b.code, look, x)
+    if own {
+        b.pane.go(x.new_to, x.new_to)
+        b.pane.reveal(b.code, look)
+    }
+}
+
+pub fn Block.replace(mut b: Block, look: monacula.view.Look, at: monacula.text.Range, text: str) {
+    let x = b.code.edit(at, std.bytes.of_str(text))
+    let letter = text.len() == 1 && text.byte(0) > ' '
+    let joins = letter && at.from == at.to && at.from == b.typed && b.undo.len() > 0
+    if !joins { b.undo.push([]) }
+    let last = b.undo.len() - 1
+    b.undo[last].push(move x.undo)
+    b.redo.clear()
+    b.changed(look, x.change, true)
+    b.typed = if letter { x.change.new_to } else { std.u64.MAX }
+}
+
+/// Takes the last group of `from` back and gives the group that undoes that.
+priv fn Block.back(mut b: Block, look: monacula.view.Look, move group: Vec<monacula.text.Undo>) -> Vec<monacula.text.Undo> {
+    let other: Vec<monacula.text.Undo> = []
+    loop {
+        let .Some(u) = group.try_pop() else { break }
+        let x = b.code.undo(move u)
+        other.push(move x.undo)
+        b.changed(look, x.change, true)
+    }
+    b.typed = std.u64.MAX
+    other
+}
+
+priv fn State.undo(mut s: State, i: u64, again: bool) {
+    let taken = if again { s.blocks[i].redo.try_pop() } else { s.blocks[i].undo.try_pop() }
+    let .Some(group) = taken else { return }
+    let r = s.blocks[i].back(s.look, move group)
+    if again { s.blocks[i].undo.push(move r) } else { s.blocks[i].redo.push(move r) }
+}
+
+fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
+    let look = s.look
+    let wish = s.blocks[i].pane.wish(s.blocks[i].code, look, e)
+    let chosen = s.blocks[i].pane.select
+    let editable = s.blocks[i].editable
+    match move wish {
+        .Nothing => s.blocks[i].apply(look, e)
+        .Copy => if chosen.from < chosen.to { s.needs_host.push(.Copy(s.blocks[i].pane.selected(s.blocks[i].code))) }
+        .Cut => if chosen.from < chosen.to {
+            s.needs_host.push(.Copy(s.blocks[i].pane.selected(s.blocks[i].code)))
+            if editable { s.blocks[i].replace(look, chosen, "") }
+        }
+        .Paste => if editable { s.needs_host.push(.Paste) }
+        .Replace { at, text } => if editable { s.blocks[i].replace(look, at, text) }
+        .Undo => if editable { s.undo(i, false) }
+        .Redo => if editable { s.undo(i, true) }
+    }
+}
+
+pub fn State.pasted(mut s: State, text: str) {
+    let at = s.blocks[EDITOR].pane.select
+    s.blocks[EDITOR].replace(s.look, at, text)
+}
+
+/// The next chunk of the stream. False when all of it has come.
+pub fn State.receive(mut s: State) -> bool {
+    let to = std.num.min(s.sent + s.chunk, s.source.len())
+    let x = s.blocks[STREAM].code.push(s.source.view_of()[s.sent..to])
+    s.blocks[STREAM].changed(s.look, x, false)
+    s.sent = to
+    if to == s.source.len() { s.blocks[STREAM].code.finish() }
+    to < s.source.len()
+}
+
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Window(w) => { s.size = ui.Size { w: w.w, h: w.h }; s.lay_out() }
+        .At(i, e) => s.event(i, e)
+        .Chunk => if s.receive() { cmds.after(std.time.millis(16), .Chunk) }
+        .Work => s.working = false
+    }
+    let done = true
+    for i in 0..s.blocks.len() { done = s.color(i) && done }
+    if !done && !s.working {
+        s.working = true
+        cmds.after(std.time.millis(1), .Work)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let ground = monacula.view.color(s.theme.ground)
+    let text = monacula.view.color(s.theme.text)
+    let edge = ui.Color.mix_srgb(ground, text, 0.12)
+    let root = v.style(ui.Style { bg: .Some(edge) })
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.05)), pad: ui.Insets.xy(12.0, 8.0) })
+    let title = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.75)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    v.row("root", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
+        for i in 0..s.blocks.len() {
+            let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                v.row("bar", ui.Box { h: .Fixed(HEAD), style: bar }) { mut v =>
+                    v.text("title", "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines", title)
+                }
+                if s.blocks[i].editable { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
+            }
+        }
+    }
+}

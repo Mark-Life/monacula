@@ -1,39 +1,119 @@
-/// Draws code in one node: only the lines on screen, with stock `paint_text`.
+/// Draws code in one node: only the lines and columns on screen, with stock `paint_text`.
 namespace monacula.view
 
-@derive(Copy)
-pub struct Look { pub size_pt: f32 = 12.0, pub line_height: f32 = 1.5, pub tab: u64 = 4, pub numbers: bool = true, pub face: u8 = ui.FACE_MONO }
+pub fn color(c: monacula.colors.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 1.0) }
 
-/// What one pane remembers. The app owns it.
-@derive(Copy)
-pub struct Pane {
-    pub follow: bool = false
-    pub top: f32 = 0.0
-    pub left: f32 = 0.0
-    pub select: monacula.text.Range = monacula.text.Range {}
-    priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+/// A text to read: scroll, select, copy.
+pub fn read<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
+    show(mut v, key, c, p, look, theme, false, send)
 }
 
-pub fn Pane.new() -> Pane { Pane {} }
-
-/// Stays at the end while text arrives, until the user scrolls up.
-pub fn Pane.following() -> Pane { Pane { follow: true } }
-
-pub enum Event { Size(ui.Size), Scroll { dx: f32, dy: f32 }, Down { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Type(str), Copy }
-
-/// The lines on screen, for `Code.work`.
-pub fn Pane.lines(_p: Pane, _c: monacula.code.Code, _look: Look) -> monacula.text.Range { monacula.text.Range {} }
-
-/// Scroll, size and selection. Reads the text, never changes it.
-pub fn Pane.apply(mut _p: Pane, _c: monacula.code.Code, _look: Look, _e: Event) {}
-
-pub fn read<Msg>(mut v: ui.View<Msg>, key: str, _c: monacula.code.Code, _p: Pane, _look: Look, _theme: monacula.colors.Theme, _send: |move Event| -> Msg) {
-    v.stack(key, ui.Box { h: .Fill }) { mut _v => () }
+/// The same with a caret. The app carries out what `Pane.wish` gives.
+pub fn edit<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
+    show(mut v, key, c, p, look, theme, true, send)
 }
 
-/// A piece of one line that `paint_text` draws in one call: one color, one direction, starting at a column.
-@derive(Copy, Eq)
-pub struct Run { pub from: u64 = 0, pub to: u64 = 0, pub column: u64 = 0, pub cells: u64 = 0, pub kind: monacula.colors.Kind = monacula.colors.NONE }
+priv fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool, send: |move Event| -> Msg) {
+    let gutter = p.gutter(c, look)
+    let ground = v.style(ui.Style { bg: .Some(color(theme.ground)), clip_children: true })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
+        v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
+            v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: clip }) { mut v => numbers(mut v, c, p, look, theme, gutter) }
+            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, look, theme, caret); thumb(mut v, c, p, look, theme, gutter) }
+        }
+    }
+    v.describe_label("${c.lang().name()}, ${c.text().lines()} lines")
+    v.on_input() { move e => reply(move e, p.down, send) }
+}
 
-/// Cuts a line into runs: at each new kind, tab and character that is not plain ASCII. A wide character takes two cells.
-pub fn runs(_line: str, _tokens: [monacula.colors.Token], _tab: u64, _first: u64, _last: u64, mut _out: Vec<Run>) {}
+priv fn reply<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg) -> ui.Reply<Msg> {
+    let (x, y, mods) = (e.x, e.y, e.mods)
+    match move e.kind {
+        .Down { button, clicks } => if button is .Left { ui.Reply.Send(send(.Down { x, y, clicks, extend: mods.shift })) } else { .Pass }
+        .Move => if down { ui.Reply.Send(send(.Drag { x, y })) } else { .Take }
+        .Up { .. } | .Cancel => ui.Reply.Send(send(.Up))
+        .Wheel { dx, dy, .. } => ui.Reply.Send(send(.Scroll { dx, dy }))
+        .Key { key, .. } => if key is .Escape { .Pass } else { ui.Reply.Send(send(.Key { key, mods })) }
+        .Text { text } => ui.Reply.Send(send(.Type(move text)))
+        .Focus => ui.Reply.Send(send(.Focus(true)))
+        .Blur => ui.Reply.Send(send(.Focus(false)))
+        _ => .Pass
+    }
+}
+
+priv fn mix(theme: monacula.colors.Theme, amount: f32) -> ui.Color { ui.Color.mix_srgb(color(theme.ground), color(theme.text), amount) }
+
+priv fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
+    if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
+}
+
+priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() - p.top).to_f32() }
+
+/// Puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
+priv fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
+    let h = std.f32.round(look.size_pt * 1.2)
+    let top = std.f32.round((y + (look.row() - h) / 2.0) * 2.0) / 2.0
+    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: top, w, h }, color: ink, font: ui.Font.sized(look.size_pt, face) })
+}
+
+priv fn numbers<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, gutter: f32) {
+    if !look.numbers { return }
+    let dim = mix(theme, 0.5)
+    let bright = mix(theme, 0.9)
+    let here = c.text().line_of(p.caret())
+    let shown = p.lines(c, look)
+    for n in shown.from..shown.to {
+        let s = "${n + 1}"
+        let w = s.len().to_f32() * look.cell
+        put(mut v, s, gutter - 2.0 * look.cell - w, y_of(p, look, n), w + look.cell, look, look.face, if p.focused && n == here { bright } else { dim })
+    }
+}
+
+priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool) {
+    let t = c.text()
+    let row = look.row()
+    let cell = look.cell
+    let left = p.left.to_f32()
+    let first = (p.left / cell.to_f64()).to_u64()
+    let last = first + (p.size.w / cell).to_u64() + 2
+    let shown = p.lines(c, look)
+    let hold = c.hold()
+    let chosen = mix(theme, if p.focused { 0.22 } else { 0.14 })
+    let plain = color(theme.text)
+    let all: Vec<Run> = []
+    for n in shown.from..shown.to {
+        let l = t.line(n)
+        let y = y_of(p, look, n)
+        let here = p.caret() >= l.from && p.caret() <= l.to
+        if caret && here && p.select.from == p.select.to { rect(mut v, 0.0, y, p.size.w, row, mix(theme, 0.05), 0.0) }
+        if p.select.from < l.next && p.select.to > l.from && p.select.from < p.select.to {
+            let a = seek(t, l, look.tab, p.select.from.saturating_sub(l.from), last).column
+            let b = seek(t, l, look.tab, p.select.to - l.from, last).column + (if p.select.to > l.to { 1 } else { 0 })
+            rect(mut v, a.to_f32() * cell - left, y, (b - a).to_f32() * cell, row, chosen, 0.0)
+        }
+        let start = seek(t, l, look.tab, std.u64.MAX, first)
+        let s = read_line(t, l, start.at, start.at + 8 * (last - start.column) + 256)
+        all.clear()
+        runs(s, start, c.tokens(n), theme, look.tab, last, hold.saturating_sub(l.from), mut all)
+        for r in all {
+            let ink = theme.ink(r.kind)
+            let face = if ink.bold { look.bold } else if ink.italic { look.italic } else { look.face }
+            put(mut v, s[r.from - start.at..r.to - start.at], r.column.to_f32() * cell - left, y, (r.cells + 2).to_f32() * cell, look, face, if r.kind == monacula.colors.NONE { plain } else { color(ink.color) })
+        }
+        if caret && here && p.focused {
+            let x = seek(t, l, look.tab, p.caret() - l.from, last).column.to_f32() * cell - left
+            rect(mut v, x - 1.0, y + 1.0, 2.0, row - 2.0, color(theme.ink(monacula.colors.Kind.named("function") ?? monacula.colors.NONE).color), 1.0)
+        }
+    }
+}
+
+/// Where the screen is in the text.
+priv fn thumb<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, gutter: f32) {
+    let all = c.text().lines().to_f64() * look.row().to_f64()
+    let h = p.size.h.to_f64()
+    if all <= h || h <= 0.0 { return }
+    let size = std.num.max(h * h / all, 24.0)
+    let y = p.top / (all - h) * (h - size)
+    rect(mut v, p.size.w - gutter - 8.0, y.to_f32(), 5.0, size.to_f32(), mix(theme, 0.25), 2.5)
+}

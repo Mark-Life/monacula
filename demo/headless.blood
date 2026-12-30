@@ -1,0 +1,83 @@
+/// The same app without a window: pictures and frame times.
+namespace monacula.demo
+
+struct Stage { window: ui.Window, scene: ui.Scene<Msg> }
+
+priv fn open(mut s: State) -> Stage needs { ui.WindowHost } {
+    let (w, h) = (s.size.w, s.size.h)
+    let window = ui.Window.open(w, h, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w, h } }.headless_mode(.Retina2x))
+    for f in faces() { let _ = window.font(f.0, f.1, 0u8) }
+    s.measure(window)
+    s.blocks[EDITOR].pane.focused = true
+    Stage { window: move window, scene: ui.Scene.open<Msg>(256, w, h) }
+}
+
+/// Draws one frame. Gives the time to describe and lay out, then the time to hand it to the graphics system.
+priv fn Stage.frame(mut t: Stage, s: State) -> (u64, u64) needs { ui.WindowHost } {
+    let a = std.perf.now_ns()
+    t.scene.invalidate()
+    let kind = t.scene.step_host_with(s, mut t.window, { s, mut v => draw(s, mut v) })
+    let b = std.perf.now_ns()
+    let _ = t.window.present_offscreen(mut t.scene, kind, false)
+    (b - a, std.perf.now_ns() - b)
+}
+
+priv fn color_all(mut s: State) { for i in 0..s.blocks.len() { while !s.color(i) {} } }
+
+/// Streams half of the second file, types a line into the editor, and saves the frame.
+pub fn shot(mut s: State, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let t = open(mut s)
+    s.source.truncate(std.num.min(s.source.len(), 6000))
+    while s.sent * 3 < s.source.len() * 2 { let _ = s.receive(); let _ = s.color(STREAM) }
+    let end = s.blocks[EDITOR].code.text().len()
+    s.blocks[EDITOR].pane.go(end, end)
+    for c in ["const", " typed = [1, 2,", " `$${greet('you'", "\n"] { s.event(EDITOR, .Type(c.clone())); let _ = s.color(EDITOR) }
+    s.event(EDITOR, .Key { key: .Backspace, mods: ui.Mods {} })
+    s.blocks[FILE].pane.go(s.blocks[FILE].code.text().line(8).from + 2, s.blocks[FILE].code.text().line(11).from + 7)
+    color_all(mut s)
+    for _ in 0..6u64 { let _ = t.frame(s) }
+    let ok = t.window.screenshot(png)
+    t.window.close()
+    std.sys.Stdio.eprintln("cell ${s.look.cell}, saved $ok")
+    if ok { 0 } else { 1 }
+}
+
+priv fn tell(name: str, mut work: Vec<u64>, mut lay: Vec<u64>, mut give: Vec<u64>) needs { std.sys.Stdio } {
+    let n = work.len()
+    let sum: Vec<u64> = []
+    for i in 0..n { sum.push(work[i] + lay[i] + give[i]) }
+    work.sort()
+    lay.sort()
+    give.sort()
+    sum.sort()
+    std.sys.Stdio.eprintln("$name\t${work[n / 2] / 1000}\t${lay[n / 2] / 1000}\t${give[n / 2] / 1000}\t${sum[n / 2] / 1000}\t${sum[n * 99 / 100] / 1000}\t$n")
+}
+
+/// Microseconds: change and color, describe and lay out, hand over; then median and p99 of the sum.
+pub fn time(mut s: State) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let t = open(mut s)
+    color_all(mut s)
+    for _ in 0..20u64 { let _ = t.frame(s) }
+    let warm: u64 = 10
+    let frames: u64 = if std.os.target_os() == 1 { 250 } else { 40 }
+    std.sys.Stdio.eprintln("frame\tcolor\tlay out\thand over\tall p50\tall p99\tframes")
+    for case in ["nothing changed", "typing in the editor", "chunk of the stream", "scroll the file by 3 lines", "scroll the file by a page"] {
+        let (work, lay, give): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+        for k in 0..frames + warm {
+            let a = std.perf.now_ns()
+            if case.starts_with("typing") { s.event(EDITOR, if k % 40 == 39 { .Key { key: .Enter, mods: ui.Mods {} } } else { .Type("x") }); let _ = s.color(EDITOR) }
+            if case.starts_with("chunk") { let _ = s.receive(); let _ = s.color(STREAM) }
+            if case.starts_with("scroll") { s.event(FILE, .Scroll { dx: 0.0, dy: if case.ends_with("page") { 850.0 } else { 54.0 } }) }
+            let b = std.perf.now_ns()
+            let f = t.frame(s)
+            if k >= warm {
+                work.push(b - a)
+                lay.push(f.0)
+                give.push(f.1)
+            }
+        }
+        tell(case, mut work, mut lay, mut give)
+    }
+    t.window.close()
+    0
+}

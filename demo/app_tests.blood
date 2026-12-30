@@ -1,0 +1,36 @@
+/// The app as a user drives it, without a window.
+namespace monacula.demo.tests
+
+const FILE: str = "const a = 1\nconst b = `x\ny`\nfoo(2)\n"
+
+fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
+    monacula.demo.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+fn text_of(s: monacula.demo.State, i: u64) -> str {
+    let b: Vec<u8> = []
+    s.blocks[i].code.text().read(monacula.text.Range { from: 0, to: s.blocks[i].code.text().len() }, mut b)
+    b.to_str() ?? ""
+}
+
+test "click, type, undo and scroll reach the right pane" {
+    let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", std.bytes.of_str("a { b: c }\n"))
+    let w = ui.Scene.open<monacula.demo.Msg>(256, 1440.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, monacula.demo.draw)
+    let was = text_of(s, monacula.demo.EDITOR)
+    w.input_with(mut s, .Down { x: 1300.0, y: 800.0 }, monacula.demo.draw, act)
+    w.input_with(mut s, .Up { x: 1300.0, y: 800.0 }, monacula.demo.draw, act)
+    assert s.blocks[monacula.demo.EDITOR].pane.focused
+    assert s.blocks[monacula.demo.EDITOR].pane.caret() == was.len()
+    for t in ["l", "e", "t"] { w.input_with(mut s, .Commit { text: t.clone() }, monacula.demo.draw, act) }
+    assert text_of(s, monacula.demo.EDITOR) == "${was}let"
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, monacula.demo.draw, act)
+    assert text_of(s, monacula.demo.EDITOR) == was
+    w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true, shift: true } }, monacula.demo.draw, act)
+    assert text_of(s, monacula.demo.EDITOR) == "${was}let"
+    w.input_with(mut s, .Down { x: 100.0, y: 40.0 }, monacula.demo.draw, act)
+    w.input_with(mut s, .Commit { text: "no" }, monacula.demo.draw, act)
+    assert text_of(s, monacula.demo.FILE) == FILE
+}

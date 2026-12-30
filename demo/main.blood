@@ -1,0 +1,90 @@
+/// monacula.demo <file> [file to stream]          a window
+/// monacula.demo --shot <png> <file> [stream]      a picture, no window
+/// monacula.demo --time <file> [stream]            frame times, no window
+/// monacula.demo --try <file> [stream]             the loop of the window for 200 turns, with one typed letter
+namespace monacula.demo
+
+const WINDOW: u64 = 0
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let mode = if args.len() > 0 && args[0].starts_with("--") { args[0].clone() } else { "" }
+        let skip: u64 = if mode == "--shot" { 2 } else if mode == "--time" || mode == "--try" { 1 } else { 0 }
+        if args.len() <= skip {
+            std.sys.Stdio.eprintln("usage: demo [--shot PNG | --time | --try] FILE [FILE TO STREAM]")
+            return 2
+        }
+        let path = args[skip].clone()
+        let other = if args.len() > skip + 1 { args[skip + 1].clone() } else { path.clone() }
+        let s = State.new(path, std.sys.Fs.read(path)?, other, std.sys.Fs.read(other)?)
+        if mode == "--shot" { return shot(mut s, args[1]) }
+        if mode == "--time" { return time(mut s) }
+        if mode == "--try" {
+            let was = s.blocks[EDITOR].code.text().len()
+            let code = window(mut s, 200)
+            let grown = s.blocks[EDITOR].code.text().len() - was
+            std.sys.Stdio.eprintln("loop ended with $code, ${s.sent} bytes streamed, $grown typed")
+            return if code == 0 && s.sent > 0 && grown == 1 { 0 } else { 1 }
+        }
+        window(mut s, 0)
+    }
+}
+
+/// Real bold and italic faces, by their exact names.
+pub fn faces() -> [(u8, str); 3] {
+    if std.os.target_os() == 1 { [(ui.FACE_USER, "Menlo-Regular"), (ui.FACE_USER + 1, "Menlo-Bold"), (ui.FACE_USER + 2, "Menlo-Italic")] } else { [(ui.FACE_USER, "DejaVu Sans Mono"), (ui.FACE_USER + 1, "DejaVuSansMono-Bold"), (ui.FACE_USER + 2, "DejaVuSansMono-Oblique")] }
+}
+
+pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
+    s.look.face = ui.FACE_USER
+    s.look.bold = ui.FACE_USER + 1
+    s.look.italic = ui.FACE_USER + 2
+    s.look.cell = sh.measure_text("MMMMMMMMMM", s.look.size_pt, s.look.face, "") / 10.0
+}
+
+/// With `turns` above 0 there is no window, and the loop ends after so many turns.
+fn window(mut s: State, turns: u64) -> u8 needs { ui.WindowHost } {
+    let r = if turns > 0 { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    for f in faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let ready = false
+    let turn: u64 = 0
+    loop {
+        let on_screen = r.next(mut s, { s, mut sh =>
+            sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
+            sh.on_change() { w => .Window(w) }
+        }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        turn += 1
+        if turns > 0 {
+            if turn == turns { return 0 }
+            if turn == turns / 2 { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.post_event(ui.engine.EV_TEXT, 0, 0, 'x') } } }
+        }
+        if !on_screen { return if ready { 0 } else { 2 } }
+        if !ready {
+            ready = true
+            let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
+            r.send(mut s, WINDOW, .Chunk, { mut s, move m, mut c =>
+                c.focus(ui.key("root").index(EDITOR).child("pane"))
+                on(mut s, move m, mut c)
+            })
+            r.invalidate(WINDOW)
+        }
+        for need in std.mem.take(mut s.needs_host) {
+            match need {
+                .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
+                .Paste => {
+                    let got: Option<str> = .None
+                    let _ = r.with_window(WINDOW) { mut sh => got = sh.clipboard_read() }
+                    if move got is .Some(text) {
+                        s.pasted(text)
+                        let _ = s.color(EDITOR)
+                        r.invalidate(WINDOW)
+                    }
+                }
+            }
+        }
+    }
+}
