@@ -1,0 +1,72 @@
+/// The lexers written by hand, behind the calls of `Engine`. They read the same memory and keep a state of their own.
+namespace monacula.colors
+
+@derive(Copy, Eq)
+enum Hand { No, Json, Json5, Lines }
+
+priv const JSON: u32 = number_of("json")
+priv const JSON5: u32 = number_of("json5")
+priv const LINES: u32 = number_of("jsonl")
+
+priv fn number_of(name: str) -> u32 {
+    let i: u64 = 0
+    while monacula.colors.gen.LANGS[i] != name { i += 1 }
+    i.to_u32()
+}
+
+@inline
+fn Hand.of(lang: Lang) -> Hand {
+    if lang.id == JSON { return .Json }
+    if lang.id == JSON5 { return .Json5 }
+    if lang.id == LINES { return .Lines }
+    .No
+}
+
+/// First four bytes of a state image. The translated lexers start theirs with a length, which is far below.
+priv const HAND_IMAGES: u32 = 0xf100_0000
+
+/// An image a translated lexer can read. An id of another `States` can lead to one of the others.
+fn translated(image: [u8]) -> [u8] { if image.len >= 4 && std.bytes.load_u32_le(image, 0) >= HAND_IMAGES { image[0..0] } else { image } }
+
+fn Engine.load(mut e: Engine, image: [u8], _first: bool) {
+    let dialect: Dialect = match e.hand {
+        .Json5 => .Json5
+        .Lines => .Lines
+        _ => .Json
+    }
+    e.json.load(dialect, image)
+    e.rest()
+}
+
+/// Sets back all that belongs to one line.
+fn Engine.rest(mut e: Engine) {
+    e.pen = Pen {}
+    e.json.at = 0
+    e.json.begun = false
+}
+
+fn Engine.run_hand(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
+    if !e.begun {
+        e.size = e.filled
+        e.begun = true
+        e.refuel()
+        std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
+        e.pen.ink = e.ink_end()
+    }
+    let until = if bytes >= e.size { std.u64.MAX } else { e.json.at + std.num.max(bytes, 1) }
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    let done = e.json.run(b, until, mut e.g.fuel, mut e.pen, mut out)
+    if e.g.fuel == 0 {
+        e.done = e.pen.done
+        e.give_up(mut out)
+        return true
+    }
+    done
+}
+
+fn Engine.close_hand(mut e: Engine, mut states: States) -> StateId {
+    e.image.clear()
+    e.json.save(mut e.image)
+    e.after = states.id_of(e.before, e.image.view_of())
+    e.after
+}

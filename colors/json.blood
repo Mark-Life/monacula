@@ -1,0 +1,262 @@
+/// JSON with comments, JSON5 and JSON lines, written by hand.
+/// Same tokens as `json.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+@derive(Copy, Eq)
+enum Dialect { Json, Json5, Lines }
+
+struct Json {
+    dialect: Dialect = .Json
+    at: u64 = 0
+    begun: bool = false
+    depth: u32 = 0
+    /// The next string is a key.
+    key: bool = false
+    comment: bool = false
+    /// Quote and kind of a string that an escaped line break leaves open.
+    quote: u8 = 0
+    kind: u8 = 0
+    /// For each open container: is it an object.
+    stack: Vec<bool> = []
+}
+
+priv const JSON_IMAGE: u32 = 0xf100_0001
+/// Deeper containers are counted, not stored.
+priv const DEEPEST: u64 = 1024
+
+fn Json.start(mut s: Json, dialect: Dialect) {
+    s.dialect = dialect
+    s.depth = 0
+    s.key = false
+    s.comment = false
+    s.quote = 0
+    s.kind = 0
+    s.stack.clear()
+}
+
+fn Json.save(s: Json, mut image: std.bytes.Bytes) {
+    image.push_u32_le(JSON_IMAGE)
+    image.push_u32_le(s.depth)
+    image.push_byte(if s.key { 1 } else { 0 })
+    image.push_byte(if s.comment { 1 } else { 0 })
+    image.push_byte(s.quote)
+    image.push_byte(s.kind)
+    for x in s.stack { image.push_byte(if x { 1 } else { 0 }) }
+}
+
+fn Json.load(mut s: Json, dialect: Dialect, image: [u8]) {
+    s.start(dialect)
+    if image.len < 12 || std.bytes.load_u32_le(image, 0) != JSON_IMAGE { return }
+    s.depth = std.bytes.load_u32_le(image, 4)
+    s.key = image[8] != 0
+    s.comment = image[9] != 0
+    s.quote = image[10]
+    s.kind = image[11]
+    for x in image[12..] { s.stack.push(x != 0) }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+fn Json.run(mut s: Json, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    let at = s.at
+    let key = s.key
+    if !s.begun {
+        s.begun = true
+        at = s.resume(b, n, mut pen, mut out)
+    }
+    while at < n {
+        if fuel == 0 || at >= until {
+            s.at = at
+            s.key = key
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        let c = b[at]
+        match c {
+            ' ' | '\t' | '\r' | '\u{b}' | '\u{c}' | '\n' => {
+                at = space_end(b, n, at)
+                pen.to = at
+                if s.dialect == .Lines && b[at - 1] == '\n' {
+                    s.depth = 0
+                    s.stack.clear()
+                    key = false
+                }
+            }
+            '"' => {
+                at = s.string(b, n, at, at + 1, c, if key { monacula.colors.kind.PROPERTY_JSON_KEY } else { monacula.colors.kind.STRING }, mut pen, mut out)
+                key = false
+            }
+            ',' => {
+                key = s.depth.to_u64() == s.stack.len() && s.depth > 0 && s.stack[s.stack.len() - 1]
+                at += 1
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_DELIMITER, at, mut out)
+            }
+            ':' => {
+                key = false
+                at += 1
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_DELIMITER, at, mut out)
+            }
+            '{' | '[' => {
+                key = c == '{'
+                if s.stack.len() < DEEPEST { s.stack.push(key) }
+                s.depth += 1
+                at += 1
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, at, mut out)
+            }
+            '}' | ']' => {
+                key = false
+                if s.depth.to_u64() == s.stack.len() && s.depth > 0 { s.stack.truncate(s.stack.len() - 1) }
+                s.depth = s.depth.saturating_sub(1)
+                at += 1
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, at, mut out)
+            }
+            '-' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+                let (to, kind) = if s.dialect == .Json5 { number5(b, n, at) } else { (number_end(b, n, at + 1), monacula.colors.kind.NUMBER) }
+                at = to
+                pen.emit(b, kind, at, mut out)
+            }
+            '/' => {
+                if b[at + 1] == '/' {
+                    at = line_end(b, n, at + 2)
+                    pen.emit(b, monacula.colors.kind.COMMENT, at, mut out)
+                } else if b[at + 1] == '*' {
+                    let from = at
+                    let stop = if s.dialect == .Lines { find_byte(b, n, at, '\n') } else { n }
+                    at = comment_end(b, stop, at + 2)
+                    s.comment = at == n && comment_open(b, from, at, 2)
+                    pen.emit(b, monacula.colors.kind.COMMENT, at, mut out)
+                } else {
+                    at += 1
+                    pen.emit(b, monacula.colors.kind.NONE, at, mut out)
+                }
+            }
+            _ => {
+                let from = at
+                if s.dialect == .Json5 {
+                    at = s.other5(b, n, at, mut key, mut pen, mut out)
+                } else {
+                    at += 1
+                    if is_letter(c) { while is_letter(b[at]) { at += 1 } }
+                    pen.emit(b, word_kind(b, from, at, false), at, mut out)
+                }
+            }
+        }
+    }
+    s.at = n
+    s.key = key
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Json.resume(mut s: Json, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    let at: u64 = 0
+    if s.comment {
+        at = comment_end(b, n, 0)
+        pen.emit_some(b, monacula.colors.kind.COMMENT, 0, at, mut out)
+        if comment_open(b, 0, at, 2) { return n }
+        s.comment = false
+    }
+    let from = at
+    at = past_tail(b, at, n)
+    if at > from { pen.to = at }
+    if s.quote != 0 { at = s.string(b, n, at, at, s.quote, s.kind, mut pen, mut out) }
+    at
+}
+
+/// A string whose text starts at `body`; `from` is its first byte. Escapes are tokens of their own.
+@inline(always)
+priv fn Json.string(mut s: Json, b: [u8], n: u64, from: u64, body: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    s.quote = 0
+    s.kind = 0
+    let at = find4(b, n, body, quote, '\\', '\n', '\r')
+    if at < n && b[at] == '\\' { return s.escapes(b, n, from, at, quote, kind, mut pen, mut out) }
+    if at < n && b[at] == quote { at += 1 }
+    pen.emit_some(b, kind, from, at, mut out)
+    at
+}
+
+@inline(never)
+priv fn Json.escapes(mut s: Json, b: [u8], n: u64, start: u64, first: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    let (from, at) = (start, first)
+    while at < n && b[at] == '\\' {
+        pen.emit_some(b, kind, from, at, mut out)
+        at = json_escape_end(b, n, at, s.dialect)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        from = at
+        if at == n && (b[at - 1] == '\n' || b[at - 1] == '\r') {
+            s.quote = quote
+            s.kind = kind
+            return at
+        }
+        at = find4(b, n, at, quote, '\\', '\n', '\r')
+    }
+    if at < n && b[at] == quote { at += 1 }
+    pen.emit_some(b, kind, from, at, mut out)
+    at
+}
+
+/// `\u` and, in JSON5, `\x` take the hex digits that are there; `\` before a line break takes the whole break.
+priv fn json_escape_end(b: [u8], n: u64, at: u64, dialect: Dialect) -> u64 {
+    let c = b[at + 1]
+    if c == 'u' { return past_tail(b, hex_end(b, n, at + 2, 4), n) }
+    if c == 'x' && dialect == .Json5 { return past_tail(b, hex_end(b, n, at + 2, 2), n) }
+    if dialect == .Lines && (c == '\r' || c == '\n') { return at + 1 }
+    let to = past_tail(b, at + 2, n)
+    if to == at + 2 && c == '\r' && to < n && b[to] == '\n' { to + 1 } else { to }
+}
+
+@inline(always)
+priv fn number_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    let before: u8 = 0
+    while at < n {
+        let c = b[at]
+        if !(is_digit(c) || c == '.' || (c | 32) == 'e' || ((c == '+' || c == '-') && (before | 32) == 'e')) { break }
+        before = c
+        at += 1
+    }
+    at
+}
+
+/// A sign, then hex digits, a word or a decimal with a dot at any place.
+priv fn number5(b: [u8], n: u64, from: u64) -> (u64, u8) {
+    let at = if b[from] == '+' || b[from] == '-' { from + 1 } else { from }
+    if is_letter(b[at]) {
+        let to = name_end(b, n, at, true)
+        return (to, word_kind(b, at, to, true))
+    }
+    if b[at] == '0' && (b[at + 1] | 32) == 'x' { return (hex_end(b, n, at + 2, n), monacula.colors.kind.NUMBER) }
+    (number_end(b, n, at), monacula.colors.kind.NUMBER)
+}
+
+/// JSON5: names, also as keys, strings in single quotes, and numbers that start with `+` or a dot.
+priv fn Json.other5(mut s: Json, b: [u8], n: u64, from: u64, mut key: bool, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    let c = b[from]
+    let at = from
+    if is_letter(c) || c >= 128 || c == '_' || c == '$' || (c == '\\' && b[from + 1] == 'u') {
+        while true {
+            at = name_end(b, n, at, true)
+            if b[at] != '\\' || b[at + 1] != 'u' { break }
+            at = hex_end(b, n, at + 2, 4)
+        }
+        pen.emit(b, if key { monacula.colors.kind.PROPERTY_JSON_KEY } else { word_kind(b, from, at, true) }, at, mut out)
+        return at
+    }
+    if c == '\'' {
+        let was = key
+        key = false
+        return s.string(b, n, at, at + 1, c, if was { monacula.colors.kind.PROPERTY_JSON_KEY } else { monacula.colors.kind.STRING }, mut pen, mut out)
+    }
+    let (to, kind) = if c == '+' || (c == '.' && is_digit(b[at + 1])) { number5(b, n, at) } else { (at + 1, monacula.colors.kind.NONE) }
+    pen.emit(b, kind, to, mut out)
+    to
+}
+
+priv fn word_kind(b: [u8], from: u64, to: u64, five: bool) -> u8 {
+    let w = b[from..to]
+    if w == b"true" || w == b"false" { return monacula.colors.kind.BOOLEAN }
+    if w == b"null" || (five && (w == b"Infinity" || w == b"NaN")) { return monacula.colors.kind.CONSTANT_BUILTIN }
+    monacula.colors.kind.NONE
+}

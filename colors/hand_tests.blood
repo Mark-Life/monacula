@@ -1,0 +1,92 @@
+/// The lexers written by hand give what the translated ones give. `check twin` does the same with random texts.
+namespace monacula.colors.by_hand
+
+const JSON: [str; 12] = [
+    "{\"a\": [1, -2.5e+3, true, null], \"b\\u00e9\\n\": \"c\"} // end\n"
+    "/* one\n two */ {\"k\" /* x */ : \"v\"}\n"
+    "/*/ still open\n*/ 1\n"
+    "\"open \\\n goes on \\u12\" : \"no end\n\"next\"\n"
+    "[{\"a\": 1}, \"b\", {\"c\": [\"d\"], \"e\": 2}]\n]]}}, \"x\"\n"
+    "{a: 'b', $$c_1: +.5, \\u0061b: 0xfF, 'k': Infinity, d: -NaN, é: .5.}\n"
+    "{'a\\x4g': 'b\\\r\n c', \"q\\'\": 1}\n"
+    "{\"a\":\n[\n{\"b\"\n:1}\n"
+    "/* open in a line\n\"a\": 1\n*/\n"
+    "truex nullnull falsE @ # ~ 1e5- --1 1.2.3\n"
+    "\"é🎈\\é\\\\\" \u{a0} \u{feff} x\n"
+    "{ \t\r \"a\"\r\n:\r\n1 }\r\n"
+]
+
+priv fn cut(b: [u8]) -> Vec<Vec<u8>> {
+    let r: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < b.len {
+        let to = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        r.push(b[at..to].to_vec())
+        at = to
+    }
+    r
+}
+
+priv fn rows(mut e: monacula.colors.Engine, name: str, text: [u8], step: u64) -> Vec<Vec<monacula.colors.Token>> {
+    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    let s = monacula.colors.States.new()
+    let before = monacula.colors.START
+    let all: Vec<Vec<monacula.colors.Token>> = []
+    for line in cut(text) {
+        e.open(s, lang, before, line.len())
+        e.put(line)
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run(step, mut tokens) {}
+        all.push(move tokens)
+        before = e.close(mut s)
+    }
+    all
+}
+
+priv fn equal(names: [str], texts: [str]) -> bool {
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new_translated()
+    for name in names {
+        for text in texts {
+            let b = std.bytes.of_str(text)
+            // Each start of the text: it ends in every place a stream can end.
+            for n in 1..=b.len() {
+                let want = rows(mut old, name, b[0..n], std.u64.MAX)
+                if rows(mut e, name, b[0..n], std.u64.MAX) != want || rows(mut e, name, b[0..n], 1) != want { return false }
+            }
+            for n in 1..b.len() { if rows(mut e, name, b[n..b.len()], std.u64.MAX) != rows(mut old, name, b[n..b.len()], std.u64.MAX) { return false } }
+        }
+    }
+    true
+}
+
+test "JSON, JSON5 and JSON lines, cut at every byte" { assert equal(["json", "json5", "jsonl"], JSON) }
+
+test "containers deeper than the stack are counted" {
+    let text = ""
+    for _ in 0..1030u64 { text.push("{\"a\":[") }
+    text.push("\n1")
+    for _ in 0..1030u64 { text.push("],\"b\":1}") }
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new_translated()
+    assert rows(mut e, "json", std.bytes.of_str(text), 900) == rows(mut old, "json", std.bytes.of_str(text), std.u64.MAX)
+}
+
+test "a state of the other kind of lexer is a fresh one, not a trap" {
+    let e = monacula.colors.Engine.new()
+    for (a, b) in [("json", "css"), ("css", "json"), ("markdown", "json5")] {
+        let s = monacula.colors.States.new()
+        let line = std.bytes.of_str("{ /* [\n")
+        let tokens: Vec<monacula.colors.Token> = []
+        e.open(s, monacula.colors.Lang.named(a) ?? monacula.colors.PLAIN, monacula.colors.START, line.len())
+        e.put(line)
+        while !e.run(std.u64.MAX, mut tokens) {}
+        let id = e.close(mut s)
+        e.open(s, monacula.colors.Lang.named(b) ?? monacula.colors.PLAIN, id, line.len())
+        e.put(line)
+        tokens.clear()
+        while !e.run(std.u64.MAX, mut tokens) {}
+        assert tokens.len() > 0
+        let _ = e.close(mut s)
+    }
+}

@@ -3,7 +3,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { names, unicode } from './tables.ts';
+import { kinds, names, unicode } from './tables.ts';
 import { translate } from './wat2blood.ts';
 
 const [source, to] = process.argv.slice(2);
@@ -14,6 +14,7 @@ const build = await import(pathToFileURL(`${root}/scripts/build.ts`).href);
 const src = build.transformWat(pathToFileURL(`${root}/src/highlights.wat`));
 const files = translate(src);
 files.set('names.blood', names(src, build));
+files.set('kinds.blood', kinds(src, build));
 files.set('unicode.blood', unicode());
 
 mkdirSync(out, { recursive: true });

@@ -18,5 +18,6 @@ for set in samples random; do
   .deps/build/gate/run "$cases/$set.cases"
   .deps/build/check/check cases "$cases/$set.cases"
 done
+.deps/build/check/check twin "$cases/samples.cases" 1 5000
 .deps/build/check/check stress 1 100
 echo "gate: passed"
