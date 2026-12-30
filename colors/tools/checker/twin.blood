@@ -11,7 +11,11 @@ priv const WORDS: [str; 64] = ["break", "case", "catch", "class", "const", "cont
     "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield", "as", "async", "await", "from", "get", "of", "set",
     "abstract", "declare", "infer", "is", "keyof", "namespace", "override", "readonly", "satisfies", "type", "module", "global"]
 
-priv fn sources(b: [u8]) -> Vec<Vec<u8>> {
+/// Languages whose lexers a template in a script calls, or that call them. Their texts run in the engine between two others.
+priv const OTHERS: [str; 5] = ["css", "scss", "html", "markdown", "vue"]
+
+/// The real texts of these languages.
+priv fn sources(b: [u8], names: [str]) -> Vec<Vec<u8>> {
     let r = Read {}
     let all: Vec<Vec<u8>> = []
     for _ in 0..std.bytes.load_u32_le(b, 0) {
@@ -19,7 +23,7 @@ priv fn sources(b: [u8]) -> Vec<Vec<u8>> {
         let name = monacula.colors.gen.LANGS[number(b, mut r)]
         let n = number(b, mut r)
         let lines = number(b, mut r)
-        if is_by_hand(name) { all.push(b[r.at..r.at + n].to_vec()) }
+        if is_one_of(names, name) { all.push(b[r.at..r.at + n].to_vec()) }
         r.at += n
         for _ in 0..lines {
             let tokens = number(b, mut r)
@@ -29,8 +33,8 @@ priv fn sources(b: [u8]) -> Vec<Vec<u8>> {
     all
 }
 
-priv fn is_by_hand(name: str) -> bool {
-    for x in HAND { if x == name { return true } }
+priv fn is_one_of(names: [str], name: str) -> bool {
+    for x in names { if x == name { return true } }
     false
 }
 
@@ -92,7 +96,8 @@ priv fn finer(old: Doc, new: Doc) -> u64 {
 
 pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
-    let all = sources(cases)
+    let all = sources(cases, HAND)
+    let foreign = sources(cases, OTHERS)
     let e = monacula.colors.Engine.new()
     let old = monacula.colors.Engine.new_translated()
     let (texts, lines, bad, split): (u64, u64, u64, u64) = (0, 0, 0, 0)
@@ -104,6 +109,10 @@ pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.
             if below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
             let s = monacula.colors.States.new()
             let s_old = monacula.colors.States.new()
+            // A text of another language that stops anywhere, then one that stops in a string.
+            let other = monacula.colors.Lang.named(OTHERS[below(mut r, OTHERS.len)]) ?? monacula.colors.PLAIN
+            let _ = pass(mut e, mut monacula.colors.States.new(), other, cut(mixed(mut r, foreign)))
+            if below(mut r, 2) == 0 { soil(mut e, below(mut r, 7)) }
             let got = pass(mut e, mut s, lang, cut(t))
             let want = pass(mut old, mut s_old, lang, cut(t))
             texts += 1
