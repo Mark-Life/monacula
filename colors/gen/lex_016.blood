@@ -3,372 +3,492 @@
 namespace monacula.colors.gen
 
 @overflow(wrap)
-pub fn scanIdentTail(mut m: [u8], mut g: G) {
+pub fn nextToken(mut m: [u8], mut g: G) -> u32 {
+    let t: u32 = 0
     let c: u32 = 0
-    let bits: u32 = 0
-    let mask: u32 = 0
-    let w: simd<u8, 16> = std.simd.u8x16.splat(0)
-    let b: simd<u8, 16> = std.simd.u8x16.splat(0)
-    let pass: simd<u8, 16> = std.simd.u8x16.splat(0)
-    while true {
-        if g.fuel == 0 {
-            return
-        }
-        g.fuel -= 1
-        while true {
-            if g.fuel == 0 {
-                return
-            }
-            g.fuel -= 1
-            w = std.simd.u8x16.load(m, g.ptr.to_u64())
-            b = (w | std.simd.u8x16.splat(32))
-            pass = std.simd.u8x16.select((((b - std.simd.u8x16.splat(97)) <= std.simd.u8x16.splat(25)) | (((w - std.simd.u8x16.splat(48)) <= std.simd.u8x16.splat(9)) | ((w == std.simd.u8x16.splat(95)) | (w == std.simd.u8x16.splat(36))))), std.simd.u8x16.splat(255), std.simd.u8x16.splat(0))
-            mask = ((pass >= std.simd.u8x16.splat(128)).bitmask() ^ 65535)
-            if (mask == 0) {
-                g.ptr = (g.ptr + 16)
-                continue
-            }
-            g.ptr = (g.ptr + mask.trailing_zeros())
-            break
-        }
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c < 128) {
-            break
-        }
-        let t2: u32 = utf8Bits(mut m, mut g, c)
-        bits = t2
-        if (bits == 0) {
-            break
-        }
-        let t3: u32 = is_id_continue(mut m, mut g, g.ptr, bits)
-        if (t3 == 0) {
-            break
-        }
-        g.ptr = (g.ptr + bits)
-        continue
-    }
-    if (g.ptr > g.end) {
-        g.ptr = g.end
-    }
-}
-
-@overflow(wrap)
-pub fn scanNumber(mut m: [u8], mut g: G, seenDot: u32) -> u32 {
-    let seenDot: u32 = seenDot
-    let c: u32 = 0
-    let prevC: u32 = 0
-    let hex: u32 = 0
-    let j: u32 = 0
-    let t1: u32 = (if (m[g.lhs.to_u64()].to_u32() == 48) { 1u32 } else { 0u32 })
-    let t0: u32 = tsxByte(mut m, mut g, (g.lhs + 1))
-    hex = (t1 & (if ((t0 | 32) == 120) { 1u32 } else { 0u32 }))
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        while true {
-            if ((c - 48) <= 9) {
-                break
-            }
-            if (((c | 32) - 97) <= 25) {
-                seenDot = 1
-                break
-            }
-            if (c == 95) {
-                break
-            }
-            if (((c == 43) || (c == 45)) && ((hex == 0) && ((prevC | 32) == 101))) {
-                break
-            }
-            if ((c == 46) && (seenDot == 0)) {
-                seenDot = 1
-                break
-            }
-            j = 1
-            break
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        prevC = c
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-    42
-}
-
-@overflow(wrap)
-pub fn scanStringBody(mut m: [u8], mut g: G, quote: u32) -> u32 {
-    let c: u32 = 0
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, quote, 1, 1)
-        if g.fuel == 0 {
-            return 0
-        }
-        g.ptr = t1
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == quote) {
-            g.ptr = (g.ptr + 1)
-            return 63
-        }
-        if ((c == 10) || (c == 13)) {
-            let t2: u32 = lexFindEither(mut m, mut g, g.lhs, 10, 13)
-            if g.fuel == 0 {
-                return 0
-            }
-            if (t2 >= g.ptr) {
-                break
-            }
-            return 63
-        }
-        let t3: u32 = tsxByte(mut m, mut g, (g.ptr + 1))
-        let t4: u32 = tsxByte(mut m, mut g, (g.ptr + 2))
-        if ((t3 == 13) && (t4 == 10)) {
-            g.ptr = (g.ptr + 1)
-        }
-        g.ptr = (g.ptr + 2)
-        if (g.ptr > g.end) {
-            g.ptr = g.end
-        }
-        continue
-    }
-    1
-}
-
-@overflow(wrap)
-pub fn scanString(mut m: [u8], mut g: G, quote: u32) -> u32 {
-    g.ptr = (g.ptr + 1)
-    let t0: u32 = scanStringBody(mut m, mut g, quote)
+    let t0: u32 = scanToken(mut m, mut g)
     if g.fuel == 0 {
         return 0
     }
-    t0
-}
-
-@overflow(wrap)
-pub fn scanTemplateBody(mut m: [u8], mut g: G) -> u32 {
-    let c: u32 = 0
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFind3(mut m, mut g, g.ptr, 96, 36, 92)
-        if g.fuel == 0 {
-            return 0
-        }
-        g.ptr = t1
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == 96) {
-            g.ptr = (g.ptr + 1)
-            return 11
-        }
-        let t3: u32 = (if (c == 36) { 1u32 } else { 0u32 })
-        let t2: u32 = tsxByte(mut m, mut g, (g.ptr + 1))
-        if ((t3 & (if (t2 == 123) { 1u32 } else { 0u32 })) != 0) {
-            if (g.jsTemplateLexSp >= 256) {
-                g.ptr = (g.ptr + 2)
-                continue
+    t = t0
+    g.rhs = g.ptr
+    if (g.ptr == g.end) {
+        if (t == 1) {
+            c = m[g.lhs.to_u64()].to_u32()
+            if (g.tsxStreaming != 0) {
+                g.tsxStreamMode = (if ((c == 96) || (c == 125)) { 1u32 } else { (if (c == 34) { 4u32 } else { (if (c == 39) { 5u32 } else { g.tsxStreamMode }) }) })
             }
-            std.bytes.store_u32_le_slice(mut m, (22752u32 + (g.jsTemplateLexSp << 2)).to_u64(), g.braceDepth)
-            g.jsTemplateLexSp = (g.jsTemplateLexSp + 1)
-            g.ptr = (g.ptr + 2)
-            return 18
-        }
-        if (c == 92) {
-            g.ptr = (g.ptr + 2)
-            if (g.ptr > g.end) {
-                g.ptr = g.end
+            if ((c == 34) || (c == 39)) {
+                t = 63
             }
-            continue
         }
-        g.ptr = (g.ptr + 1)
-        continue
+        if ((g.tsxStreaming & (if (t == 37) { 1u32 } else { 0u32 })) != 0) {
+            let t1: u32 = blockCommentOpen(mut m, mut g, g.lhs, g.rhs)
+            if (t1 != 0) {
+                let t2: u32 = isDocComment(mut m, mut g, g.lhs, g.rhs)
+                g.tsxStreamMode = (if (t2 != 0) { 3u32 } else { 2u32 })
+            }
+        }
     }
-    1
+    if ((((m[t.to_u64() + 22608].to_u32() & 8).leading_zeros() >> 5) & (if ((t != 0) && (g.tsxStreamMode == 0)) { 1u32 } else { 0u32 })) != 0) {
+        g.prevLto = g.lto
+        g.lto = t
+    }
+    t
 }
 
 @overflow(wrap)
-pub fn scanRegexp(mut m: [u8], mut g: G) -> u32 {
-    let c: u32 = 0
-    let inClass: u32 = 0
-    let j: u32 = 0
-    g.ptr = (g.ptr + 1)
-    while true {
+pub fn tsxExpressionEnd(mut m: [u8], mut g: G, from: u32, body: u32) -> u32 {
+    let save: u32 = 0
+    let to: u32 = 0
+    let t: u32 = 0
+    let m_: u32 = 0
+    if (from >= g.end) {
+        return g.end
+    }
+    save = g.ptr
+    g.ecmaFeatures = 3
+    g.ptr = from
+    g.sourceStart = from
+    g.lto = 0
+    g.prevLto = 0
+    g.prevTok = 0
+    g.nlBefore = 0
+    g.braceDepth = 0
+    g.jsTemplateLexSp = 0
+    g.brkSp = 0
+    g.rxCloser = 0
+    g.ternaryTop = 0
+    g.jsxSp = 0
+    g.jsxMute = 1
+    sigReset(mut m, mut g)
+    let t0: u32 = nextToken(mut m, mut g)
+    if g.fuel == 0 {
+        return 0
+    }
+    if (t0 != 27) {
+        to = (from + 1)
+    } else {
         while true {
             if g.fuel == 0 {
                 return 0
             }
             g.fuel -= 1
-            if (g.ptr >= g.end) {
-                j = 1
+            let t2: u32 = jsxTopMode(mut m, mut g)
+            m_ = t2
+            if ((m_ != 0) && (m_ != 3)) {
+                if (g.ptr >= g.end) {
+                    to = g.end
+                    break
+                }
+                jsxRunBytes(mut m, mut g, m_)
+                if g.fuel == 0 {
+                    return 0
+                }
+                continue
+            }
+            let t3: u32 = nextToken(mut m, mut g)
+            if g.fuel == 0 {
+                return 0
+            }
+            t = t3
+            if (t == 0) {
+                to = g.end
                 break
             }
-            c = m[g.ptr.to_u64()].to_u32()
-            if ((c == 10) || (c == 13)) {
-                j = 1
+            if (t == 50) {
+                if (m_ == 3) {
+                    let t5: u32 = g.braceDepth
+                    let t4: u32 = jsxTopSlot(mut m, mut g)
+                    if (t5.to_i32() <= std.bytes.load_u32_le(m, t4.to_u64() + 4).to_i32()) {
+                        jsxPop(mut m, mut g)
+                        continue
+                    }
+                }
+                if ((m_ == 0) && (g.braceDepth == 0)) {
+                    to = g.rhs
+                    break
+                }
+            }
+            let r6: u32 = 0
+            if (t == 32) {
+                let r7: u32 = 0
+                let t8: u32 = jsxCanStart(mut m, mut g, g.prevTok)
+                if (t8 != 0) {
+                    let t9: u32 = jsxValidate(mut m, mut g, g.rhs)
+                    r7 = t9
+                } else {
+                    r7 = 0
+                }
+                r6 = r7
+            } else {
+                r6 = 0
+            }
+            if (r6 != 0) {
+                g.ptr = g.rhs
+                let t10: u32 = jsxEmitName(mut m, mut g)
+                if g.fuel == 0 {
+                    return 0
+                }
+                jsxPush(mut m, mut g, 1, t10)
+                continue
+            }
+            if (((m[t.to_u64() + 22608].to_u32() & 8).leading_zeros() >> 5) != 0) {
+                g.prevTok = t
+            }
+            continue
+        }
+    }
+    g.jsxMute = 0
+    g.ptr = save
+    to
+}
+
+@overflow(wrap)
+pub fn emitEscaped(mut m: [u8], mut g: G, hl: u32, from: u32, to: u32) {
+    let from: u32 = from
+    let seg: u32 = 0
+    let e: u32 = 0
+    let c: u32 = 0
+    seg = from
+    while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
+        let t1: u32 = scanFindSpecial(mut m, mut g, from, to, 92, 0, 0)
+        from = t1
+        if (from >= to) {
+            break
+        }
+        emitTok(mut m, mut g, hl, seg, from)
+        let t2: u32 = tsxByte(mut m, mut g, (from + 1))
+        c = t2
+        if (c == 117) {
+            let t3: u32 = tsxByte(mut m, mut g, (from + 2))
+            if (t3 == 123) {
+                let t4: u32 = scanHexRun(mut m, mut g, (from + 3), 16)
+                e = t4
+                if ((e < to) && (m[e.to_u64()].to_u32() == 125)) {
+                    e = (e + 1)
+                }
+            } else {
+                let t5: u32 = scanHexRun(mut m, mut g, (from + 2), 4)
+                e = t5
+            }
+        } else {
+            if (c == 120) {
+                let t6: u32 = scanHexRun(mut m, mut g, (from + 2), 2)
+                e = t6
+            } else {
+                e = (from + 2)
+            }
+        }
+        let t7: u32 = utf8SpanEnd(mut m, mut g, e, to)
+        e = t7
+        emitTok(mut m, mut g, 45, from, e)
+        from = e
+        seg = e
+        continue
+    }
+    emitTok(mut m, mut g, hl, seg, to)
+}
+
+@overflow(wrap)
+pub fn blanksEnd(mut m: [u8], mut g: G, p: u32, rhs: u32) -> u32 {
+    let p: u32 = p
+    let c: u32 = 0
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        if (p >= rhs) {
+            break
+        }
+        c = m[p.to_u64()].to_u32()
+        if (((if ((c == 32) || (c == 9)) { 1u32 } else { 0u32 }).leading_zeros() >> 5) != 0) {
+            break
+        }
+        p = (p + 1)
+        continue
+    }
+    p
+}
+
+@overflow(wrap)
+pub fn jsTemplateOpenState(mut m: [u8], mut g: G, lhs: u32, rhs: u32) -> u32 {
+    let m_: u32 = 0
+    let p: u32 = 0
+    let c: u32 = 0
+    m_ = g.jsTemplateMarker
+    if ((m_ & 1073741824) != 0) {
+        return 0
+    }
+    if (m_.to_i32() >= 0u32.to_i32()) {
+        return m_
+    }
+    let t0: u32 = blanksEnd(mut m, mut g, (lhs + 1), rhs)
+    p = t0
+    if (p >= rhs) {
+        return m_
+    }
+    c = m[p.to_u64()].to_u32()
+    if (((c == 60) || (c == 64)) || ((c == 123) || ((c == 10) || (c == 13)))) {
+        return m_
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn emitTemplate(mut m: [u8], mut g: G, lhs: u32, rhs: u32, dollarBrace: u32, leadBrace: u32, closed: u32) {
+    let p: u32 = 0
+    let e: u32 = 0
+    let c: u32 = 0
+    p = lhs
+    c = m[lhs.to_u64()].to_u32()
+    if (leadBrace != 0) {
+        if (c == 96) {
+            let t0: u32 = jsTemplateOpenState(mut m, mut g, lhs, rhs)
+            g.jsTemplateState = t0
+        } else {
+            if (g.jsTemplateEmitSp != 0) {
+                g.jsTemplateEmitSp = (g.jsTemplateEmitSp - 1)
+                g.jsTemplateState = std.bytes.load_u32_le(m, (23776u32 + (g.jsTemplateEmitSp << 2)).to_u64())
+            }
+        }
+    }
+    if ((leadBrace & (if (c == 125) { 1u32 } else { 0u32 })) != 0) {
+        p = (lhs + 1)
+        emitTok(mut m, mut g, 40, lhs, p)
+    }
+    e = rhs
+    if (dollarBrace != 0) {
+        e = (rhs - 2)
+        if (e < p) {
+            e = p
+        }
+    }
+    if (g.jsTemplateState != 0) {
+        if ((leadBrace & (if (c == 96) { 1u32 } else { 0u32 })) != 0) {
+            p = (lhs + 1)
+            emitTok(mut m, mut g, 44, lhs, p)
+        }
+        if ((if false { (g.jsTemplateState & 511) } else { g.jsTemplateState }).to_i32() >= 256u32.to_i32()) {
+            emitCssTemplateBody(mut m, mut g, p, (e - closed))
+            if g.fuel == 0 {
+                return
+            }
+        } else {
+            emitHtmlTemplateBody(mut m, mut g, p, (e - closed))
+            if g.fuel == 0 {
+                return
+            }
+        }
+        if (closed != 0) {
+            emitTok(mut m, mut g, 44, (e - 1), e)
+        }
+    } else {
+        emitEscaped(mut m, mut g, 44, p, e)
+        if g.fuel == 0 {
+            return
+        }
+    }
+    emitTok(mut m, mut g, 40, e, rhs)
+    if (dollarBrace != 0) {
+        if (g.jsTemplateEmitSp < 256) {
+            std.bytes.store_u32_le_slice(mut m, (23776u32 + (g.jsTemplateEmitSp << 2)).to_u64(), g.jsTemplateState)
+            g.jsTemplateEmitSp = (g.jsTemplateEmitSp + 1)
+        }
+    }
+    if ((dollarBrace | closed) != 0) {
+        g.jsTemplateState = 0
+    }
+}
+
+@overflow(wrap)
+pub fn isParamTag(mut m: [u8], mut g: G, lhs: u32, rhs: u32) -> u32 {
+    let len: u32 = 0
+    let w: u64 = 0
+    len = (rhs - lhs)
+    if (len > 8) {
+        return 0
+    }
+    w = std.bytes.load_u64_le(m, lhs.to_u64())
+    if (len < 8) {
+        w = (w & ((1u64 << (len << 3).to_u64()) - 1))
+    }
+    (if ((((w == 469786321264) || (w == 6779489)) || ((w == 8389754676633367137) || (w == 1886351984))) || (((w == 8751745755891331696) || (w == 7310575213499737460)) || ((w == 28821929497491828) || (w == 7738135660106375523)))) { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+pub fn docNameChar(mut m: [u8], mut g: G, c: u32) -> u32 {
+    (if (((((c | 32) - 97) <= 25) || ((c - 48) <= 9)) || (((c == 95) || (c == 36)) || (c == 46))) { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+pub fn docTagBoundary(mut m: [u8], mut g: G, c: u32) -> u32 {
+    let t0: u32 = lexIsSpace(mut m, mut g, c)
+    (t0 | ((m[c.to_u64() + 13664].to_u32() >> 1) & 1))
+}
+
+@overflow(wrap)
+pub fn emitDocCommentRange(mut m: [u8], mut g: G, lhs: u32, rhs: u32, skip: u32) {
+    let seg: u32 = 0
+    let p: u32 = 0
+    let e: u32 = 0
+    let q: u32 = 0
+    let b: u32 = 0
+    let c: u32 = 0
+    let depth: u32 = 0
+    let isParam: u32 = 0
+    let unbalancedEnd: u32 = 0
+    let j: u32 = 0
+    seg = lhs
+    p = (lhs + skip)
+    while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
+        let t1: u32 = scanFindSpecial(mut m, mut g, p, rhs, 64, 0, 0)
+        p = t1
+        if (p >= rhs) {
+            break
+        }
+        c = 32
+        if (p > lhs) {
+            c = m[(p - 1).to_u64()].to_u32()
+        }
+        let t2: u32 = docTagBoundary(mut m, mut g, c)
+        if (t2 == 0) {
+            p = (p + 1)
+            continue
+        }
+        e = (p + 1)
+        if (e >= rhs) {
+            p = e
+            continue
+        }
+        if (((m[e.to_u64()].to_u32() | 32) - 97) > 25) {
+            p = e
+            continue
+        }
+        while true {
+            g.fuel = g.fuel.saturating_sub(1)
+            e = (e + 1)
+            if (e >= rhs) {
                 break
             }
-            if (c == 92) {
-                g.ptr = (g.ptr + 1)
-                let t2: u32 = tsxByte(mut m, mut g, g.ptr)
-                c = t2
-                if ((c == 10) || (c == 13)) {
+            c = m[e.to_u64()].to_u32()
+            if (((c | 32) - 97) <= 25) {
+                continue
+            }
+            if ((c - 48) <= 9) {
+                continue
+            }
+            break
+        }
+        emitTok(mut m, mut g, 5, seg, p)
+        emitTok(mut m, mut g, 64, p, e)
+        let t4: u32 = isParamTag(mut m, mut g, (p + 1), e)
+        isParam = t4
+        seg = e
+        p = e
+        while true {
+            let t6: u32 = blanksEnd(mut m, mut g, p, rhs)
+            q = t6
+            if (q >= rhs) {
+                break
+            }
+            if (m[q.to_u64()].to_u32() != 123) {
+                break
+            }
+            b = (q + 1)
+            depth = 1
+            while true {
+                g.fuel = g.fuel.saturating_sub(1)
+                if (b >= rhs) {
+                    unbalancedEnd = b
                     j = 1
                     break
                 }
-                if (g.ptr < g.end) {
-                    g.ptr = (g.ptr + 1)
+                c = m[b.to_u64()].to_u32()
+                if ((m[c.to_u64() + 13152].to_u32() & 8) != 0) {
+                    unbalancedEnd = b
+                    j = 1
+                    break
                 }
-                continue
-            }
-            if ((c - 91) <= 2) {
-                inClass = (if (c == 91) { 1u32 } else { 0u32 })
-            }
-            if ((c == 47) && (inClass == 0)) {
-                g.ptr = (g.ptr + 1)
+                if ((b < unbalancedEnd) && (c == 64)) {
+                    let t8: u32 = docTagBoundary(mut m, mut g, m[(b - 1).to_u64()].to_u32())
+                    if (t8 != 0) {
+                        j = 1
+                        break
+                    }
+                }
+                if (c == 123) {
+                    depth = (depth + 1)
+                }
+                if (c == 125) {
+                    depth = (depth - 1)
+                }
+                b = (b + 1)
+                if (depth != 0) {
+                    continue
+                }
                 break
             }
-            g.ptr = (g.ptr + 1)
-            continue
-        }
-        if j == 1 {
-            j = 0
+            if j == 1 {
+                j = 0
+                break
+            }
+            emitTok(mut m, mut g, 5, seg, q)
+            emitTok(mut m, mut g, 32, q, (q + 1))
+            emitTok(mut m, mut g, 70, (q + 1), (b - 1))
+            emitTok(mut m, mut g, 32, (b - 1), b)
+            seg = b
+            p = b
             break
         }
-        while true {
-            if g.fuel == 0 {
-                return 0
-            }
-            g.fuel -= 1
-            if (g.ptr >= g.end) {
+        if (isParam != 0) {
+            while true {
+                let t10: u32 = blanksEnd(mut m, mut g, p, rhs)
+                q = t10
+                if (q >= rhs) {
+                    break
+                }
+                if (m[q.to_u64()].to_u32() == 91) {
+                    q = (q + 1)
+                }
+                b = q
+                while true {
+                    g.fuel = g.fuel.saturating_sub(1)
+                    if (b >= rhs) {
+                        break
+                    }
+                    let t12: u32 = docNameChar(mut m, mut g, m[b.to_u64()].to_u32())
+                    if (t12 == 0) {
+                        break
+                    }
+                    b = (b + 1)
+                    continue
+                }
+                if (b == q) {
+                    break
+                }
+                emitTok(mut m, mut g, 5, seg, q)
+                emitTok(mut m, mut g, 71, q, b)
+                seg = b
+                p = b
                 break
             }
-            if (((m[g.ptr.to_u64()].to_u32() | 32) - 97) > 25) {
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            continue
         }
-        return 58
-    }
-    1
-}
-
-@overflow(wrap)
-pub fn rxAllowedAfter(mut m: [u8], mut g: G, t: u32) -> u32 {
-    if (t == 63) {
-        let t1: u32 = g.nlBefore
-        let t0: u32 = afterModuleSpecifier(mut m, mut g)
-        return (t1 & t0)
-    }
-    if (t == 56) {
-        return g.rxCloser
-    }
-    if (t == 50) {
-        return g.rxCloser
-    }
-    if ((t - 118) <= (134u32 - 118)) {
-        let t4: u32 = (if (t == 120) { 1u32 } else { 0u32 })
-        let t3: u32 = (if (t == 123) { 1u32 } else { 0u32 })
-        let t2: u32 = brkTopKind(mut m, mut g)
-        return (t4 | (t3 & (t2 & (if ((m[g.prevLto.to_u64() + 22608].to_u32() & 1) != 0) { 1u32 } else { 0u32 }))))
-    }
-    if (t == 10) {
-        return 1
-    }
-    if ((m[t.to_u64() + 22608].to_u32() & 1) != 0) {
-        return 0
-    }
-    if ((t == 47) || (t == 34)) {
-        return 0
-    }
-    1
-}
-
-@overflow(wrap)
-pub fn jsLineEnd(mut m: [u8], mut g: G) {
-    while true {
-        if g.fuel == 0 {
-            return
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, 226, 0, 1)
-        if g.fuel == 0 {
-            return
-        }
-        g.ptr = t1
-        if ((g.ptr + 3) > g.end) {
-            return
-        }
-        if (m[g.ptr.to_u64()].to_u32() != 226) {
-            return
-        }
-        if ((std.bytes.load_u32_le(m, g.ptr.to_u64()) & 16711679) == 11043042) {
-            return
-        }
-        g.ptr = (g.ptr + 3)
         continue
     }
+    emitTok(mut m, mut g, 5, seg, rhs)
 }
 
 @overflow(wrap)
-pub fn regexpAllowed(mut m: [u8], mut g: G) -> u32 {
-    let t0: u32 = rxAllowedAfter(mut m, mut g, g.lto)
-    t0
-}
-
-@overflow(wrap)
-pub fn jsxCanStart(mut m: [u8], mut g: G, t: u32) -> u32 {
-    if (t == 63) {
-        return 0
+pub fn emitDocComment(mut m: [u8], mut g: G, lhs: u32, rhs: u32) {
+    emitDocCommentRange(mut m, mut g, lhs, rhs, 3)
+    if g.fuel == 0 {
+        return
     }
-    if (t == 41) {
-        let t0: u32 = ternaryCount(mut m, mut g)
-        if ((t0 == 0) && (g.brkSp <= 1024)) {
-            return 0
-        }
-    }
-    let t1: u32 = rxAllowedAfter(mut m, mut g, t)
-    t1
-}
-
-@overflow(wrap)
-pub fn afterModuleSpecifier(mut m: [u8], mut g: G) -> u32 {
-    let t: u32 = 0
-    t = g.prevLto
-    (if ((t == 121) || ((t == 92) || (t == 85))) { 1u32 } else { 0u32 })
-}
-
-@overflow(wrap)
-pub fn parenIsCtrl(mut m: [u8], mut g: G) -> u32 {
-    (if ((m[g.lto.to_u64() + 22608].to_u32() & 4) != 0) { 1u32 } else { 0u32 })
-}
-
-@overflow(wrap)
-pub fn braceIsBlock(mut m: [u8], mut g: G) -> u32 {
-    let t0: u32 = regexpAllowed(mut m, mut g)
-    if (t0 == 0) {
-        return 1
-    }
-    (if ((m[g.lto.to_u64() + 22608].to_u32() & 2) != 0) { 1u32 } else { 0u32 })
 }

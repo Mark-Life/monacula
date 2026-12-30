@@ -3,42 +3,439 @@
 namespace monacula.colors.gen
 
 @overflow(wrap)
-pub fn xmlNameStart(mut m: [u8], mut g: G, c: u32) -> u32 {
-    (if ((c >= 128) || ((((c | 32) - 97) <= 25) || ((c == 95) || (c == 58)))) { 1u32 } else { 0u32 })
-}
-
-@overflow(wrap)
-pub fn xmlScanName(mut m: [u8], mut g: G) {
+pub fn hlXml(mut m: [u8], mut g: G) {
+    let streamRoot: u32 = 0
     let c: u32 = 0
+    let lhs: u32 = 0
+    let name: u32 = 0
+    let liveRoot: u32 = 0
+    liveRoot = g.liveEntering
+    g.liveEntering = 0
+    if (g.liveSuspended != 0) {
+        g.liveSuspended = 0
+        streamRoot = std.bytes.load_u32_le(m, 103040)
+    } else {
+        lexEmitLeadingContinuation(mut m, mut g)
+        if ((g.streaming & (if (g.streamDepth == 0) { 1u32 } else { 0u32 })) != 0) {
+            g.streamWindow = 10160
+            streamRoot = 1
+            g.streamDepth = streamRoot
+            if (g.streamReset == 0) {
+            }
+        }
+    }
     while true {
         if g.fuel == 0 {
             return
         }
         g.fuel -= 1
-        scanIdentRun(mut m, mut g, 45)
-        if g.fuel == 0 {
-            return
+        if (g.ptr >= g.liveLimit) {
+            if (liveRoot != 0) {
+                std.bytes.store_u32_le_slice(mut m, 103040, streamRoot)
+                g.liveSuspended = 1
+                return
+            }
         }
         if (g.ptr >= g.end) {
-            return
+            break
         }
+        lhs = g.ptr
+        let t1: u32 = lexFindEither(mut m, mut g, g.ptr, 60, 38)
+        g.ptr = t1
+        emitTok(mut m, mut g, 0, lhs, g.ptr)
+        if (g.ptr >= g.end) {
+            break
+        }
+        lhs = g.ptr
         c = m[g.ptr.to_u64()].to_u32()
-        if ((c != 46) && (c != 58)) {
-            return
+        if (c == 38) {
+            let t2: u32 = xmlEntity(mut m, mut g)
+            if g.fuel == 0 {
+                return
+            }
+            if (t2 == 0) {
+                g.ptr = (g.ptr + 1)
+                emitTok(mut m, mut g, 0, lhs, g.ptr)
+            }
+            continue
+        }
+        c = (if ((g.ptr + 1) < g.end) { m[g.ptr.to_u64() + 1].to_u32() } else { 0u32 })
+        if (c == 33) {
+            if (((g.ptr + 4) <= g.end) && (std.bytes.load_u32_le(m, g.ptr.to_u64()) == 757932348)) {
+                xmlSection(mut m, mut g, lhs, 4, 1, 4)
+                if g.fuel == 0 {
+                    return
+                }
+                continue
+            }
+            if ((g.ptr + 9) <= g.end) {
+                if ((std.bytes.load_u64_le(m, g.ptr.to_u64()) == 4707459271952638268) && (m[g.ptr.to_u64() + 8].to_u32() == 91)) {
+                    xmlSection(mut m, mut g, lhs, 9, 2, 53)
+                    if g.fuel == 0 {
+                        return
+                    }
+                    continue
+                }
+                if ((std.bytes.load_u64_le(m, g.ptr.to_u64()) == 5789751444030890300) && (m[g.ptr.to_u64() + 8].to_u32() == 69)) {
+                    xmlDoctype(mut m, mut g, lhs)
+                    if g.fuel == 0 {
+                        return
+                    }
+                    continue
+                }
+            }
+        }
+        if (c == 63) {
+            xmlSection(mut m, mut g, lhs, 2, 3, 27)
+            if g.fuel == 0 {
+                return
+            }
+            continue
         }
         g.ptr = (g.ptr + 1)
+        if (c == 47) {
+            g.ptr = (g.ptr + 1)
+        }
+        name = g.ptr
+        let t4: u32 = (if (g.ptr < g.end) { 1u32 } else { 0u32 })
+        let t3: u32 = xmlNameStart(mut m, mut g, m[g.ptr.to_u64()].to_u32())
+        if ((t4 & t3) != 0) {
+            emitTok(mut m, mut g, 33, lhs, name)
+            xmlScanName(mut m, mut g)
+            if g.fuel == 0 {
+                return
+            }
+            emitTok(mut m, mut g, 49, name, g.ptr)
+            let t5: u32 = xmlAttrs(mut m, mut g, 0)
+            if g.fuel == 0 {
+                return
+            }
+            continue
+        }
+        g.ptr = (lhs + 1)
+        emitTok(mut m, mut g, 0, lhs, g.ptr)
         continue
+    }
+    if (streamRoot != 0) {
+        g.streamDepth = 0
     }
 }
 
 @overflow(wrap)
-pub fn xmlQuotedBody(mut m: [u8], mut g: G, quote: u32, lhs: u32) -> u32 {
+pub fn xmlStreamResumeTag(mut m: [u8], mut g: G) -> u32 {
+    let status: u32 = 0
+    if (g.streamC != 0) {
+        let t0: u32 = xmlDoctypeBody(mut m, mut g, g.ptr, g.streamA, g.streamB)
+        if g.fuel == 0 {
+            return 0
+        }
+        status = t0
+    } else {
+        let t1: u32 = xmlAttrs(mut m, mut g, g.streamB)
+        if g.fuel == 0 {
+            return 0
+        }
+        status = t1
+    }
+    if ((status == 0) && (g.ptr == g.eof)) {
+        return 1
+    }
+    g.streamRegionKind = 0
+    g.streamMode = 0
+    0
+}
+
+@overflow(wrap)
+pub fn rawTextKind(mut m: [u8], mut g: G, lhs: u32, rhs: u32) -> u32 {
+    let len: u32 = 0
+    let w: u64 = 0
+    len = (rhs - lhs)
+    if ((len - 5) <= 1) {
+        w = ((std.bytes.load_u64_le(m, lhs.to_u64()) | 35322350018592) & ((1u64 << (len << 3).to_u64()) - 1))
+        return ((if (w == 128026154263411) { 1u32 } else { 0u32 }) | ((if (w == 435611595891) { 1u32 } else { 0u32 }) << 1))
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn isRawTextClose(mut m: [u8], mut g: G, p: u32, kind: u32) -> u32 {
+    let n: u32 = 0
+    let t: u32 = 0
+    let tp: u32 = 0
+    n = (if (kind == 1) { 7u32 } else { 6u32 })
+    tp = ((p + n) + 1)
+    if (tp > g.end) {
+        return 0
+    }
+    if (((std.bytes.load_u64_le(m, p.to_u64() + 1) | 2314885530818453504) & ((1u64 << (n << 3).to_u64()) - 1)) != (if (kind == 1) { 32774695491433263u64 } else { 111516568548143u64 })) {
+        return 0
+    }
+    if (tp >= g.end) {
+        return 1
+    }
+    t = m[tp.to_u64()].to_u32()
+    (if (((t == 62) || (t == 47)) || ((t == 32) || ((t - 9) <= 4))) { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+pub fn htmlTextKind(mut m: [u8], mut g: G, p: u32, len: u32) -> u32 {
+    if (len == 8) {
+        if ((std.bytes.load_u64_le(m, p.to_u64()) | 2314885530818453536) == 7018141357218227572) {
+            return 60
+        }
+    }
+    if (len == 5) {
+        if (((std.bytes.load_u64_le(m, p.to_u64()) | 137977929760) & 1099511627775) == 435611265396) {
+            return 61
+        }
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn htmlRcdata(mut m: [u8], mut g: G, kind: u32) {
+    let from: u32 = 0
+    let name: u32 = 0
+    let len: u32 = 0
+    let c: u32 = 0
+    len = (if (kind == 60) { 8u32 } else { 5u32 })
+    from = g.ptr
+    while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
+        let t1: u32 = lexFindEither(mut m, mut g, g.ptr, 60, 38)
+        g.ptr = t1
+        if (g.ptr >= g.end) {
+            break
+        }
+        if (m[g.ptr.to_u64()].to_u32() == 38) {
+            emitTok(mut m, mut g, 0, from, g.ptr)
+            from = g.ptr
+            let t2: u32 = htmlEntity(mut m, mut g)
+            if (t2 != 0) {
+                from = g.ptr
+                continue
+            }
+        } else {
+            name = (g.ptr + 2)
+            if ((m[g.ptr.to_u64() + 1].to_u32() == 47) && ((name + len) <= g.end)) {
+                let t3: u32 = templateByte(mut m, mut g, (name + len))
+                c = t3
+                let t4: u32 = lexIsSpace(mut m, mut g, c)
+                if ((t4 | ((m[c.to_u64() + 13408].to_u32() >> 1) & 1)) != 0) {
+                    let t5: u32 = htmlTextKind(mut m, mut g, name, len)
+                    if (t5 != 0) {
+                        break
+                    }
+                }
+            }
+        }
+        g.ptr = (g.ptr + 1)
+        continue
+    }
+    emitTok(mut m, mut g, 0, from, g.ptr)
+    streamSetRegion(mut m, mut g, kind)
+}
+
+@overflow(wrap)
+pub fn htmlEntity(mut m: [u8], mut g: G) -> u32 {
+    let q: u32 = 0
+    let c: u32 = 0
+    let hex: u32 = 0
+    let j: u32 = 0
+    q = (g.ptr + 1)
+    if ((q < g.end) && (m[q.to_u64()].to_u32() == 35)) {
+        q = (q + 1)
+    }
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        if (q >= g.end) {
+            break
+        }
+        if ((q - g.ptr) > 32) {
+            break
+        }
+        c = m[q.to_u64()].to_u32()
+        while true {
+            if ((c - 48) <= 9) {
+                break
+            }
+            if (((c | 32) - 97) <= 25) {
+                break
+            }
+            j = 1
+            break
+        }
+        if j == 1 {
+            j = 0
+            break
+        }
+        q = (q + 1)
+        continue
+    }
+    if (((q - g.ptr) <= (if (m[g.ptr.to_u64() + 1].to_u32() == 35) { 2u32 } else { 1u32 })) || ((q >= g.end) || (m[q.to_u64()].to_u32() != 59))) {
+        return 0
+    }
+    if (m[g.ptr.to_u64() + 1].to_u32() == 35) {
+        c = (g.ptr + 2)
+        hex = (if ((m[c.to_u64()].to_u32() | 32) == 120) { 1u32 } else { 0u32 })
+        c = (c + hex)
+        if (c >= q) {
+            return 0
+        }
+        while true {
+            g.fuel = g.fuel.saturating_sub(1)
+            if ((((if ((m[c.to_u64()].to_u32() - 48) <= 9) { 1u32 } else { 0u32 }) | (hex & (if (((m[c.to_u64()].to_u32() | 32) - 97) <= 5) { 1u32 } else { 0u32 }))).leading_zeros() >> 5) != 0) {
+                return 0
+            }
+            c = (c + 1)
+            if (c < q) {
+                continue
+            }
+            break
+        }
+    }
+    emitTok(mut m, mut g, 47, g.ptr, (q + 1))
+    g.ptr = (q + 1)
+    1
+}
+
+@overflow(wrap)
+pub fn htmlComment(mut m: [u8], mut g: G, lhs: u32) {
+    xmlSection(mut m, mut g, lhs, 4, 1, 4)
+    if g.fuel == 0 {
+        return
+    }
+}
+
+@overflow(wrap)
+pub fn htmlDecl(mut m: [u8], mut g: G, lhs: u32, pi: u32, hl: u32) {
+    let p: u32 = 0
+    p = (g.ptr + 2)
+    while true {
+        if g.fuel == 0 {
+            return
+        }
+        g.fuel -= 1
+        let t1: u32 = lexFindByte(mut m, mut g, p, 62)
+        p = t1
+        if (p >= g.end) {
+            break
+        }
+        if ((pi == 0) || (m[(p - 1).to_u64()].to_u32() == 63)) {
+            break
+        }
+        p = (p + 1)
+        continue
+    }
+    g.ptr = (if (p < g.end) { (p + 1) } else { g.end })
+    emitTok(mut m, mut g, hl, lhs, g.ptr)
+    if ((p >= g.end) && (g.ptr == g.eof)) {
+        streamSetFixed32(mut m, mut g, (if (pi != 0) { 15935u32 } else { 62u32 }), (pi + 1), hl)
+    }
+}
+
+@overflow(wrap)
+pub fn htmlBang(mut m: [u8], mut g: G, c: u32) {
+    let c: u32 = c
+    let lhs: u32 = 0
+    let p: u32 = 0
+    let e: u32 = 0
+    lhs = g.ptr
+    if (c == 63) {
+        scanToLineEnd(mut m, mut g)
+        e = g.ptr
+        c = e
+        p = (lhs + 2)
+        while true {
+            if g.fuel == 0 {
+                return
+            }
+            g.fuel -= 1
+            let t1: u32 = lexFindEither(mut m, mut g, p, 62, 10)
+            p = t1
+            if (p >= e) {
+                break
+            }
+            p = (p + 1)
+            if (c == e) {
+                c = p
+            }
+            if (m[(p - 2).to_u64()].to_u32() == 63) {
+                c = p
+                break
+            }
+            continue
+        }
+        g.ptr = c
+        emitTok(mut m, mut g, 4, lhs, g.ptr)
+        return
+    }
+    if (((lhs + 4) <= g.end) && (std.bytes.load_u32_le(m, lhs.to_u64()) == 757932348)) {
+        htmlComment(mut m, mut g, lhs)
+        if g.fuel == 0 {
+            return
+        }
+        return
+    }
+    if (((lhs + 9) <= g.end) && ((std.bytes.load_u64_le(m, lhs.to_u64()) == 4707459271952638268) && (m[lhs.to_u64() + 8].to_u32() == 91))) {
+        xmlSection(mut m, mut g, lhs, 9, 2, 53)
+        if g.fuel == 0 {
+            return
+        }
+        return
+    }
+    htmlDecl(mut m, mut g, lhs, 0, 50)
+    if g.fuel == 0 {
+        return
+    }
+}
+
+@overflow(wrap)
+pub fn htmlNameEnd(mut m: [u8], mut g: G, q: u32) -> u32 {
+    let q: u32 = q
+    let c: u32 = 0
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        if (q >= g.end) {
+            break
+        }
+        c = m[q.to_u64()].to_u32()
+        if ((m[c.to_u64() + 13408].to_u32() & 4) != 0) {
+            break
+        }
+        q = (q + 1)
+        continue
+    }
+    q
+}
+
+@overflow(wrap)
+pub fn htmlValueEnd(mut m: [u8], mut g: G, q: u32) -> u32 {
+    let q: u32 = q
+    let c: u32 = 0
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        if (q >= g.end) {
+            break
+        }
+        c = m[q.to_u64()].to_u32()
+        if ((m[c.to_u64() + 13408].to_u32() & 8) != 0) {
+            break
+        }
+        q = (q + 1)
+        continue
+    }
+    q
+}
+
+@overflow(wrap)
+pub fn htmlQuotedBody(mut m: [u8], mut g: G, quote: u32, lhs: u32) -> u32 {
     let quote: u32 = quote
     let p: u32 = 0
     let t0: u32 = lexFindByte(mut m, mut g, g.ptr, quote)
-    if g.fuel == 0 {
-        return 0
-    }
     p = t0
     if (p < g.end) {
         g.ptr = (p + 1)
@@ -47,411 +444,22 @@ pub fn xmlQuotedBody(mut m: [u8], mut g: G, quote: u32, lhs: u32) -> u32 {
         g.ptr = g.end
     }
     emitTok(mut m, mut g, 44, lhs, g.ptr)
-    if g.fuel == 0 {
-        return 0
-    }
     quote
 }
 
 @overflow(wrap)
-pub fn xmlSection(mut m: [u8], mut g: G, lhs: u32, skip: u32, kind: u32, hl: u32) {
-    let closed: u32 = 0
-    let closeMask: u32 = 0
-    let closeOff: u32 = 0
-    let closeWord: u32 = 0
-    let hit: u32 = 0
-    let mask: u32 = 0
-    let rem: u32 = 0
-    let w: simd<u8, 16> = std.simd.u8x16.splat(0)
-    let j: u32 = 0
-    if (kind == 3) {
-        closeWord = 15935
-        closeMask = 65535
-        closeOff = 1
-    } else {
-        closeWord = (if (kind == 1) { 4074797u32 } else { 4087133u32 })
-        closeMask = 16777215
-        closeOff = 2
+pub fn htmlLangName(mut m: [u8], mut g: G, kind: u32, lhs: u32, rhs: u32) -> u32 {
+    let kind: u32 = kind
+    let w: u32 = 0
+    if ((kind & 4294967294) == 60) {
+        return kind
     }
-    g.ptr = (g.ptr + skip)
-    if (g.ptr > g.end) {
-        g.ptr = g.end
+    kind = (kind & 63)
+    if ((rhs - lhs) == 4) {
+        w = (std.bytes.load_u32_le(m, lhs.to_u64()) | 538976288)
+        if (((w == 1735287148) && (kind != 18)) || ((w == 1701869940) && ((kind & 4294967279) == 1))) {
+            kind = (kind | 64)
+        }
     }
-    while true {
-        if g.fuel == 0 {
-            return
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.end) {
-            g.ptr = g.end
-            break
-        }
-        rem = (g.end - g.ptr)
-        w = std.simd.u8x16.load(m, g.ptr.to_u64())
-        mask = (w == std.simd.u8x16.splat(62)).bitmask()
-        if (rem < 16) {
-            mask = (mask & ((1u32 << rem) - 1))
-        }
-        while true {
-            if g.fuel == 0 {
-                return
-            }
-            g.fuel -= 1
-            if (mask == 0) {
-                break
-            }
-            hit = (g.ptr + mask.trailing_zeros())
-            if ((std.bytes.load_u32_le(m, (hit - closeOff).to_u64()) & closeMask) == closeWord) {
-                g.ptr = (hit + 1)
-                closed = 1
-                j = 1
-                break
-            }
-            mask = (mask & (mask - 1))
-            continue
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        if (rem <= 16) {
-            g.ptr = g.end
-            break
-        }
-        g.ptr = (g.ptr + 16)
-        continue
-    }
-    emitTok(mut m, mut g, hl, lhs, g.ptr)
-    if g.fuel == 0 {
-        return
-    }
-    if (closed == 0) {
-        streamSetFixed32(mut m, mut g, closeWord, (closeOff + 1), hl)
-    }
-}
-
-@overflow(wrap)
-pub fn xmlDoctypeBody(mut m: [u8], mut g: G, lhs: u32, depth: u32, quote: u32) -> u32 {
-    let depth: u32 = depth
-    let quote: u32 = quote
-    let c: u32 = 0
-    let closed: u32 = 0
-    let p: u32 = 0
-    let nextQuote: u32 = 0
-    let nextStop: u32 = 0
-    let open: u32 = 0
-    p = g.ptr
-    open = p
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        if (p >= g.end) {
-            break
-        }
-        if (quote != 0) {
-            let t1: u32 = lexFindByte(mut m, mut g, p, (if (quote < 40) { quote } else { 62u32 }))
-            if g.fuel == 0 {
-                return 0
-            }
-            p = t1
-            if (p >= g.end) {
-                break
-            }
-            p = (p + 1)
-            if ((quote >= 40) && ((p < (open + (if (quote == 45) { 3u32 } else { 2u32 }))) || ((m[(p - 2).to_u64()].to_u32() != quote) || ((quote == 45) && (m[(p - 3).to_u64()].to_u32() != 45))))) {
-                continue
-            }
-            quote = 0
-            continue
-        }
-        if (nextStop < p) {
-            let t2: u32 = scanFind3(mut m, mut g, p, 91, 93, 62)
-            if g.fuel == 0 {
-                return 0
-            }
-            nextStop = t2
-        }
-        if (nextQuote < p) {
-            let t3: u32 = scanFind3(mut m, mut g, p, 34, 39, 60)
-            if g.fuel == 0 {
-                return 0
-            }
-            nextQuote = t3
-        }
-        p = (if (nextStop < nextQuote) { nextStop } else { nextQuote })
-        if (p >= g.end) {
-            break
-        }
-        c = m[p.to_u64()].to_u32()
-        p = (p + 1)
-        if ((c == 34) || (c == 39)) {
-            quote = c
-            continue
-        }
-        if (c == 60) {
-            let t4: u32 = templateByte(mut m, mut g, p)
-            c = t4
-            if (c == 63) {
-                quote = c
-                p = (p + 1)
-                open = p
-            }
-            if (((p + 3) <= g.end) && (std.bytes.load_u32_le(m, (p - 1).to_u64()) == 757932348)) {
-                quote = 45
-                p = (p + 3)
-                open = p
-            }
-            continue
-        }
-        if (c == 91) {
-            depth = (depth + 1)
-            continue
-        }
-        if (c == 93) {
-            if (depth > 0) {
-                depth = (depth - 1)
-            }
-            continue
-        }
-        if (depth == 0) {
-            closed = 1
-            break
-        }
-        continue
-    }
-    g.ptr = (if (p < g.end) { p } else { g.end })
-    emitTok(mut m, mut g, 50, lhs, g.ptr)
-    if g.fuel == 0 {
-        return 0
-    }
-    if (((if (closed == 0) { 1u32 } else { 0u32 }) & (g.streaming & (if (g.ptr == g.eof) { 1u32 } else { 0u32 }))) != 0) {
-        streamSetRegion(mut m, mut g, 10)
-        g.streamA = depth
-        g.streamB = quote
-        g.streamC = 1
-    }
-    closed
-}
-
-@overflow(wrap)
-pub fn xmlDoctype(mut m: [u8], mut g: G, lhs: u32) {
-    g.ptr = (g.ptr + 2)
-    let t0: u32 = xmlDoctypeBody(mut m, mut g, lhs, 0, 0)
-    if g.fuel == 0 {
-        return
-    }
-}
-
-@overflow(wrap)
-pub fn xmlEntity(mut m: [u8], mut g: G) -> u32 {
-    let lhs: u32 = 0
-    let c: u32 = 0
-    lhs = g.ptr
-    g.ptr = (g.ptr + 1)
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.end) {
-            break
-        }
-        if ((g.ptr - lhs) > 32) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == 59) {
-            if (g.ptr == (lhs + 1)) {
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            emitTok(mut m, mut g, 47, lhs, g.ptr)
-            if g.fuel == 0 {
-                return 0
-            }
-            return 1
-        }
-        let t1: u32 = lexIsIdentContinue(mut m, mut g, c)
-        if (((t1 | (if (c == 35) { 1u32 } else { 0u32 })).leading_zeros() >> 5) != 0) {
-            break
-        }
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-    g.ptr = lhs
-    0
-}
-
-@overflow(wrap)
-pub fn wikiEntity(mut m: [u8], mut g: G) -> u32 {
-    let lhs: u32 = 0
-    let c: u32 = 0
-    lhs = g.ptr
-    g.ptr = (g.ptr + 1)
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.end) {
-            break
-        }
-        if ((g.ptr - lhs) > 32) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == 59) {
-            if (g.ptr == (lhs + 1)) {
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            emitTok(mut m, mut g, 47, lhs, g.ptr)
-            if g.fuel == 0 {
-                return 0
-            }
-            return 1
-        }
-        let t1: u32 = lexIsIdentContinue(mut m, mut g, c)
-        if (((t1 | (if (c == 35) { 1u32 } else { 0u32 })).leading_zeros() >> 5) != 0) {
-            break
-        }
-        g.ptr = (g.ptr + 1)
-        continue
-    }
-    g.ptr = lhs
-    let t2: u32 = 0
-    t2
-}
-
-@overflow(wrap)
-pub fn xmlAttrs(mut m: [u8], mut g: G, quote: u32) -> u32 {
-    let quote: u32 = quote
-    let c: u32 = 0
-    let lhs: u32 = 0
-    let j: u32 = 0
-    if (quote != 0) {
-        let t0: u32 = xmlQuotedBody(mut m, mut g, quote, g.ptr)
-        if g.fuel == 0 {
-            return 0
-        }
-        quote = t0
-    }
-    let r1: u32 = 0
-    while true {
-        while true {
-            if g.fuel == 0 {
-                return 0
-            }
-            g.fuel -= 1
-            if (g.ptr >= g.end) {
-                if ((g.streaming & (if (g.ptr == g.eof) { 1u32 } else { 0u32 })) != 0) {
-                    streamSetRegion(mut m, mut g, 10)
-                    g.streamA = 0
-                    g.streamB = quote
-                    g.streamC = 0
-                }
-                r1 = 0
-                j = 1
-                break
-            }
-            lhs = g.ptr
-            c = m[g.ptr.to_u64()].to_u32()
-            let t4: u32 = lexIsSpace(mut m, mut g, c)
-            if (t4 != 0) {
-                scanWhitespace(mut m, mut g)
-                if g.fuel == 0 {
-                    return 0
-                }
-                emitGap(mut m, mut g, lhs, g.ptr)
-                continue
-            }
-            if (c == 62) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 33, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return 0
-                }
-                r1 = 1
-                j = 1
-                break
-            }
-            if ((c == 47) && (((g.ptr + 1) < g.end) && (m[g.ptr.to_u64() + 1].to_u32() == 62))) {
-                g.ptr = (g.ptr + 2)
-                emitTok(mut m, mut g, 33, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return 0
-                }
-                r1 = 2
-                j = 1
-                break
-            }
-            if (c == 61) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 36, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return 0
-                }
-                continue
-            }
-            if ((c == 34) || (c == 39)) {
-                g.ptr = (g.ptr + 1)
-                let t5: u32 = xmlQuotedBody(mut m, mut g, c, lhs)
-                if g.fuel == 0 {
-                    return 0
-                }
-                quote = t5
-                continue
-            }
-            let t6: u32 = xmlNameStart(mut m, mut g, c)
-            if (t6 != 0) {
-                xmlScanName(mut m, mut g)
-                if g.fuel == 0 {
-                    return 0
-                }
-                emitTok(mut m, mut g, 1, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return 0
-                }
-                continue
-            }
-            if (c == 60) {
-                r1 = 0
-                j = 1
-                break
-            }
-            g.ptr = (g.ptr + 1)
-            while true {
-                if g.fuel == 0 {
-                    return 0
-                }
-                g.fuel -= 1
-                if (g.ptr >= g.end) {
-                    break
-                }
-                c = m[g.ptr.to_u64()].to_u32()
-                let t8: u32 = lexIsSpace(mut m, mut g, c)
-                if (t8 != 0) {
-                    break
-                }
-                if ((c == 62) || (c == 60)) {
-                    break
-                }
-                g.ptr = (g.ptr + 1)
-                continue
-            }
-            emitTok(mut m, mut g, 44, lhs, g.ptr)
-            if g.fuel == 0 {
-                return 0
-            }
-            continue
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        return 0
-    }
-    r1
+    kind
 }

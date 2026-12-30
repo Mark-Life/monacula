@@ -3,483 +3,121 @@
 namespace monacula.colors.gen
 
 @overflow(wrap)
-pub fn hlCsv(mut m: [u8], mut g: G) {
-    hlCsvImpl(mut m, mut g, 44, 1)
-    if g.fuel == 0 {
-        return
-    }
-}
-
-@overflow(wrap)
-pub fn hlTsv(mut m: [u8], mut g: G) {
-    hlCsvImpl(mut m, mut g, 9, 0)
-    if g.fuel == 0 {
-        return
-    }
-}
-
-@overflow(wrap)
-pub fn csvColumnTok(mut m: [u8], mut g: G, col: u32) -> u32 {
-    (((((44u64 | (55u64 << 8)) | ((17u64 << 16) | (24u64 << 24))) | (((14u64 << 32) | (25u64 << 40)) | ((29u64 << 48) | (60u64 << 56)))) >> (col << 3).to_u64()).to_u32() & 255)
-}
-
-@overflow(wrap)
-pub fn hlCsvImpl(mut m: [u8], mut g: G, delim: u32, quoting: u32) {
-    let delim: u32 = delim
-    let quoting: u32 = quoting
-    let streamRoot: u32 = 0
-    let c: u32 = 0
-    let col: u32 = 0
-    let lhs: u32 = 0
-    let p: u32 = 0
-    let quoted: u32 = 0
-    let tok: u32 = 0
-    let liveRoot: u32 = 0
-    let j: u32 = 0
-    liveRoot = g.liveEntering
-    g.liveEntering = 0
-    if (g.liveSuspended != 0) {
-        g.liveSuspended = 0
-        delim = std.bytes.load_u32_le(m, 103040)
-        quoting = std.bytes.load_u32_le(m, 103044)
-        streamRoot = std.bytes.load_u32_le(m, 103048)
-        col = std.bytes.load_u32_le(m, 103052)
-        quoted = std.bytes.load_u32_le(m, 103056)
-    } else {
-        lexEmitLeadingContinuation(mut m, mut g)
-        if ((g.streaming & (if (g.streamDepth == 0) { 1u32 } else { 0u32 })) != 0) {
-            g.streamWindow = 10600
-            streamRoot = 1
-            g.streamDepth = streamRoot
-            if (g.streamReset == 0) {
-                col = std.bytes.load_u32_le(m, g.streamWindow.to_u64())
-                quoted = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 4)
-            }
-        }
-    }
-    while true {
-        if g.fuel == 0 {
-            return
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.liveLimit) {
-            if (liveRoot != 0) {
-                std.bytes.store_u32_le_slice(mut m, 103040, delim)
-                std.bytes.store_u32_le_slice(mut m, 103044, quoting)
-                std.bytes.store_u32_le_slice(mut m, 103048, streamRoot)
-                std.bytes.store_u32_le_slice(mut m, 103052, col)
-                std.bytes.store_u32_le_slice(mut m, 103056, quoted)
-                g.liveSuspended = 1
-                return
-            }
-        }
-        if (g.ptr >= g.end) {
-            break
-        }
-        lhs = g.ptr
-        let t1: u32 = csvColumnTok(mut m, mut g, col)
-        tok = t1
-        c = m[g.ptr.to_u64()].to_u32()
-        while true {
-            if (quoted != 0) {
-                let t3: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, 34, 0, 1)
-                if g.fuel == 0 {
-                    return
-                }
-                p = t3
-                emitTok(mut m, mut g, tok, lhs, p)
-                if g.fuel == 0 {
-                    return
-                }
-                g.ptr = p
-                if (p >= g.end) {
-                    j = 1
-                    break
-                }
-                if (m[p.to_u64()].to_u32() != 34) {
-                    g.ptr = (p + 1)
-                    emitGap(mut m, mut g, p, g.ptr)
-                    break
-                }
-                if (((p + 1) < g.end) && (m[p.to_u64() + 1].to_u32() == 34)) {
-                    g.ptr = (p + 2)
-                    emitTok(mut m, mut g, 45, p, g.ptr)
-                    if g.fuel == 0 {
-                        return
-                    }
-                    break
-                }
-                g.ptr = (p + 1)
-                emitTok(mut m, mut g, tok, p, g.ptr)
-                if g.fuel == 0 {
-                    return
-                }
-                quoted = 0
-                break
-            }
-            if (c == delim) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, 35, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return
-                }
-                col = (col + 1)
-                break
-            }
-            if ((c == 10) || (c == 13)) {
-                g.ptr = (g.ptr + 1)
-                if ((c == 13) && ((g.ptr < g.end) && (m[g.ptr.to_u64()].to_u32() == 10))) {
-                    g.ptr = (g.ptr + 1)
-                }
-                emitGap(mut m, mut g, lhs, g.ptr)
-                col = 0
-                break
-            }
-            if ((quoting & (if (c == 34) { 1u32 } else { 0u32 })) != 0) {
-                g.ptr = (g.ptr + 1)
-                emitTok(mut m, mut g, tok, lhs, g.ptr)
-                if g.fuel == 0 {
-                    return
-                }
-                quoted = 1
-                break
-            }
-            let t4: u32 = scanFind3(mut m, mut g, g.ptr, delim, 10, 13)
-            if g.fuel == 0 {
-                return
-            }
-            p = t4
-            emitTok(mut m, mut g, tok, lhs, p)
-            if g.fuel == 0 {
-                return
-            }
-            g.ptr = p
-            break
-        }
-        if j == 1 {
-            j = 0
-            break
-        }
-        continue
-    }
-    if (streamRoot != 0) {
-        g.streamWindow = 10600
-        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64(), col)
-        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 4, quoted)
-        if (g.streamStateLo > 520) {
-            g.streamStateLo = 520
-        }
-        if (g.streamStateHi < 528) {
-            g.streamStateHi = 528
-        }
-        g.streamDepth = 0
-    }
-}
-
-@overflow(wrap)
-pub fn hlCuda(mut m: [u8], mut g: G) {
-    hlCppImpl(mut m, mut g, 1)
-    if g.fuel == 0 {
-        return
-    }
-}
-
-@overflow(wrap)
-pub fn hlCypher(mut m: [u8], mut g: G) {
-    let streamRoot: u32 = 0
-    let c: u32 = 0
-    let c2: u32 = 0
-    let lhs: u32 = 0
-    let rhs: u32 = 0
-    let p: u32 = 0
-    let g_: u32 = 0
-    let hl: u32 = 0
-    let was: u32 = 0
-    let maps: u32 = 0
-    let label: u32 = 0
-    let liveRoot: u32 = 0
-    liveRoot = g.liveEntering
-    g.liveEntering = 0
-    if (g.liveSuspended != 0) {
-        g.liveSuspended = 0
-        streamRoot = std.bytes.load_u32_le(m, 103040)
-        maps = std.bytes.load_u32_le(m, 103044)
-        label = std.bytes.load_u32_le(m, 103048)
-    } else {
-        lexEmitLeadingContinuation(mut m, mut g)
-        if ((g.streaming & (if (g.streamDepth == 0) { 1u32 } else { 0u32 })) != 0) {
-            g.streamWindow = 10608
-            streamRoot = 1
-            g.streamDepth = streamRoot
-            if (g.streamReset == 0) {
-                maps = std.bytes.load_u32_le(m, g.streamWindow.to_u64())
-                label = std.bytes.load_u32_le(m, g.streamWindow.to_u64() + 4)
-            }
-        }
-    }
-    while true {
-        if g.fuel == 0 {
-            return
-        }
-        g.fuel -= 1
-        if (g.ptr >= g.liveLimit) {
-            if (liveRoot != 0) {
-                std.bytes.store_u32_le_slice(mut m, 103040, streamRoot)
-                std.bytes.store_u32_le_slice(mut m, 103044, maps)
-                std.bytes.store_u32_le_slice(mut m, 103048, label)
-                g.liveSuspended = 1
-                return
-            }
-        }
-        lhs = g.ptr
-        scanWhitespace(mut m, mut g)
-        if g.fuel == 0 {
-            return
-        }
-        emitGap(mut m, mut g, lhs, g.ptr)
-        if (g.ptr >= g.end) {
-            break
-        }
-        lhs = g.ptr
-        c = m[lhs.to_u64()].to_u32()
-        let t1: u32 = templateByte(mut m, mut g, (lhs + 1))
-        c2 = t1
-        was = label
-        label = 0
-        if ((c == 47) && (c2 == 47)) {
-            lexLineComment(mut m, mut g, 2, 4)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if ((c == 47) && (c2 == 42)) {
-            lexBlockComment(mut m, mut g, 2, 4)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if ((c == 34) || (c == 39)) {
-            lexString(mut m, mut g, c, 1, 44)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        let t3: u32 = (if (c == 36) { 1u32 } else { 0u32 })
-        let t2: u32 = lexIsIdentContinue(mut m, mut g, c2)
-        if ((t3 & t2) != 0) {
-            g.ptr = (lhs + 1)
-            scanIdentRun(mut m, mut g, 95)
-            if g.fuel == 0 {
-                return
-            }
-            emitTok(mut m, mut g, 60, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        let t4: u32 = lexIsDigit(mut m, mut g, c)
-        let t6: u32 = (if (c == 46) { 1u32 } else { 0u32 })
-        let t5: u32 = lexIsDigit(mut m, mut g, c2)
-        if ((t4 | (t6 & t5)) != 0) {
-            lexScanNumber(mut m, mut g)
-            if g.fuel == 0 {
-                return
-            }
-            emitTok(mut m, mut g, 24, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if (((c >= 128) || ((((c | 32) - 97) <= 25) || (c == 95))) || (c == 96)) {
-            if (c == 96) {
-                let t7: u32 = scanFindSpecial(mut m, mut g, (lhs + 1), g.end, 96, 0, 1)
-                if g.fuel == 0 {
-                    return
-                }
-                g.ptr = t7
-                let t9: u32 = g.ptr
-                let t8: u32 = templateByte(mut m, mut g, g.ptr)
-                g.ptr = (t9 + (if (t8 == 96) { 1u32 } else { 0u32 }))
-            } else {
-                scanIdentRun(mut m, mut g, 95)
-                if g.fuel == 0 {
-                    return
-                }
-            }
-            rhs = g.ptr
-            let t10: u32 = lexSkipSpaceAt(mut m, mut g, rhs)
-            let t11: u32 = templateByte(mut m, mut g, t10)
-            p = t11
-            while true {
-                hl = 55
-                if (was == 1) {
-                    label = 2
-                    break
-                }
-                hl = (if (p == 40) { 14u32 } else { 29u32 })
-                if ((lhs > g.srcBase) && ((m[(lhs - 1).to_u64()].to_u32() == 46) && (((lhs - 1) <= g.srcBase) || (m[(lhs - 2).to_u64()].to_u32() != 46)))) {
-                    break
-                }
-                hl = 29
-                if (((maps & 1) & (if (p == 58) { 1u32 } else { 0u32 })) != 0) {
-                    break
-                }
-                if (c != 96) {
-                    let t13: u32 = lexLowerCopy(mut m, mut g, lhs, rhs, 20320)
-                    let t14: u32 = lexKeywordValue(mut m, mut g, 20320, (20320u32 + t13), 37552, 15, 66)
-                    g_ = t14
-                    hl = g_
-                    if (g_.to_i32() >= 0u32.to_i32()) {
-                        break
-                    }
-                }
-                hl = (if (p == 40) { 14u32 } else { 58u32 })
-                break
-            }
-            emitTok(mut m, mut g, hl, lhs, rhs)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        g.ptr = (lhs + 1)
-        if ((m[c.to_u64() + 13920].to_u32() & 16) != 0) {
-            if ((m[c.to_u64() + 13408].to_u32() & 16) != 0) {
-                maps = ((maps << 1) | (if (c == 123) { 1u32 } else { 0u32 }))
-            } else {
-                maps = (maps >> 1)
-            }
-            emitTok(mut m, mut g, 32, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if ((c == 46) && (c2 == 46)) {
-            g.ptr = (lhs + 2)
-            emitTok(mut m, mut g, 25, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if ((m[c.to_u64() + 13920].to_u32() & 128) != 0) {
-            if (c == 58) {
-                label = ((maps & 1).leading_zeros() >> 5)
-            }
-            emitTok(mut m, mut g, 35, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        if ((m[c.to_u64() + 15200].to_u32() & 32) != 0) {
-            while true {
-                if g.fuel == 0 {
-                    return
-                }
-                g.fuel -= 1
-                let t16: u32 = templateByte(mut m, mut g, g.ptr)
-                g_ = t16
-                if (g_ == 47) {
-                    break
-                }
-                if (((m[g_.to_u64() + 15200].to_u32() & 32).leading_zeros() >> 5) != 0) {
-                    break
-                }
-                g.ptr = (g.ptr + 1)
-                continue
-            }
-            if ((was == 2) && ((c == 33) || ((c == 124) || (c == 38)))) {
-                label = 1
-            }
-            emitTok(mut m, mut g, 25, lhs, g.ptr)
-            if g.fuel == 0 {
-                return
-            }
-            continue
-        }
-        let t17: u32 = utf8SpanEnd(mut m, mut g, g.ptr, g.end)
-        g.ptr = t17
-        emitTok(mut m, mut g, 0, lhs, g.ptr)
-        if g.fuel == 0 {
-            return
-        }
-        continue
-    }
-    if (streamRoot != 0) {
-        g.streamWindow = 10608
-        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64(), maps)
-        std.bytes.store_u32_le_slice(mut m, g.streamWindow.to_u64() + 4, label)
-        if (g.streamStateLo > 528) {
-            g.streamStateLo = 528
-        }
-        if (g.streamStateHi < 536) {
-            g.streamStateHi = 536
-        }
-        g.streamDepth = 0
-    }
-}
-
-@overflow(wrap)
-pub fn dWordKind(mut m: [u8], mut g: G, lhs: u32, rhs: u32) -> u32 {
-    if (std.bytes.load_u16_le(m, lhs.to_u64()).to_u32() == 24415) {
-        let t0: u32 = lexIsConstCase(mut m, mut g, lhs, rhs)
-        if (t0 != 0) {
-            return 7
-        }
-    }
-    let t1: u32 = lexKeywordValue(mut m, mut g, lhs, rhs, 37968, 31, 110)
-    t1
-}
-
-@overflow(wrap)
-pub fn dStringBody(mut m: [u8], mut g: G, seg: u32) -> u32 {
-    let seg: u32 = seg
-    let e: u32 = 0
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, 34, 1, 0)
-        if g.fuel == 0 {
-            return 0
-        }
-        g.ptr = t1
-        if (g.ptr >= g.end) {
-            break
-        }
-        if (m[g.ptr.to_u64()].to_u32() == 34) {
-            g.ptr = (g.ptr + 1)
-            emitTok(mut m, mut g, 44, seg, g.ptr)
-            if g.fuel == 0 {
-                return 0
-            }
-            return 0
-        }
-        emitTok(mut m, mut g, 44, seg, g.ptr)
-        if g.fuel == 0 {
-            return 0
-        }
-        let t2: u32 = lexCEscapeEnd(mut m, mut g, g.ptr)
-        e = t2
-        emitTok(mut m, mut g, 45, g.ptr, e)
-        if g.fuel == 0 {
-            return 0
-        }
-        g.ptr = e
-        seg = e
-        continue
-    }
-    emitTok(mut m, mut g, 44, seg, g.ptr)
-    if g.fuel == 0 {
+pub fn dockerHeredoc(mut m: [u8], mut g: G, gap: u32, delim: u32, n: u32, strip: u32) -> u32 {
+    let body: u32 = 0
+    let line: u32 = 0
+    let i: u32 = 0
+    let same: u32 = 0
+    let t0: u32 = lexSkipSpaceAt(mut m, mut g, g.ptr)
+    g.ptr = t0
+    if (g.ptr >= g.end) {
         return 0
     }
+    body = m[g.ptr.to_u64()].to_u32()
+    if ((body != 10) && (body != 13)) {
+        return 0
+    }
+    g.ptr = (g.ptr + 1)
+    let t2: u32 = (if (body == 13) { 1u32 } else { 0u32 })
+    let t1: u32 = templateByte(mut m, mut g, g.ptr)
+    if ((t2 & (if (t1 == 10) { 1u32 } else { 0u32 })) != 0) {
+        g.ptr = (g.ptr + 1)
+    }
+    emitGap(mut m, mut g, gap, g.ptr)
+    body = g.ptr
+    while true {
+        if g.fuel == 0 {
+            return 0
+        }
+        g.fuel -= 1
+        if (g.ptr >= g.end) {
+            break
+        }
+        line = g.ptr
+        if (strip != 0) {
+            let t4: u32 = lexSkipSpaceAt(mut m, mut g, line)
+            line = t4
+        }
+        same = (if ((line + n) <= g.end) { 1u32 } else { 0u32 })
+        i = 0
+        while true {
+            g.fuel = g.fuel.saturating_sub(1)
+            if (same == 0) {
+                break
+            }
+            if (i >= n) {
+                break
+            }
+            same = (if (m[(line + i).to_u64()].to_u32() == m[(delim + i).to_u64()].to_u32()) { 1u32 } else { 0u32 })
+            i = (i + 1)
+            continue
+        }
+        if (same != 0) {
+            let t6: u32 = lineDelimiterEnds(mut m, mut g, (line + n), 0)
+            same = t6
+        }
+        scanToLineEnd(mut m, mut g)
+        if (g.ptr < g.end) {
+            g.ptr = (g.ptr + 1)
+        }
+        if (same == 0) {
+            continue
+        }
+        break
+    }
+    emitTok(mut m, mut g, 44, body, g.ptr)
+    if (same == 0) {
+        streamSetLine(mut m, mut g, delim, n, (strip << 1), 44)
+    }
     1
+}
+
+@overflow(wrap)
+pub fn dockerLineJoin(mut m: [u8], mut g: G) -> u32 {
+    let p: u32 = 0
+    let c: u32 = 0
+    let t0: u32 = lexSkipSpaceAt(mut m, mut g, (g.ptr + 1))
+    p = t0
+    if (p < g.end) {
+        c = m[p.to_u64()].to_u32()
+        if ((c != 10) && (c != 13)) {
+            return 0
+        }
+        p = (p + 1)
+        let t2: u32 = (if (c == 13) { 1u32 } else { 0u32 })
+        let t1: u32 = templateByte(mut m, mut g, p)
+        if ((t2 & (if (t1 == 10) { 1u32 } else { 0u32 })) != 0) {
+            p = (p + 1)
+        }
+    }
+    g.ptr = (g.ptr + 1)
+    emitTok(mut m, mut g, 40, (g.ptr - 1), g.ptr)
+    emitGap(mut m, mut g, g.ptr, p)
+    g.ptr = p
+    1
+}
+
+@overflow(wrap)
+pub fn dockerVar(mut m: [u8], mut g: G, c2: u32) -> u32 {
+    if (c2 == 123) {
+        let t0: u32 = scanFindSpecial(mut m, mut g, (g.ptr + 2), g.end, 125, 0, 1)
+        g.ptr = t0
+        let t1: u32 = templateByte(mut m, mut g, g.ptr)
+        if (t1 == 125) {
+            g.ptr = (g.ptr + 1)
+        }
+        return 1
+    }
+    let t2: u32 = lexIsIdentStart(mut m, mut g, c2)
+    if (t2 == 0) {
+        return 0
+    }
+    g.ptr = (g.ptr + 1)
+    scanIdentRun(mut m, mut g, 95)
+    1
+}
+
+@overflow(wrap)
+pub fn dockerIsShellOp(mut m: [u8], mut g: G, c: u32) -> u32 {
+    ((m[c.to_u64() + 15200].to_u32() >> 6) & 1)
 }

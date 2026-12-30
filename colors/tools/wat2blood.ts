@@ -37,28 +37,43 @@ const importSig: Record<string, T | undefined> = {};
 
 const every = (n: Node, f: (n: Node[]) => boolean): boolean => !Array.isArray(n) || (f(n) && n.every(x => every(x, f)));
 const jumpsTo = (n: Node, label: string) => !every(n, x => !(/^br/.test(String(x[0])) && x.includes(label)));
+const SETS = ['local.set', 'local.tee', 'global.set'];
 /** `$x = $x + 1` or another fixed step: gives the name and the direction. */
 const step = (n: Node): [string, string] | undefined => {
-  if (!Array.isArray(n) || n[0] !== 'local.set' || !Array.isArray(n[2])) return undefined;
+  if (!Array.isArray(n) || !SETS.includes(n[0] as string) || !Array.isArray(n[2])) return undefined;
   const [op, a, b] = n[2] as Node[];
   const by = Array.isArray(b) && b[0] === 'i32.const' ? u32(b[1] as string) : 0;
-  return (op === 'i32.add' || op === 'i32.sub') && Array.isArray(a) && a[0] === 'local.get' && a[1] === n[1] && by > 0 && by <= 64 ? [n[1] as string, op] : undefined;
+  return (op === 'i32.add' || op === 'i32.sub') && Array.isArray(a) && /^(local|global)\.get$/.test(a[0] as string) && a[1] === n[1] && by > 0 && by <= 64 ? [n[1] as string, op] : undefined;
 };
-/** Each round of the loop moves one variable a step further the same way. Any other loop costs fuel, so that none runs for ever. */
-const advances = (label: string, body: Node[]): boolean =>
-  body.some((n, i) => {
+/** The loop body without the branches that always leave the loop: what they set starts no new round. */
+const staying = (label: string, body: Node[]): Node[] => {
+  const inside = new Set([label]);
+  every(body, n => { if ((n[0] === 'block' || n[0] === 'loop') && typeof n[1] === 'string') inside.add(n[1]); return true; });
+  const leaves = (n: Node[]) => { const last = n.at(-1); return (n[0] === 'then' || n[0] === 'else') && Array.isArray(last) && (last[0] === 'br' || last[0] === 'return') && every(n, x => !/^br/.test(String(x[0])) || !x.some(y => inside.has(y as string))); };
+  const cut = (n: Node): Node => (!Array.isArray(n) ? n : leaves(n) ? [n[0]] : n.map(cut));
+  return body.map(cut);
+};
+/** Each round of the loop moves one variable a step further the same way. Any other loop could stand still. */
+const advances = (label: string, all: Node[]): boolean => {
+  const body = staying(label, all);
+  return body.some((n, i) => {
     const s = step(n);
     if (!s || body.slice(0, i).some(x => jumpsTo(x, label))) return false;
-    return every(body, x => !['local.set', 'local.tee'].includes(x[0] as string) || x[1] !== s[0] || step(x)?.[1] === s[1]);
+    if (globals.has(s[0]) && !every(body, x => !String(x[0]).startsWith('call'))) return false;
+    return every(body, x => !SETS.includes(x[0] as string) || x[1] !== s[0] || step(x)?.[1] === s[1]);
   });
-/** Functions with a loop that costs fuel, or that call one: when fuel is out, their callers leave too, with no look at the answer. */
-const stoppers = new Set<string>();
+};
+/** Functions with a loop that can stop, or that call one: when fuel is out, their callers leave too, with no look at the answer. */
+let stoppers = new Set<string>();
 const canStop = (n: Node[]) => n[0] === 'call_indirect' || (n[0] === 'call' && stoppers.has(n[1] as string));
-function findStoppers() {
-  const costs = (n: Node[]) => n[0] === 'loop' && typeof n[1] === 'string' && !advances(n[1], n.slice(2));
+/** Reads the written functions, so that a loop in a branch that is never taken does not count. */
+function findStoppers(written: Map<string, string>) {
+  const calls = new Map([...written].map(([n, s]) => [n, new Set([...s.matchAll(/\b(\w+)\(mut m, mut g/g)].map(x => x[1]))]));
+  stoppers = new Set([...written].filter(([n, s]) => s.includes('g.fuel -= 1') || calls.get(n)!.has('dispatch')).map(([n]) => n));
   for (let before = -1; before !== stoppers.size; ) {
     before = stoppers.size;
-    for (const [name, f] of funcs) if (!every(f, n => !costs(n) && !canStop(n))) stoppers.add(name);
+    const names = new Set([...stoppers].map(name));
+    for (const [n, c] of calls) if ([...c].some(x => names.has(x))) stoppers.add(n);
   }
 }
 type Loop = { id: number; labels: Map<string, 'break' | 'continue'>; escapes: Set<number> };
@@ -74,6 +89,8 @@ class Fn {
     if (v.t === 'vec' && t === 'mask') return `(${v.s} >= std.simd.u8x16.splat(128))`;
     throw Error(`${this.n}: ${v.t} to ${t}`);
   }
+  /** Every round costs fuel, so that time is bounded. Only a loop that could stand still looks at what is left. */
+  cost(label: string, body: Node[]): string[] { return advances(label, body) ? ['g.fuel = g.fuel.saturating_sub(1)'] : [...this.leave(), 'g.fuel -= 1']; }
   leave(): string[] { return ['if g.fuel == 0 {', this.result ? `return ${zero(this.result)}` : 'return', '}']; }
   temp(v: Val): Val { const t = v.t === 'bool' ? 'u32' : v.t === 'mask' ? 'vec' : v.t; const n = 't' + this.count++; this.lines.push(`let ${n}: ${blood(t)} = ${this.as(v, t)}`); return { s: n, t, fixed: true }; }
   /** Evaluates operands in order. When a later one needs statements, earlier ones move into temporaries first. */
@@ -105,7 +122,7 @@ class Fn {
       case 'block': case 'loop': case 'if': {
         const res = n.find(x => Array.isArray(x) && x[0] === 'result') as Node[]; const t = TY[res[1] as string]; const r = 'r' + this.count++; this.lines.push(`let ${r}: ${blood(t)} = ${zero(t)}`);
         if (op === 'block') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; this.results.set(label, r); this.block(label, n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res), r, t); }
-        else if (op === 'loop') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; const b = n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res); this.loop([[label, 'continue']], () => this.valueBody(b, r, t), !advances(label, b)); }
+        else if (op === 'loop') { const label = typeof n[1] === 'string' ? n[1] : '$_' + this.count; const b = n.slice(typeof n[1] === 'string' ? 2 : 1).filter(x => x !== res); this.loop([[label, 'continue']], () => this.valueBody(b, r, t), this.cost(label, b)); }
         else { const [, cond, then, other] = n.filter(x => x !== res) as Node[][]; this.branchy(cond, b => this.valueBody(b, r, t), then, other); }
         return { s: r, t, fixed: true };
       }
@@ -163,10 +180,10 @@ class Fn {
     this.jump = true; this.lines.push(`j = ${code}`, 'break'); for (let i = at + 1; i < this.loops.length; i++) this.loops[i].escapes.add(code);
   }
   /** Runs `body` as one Blood loop that several labels share, then forwards jumps that leave it. */
-  loop(labels: [string, 'break' | 'continue'][], body: () => boolean, guarded = false): boolean {
+  loop(labels: [string, 'break' | 'continue'][], body: () => boolean, cost: string[] = []): boolean {
     const l: Loop = { id: this.count++, labels: new Map(labels), escapes: new Set() }; this.loops.push(l);
     const [b, end] = this.sub(body); this.loops.pop(); if (!end) b.push('break');
-    if (guarded) b.unshift(...this.leave(), 'g.fuel -= 1');
+    b.unshift(...cost);
     this.lines.push('while true {', ...b, '}'); const outer = this.loops.at(-1);
     for (const code of l.escapes) { const key = [...this.codes].find(([, c]) => c === code)![0]; const here = outer && key.startsWith(outer.id + (key.endsWith('break') ? 'break' : 'continue')) && key === outer.id + (key.endsWith('break') ? 'break' : 'continue'); this.lines.push(`if j == ${code} {`, ...(here ? ['j = 0', key.endsWith('break') ? 'break' : 'continue'] : ['break']), '}'); }
     return false;
@@ -177,7 +194,7 @@ class Fn {
     if (!this.targets(body, label)) return run();
     if (tail && !r && this.result === undefined) { this.tail.add(label); const e = this.body(body, true); this.tail.delete(label); return e; }
     const only = body.length === 1 && Array.isArray(body[0]) && body[0][0] === 'loop' && !r ? body[0] as Node[] : undefined;
-    if (only) { const inner = typeof only[1] === 'string' ? only[1] : ''; return this.loop([[label, 'break'], ...(inner ? [[inner, 'continue'] as [string, 'continue']] : [])], () => this.body(only.slice(inner ? 2 : 1), false), !!inner && this.targets(only, inner) && !advances(inner, only.slice(2) as Node[])); }
+    if (only) { const inner = typeof only[1] === 'string' ? only[1] : ''; return this.loop([[label, 'break'], ...(inner ? [[inner, 'continue'] as [string, 'continue']] : [])], () => this.body(only.slice(inner ? 2 : 1), false), inner && this.targets(only, inner) ? this.cost(inner, only.slice(2) as Node[]) : []); }
     return this.loop([[label, 'break']], run);
   }
   valueBody(ns: Node[], r: string, t: T): boolean { if (this.body(ns.slice(0, -1), false)) return true; const last = ns.at(-1) as Node[]; if (['br', 'return', 'unreachable'].includes(last[0] as string)) return this.stmt(last); this.lines.push(`${r} = ${this.as(this.expr(last), t)}`); return false; }
@@ -201,7 +218,7 @@ class Fn {
       case 'return': if (n[1] && !this.result) { this.stmt(n[1] as Node[]); this.lines.push('return'); return true; } this.lines.push(n[1] ? `return ${this.as(this.expr(n[1]), this.result!)}` : 'return'); return true;
       case 'unreachable': this.lines.push(this.result ? `return ${zero(this.result)}` : 'return'); return true;
       case 'block': { const label = typeof n[1] === 'string' ? n[1] : '$_'; return this.block(label, n.slice(typeof n[1] === 'string' ? 2 : 1), undefined, undefined, tail); }
-      case 'loop': { const label = typeof n[1] === 'string' ? n[1] : ''; const b = n.slice(label ? 2 : 1); return label && this.targets(b, label) ? this.loop([[label, 'continue']], () => this.body(b, false), !advances(label, b)) : this.body(b, tail); }
+      case 'loop': { const label = typeof n[1] === 'string' ? n[1] : ''; const b = n.slice(label ? 2 : 1); return label && this.targets(b, label) ? this.loop([[label, 'continue']], () => this.body(b, false), this.cost(label, b)) : this.body(b, tail); }
       case 'if': return this.branchy(n[1] as Node[], b => this.body(b, tail), n[2] as Node[], n[3] as Node[] | undefined);
       case 'br': { if (n[2]) this.lines.push(`${this.results.get(n[1] as string)} = ${this.as(this.expr(n[2]), 'u32')}`); this.go(n[1] as string); return true; }
       case 'br_if': { const v = n.length > 3 ? this.operands(n.slice(2)) : [this.expr(n[2])]; const [b] = this.sub(() => { if (v.length > 1) this.lines.push(`${this.results.get(n[1] as string)} = ${this.as(v[0], 'u32')}`); this.go(n[1] as string); return true; }); this.lines.push(`if ${this.as(v.at(-1)!, 'bool')} {`, ...b, '}'); return false; }
@@ -297,7 +314,6 @@ for (const f of forms) {
 }
 globals.delete('$tokens'); consts.set('$tokens', '2'); // byte records only: no HTML, UTF-16 lines or live documents
 Object.entries(STUCK).forEach(unstick);
-findStoppers();
 const roots = ['$streamChunk', '$recStreamEnd', '$lvCaptureBlob', '$lvTrimBlob', '$lvRestoreBlob', '$lvResetCaptured', exports.get('highlight')!];
 const used = new Set<string>(); const usedG = new Set<string>();
 const reach = (n: string) => { if (used.has(n)) return; used.add(n); if (imports.has(n)) return; const f = funcs.get(n); if (!f) throw Error('no func ' + n); const w = (x: Node) => { if (!Array.isArray(x)) return; if (x[0] === 'call') reach(x[1] as string); if (x[0] === 'call_indirect') table.forEach(reach); if (x[0] === 'global.get' || x[0] === 'global.set') usedG.add(x[1] as string); x.forEach(w); }; w(f); };
@@ -305,8 +321,9 @@ roots.forEach(reach);
 
 for (const f of forms) if (f[0] === 'import') { const d = f[3] as Node[]; importSig[d[1] as string] = resultOf(d); }
 
-const parts: string[] = [];
-for (const [n, f] of funcs) if (used.has(n) && !REPLACED.includes(n)) { let s = new Fn(n, f, resultOf(f)).emit(); if (roots.includes(n)) s = s.replace('priv fn', 'pub fn'); parts.push(s); }
+const write = () => new Map([...funcs].filter(([n]) => used.has(n) && !REPLACED.includes(n)).map(([n, f]) => [n, new Fn(n, f, resultOf(f)).emit()]));
+findStoppers(write());
+const parts = [...write()].map(([n, s]) => (roots.includes(n) ? s.replace('priv fn', 'pub fn') : s));
 const head = '// Generated by colors/tools/gen.ts from @pierre/highlights (Apache-2.0). Do not edit.\n// Changes to the original: see colors/tools/wat2blood.ts.\nnamespace monacula.colors.gen\n\n';
 const g = [...globals].filter(([n]) => usedG.has(n));
 const LIMIT = 480; const files: string[][] = [[]]; let size = 0; // about 500 lines per file
