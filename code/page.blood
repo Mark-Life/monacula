@@ -59,6 +59,33 @@ fn Page.swap(mut p: Page, from: u64, to: u64, x: Page) {
     }
 }
 
+/// Moves the tokens of one line with an edit in it: `old` bytes at `col` became `new` bytes, in the kind they were typed into.
+@overflow(wrap)
+fn Page.retype(mut p: Page, line: u64, col: u64, old: u64, new: u64) {
+    let a = p.start(line)
+    let tokens = p.tokens.view_of()[a..p.start(line + 1)]
+    if tokens.len == 0 { return }
+    let l = find(tokens, Place {}, col, 1)
+    let r = find(tokens, l, col + old, 0)
+    let part: Vec<monacula.colors.Token> = []
+    if col > l.at { add(if l.k < tokens.len { tokens[l.k].kind() } else { monacula.colors.NONE }, col - l.at, mut part) }
+    add(if col == 0 { monacula.colors.NONE } else { part[part.len() - 1].kind() }, new, mut part)
+    let to = r.k
+    if to < tokens.len {
+        add(tokens[to].kind(), r.at + tokens[to].len() - col - old, mut part)
+        to += 1
+    }
+    // A cut can bring two tokens of one kind together.
+    if to < tokens.len && part.len() > 0 && part[part.len() - 1].kind() == tokens[to].kind() {
+        add(tokens[to].kind(), tokens[to].len(), mut part)
+        to += 1
+    }
+    splice(mut p.tokens, a + l.k, a + to, part)
+    let by = (part.len() - (to - l.k)).to_u32()
+    let far = p.ends.slice_mut(line, p.ends.len())
+    for e in mut far { e += by }
+}
+
 /// Takes the lines from `line` on out into a page of their own.
 fn Page.split(mut p: Page, line: u64) -> Page {
     let a = p.start(line)

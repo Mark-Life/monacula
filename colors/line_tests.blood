@@ -1,0 +1,35 @@
+/// Rules of the engine for one line, each with the text that showed the need.
+namespace monacula.colors.line
+
+priv fn lang(name: str) -> monacula.colors.Lang { monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN }
+
+priv fn line(mut e: monacula.colors.Engine, name: str, text: [u8], step: u64) -> Vec<monacula.colors.Token> {
+    e.open(monacula.colors.States.new(), lang(name), monacula.colors.START, text.len)
+    e.put(text)
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(step, mut tokens) {}
+    tokens
+}
+
+test "a line that ends in half a character does not read what a longer line left behind" {
+    let half = std.bytes.of_str("new InvalidArgumentExc")
+    half.push(0xd7)
+    let fresh = monacula.colors.Engine.new()
+    let want = line(mut fresh, "tsx", half, std.u64.MAX)
+    assert want[want.len() - 1] == monacula.colors.Token.of(monacula.colors.NONE, 1)
+    for junk in [0x80u8, 0x90, 0xa7, 0xbf] {
+        let e = monacula.colors.Engine.new()
+        let _ = line(mut e, "tsx", Vec.filled(200u64, junk), std.u64.MAX)
+        assert line(mut e, "tsx", half, std.u64.MAX) == want
+    }
+}
+
+test "fixed form Fortran gives one answer, however small the steps" {
+    let e = monacula.colors.Engine.new()
+    for text in ["C     fixed-form comment starts with C in column one\nC this must stay a comment\n      program demo\n      integer i", "      call out(important, 'text', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)  sequence", "a = b !note\n@media (min-width: 64px) {a\\bash\nset -euo\n# usage: build.sh <target>\ntarget=\"$$nfirst: ', '"] {
+        let b = std.bytes.of_str(text)
+        let whole = line(mut e, "fortran-fixed-form", b, std.u64.MAX)
+        assert whole.len() > 1
+        for step in [1u64, 7, 60] { assert line(mut e, "fortran-fixed-form", b, step) == whole }
+    }
+}

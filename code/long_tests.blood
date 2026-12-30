@@ -1,0 +1,69 @@
+/// Lines of many bytes and tokens: moved, not copied, and what a pause must remember.
+namespace monacula.code.long
+
+fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+fn lines_from(from: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + 50 } }
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine) { while !c.work(mut e, lines_from(0), 65_536) {} }
+
+fn many(part: str, n: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    for _ in 0..n { r.push_str(part) }
+    r
+}
+
+/// Places for tokens in the list of the paused line.
+fn room(c: monacula.code.Code) -> u64 { if c.paused is .Some(p) { p.view().tokens.cap() } else { 0 } }
+
+test "the tokens of a long line are moved from pause to pause and into their page" {
+    let e = monacula.colors.Engine.new()
+    let b = std.bytes.of_str("let a = 1\n")
+    b.push_bytes(many("f(a, 1) + ", 60_000))
+    b.push_str("\nlet z = 1\n")
+    let c = monacula.code.Code.of(ts(), move b)
+    let _ = c.work(mut e, lines_from(0), 32_768)
+    let first = room(c)
+    assert first > 0
+    let steps: u64 = 0
+    while !c.work(mut e, lines_from(0), 32_768) { steps += 1; if room(c) > 0 { assert room(c) == first } }
+    assert steps > 10
+    let kept = false
+    c.pages.each() { p => if p.tokens.cap() == first { kept = p.lines() == 1 } }
+    assert kept && c.audit()
+    assert c.tokens(0).len > 3 && c.tokens(1).len > 100_000 && c.tokens(2).len > 3
+}
+
+test "after a long line the engine is small again" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), many("a + ", 200_000))
+    let most: u64 = 0
+    while !c.work(mut e, lines_from(0), 65_536) { most = std.num.max(most, c.color_memory()) }
+    assert most > 5_000_000 && e.memory() <= 2_097_152
+}
+
+/// `n` lines, each one level deeper than the last: no two states are the same.
+fn stairs(n: u64) -> Vec<u8> { many("{ (\n", n) }
+
+test "a waiting line keeps the state it began with, also when no other line has it" {
+    let e = monacula.colors.Engine.new()
+    let b = std.bytes.of_str("((\n")
+    b.push_bytes(many("f(a, 1) + ", 3000))
+    b.push_str("\n")
+    b.push_bytes(many("x\n", 200))
+    b.push_bytes(stairs(500))
+    let c = monacula.code.Code.of(ts(), move b)
+    let _ = c.work(mut e, lines_from(0), 4200)
+    let old = c.pages.after(0)
+    assert room(c) > 0 && old != monacula.colors.START
+    // The first line gets another state: only the waiting line still has the old one.
+    let _ = c.edit(monacula.text.Range { from: 0, to: 1 }, std.bytes.of_str("["))
+    let _ = c.work(mut e, lines_from(0), 1)
+    assert room(c) > 0 && c.pages.after(0) != old
+    c.crowd = 1
+    let _ = c.work(mut e, lines_from(250), 1)
+    // Each new state now takes a free place. None may take the place of the old one.
+    for i in 0..440u64 {
+        let _ = c.work(mut e, lines_from(250 + i), 1)
+        assert c.pages.after(249 + i) != old && c.pages.after(250 + i) != old
+    }
+    assert room(c) > 0
+}

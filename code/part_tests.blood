@@ -110,6 +110,44 @@ test "typing into a colored line moves its colors before they are made anew" {
     assert c.tokens(0).len > 0 && c.tokens(1).len > 0
 }
 
+/// A kind for each byte.
+fn bytes_of(line: [monacula.colors.Token]) -> Vec<monacula.colors.Kind> {
+    let r: Vec<monacula.colors.Kind> = []
+    for t in line { for _ in 0..t.len() { r.push(t.kind()) } }
+    r
+}
+
+test "moved tokens equal a list with a kind for each byte" {
+    let kinds = [monacula.colors.NONE, monacula.colors.Kind.named("string") ?? monacula.colors.NONE, monacula.colors.Kind.named("comment") ?? monacula.colors.NONE]
+    for start in 1..400u64 {
+        let seed = start * 13
+        let p = monacula.code.Page {}
+        for _ in 0..3u64 {
+            let line: Vec<monacula.colors.Token> = []
+            for _ in 0..next(mut seed, if start % 4 == 0 { 300 } else { 6 }) { monacula.code.add(kinds[next(mut seed, 3)], 1 + next(mut seed, 4), mut line) }
+            p.tokens.append_copy(line)
+            p.end_line(monacula.colors.START)
+        }
+        let old = p.tokens.view_of()[p.start(1)..p.start(2)].to_vec()
+        let (above, below) = (p.tokens.slice(0, p.start(1)), p.tokens.slice(p.start(2), p.tokens.len()))
+        let model = bytes_of(old)
+        let col = next(mut seed, model.len() + 1)
+        let to = std.num.min(model.len(), col + next(mut seed, 2) * next(mut seed, 30))
+        let n = next(mut seed, 3)
+        let want = model.slice(0, col)
+        for _ in 0..n { want.push(if col == 0 { monacula.colors.NONE } else { model[col - 1] }) }
+        want.append_copy(model.slice(to, model.len()))
+        p.retype(1, col, to - col, n)
+        let now = p.tokens.view_of()[p.start(1)..p.start(2)].to_vec()
+        assert old.is_empty() || bytes_of(now) == want
+        for i in 1..now.len() { assert now[i].kind() != now[i - 1].kind() }
+        assert p.tokens.slice(0, p.start(1)) == above && p.tokens.slice(p.start(2), p.tokens.len()) == below
+        let end: Vec<monacula.colors.Token> = []
+        monacula.code.tail(old, model.len() - to, mut end)
+        assert bytes_of(end) == model.slice(to, model.len()) && bytes_of(monacula.code.head(old, to, 0)) == model.slice(0, to)
+    }
+}
+
 test "a change that alters nothing below it stops after its own line" {
     let e = monacula.colors.Engine.new()
     let c = monacula.code.Code.of(ts(), many("const a = 1\n", 5000))
@@ -179,4 +217,16 @@ test "strings, comments, numbers and JSON are not held" {
         assert (c.hold() < c.text().len()) == x.2
         if x.0 == "css" { assert c.hold() == 4 }
     }
+}
+
+test "a long run of letters and a word that starts with a digit are not held, lexed or not" {
+    for x in [("a = ", 127u64, true), ("a = ", 128, false), ("", 300, false)] {
+        let c = monacula.code.Code.stream(ts())
+        let _ = c.push(bytes(x.0))
+        let _ = c.push(many("Q", x.1))
+        assert (c.hold() < c.text().len()) == x.2
+    }
+    let c = monacula.code.Code.stream(ts())
+    let _ = c.push(bytes("a = 0xf"))
+    assert c.hold() == c.text().len()
 }

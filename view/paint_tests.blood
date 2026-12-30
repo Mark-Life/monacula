@@ -1,0 +1,126 @@
+/// What ends up on screen, read back from the frame: place, text and color of each run, and the rectangles.
+namespace monacula.view.paint
+
+@derive(Copy)
+struct Msg {}
+
+struct Frame { c: monacula.code.Code, pane: monacula.view.Pane, caret: bool }
+
+/// In rows and columns after the line numbers. A place between two of them shows as a fraction.
+@derive(Eq)
+struct Ink { row: f32, column: f32, text: str, color: [u8; 3] }
+
+const W: f32 = 400.0
+const H: f32 = 180.0
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
+fn theme() -> monacula.colors.Theme { monacula.colors.Theme.dark() }
+fn draw(f: Frame, mut v: ui.View<Msg>) {
+    if f.caret { monacula.view.edit(mut v, "code", f.c, f.pane, look(), theme(), { move _ => Msg {} }) } else { monacula.view.read(mut v, "code", f.c, f.pane, look(), theme(), { move _ => Msg {} }) }
+}
+
+fn painted(f: Frame) -> (ui.engine.FrameBuffers, str) {
+    let scene = ui.Scene.new<Msg>(W, H)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(f, mut host, ui.OutlineText {}, { f, mut v => draw(f, mut v) })
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    (fb, std.text.from_utf8_lossy(scene.slab.v.decl.bytes))
+}
+
+fn code(s: str, open: bool) -> monacula.code.Code {
+    let c = monacula.code.Code.stream(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN)
+    let _ = c.push(std.bytes.of_str(s))
+    if !open { c.finish() }
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 65_536) {}
+    c
+}
+
+fn frame(move c: monacula.code.Code, caret: bool) -> Frame {
+    let p = monacula.view.Pane.new()
+    p.apply(c, look(), .Size(ui.Size { w: W, h: H }))
+    Frame { c: move c, pane: p, caret }
+}
+
+/// The runs right of the line numbers, or the line numbers.
+fn inks(f: Frame, numbers: bool) -> Vec<Ink> {
+    let (fb, text) = painted(f)
+    let gutter = f.pane.gutter(f.c, look())
+    let r: Vec<Ink> = []
+    for x in fb.runs {
+        let at = std.simd.f32x4.to_array(x.rect)
+        if (at[0] < gutter - 16.0) != numbers { continue }
+        let from = x.byte_off.to_u64()
+        // A 12 point run is 14 high and stands 2 below the top of its row of 18.
+        r.push(Ink { row: (at[1] - 2.0) / 18.0, column: (at[0] - gutter) / 8.0, text: text[from..from + x.byte_len.to_u64()].clone(), color: [x.rgba[0], x.rgba[1], x.rgba[2]] })
+    }
+    r
+}
+
+fn rgb(c: monacula.colors.Rgb) -> [u8; 3] { [c.r, c.g, c.b] }
+fn kind(name: str) -> [u8; 3] { rgb(theme().ink(monacula.colors.Kind.named(name) ?? monacula.colors.NONE).color) }
+
+fn ink(row: f32, column: f32, text: str, color: [u8; 3]) -> Ink { Ink { row, column, text: text.clone(), color } }
+
+/// Rectangles over the ground: x, y, width, height, x counted from the end of the line numbers.
+fn rects(f: Frame) -> Vec<[f32; 4]> {
+    let (fb, _) = painted(f)
+    let gutter = f.pane.gutter(f.c, look())
+    let r: Vec<[f32; 4]> = []
+    for i in 1..fb.quads.len() {
+        let at = std.simd.f32x4.to_array(fb.quads[i].rect)
+        r.push([at[0] - gutter, at[1], at[2], at[3]])
+    }
+    r
+}
+
+const TWO: str = "let a = \"b\"\n\tif"
+
+test "each word is painted in its row, its column and its color" {
+    let f = frame(code(TWO, false), false)
+    assert inks(f, false) == [
+        ink(0.0, 0.0, "let", kind("keyword.declaration"))
+        ink(0.0, 4.0, "a", kind("variable"))
+        ink(0.0, 6.0, "=", kind("operator"))
+        ink(0.0, 8.0, "\"b\"", kind("string"))
+        ink(1.0, 4.0, "if", kind("keyword.control"))
+    ]
+    let numbers = inks(f, true)
+    assert numbers.len() == 2 && numbers[0].text == "1" && numbers[1].text == "2"
+    assert numbers[0].row == 0.0 && numbers[1].row == 1.0 && numbers[1].column == -3.0
+}
+
+test "a name that still grows is painted plain" {
+    let all = inks(frame(code(TWO, true), false), false)
+    assert kind("keyword.control") != rgb(theme().text) && all[0].color == kind("keyword.declaration")
+    assert all[4] == ink(1.0, 4.0, "if", rgb(theme().text))
+}
+
+test "scrolled text starts at the line and column under the corner" {
+    let s = ""
+    for i in 0..100u64 { s.push("x$i = 1\n") }
+    let f = frame(code(s, false), false)
+    f.pane.apply(f.c, look(), .Scroll { dx: 12.0, dy: 40.0 * 18.0 + 9.0 })
+    let all = inks(f, false)
+    assert all[0].text == "40" && all[0].row == -0.5 && all[0].column == -0.5
+    assert all[3].text == "41" && all[3].row == 0.5
+    assert all[all.len() - 1].row < 10.0 && inks(f, true)[0].text == "41"
+}
+
+test "the selection covers its bytes and the breaks between them, the caret stands before its byte" {
+    let f = frame(code(TWO, false), true)
+    f.pane.focused = true
+    f.pane.go(6, 13)
+    let first: [f32; 4] = [48.0, 0.0, 48.0, 18.0]
+    let second: [f32; 4] = [0.0, 18.0, 32.0, 18.0]
+    let caret: [f32; 4] = [31.0, 19.0, 2.0, 16.0]
+    assert rects(f) == [first, second, caret]
+    f.pane.go(0, 0)
+    let line: [f32; 4] = [0.0, 0.0, W, 18.0]
+    let start: [f32; 4] = [-1.0, 1.0, 2.0, 16.0]
+    assert rects(f) == [line, start]
+    f.caret = false
+    assert rects(f).is_empty()
+}

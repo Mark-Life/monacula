@@ -3,6 +3,8 @@
 namespace monacula.code
 
 const BLANK: u64 = std.u64.MAX
+/// A page with more tokens than this takes no neighbors: a very long line stays alone, so nothing else moves its tokens.
+const HEAVY: u64 = 16_384
 
 struct Pages {
     priv tree: monacula.text.tree.Tree
@@ -85,7 +87,7 @@ priv fn Pages.join(mut p: Pages, mut list: Vec<monacula.text.tree.Item>, x: mona
     if n > 0 {
         let l = list[n - 1]
         if l.d == BLANK && x.d == BLANK { list[n - 1].a += x.a; return }
-        if l.d != BLANK && x.d != BLANK && l.a + x.a <= FULL {
+        if l.d != BLANK && x.d != BLANK && l.a + x.a <= FULL && p.pages[l.d].tokens.len() + p.pages[x.d].tokens.len() <= HEAVY {
             let more = std.mem.replace(mut p.pages[x.d], Page {})
             p.pages[l.d].swap(l.a, l.a, more)
             p.free.push(x.d)
@@ -115,23 +117,40 @@ priv fn Pages.replace(mut p: Pages, from: u64, to: u64, items: [monacula.text.tr
     p.tree.splice(.A, lo, hi, list)
 }
 
-/// New tokens and states for the lines from `line` on, all in the one `room` of `line`.
-fn Pages.put(mut p: Pages, r: Room, line: u64, x: Page) {
+/// New tokens and states for the lines from `line` on, all in the one `room` of `line`. Many tokens are taken out of `x`.
+fn Pages.put(mut p: Pages, r: Room, line: u64, mut x: Page) {
     let n = x.lines()
     if n == 0 { return }
-    if r.page != BLANK {
+    let heavy = x.tokens.len() > HEAVY
+    if r.page != BLANK && !heavy {
         p.pages[r.page].swap(line - r.from, line - r.from + n, x)
         return
     }
+    if r.page != BLANK && r.to - r.from == n {
+        p.pages[r.page] = std.mem.replace(mut x, Page {})
+        return
+    }
     let h = p.at(line)
-    let id = p.add(x.clone())
     let end = h.before.a + h.item.a
-    p.replace(h.before.a, end, [item(line - h.before.a, BLANK), item(n, id), item(end - line - n, BLANK)])
+    let id = p.add(if heavy { std.mem.replace(mut x, Page {}) } else { x.clone() })
+    let rest = item(end - line - n, BLANK)
+    if h.item.d != BLANK {
+        let after = p.pages[h.item.d].split(line + n - h.before.a)
+        let _ = p.pages[h.item.d].split(line - h.before.a)
+        rest.d = p.add(move after)
+    }
+    p.replace(h.before.a, end, [item(line - h.before.a, h.item.d), item(n, id), rest])
+}
+
+/// One line stays one line: `old` bytes at `col` became `new` bytes.
+fn Pages.retype(mut p: Pages, line: u64, col: u64, old: u64, new: u64) {
+    let h = p.at(line)
+    if h.item.d != BLANK { p.pages[h.item.d].retype(line - h.before.a, col, old, new) }
 }
 
 /// `old` lines from `line` on became `new` lines. The first takes the tokens `first`; the last takes `last`
 /// and the state of the last old line. A single new line takes `first`.
-fn Pages.change(mut p: Pages, line: u64, old: u64, new: u64, first: Vec<monacula.colors.Token>, last: Vec<monacula.colors.Token>) {
+fn Pages.change(mut p: Pages, line: u64, old: u64, new: u64, move first: Vec<monacula.colors.Token>, move last: Vec<monacula.colors.Token>) {
     let h = p.at(line)
     let lo = h.before.a
     let end = line + old
@@ -140,7 +159,7 @@ fn Pages.change(mut p: Pages, line: u64, old: u64, new: u64, first: Vec<monacula
         return
     }
     let keep = p.after(end - 1)
-    let rows = Page { tokens: first.clone() }
+    let rows = Page { tokens: move first }
     rows.end_line(if new == 1 { keep } else { monacula.colors.START })
     let few = new <= FULL / 2
     if few && new > 1 {
@@ -171,7 +190,7 @@ fn Pages.change(mut p: Pages, line: u64, old: u64, new: u64, first: Vec<monacula
     items.push(item(rows.lines(), p.add(move rows)))
     if !few {
         items.push(item(new - 2, BLANK))
-        let foot = Page { tokens: last.clone() }
+        let foot = Page { tokens: move last }
         foot.end_line(keep)
         items.push(item(1, p.add(move foot)))
     }

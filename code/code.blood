@@ -11,7 +11,7 @@ pub struct Code {
     priv pages: Pages
     priv states: monacula.colors.States = monacula.colors.States.new()
     /// Forget unused states when there are so many.
-    priv crowd: u64 = CROWD
+    crowd: u64 = CROWD
     priv todo: Todo
     priv paused: Option<Box<Paused>> = .None
     priv paused_line: u64 = 0
@@ -102,28 +102,29 @@ priv fn Code.mark(mut c: Code, x: monacula.text.Change) {
     if c.paused_line >= x.line + x.old_lines { c.paused_line = c.paused_line + x.new_lines - x.old_lines } else if c.paused_line >= x.line { c.paused = .None }
 }
 
+/// With `move_tokens` the old tokens go with the bytes they belong to.
 priv fn Code.changed(mut c: Code, x: monacula.text.Change, move_tokens: bool) {
     c.mark(x)
+    let line = c.text.line(x.line)
+    let col = x.from - line.from
+    if x.old_lines == 1 && x.new_lines == 1 {
+        if move_tokens { c.pages.retype(x.line, col, x.old_to - x.from, x.new_to - x.from) }
+        return
+    }
     let first = c.pages.tokens(x.line)
     let last = c.pages.tokens(x.line + x.old_lines - 1)
-    let one = x.old_lines == 1 && x.new_lines == 1
-    if first.len == 0 && last.len == 0 && one { return }
-    let a = first.to_vec()
+    let a: Vec<monacula.colors.Token> = []
     let b: Vec<monacula.colors.Token> = []
-    if move_tokens && first.len + last.len > 0 {
-        let line = c.text.line(x.line)
-        let col = x.from - line.from
-        if x.new_lines == 1 {
-            a = head(first, col, x.new_to - x.from)
-            tail(last, line.to.saturating_sub(x.new_to), mut a)
-        } else {
-            a = head(first, col, 0)
-            let foot = c.text.line(x.line + x.new_lines - 1)
-            if x.new_to > foot.from { b.push(monacula.colors.Token.of(monacula.colors.NONE, std.num.min(x.new_to - foot.from, monacula.colors.LONGEST))) }
-            tail(last, foot.to.saturating_sub(x.new_to), mut b)
-        }
-    } else if one { return }
-    c.pages.change(x.line, x.old_lines, x.new_lines, a, b)
+    if !move_tokens { a = first.to_vec() } else if first.len + last.len > 0 && x.new_lines == 1 {
+        a = head(first, col, x.new_to - x.from)
+        tail(last, line.to.saturating_sub(x.new_to), mut a)
+    } else if first.len + last.len > 0 {
+        a = head(first, col, 0)
+        let foot = c.text.line(x.line + x.new_lines - 1)
+        if x.new_to > foot.from { b.push(monacula.colors.Token.of(monacula.colors.NONE, std.num.min(x.new_to - foot.from, monacula.colors.LONGEST))) }
+        tail(last, foot.to.saturating_sub(x.new_to), mut b)
+    }
+    c.pages.change(x.line, x.old_lines, x.new_lines, move a, move b)
 }
 
 /// The tokens of a line as they are now. Bytes after the last token have no color yet: draw them plain.

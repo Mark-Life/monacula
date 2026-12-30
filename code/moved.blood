@@ -2,7 +2,7 @@
 namespace monacula.code
 
 /// Adds a token, joined with the last one when the kind is the same.
-priv fn add(kind: monacula.colors.Kind, len: u64, mut out: Vec<monacula.colors.Token>) {
+fn add(kind: monacula.colors.Kind, len: u64, mut out: Vec<monacula.colors.Token>) {
     let left = len
     let n = out.len()
     if n > 0 && out[n - 1].kind() == kind {
@@ -16,19 +16,49 @@ priv fn add(kind: monacula.colors.Kind, len: u64, mut out: Vec<monacula.colors.T
     }
 }
 
-/// Adds the tokens of bytes `[from, to)` of a line.
-priv fn cut(line: [monacula.colors.Token], from: u64, to: u64, mut out: Vec<monacula.colors.Token>) {
-    let at: u64 = 0
-    for t in line {
-        let end = at + t.len()
-        let a = std.num.max(at, from)
-        let b = std.num.min(end, to)
-        if a < b { add(t.kind(), b - a, mut out) }
-        at = end
-        if at >= to { return }
+/// A token and the bytes before it. Past the last token: their count and the length of all.
+@derive(Copy)
+struct Place { k: u64 = 0, at: u64 = 0 }
+
+/// Tokens passed over in one go.
+const LEAP: u64 = 64
+
+/// The first token from `p` on that ends past `col`, or that reaches it when `bias` is 1.
+@overflow(wrap)
+fn find(line: [monacula.colors.Token], p: Place, col: u64, bias: u64) -> Place {
+    let (k, at) = (p.k, p.at)
+    while k + LEAP <= line.len {
+        let sum: u64 = 0
+        for t in line[k..k + LEAP] { sum += t.len() }
+        if at + sum + bias > col { break }
+        at += sum
+        k += LEAP
     }
+    while k < line.len && at + line[k].len() + bias <= col {
+        at += line[k].len()
+        k += 1
+    }
+    Place { k, at }
 }
 
+/// Adds the tokens of bytes `[from, to)` of a line.
+priv fn cut(line: [monacula.colors.Token], from: u64, to: u64, mut out: Vec<monacula.colors.Token>) {
+    let a = find(line, Place {}, from, 0)
+    if a.k == line.len || from >= to { return }
+    let b = find(line, a, to, 1)
+    if a.k == b.k {
+        add(line[a.k].kind(), to - from, mut out)
+        return
+    }
+    add(line[a.k].kind(), a.at + line[a.k].len() - from, mut out)
+    if a.k + 1 < b.k {
+        add(line[a.k + 1].kind(), line[a.k + 1].len(), mut out)
+        out.append_copy(line[a.k + 2..b.k].to_vec())
+    }
+    if b.k < line.len { add(line[b.k].kind(), to - b.at, mut out) }
+}
+
+@overflow(wrap)
 fn size(line: [monacula.colors.Token]) -> u64 {
     let n: u64 = 0
     for t in line { n += t.len() }

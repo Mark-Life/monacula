@@ -60,6 +60,22 @@ fn right(c: monacula.code.Code, mut e: monacula.colors.Engine) -> bool {
     c.audit()
 }
 
+/// The same bytes at many places in one call, below or above the number where old tokens stop moving.
+/// The undos come in the order to run them.
+priv fn everywhere(mut c: monacula.code.Code, mut seed: u64, above: bool) -> Vec<monacula.text.Undo> {
+    let put = std.bytes.of_str(BITS[next(mut seed, BITS.len)])
+    let cuts: Vec<monacula.text.Cut> = []
+    let at: u64 = 0
+    while at < c.text().len() && (above || cuts.len() < 40) {
+        let to = at + next(mut seed, 2)
+        cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at, to }, from: 0, to: next(mut seed, 2) * put.len() })
+        at = to + 1 + next(mut seed, if above { 2 } else { 200 })
+    }
+    let undos: Vec<monacula.text.Undo> = []
+    for e in move c.edit_all(cuts, put) { undos.push(e.undo) }
+    undos
+}
+
 /// One text, streamed and edited, with work in random order between.
 priv fn session(lang: monacula.colors.Lang, source: Vec<u8>, start: u64, edits: u64) -> bool {
     let seed = start
@@ -82,6 +98,13 @@ priv fn session(lang: monacula.colors.Lang, source: Vec<u8>, start: u64, edits: 
         let to = std.num.min(n, from + next(mut seed, 2) * next(mut seed, 60))
         let x = c.edit(monacula.text.Range { from, to }, std.bytes.of_str(BITS[next(mut seed, BITS.len)]))
         undo.push(move x.undo)
+        for _ in 0..next(mut seed, 3) { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 400)) }
+    }
+    finish(mut c, mut e, mut seed)
+    if !right(c, mut e) { return false }
+    for above in [false, true] {
+        for u in move everywhere(mut c, mut seed, above) { undo.push(move u) }
+        if !c.audit() { return false }
         for _ in 0..next(mut seed, 3) { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 400)) }
     }
     finish(mut c, mut e, mut seed)

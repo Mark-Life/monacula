@@ -60,10 +60,11 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
         rows.clear()
         while p.from < room.to && left > 0 && !done && p.from < p.until {
             let i = p.from
-            let start = rows.tokens.len()
             let near = w.reach(c.text, at)
             let next = near ?? c.text.line(i).next
             let n = next - at
+            // A line that may pause goes into `put` alone: its tokens are moved from step to step, never copied.
+            if n > SHORT && i > first { break }
             let resumed = c.resume(i, before, mut e, mut rows.tokens)
             if !resumed {
                 if follows { e.next(n) } else { e.open(c.states, c.lang, before, n) }
@@ -71,10 +72,12 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
             }
             if !e.run(std.num.max(left, SHORT), mut rows.tokens) {
                 let engine = std.mem.replace(mut e, monacula.colors.Engine.new())
-                c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: rows.tokens.slice(start, rows.tokens.len()) }))
+                let tokens = std.mem.replace(mut rows.tokens, [])
+                // Room for the rest of the line, so that the list does not move as it grows.
+                if !resumed { tokens.reserve(tokens.len() * (n / std.num.max(left, SHORT) + 1) * 11 / 10) }
+                c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: move tokens }))
                 c.paused_line = i
                 c.outgrown = resumed && c.outgrown
-                rows.tokens.truncate(start)
                 left = 0
                 halt = true
                 break
@@ -96,8 +99,9 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
             p.from = i + 1
             c.todo.absorb(mut p)
             if p.from >= p.to { if same || p.from == count { done = true } else { p.to = p.from + 1 } }
+            if n > SHORT { break }
         }
-        c.pages.put(room, first, rows)
+        c.pages.put(room, first, mut rows)
         if done { return left }
         if left == 0 || p.from >= p.until || halt {
             c.todo.put(p.from, p.to)
@@ -106,14 +110,14 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
     }
 }
 
-/// Goes on with the paused line if this is the one and nothing changed for it.
+/// Goes on with the paused line if this is the one and nothing changed for it. `out` is empty.
 priv fn Code.resume(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) -> bool {
     if c.paused_line != line { return false }
     let .Some(b) = std.mem.replace(mut c.paused, .None) else { return false }
     let p = Box.into_inner(move b)
     if p.before != before { return false }
     e = move p.engine
-    out.append_copy(p.tokens)
+    out = move p.tokens
     true
 }
 
