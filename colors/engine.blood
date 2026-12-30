@@ -37,6 +37,8 @@ pub struct Engine {
     priv pen: Pen = Pen {}
     priv json: Json = Json {}
     priv js: Js = Js {}
+    /// The images of the states before and after the line.
+    priv was: std.bytes.Bytes = std.bytes.Bytes.new()
     priv image: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
@@ -97,14 +99,23 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
     e.lang = lang
     e.before = before
     e.hand = if e.only_translated { .No } else { Hand.of(lang) }
+    let was = std.mem.replace(mut e.was, std.bytes.Bytes.new())
+    states.read(before, mut was)
+    e.enter(was.view_of())
+    e.was = move was
+}
+
+/// Loads the state before the line.
+priv fn Engine.enter(mut e: Engine, saved: [u8]) {
+    let before = e.before
     if e.hand != .No {
-        e.load(states.image(before), before == START)
+        e.load(saved, before == START)
         return
     }
-    e.g.lvLang = lang.id
+    e.g.lvLang = e.lang.id
     if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else {
         let at = records_at(e.size)
-        let image = translated(states.image(before))
+        let image = translated(saved)
         std.slice.fill(mut e.m.slice_mut(at, at + IMAGE), 0)
         let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + image.len), image)
         monacula.colors.gen.lvRestoreBlob(mut e.m, mut e.g, at.to_u32(), image.len.to_u32())
@@ -114,6 +125,7 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
 pub fn Engine.next(mut e: Engine, n: u64) {
     e.ready(n)
+    if e.before != e.after { std.mem.swap(mut e.was, mut e.image) }
     e.before = e.after
     if e.hand != .No {
         e.rest()
@@ -292,6 +304,13 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
         e.after = START
         return START
     }
-    e.after = states.id_of(e.before, e.m.view_of()[at..at + n.to_u64()])
+    e.image.clear()
+    e.image.push_bytes(e.m.view_of()[at..at + n.to_u64()])
+    e.keep_state(mut states)
+}
+
+/// Most lines leave the state as it was: then nothing is looked up.
+fn Engine.keep_state(mut e: Engine, mut states: States) -> StateId {
+    e.after = if e.before != START && e.was.view_of() == e.image.view_of() { e.before } else { states.id_of(e.image.view_of()) }
     e.after
 }

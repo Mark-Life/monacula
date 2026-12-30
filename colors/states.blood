@@ -10,27 +10,21 @@ pub struct StateId { priv n: u32 = 0 }
 /// The state before the first line of a text.
 pub const START: StateId = StateId { n: 0 }
 
+/// The packed image is `store[at..at + len]`.
 @derive(Copy)
-struct Entry { hash: u64 = 0, live: bool = false }
+struct Entry { hash: u32 = 0, at: u32 = 0, len: u32 = 0, live: bool = false }
 
-pub struct States { priv images: Vec<Vec<u8>> = [], priv entries: Vec<Entry> = [Entry { live: true }], priv free: Vec<u32> = [], priv table: Vec<u32> = [] }
+/// Images are mostly zeros: `store` holds them packed, one after the other.
+pub struct States { priv store: Vec<u8> = [], priv entries: Vec<Entry> = [Entry { live: true }], priv free: Vec<u32> = [], priv table: Vec<u32> = [] }
 
-pub fn States.new() -> States {
-    let s = States { table: Vec.filled(16, 0u32) }
-    s.images.push([])
-    s
-}
+pub fn States.new() -> States { States { table: Vec.filled(16, 0u32) } }
 
 /// One more than the highest index so far.
 pub fn States.bound(s: States) -> u64 { s.entries.len() }
 
 /// States held now.
 pub fn States.count(s: States) -> u64 { s.entries.len() - s.free.len() }
-pub fn States.memory(s: States) -> u64 {
-    let n: u64 = 0
-    for x in s.images { n += x.cap() }
-    n + s.entries.len() * 48 + s.table.len() * 4
-}
+pub fn States.memory(s: States) -> u64 { s.store.cap() + s.entries.cap() * std.mem.size_of<Entry>() + (s.free.cap() + s.table.cap()) * 4 }
 pub fn StateId.index(id: StateId) -> u64 { id.n.to_u64() }
 
 @overflow(wrap)
@@ -43,32 +37,84 @@ priv fn hash(b: [u8]) -> u64 {
     h ^ (h >> 29)
 }
 
-/// An id of another `States` gives some state or an empty one, never a trap.
-fn States.image(s: States, id: StateId) -> [u8] from { s } {
-    let i = id.index()
-    s.images[if i < s.images.len() { i } else { 0 }].view_of()
+/// The bytes that are not zero in the 32 from `i` on, as bits. There are none past the end.
+@inline
+priv fn ink(b: [u8], i: u64) -> u32 {
+    let v = if b.len - i >= 32 { std.simd.u8x32.load(b, i) } else { std.simd.u8x32.load_tail(b, i, 0u8) }
+    ~(v == std.simd.u8x32.splat(0u8)).bitmask()
 }
 
-/// `likely` is the state before the line: most lines leave it as it was.
-fn States.id_of(mut s: States, likely: StateId, b: [u8]) -> StateId {
-    if likely != START && s.image(likely) == b { return likely }
-    let h = hash(b)
+/// The length, then for each 32 bytes the bits of `ink` and the bytes they stand for.
+priv fn pack(b: [u8], mut out: Vec<u8>) {
+    out.push_u32_le(b.len.to_u32())
+    let i: u64 = 0
+    while i < b.len {
+        let bits = ink(b, i)
+        out.push_u32_le(bits)
+        while bits != 0u32 {
+            out.push(b[i + bits.trailing_zeros().to_u64()])
+            bits &= bits - 1
+        }
+        i += 32
+    }
+}
+
+/// Puts the image of a state in `out`.
+/// An id of another `States` gives some state or an empty one, never a trap.
+fn States.read(s: States, id: StateId, mut out: std.bytes.Bytes) {
+    out.clear()
+    let e = if id.index() < s.entries.len() { s.entries[id.index()] } else { Entry {} }
+    if e.len == 0 { return }
+    let at = e.at.to_u64()
+    let len = std.bytes.load_u32_le(s.store, at).to_u64()
+    at += 4
+    while out.len() < len {
+        let bits = std.bytes.load_u32_le(s.store, at)
+        at += 4
+        for k in 0..std.num.min(len - out.len(), 32) {
+            if bits >> k.to_u32() & 1 == 0 { out.push_byte(0) } else { out.push_byte(s.store[at]); at += 1 }
+        }
+    }
+}
+
+/// True if `b` packed is what stands at `at`.
+@overflow(wrap)
+priv fn holds(store: [u8], from: u64, b: [u8]) -> bool {
+    if std.bytes.load_u32_le(store, from).to_u64() != b.len { return false }
+    let at = from + 4
+    let i: u64 = 0
+    while i < b.len {
+        let bits = ink(b, i)
+        if std.bytes.load_u32_le(store, at) != bits { return false }
+        at += 4
+        while bits != 0u32 {
+            if store[at] != b[i + bits.trailing_zeros().to_u64()] { return false }
+            at += 1
+            bits &= bits - 1
+        }
+        i += 32
+    }
+    true
+}
+
+fn States.id_of(mut s: States, image: [u8]) -> StateId {
+    let h = (hash(image) >> 32).to_u32()
     let mask = s.table.len() - 1
-    let k = h & mask
+    let k = h.to_u64() & mask
     while s.table[k] != 0u32 {
-        let id = StateId { n: s.table[k] }
-        if s.entries[id.index()].hash == h && s.image(id) == b { return id }
+        let e = s.entries[s.table[k].to_u64()]
+        if e.hash == h && holds(s.store, e.at.to_u64(), image) { return StateId { n: s.table[k] } }
         k = (k + 1) & mask
     }
-    let e = Entry { hash: h, live: true }
+    let at = s.store.len()
+    pack(image, mut s.store)
+    let e = Entry { hash: h, at: at.to_u32(), len: (s.store.len() - at).to_u32(), live: true }
     let n = if s.free.len() > 0 {
         let n = s.free[s.free.len() - 1]
         s.free.truncate(s.free.len() - 1)
-        s.images[n.to_u64()] = b.to_vec()
         s.entries[n.to_u64()] = e
         n
     } else {
-        s.images.push(b.to_vec())
         s.entries.push(e)
         (s.entries.len() - 1).to_u32()
     }
@@ -81,7 +127,7 @@ fn States.index(mut s: States, size: u64) {
     s.table = Vec.filled(size, 0u32)
     for i in 1..s.entries.len() {
         if !s.entries[i].live { continue }
-        let k = s.entries[i].hash & (size - 1)
+        let k = s.entries[i].hash.to_u64() & (size - 1)
         while s.table[k] != 0u32 { k = (k + 1) & (size - 1) }
         s.table[k] = i.to_u32()
     }
@@ -89,11 +135,18 @@ fn States.index(mut s: States, size: u64) {
 
 /// Forgets each state whose index is false in `used`. Other ids stay as they are.
 pub fn States.keep(mut s: States, used: [bool]) {
+    let store: Vec<u8> = []
     for i in 1..s.entries.len() {
-        if i >= used.len || used[i] || !s.entries[i].live { continue }
-        s.entries[i].live = false
-        s.images[i] = []
-        s.free.push(i.to_u32())
+        let e = s.entries[i]
+        if !e.live { continue }
+        let at = store.len()
+        if i >= used.len || used[i] { store.push_bytes(s.store.view_of()[e.at.to_u64()..e.at.to_u64() + e.len.to_u64()]) } else {
+            e = Entry {}
+            s.free.push(i.to_u32())
+        }
+        e.at = at.to_u32()
+        s.entries[i] = e
     }
+    s.store = move store
     s.index(s.table.len())
 }
