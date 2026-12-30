@@ -1,0 +1,19 @@
+#pragma once
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#include <stdint.h>
+
+/// What the app shows: the file is `top` points down, the editor holds `len` bytes.
+typedef struct { double top; uint64_t len, caret, anchor; } Seen;
+typedef struct { double at, cpu, waited, shown; Seen seen; } Frame;
+typedef struct { double cell, row, editor, file; } Places;
+
+enum { MAX_FRAMES = 32768 };
+extern Frame frames[MAX_FRAMES];
+extern _Atomic int frame_count;
+extern Places places;
+extern Seen seen;
+extern double busy_cpu, busy_gpu;
+
+void *drive(void *unused);

@@ -1,0 +1,25 @@
+#!/bin/sh
+# bench/build.sh OUT [FOLDER WITH A CHANGED COPY OF BLOOD'S pkg]: builds the timing app. macOS only.
+set -eu
+mkdir -p "$(dirname "$1")"
+out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+own=${2:+$(cd "$2" && pwd)}
+cd "$(dirname "$0")/.."
+dir=.deps/build/$(basename "$out")
+rm -rf "$dir"
+mkdir -p "$dir"
+cp -R text colors code view demo bench package.lock "$dir"
+members='"text", "colors", "code", "view", "demo", "bench"'
+if [ -n "$own" ]; then
+    cp -R "$own" "$dir/pkg"
+    members="$members, \"pkg/**\""
+    rm "$dir/package.lock"
+    for p in view demo bench; do
+        sed 's/, source: .Blood//; s/, allow_callbacks: .*\]//' "$p/package.blood" >"$dir/$p/package.blood"
+    done
+fi
+echo "Workspace { members: [$members] }" >"$dir/workspace.blood"
+cd "$dir"
+# One cache for each copy, outside the checkout.
+export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
+blood build monacula.bench.main -o "$out"
