@@ -1,0 +1,136 @@
+/// The kind of one token, from the tokens before and after it.
+/// Follows `ts.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// `next` is the token after `x`, already read; `s.at` is behind it.
+@inline(always)
+fn Js.kind(mut s: Js, b: [u8], n: u64, x: Lexeme, ahead: Lexeme) -> u8 {
+    // The next line is not known yet.
+    let next = if s.newline { T_EOF } else { ahead.t }
+    let prev = s.prev
+    s.step(prev, x, next)
+    let kind = kind_of(x.t)
+    if kind < BY_NEXT { return kind }
+    if kind == BY_NAME { return s.name_kind(b, n, prev, x, next) }
+    s.next_kind(b, n, prev, x, next, ahead)
+}
+
+/// `:`, `?` and `#name`.
+@inline(never)
+priv fn Js.next_kind(s: Js, b: [u8], n: u64, prev: u8, x: Lexeme, next: u8, ahead: Lexeme) -> u8 {
+    if x.t == T_HASH_IDENT {
+        if next == T_L_PAREN || (next == T_L_ANGLE && s.generic_call(b, n)) { return if prev == T_DOT || prev == T_QUESTION_DOT { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.FUNCTION } }
+        return monacula.colors.kind.PROPERTY
+    }
+    if x.t == T_COLON {
+        if s.types && next == T_IDENT && (is_upper(b[ahead.from]) || is_basic_type(ahead.word)) { return monacula.colors.kind.PUNCTUATION_SPECIAL }
+        return monacula.colors.kind.PUNCTUATION_DELIMITER
+    }
+    if s.types && next == T_COLON { monacula.colors.kind.PUNCTUATION_SPECIAL } else { monacula.colors.kind.OPERATOR }
+}
+
+@inline(always)
+priv fn is_basic_type(word: u8) -> bool { word >= W_ANY && word <= W_UNKNOWN }
+
+@inline(never)
+priv fn Js.name_kind(mut s: Js, b: [u8], n: u64, prev: u8, x: Lexeme, next: u8) -> u8 {
+    let member = prev == T_DOT || prev == T_QUESTION_DOT
+    if x.t != T_IDENT {
+        let kind = s.word_kind(prev, x.t, next)
+        if kind != monacula.colors.kind.NONE { return kind }
+    } else if x.word >= W_USING && x.word <= W_ASSERTS && !s.newline && !member && is(next, NAME_AHEAD) {
+        let kind = s.rare_word_kind(prev, x.word, next)
+        if kind != monacula.colors.kind.NONE { return kind }
+    }
+    if member {
+        if next == T_L_PAREN { return if is_upper(b[x.from]) && new_before(b, x.from) { monacula.colors.kind.TYPE_CLASS } else { monacula.colors.kind.FUNCTION_METHOD } }
+        return if next == T_L_ANGLE && s.generic_call(b, n) { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.PROPERTY }
+    }
+    if s.is_parameter(b, n, prev, x, next) { return monacula.colors.kind.VARIABLE_PARAMETER }
+    if x.word != 0 {
+        if x.word <= W_INFINITY { return monacula.colors.kind.CONSTANT_BUILTIN }
+        if s.types && is_basic_type(x.word) && type_place(b, prev, next, x.from) { return monacula.colors.kind.TYPE_BUILTIN }
+    }
+    match prev {
+        T_NEW => if next != T_DOT || s.newline { return monacula.colors.kind.TYPE_CLASS }
+        T_CLASS | T_EXTENDS => return monacula.colors.kind.TYPE_CLASS
+        T_INTERFACE | T_ENUM | T_TYPE => return monacula.colors.kind.TYPE
+        T_FUNCTION => return monacula.colors.kind.FUNCTION
+        T_L_BRACE | T_COMMA | T_SEMICOLON => {
+            let key = next == T_COLON || (s.types && next == T_QUESTION && b[s.at] == ':')
+            if key && (prev != T_SEMICOLON || s.types) { return monacula.colors.kind.PROPERTY }
+        }
+        _ => {}
+    }
+    if next == T_L_PAREN || (next == T_L_ANGLE && s.generic_call(b, n)) { return monacula.colors.kind.FUNCTION }
+    let c = b[x.from]
+    if !is_upper(c) && c != '_' { return monacula.colors.kind.VARIABLE }
+    if is_constant(b, x.from, x.to) { return if s.types && s.type_slot(b, prev, next, x.from) { monacula.colors.kind.TYPE } else { monacula.colors.kind.CONSTANT } }
+    if c == '_' { monacula.colors.kind.VARIABLE } else { monacula.colors.kind.TYPE }
+}
+
+/// An arrow's only parameter, the subject of `x is T`, a name at the top of a parameter list or one level into a pattern.
+@inline(always)
+priv fn Js.is_parameter(mut s: Js, b: [u8], n: u64, prev: u8, x: Lexeme, next: u8) -> bool {
+    if next == T_ARROW && !s.newline && !s.is_return_type(b, prev, x.from) { return true }
+    if next == T_IS && s.types { return true }
+    if prev == T_L_PAREN {
+        if next == T_R_PAREN {
+            let to = blanks_end(b, n, s.at)
+            if b[to] == '=' && b[to + 1] == '>' { return true }
+        }
+    }
+    if s.params.active() {
+        let p = s.params
+        if p.inside == 0 && p.angles == 0 && is(prev, PARAM_AFTER) { return true }
+        if p.inside == 1 && p.pattern && next != T_COLON && (prev == T_L_BRACE || prev == T_L_BRACKET || prev == T_COMMA) { return true }
+    }
+    // A call has no `name:` after its `(`.
+    if prev == T_L_PAREN && s.types && (next == T_COLON || (next == T_QUESTION && b[s.at] == ':')) {
+        s.params.mark()
+        return true
+    }
+    false
+}
+
+/// The words that are keywords in some places. `NONE`: an ordinary name here.
+@inline(never)
+priv fn Js.word_kind(s: Js, prev: u8, t: u8, next: u8) -> u8 {
+    if t == T_TYPE && s.newline && !s.import { return monacula.colors.kind.NONE }
+    // At the end of a line the next word is not there yet: the clause before decides.
+    if next == T_EOF && s.newline && s.import {
+        if t == T_FROM && (prev == T_IDENT || prev == T_FROM || prev == T_TYPE || prev == T_R_BRACE || prev == T_STAR) { return monacula.colors.kind.KEYWORD_IMPORT }
+        if s.types && t == T_TYPE && (prev == T_EXPORT || prev == T_IMPORT || prev == T_L_BRACE || prev == T_COMMA) { return monacula.colors.kind.KEYWORD_DECLARATION }
+    }
+    let named = is_name(next) || next == T_HASH_IDENT
+    match t {
+        T_AWAIT => return monacula.colors.kind.KEYWORD_CONTROL
+        T_OF => return if is(prev, ENDS_VALUE) { monacula.colors.kind.KEYWORD } else { monacula.colors.kind.NONE }
+        T_FROM => return if next == T_STRING { monacula.colors.kind.KEYWORD_IMPORT } else { monacula.colors.kind.NONE }
+        T_ASYNC => if next == T_STAR || next == T_L_PAREN { return monacula.colors.kind.KEYWORD }
+        T_KEYOF => if next == T_L_PAREN { return monacula.colors.kind.KEYWORD }
+        T_READONLY => if next == T_L_BRACKET && prev != T_DOT { return monacula.colors.kind.KEYWORD }
+        T_TYPE => {
+            let clause = (next == T_L_BRACE || next == T_STAR) && (prev == T_IMPORT || prev == T_EXPORT)
+            return if named || clause { monacula.colors.kind.KEYWORD_DECLARATION } else { monacula.colors.kind.NONE }
+        }
+        T_AS | T_SATISFIES => if is(prev, ENDS_VALUE) { return monacula.colors.kind.KEYWORD }
+        _ => {}
+    }
+    if named { monacula.colors.kind.KEYWORD } else { monacula.colors.kind.NONE }
+}
+
+/// `using x`, `accessor x`, `declare global {`, `module 'm'`, `unique symbol`, `: asserts v`.
+priv fn Js.rare_word_kind(s: Js, prev: u8, word: u8, next: u8) -> u8 {
+    if next == T_L_BRACE { return if prev == T_DECLARE && word == W_GLOBAL { monacula.colors.kind.KEYWORD } else { monacula.colors.kind.NONE } }
+    let named = next == T_IDENT || (next >= T_AS && next <= T_TYPE && next != T_OF)
+    let yes = match word {
+        W_USING => return if named { monacula.colors.kind.KEYWORD_DECLARATION } else { monacula.colors.kind.NONE }
+        W_ACCESSOR => named || next == T_HASH_IDENT
+        W_MODULE => s.types && (named || next == T_STRING)
+        W_UNIQUE => s.types && named
+        W_ASSERTS => s.types && prev == T_COLON && (named || next == T_THIS)
+        _ => false
+    }
+    if yes { monacula.colors.kind.KEYWORD } else { monacula.colors.kind.NONE }
+}

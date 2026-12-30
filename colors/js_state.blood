@@ -1,0 +1,95 @@
+/// The state of the TypeScript and JavaScript lexer between two lines, as bytes.
+namespace monacula.colors
+
+priv const JS_IMAGE: u32 = 0xf100_0002
+priv const JS_HEAD: u64 = 60
+
+/// Before the first line of a text.
+fn Js.start(mut s: Js, first: bool) {
+    s.first = first
+    s.seen = T_EOF
+    s.seen2 = T_EOF
+    s.prev = T_EOF
+    s.mode = 0
+    s.newline_before = false
+    s.import = false
+    s.closed_block = false
+    s.ternaries_outside = 0
+    s.depth = 0
+    s.marker = 0
+    s.inside = 0
+    s.params = Params {}
+    s.more_brackets = 0
+    s.more_tags = 0
+    s.brackets.clear()
+    s.holes.clear()
+    s.insides.clear()
+    s.tags.clear()
+}
+
+/// Sets back all that belongs to one line.
+fn Js.rest(mut s: Js) {
+    s.at = 0
+    s.begun = false
+    s.has_ahead = false
+    s.newline = false
+}
+
+@inline(always)
+priv fn bit(x: bool, at: u8) -> u8 { if x { 1u8 << at } else { 0 } }
+
+fn Js.save(s: Js, mut image: std.bytes.Bytes) {
+    image.push_u32_le(JS_IMAGE)
+    image.push_u32_le(s.seen.to_u32() | (s.seen2.to_u32() << 8) | (s.prev.to_u32() << 16) | (s.mode.to_u32() << 24))
+    image.push_byte(bit(s.newline_before, 0) | bit(s.import, 1) | bit(s.closed_block, 2) | bit(s.params.waits, 3) | bit(s.params.pattern, 4))
+    image.push_byte(s.ternaries_outside)
+    image.push_u16_le(s.brackets.len().to_u16())
+    image.push_u16_le(s.holes.len().to_u16())
+    image.push_u16_le(s.insides.len().to_u16())
+    image.push_u32_le(s.tags.len().to_u32())
+    for x in [s.depth.to_u32(), s.marker, s.inside, s.params.parens, s.params.mask, s.params.inside, s.params.angles, s.params.head_angles, s.more_brackets, s.more_tags] { image.push_u32_le(x) }
+    for x in s.brackets { image.push_byte(x) }
+    for x in s.holes { image.push_u32_le(x.to_u32()) }
+    for x in s.insides { image.push_u32_le(x) }
+    for x in s.tags {
+        image.push_u32_le(x.mode.to_u32())
+        image.push_u32_le(x.depth.to_u32())
+    }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Js.load(mut s: Js, image: [u8], first: bool) {
+    s.start(first)
+    if image.len < JS_HEAD || std.bytes.load_u32_le(image, 0) != JS_IMAGE { return }
+    let brackets = std.bytes.load_u16_le(image, 10).to_u64()
+    let holes = std.bytes.load_u16_le(image, 12).to_u64()
+    let insides = std.bytes.load_u16_le(image, 14).to_u64()
+    let tags = std.bytes.load_u32_le(image, 16).to_u64()
+    if image.len != JS_HEAD + brackets + 4 * holes + 4 * insides + 8 * tags { return }
+    s.seen = image[4]
+    s.seen2 = image[5]
+    s.prev = image[6]
+    s.mode = image[7]
+    let bits = image[8]
+    s.newline_before = bits & 1 != 0
+    s.import = bits & 2 != 0
+    s.closed_block = bits & 4 != 0
+    s.ternaries_outside = image[9]
+    s.depth = std.bytes.load_u32_le(image, 20).to_i32()
+    s.marker = std.bytes.load_u32_le(image, 24)
+    s.inside = std.bytes.load_u32_le(image, 28)
+    s.params = Params {
+        parens: std.bytes.load_u32_le(image, 32), mask: std.bytes.load_u32_le(image, 36), inside: std.bytes.load_u32_le(image, 40), pattern: bits & 16 != 0
+        angles: std.bytes.load_u32_le(image, 44), waits: bits & 8 != 0, head_angles: std.bytes.load_u32_le(image, 48)
+    }
+    s.more_brackets = std.bytes.load_u32_le(image, 52)
+    s.more_tags = std.bytes.load_u32_le(image, 56)
+    let at = JS_HEAD
+    for x in image[at..at + brackets] { s.brackets.push(x) }
+    at += brackets
+    for i in 0..holes { s.holes.push(std.bytes.load_u32_le(image, at + 4 * i).to_i32()) }
+    at += 4 * holes
+    for i in 0..insides { s.insides.push(std.bytes.load_u32_le(image, at + 4 * i)) }
+    at += 4 * insides
+    for i in 0..tags { s.tags.push(Markup { mode: image[at + 8 * i], depth: std.bytes.load_u32_le(image, at + 8 * i + 4).to_i32() }) }
+}
