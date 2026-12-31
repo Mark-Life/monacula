@@ -1,0 +1,68 @@
+/// Two processes that save the same file at the same time.
+namespace monacula.files.check
+
+const EACH: u64 = 100
+
+/// Opens, adds a line, saves. Until this process has saved so many lines. With `over` it asks nothing: whole texts, one after another.
+fn add_on(file: str, safe: str, sign: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, monacula.files.Extras } {
+    let (n, tries) = (0u64, 0u64)
+    while n < EACH && tries < 100_000 {
+        tries += 1
+        let .Ok(o) = monacula.files.open(file, monacula.files.Wish {}) else { continue }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(o.text)
+        b.push_str("$sign$n\n")
+        let order = monacula.files.Order { path: file.clone(), form: o.form, was: .Some(o.was.clone()) }
+        match monacula.files.save(b.into_vec(), order, safe) {
+            .Ok(_) => n += 1
+            .Err(t) => if t != .Changed { std.sys.Stdio.eprintln(t.say()) }
+        }
+    }
+}
+
+fn save_twice(file: str, safe: str, first: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, monacula.files.Extras } {
+    for i in 0..2 {
+        match monacula.files.save(text_no(first + i), monacula.files.Order { path: file.clone(), over: true }, safe) { .Ok(_) => (), .Err(t) => std.sys.Stdio.eprintln(t.say()) }
+    }
+}
+
+fn both(a: Vec<str>, b: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let x = begin(a, false)?
+    let y = match move try begin(b, false) { .Ok(c) => move c, .Err(e) => { x.abort(); fail e } }
+    let _ = try x.wait()
+    let _ = try y.wait()
+}
+
+/// Two names in a folder of its own: `in_place` makes them one file, else both are the same name.
+fn pair(t: std.r#test.TempDir, name: str, in_place: bool, text: [u8]) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (file, twin) = (t.join("$name.txt")?, t.join("$name-twin.txt")?)
+    std.sys.Fs.write_atomic(file, text)?
+    if in_place { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(twin))? }
+    (file.clone(), if in_place { twin } else { file })
+}
+
+fn rivals(times: u64, in_place: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, monacula.files.Extras } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("rivals")?
+    defer t.close()?
+    let safe = t.join("safe")?
+    let (mixed, lost) = (0u64, 0u64)
+    for n in 0..times {
+        let (a, b) = pair(t, "whole", in_place, text_no(0))?
+        both(["do-twice", a.clone(), safe.clone(), "${n * 10 + 1}"], ["do-twice", b.clone(), safe.clone(), "${n * 10 + 5}"])?
+        if number_of(std.sys.Fs.read(a)?) is .None { mixed += 1 }
+        for x in [a, b] { let _ = try std.sys.Fs.remove(x) }
+    }
+    let rounds = std.num.max(1, times / 20)
+    for _ in 0..rounds {
+        let (a, b) = pair(t, "lines", in_place, [])?
+        both(["do-lines", a.clone(), safe.clone(), "a"], ["do-lines", b.clone(), safe.clone(), "b"])?
+        let lines = std.sys.Fs.read_text(a).lines() catch { _ => [] }
+        for i in 0..EACH { for s in ["a$i", "b$i"] { if !lines.contains(s) { lost += 1 } } }
+        for x in [a, b] { let _ = try std.sys.Fs.remove(x) }
+    }
+    // But for the folder with the copies.
+    let left = std.sys.Fs.list(t.path())?.len() - (if in_place { 1 } else { 0 }) + (std.sys.Fs.list(safe) catch { _ => [] }).len()
+    let where = if in_place { "in place" } else { "beside" }
+    say("two processes, saves $where: $times pairs, $mixed files mixed; ${rounds * EACH * 2} lines added, $lost lost; $left names left")
+    mixed == 0 && lost == 0 && left == 0
+}

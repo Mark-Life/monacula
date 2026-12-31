@@ -1,0 +1,200 @@
+/// Others at the same files: a second Monacula, a program without locks, the folder of the process gone, a disk that hangs.
+namespace monacula.files
+
+struct Lines { path: str, safe: str, sign: str }
+
+const LINES: u64 = 40
+
+/// Opens, adds a line, saves, until it has saved all its lines. Gives the number of saves.
+fn add_lines(j: Lines) -> u64 needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let (done, tries) = (0u64, 0u64)
+    while done < LINES && tries < 5000 {
+        tries += 1
+        let .Ok(o) = open(j.path, Wish {}) else { continue }
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(o.text)
+        text.push_str("${j.sign}$done\n")
+        if save(text.into_vec(), Order { path: j.path.clone(), form: o.form, was: .Some(o.was.clone()) }, j.safe) is .Ok(_) { done += 1 }
+    }
+    done
+}
+
+/// Two at once, on one file or on two names of it. Each line that was told as saved is there.
+fn nothing_lost(a: str, b: str, safe: str) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras, std.test.Asserts } {
+    let other = move std.sys.Thread.spawn(Lines { path: b.clone(), safe: safe.clone(), sign: "b" }, std.sys.Thread.Options {}, { move j => add_lines(j) })
+    let mine = add_lines(Lines { path: a.clone(), safe: safe.clone(), sign: "a" })
+    match move other {
+        .Ok(t) => std.test.assert_eq("all saved", (mine, std.sys.Thread.join(move t)), (LINES, LINES))
+        .Err(e) => { let std.sys.Thread.SpawnError { .. } = move e; return false }
+    }
+    let lines = text_of(a).lines()
+    std.test.assert_eq("lines", lines.len(), LINES * 2)
+    for i in 0..LINES { if !lines.contains("a$i") || !lines.contains("b$i") { return false } }
+    names_in(safe).is_empty()
+}
+
+@timeout(ms: 60000)
+test "two at once save the same file: no line is lost" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "")?
+        assert nothing_lost(file, file, safe)
+        std.sys.Fs.write_atomic(file, [])?
+        let twin = t.join("twin")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(twin))?
+        assert nothing_lost(file, twin, safe)
+        assert names_in(t.path()).len() == 3 && text_of(twin) == text_of(file)
+    }
+}
+
+/// Another program, without locks, adds a line while the copy of both texts is flushed.
+layer Meddler: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.sync_dir_os(dir)?
+        if dir.display_safe() == SAFE {
+            let fd = std.sys.Fs.open(FILE, .Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, b"theirs\n")?
+        }
+    }
+    ..
+}
+
+test "a program without locks changes the file while its copy is made" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } {
+        set_up()?
+        let .Ok(o) = open(FILE, Wish {}) else { assert false; return }
+        provide { Meddler } {
+            assert trouble(save(b"mine".to_vec(), Order { path: FILE, was: .Some(o.was.clone()) }, SAFE)) == .Some(.Changed)
+            assert text_of(FILE) == "${BEFORE}theirs\n" && names_in(SAFE).is_empty()
+        }
+        assert way(save(b"mine".to_vec(), Order { path: FILE, over: true }, SAFE)) == .Some(.InPlace)
+    }
+}
+
+test "what was opened is another file: a save asks first" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        let precious = t.join("precious.txt")?
+        std.sys.Fs.write_atomic(precious, b"precious")?
+        let .Ok(o) = open(file, Wish {}) else { assert false; return }
+        assert trouble(save(b"mine".to_vec(), Order { path: precious.clone(), was: .Some(o.was.clone()) }, safe)) == .Some(.Exists)
+        assert text_of(precious) == "precious"
+        assert way(save(b"mine".to_vec(), Order { path: t.join("new.txt")?, was: .Some(o.was.clone()) }, safe)) == .Some(.Renamed)
+    }
+}
+
+test "a new name that somebody takes just now stays theirs" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "theirs")?
+        let mine = t.join(".file.txt.monacula-3")?
+        std.sys.Fs.write_atomic(mine, b"mine")?
+        let r = try name(mine, file, false)
+        assert r is .Err(e) && e.kind == .Exists && text_of(file) == "theirs"
+        // Killed between the link and the end of the first name: the next save is not one of a file with two names.
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(mine), std.path.OsPath.from_str(file))?
+        assert way(again(file, "new", safe)) == .Some(.Renamed)
+        assert names_in(t.path()) == ["file.txt"] && text_of(file) == "new"
+    }
+}
+
+/// Somebody takes the name when all has been looked at.
+layer Thief: std.sys.Fs needs { std.sys.Fs } {
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.write(NEWS, b"theirs".to_vec())?
+        std.sys.Fs.link_os(from, to)?
+    }
+    ..
+}
+
+test "a new file does not go over one that is just made" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Thief } {
+        set_up()?
+        assert trouble(save(b"mine".to_vec(), Order { path: NEWS }, SAFE)) == .Some(.Exists)
+        assert text_of(NEWS) == "theirs" && names_in("/home").len() == 2
+    }
+}
+
+test "another program holds the file for long" {
+    let order = Order { path: FILE, over: true }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+        set_up()?
+        let fd = std.sys.Fs.open(FILE, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        // A new file does it no harm.
+        assert way(save(b"mine".to_vec(), order, SAFE)) == .Some(.Renamed)
+    }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } {
+        set_up()?
+        let fd = std.sys.Fs.open(FILE, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        assert trouble(save(b"mine".to_vec(), order, SAFE)) == .Some(.Denied) && text_of(FILE) == BEFORE
+    }
+}
+
+/// The folder of the process was removed.
+layer Homeless: std.sys.Fs needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } { if path == "." { fail std.sys.io(.NotFound, path) } else { std.sys.Fs.resolve(path)? } }
+    ..
+}
+
+test "without a folder of the process, a whole path still works" {
+    provide { std.sys.Host, ExtrasC, Extras.Real, Homeless } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        let .Ok(o) = open(file, Wish {}) else { assert false; return }
+        let was = o.was.clone()
+        assert look(mut was) == .Ok(.Same)
+        assert way(again(file, "new", safe)) == .Some(.Renamed) && text_of(file) == "new"
+        assert why("file.txt", 100) == .Some(.Missing)
+    }
+}
+
+/// A disk that takes half a second.
+layer SlowExtras: Extras needs { std.sys.Clock } { fn copy(_from: str, _to: str) -> bool { std.sys.Clock.sleep(std.time.Duration { ns: 500_000_000 }); true } }
+
+test "a save that hangs stops no draft, and takes no newer one away" {
+    provide { std.sys.Host, std.sys.Threads.Live, SlowExtras } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, _) = put_down(t, "old")?
+        let dir = t.join("drafts")?
+        let (k, _) = start(dir)
+        let .Ok(o) = open(file, Wish {}) else { assert false; return }
+        let text = monacula.text.Text.of(o.text.clone())
+        let g = k.guard(Header { path: .Some(file.clone()), form: o.form, was: .Some(o.was.clone()) }, text)
+        put_in(mut text, mut g, " new", 0)
+        k.save(mut g, text, Order { path: file.clone(), was: .Some(o.was.clone()) }, 0)
+        put_in(mut text, mut g, " newer", 0)
+        k.keep(mut g, text, 0, true)
+        let kept = false
+        let hit = wait_for(k, mut g) { n => { if n is .Kept { .. } { kept = true }; n is .Saved { .. } | .NotSaved { .. } } }
+        assert kept && hit is .Some(.Saved { .. })
+        let _ = k.finish()
+        assert text_of(file) == "old new"
+        let (k2, news) = start(dir)
+        assert texts(news) == ["old new newer"]
+        let _ = k2.finish()
+    }
+}
+
+test "a name from the folder of the process becomes a whole one" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let here = std.sys.Fs.resolve(".")?
+        let (k, _) = start(t.join("drafts")?)
+        let g = k.guard(Header { path: .Some("notes.txt") }, monacula.text.Text.new())
+        let _ = k.finish()
+        assert g.header().path == .Some(std.path.join(here, "notes.txt"))
+    }
+}

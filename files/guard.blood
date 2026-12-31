@@ -25,6 +25,8 @@ pub struct Guard {
     span: Option<Span> = .None
     /// The next one holds the whole text: there is no draft yet, or it cannot go on.
     whole: bool = true
+    /// The revision of the last whole one that was sent.
+    base: u64 = 0
     /// So many are under way to the disk.
     busy: u64 = 0
 }
@@ -69,7 +71,8 @@ fn Guard.next(mut g: Guard, t: monacula.text.Text, now: u64, all: bool) -> Optio
     let s = if g.whole { Span { from: 0, old_to: 0, new_to: t.len() } } else { g.span ?? Span { from: 0, old_to: 0, new_to: 0 } }
     let bytes: Vec<u8> = Vec.with_capacity(s.new_to - s.from)
     t.read(monacula.text.Range { from: s.from, to: s.new_to }, mut bytes)
-    let piece = if g.whole { Piece.Whole { header: g.header.clone(), text: move bytes } } else { Piece.Span { from: s.from, to: s.old_to, bytes: move bytes } }
+    if g.whole { g.base = g.rev }
+    let piece = if g.whole { Piece.Whole { header: g.header.clone(), text: move bytes } } else { Piece.Span { base: g.base, from: s.from, to: s.old_to, bytes: move bytes } }
     g.dirty = .None
     g.span = .None
     g.whole = false
@@ -77,14 +80,14 @@ fn Guard.next(mut g: Guard, t: monacula.text.Text, now: u64, all: bool) -> Optio
     .Some(.Keep { key: g.key.clone(), rev: g.rev, piece: move piece })
 }
 
-/// First the draft, so that a save which takes long or fails costs nothing. Then the file.
-fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) -> (Option<Job>, Job) {
+/// The draft too, so that a save which takes long or fails costs nothing.
+fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) -> (Option<Job>, Save) {
     let first = g.next(t, now, true)
     let bytes: Vec<u8> = Vec.with_capacity(t.len())
     t.read(monacula.text.Range { from: 0, to: t.len() }, mut bytes)
     // The save takes the draft away.
     g.whole = true
-    (move first, .Save { key: g.key.clone(), rev: g.rev, text: move bytes, order: move order })
+    (move first, Save { key: g.key.clone(), rev: g.rev, text: move bytes, order: move order })
 }
 
 /// Each piece of news with the key of this guard.

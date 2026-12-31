@@ -3,7 +3,7 @@
 /// The process that owns a draft holds a lock on it. A kill lets go of the lock: so the next start knows that it is free.
 namespace monacula.files
 
-/// Records of a draft. Another way to write one gets another number, so old and new programs pass over what they do not know.
+/// Records of a draft. Another way to write one gets another number: a program that does not know it leaves the draft alone.
 const HEADER: u8 = 11
 const WHOLE: u8 = 12
 const SPAN: u8 = 13
@@ -14,11 +14,24 @@ const DRAFT: str = ".draft"
 @derive(Eq)
 pub struct Header { pub path: Option<str> = .None, pub form: Form = Form {}, pub was: Option<Was> = .None }
 
-/// What the disk is told: the whole text, or that bytes `[from, to)` of it give way to others.
+/// What the disk is told: the whole text, or that bytes `[from, to)` of it give way to others. `base`: the revision of the whole text
+/// that it goes on from.
 @derive(Eq)
-enum Piece { Whole { header: Header, text: Vec<u8> }, Span { from: u64, to: u64, bytes: Vec<u8> } }
+enum Piece { Whole { header: Header, text: Vec<u8> }, Span { base: u64, from: u64, to: u64, bytes: Vec<u8> } }
 
-linear struct Draft { fd: std.os.Fd, path: str, key: str, gen: u64, count: u64, size: u64, whole: u64, hurt: bool = false }
+linear struct Draft {
+    fd: std.os.Fd
+    path: str
+    key: str
+    gen: u64
+    count: u64
+    size: u64
+    whole: u64
+    hurt: bool = false
+    /// The revision of its text now, and of its whole text. A draft of an earlier process has no base: nothing may go on from it.
+    rev: u64 = 0
+    base: Option<u64> = .None
+}
 
 fn name_of_draft(dir: str, key: str, gen: u64) -> str { std.path.join_in(std.path.host_flavor(), dir, "$key-$gen$DRAFT") }
 
@@ -109,23 +122,25 @@ fn Header.of(b: [u8]) -> Option<Header> {
     .Some(move h)
 }
 
-/// The last text that is whole. None: there is no text in it.
+/// The last text that is whole. None: there is no text in it, or something that this program does not know: then it is `Odd`.
 fn text_in(b: [u8]) -> (Option<(Header, Vec<u8>)>, End) {
     let (list, end) = frames(b)
     let header: Option<Header> = .None
-    let (text, has) = (monacula.text.Text.new(), false)
+    let (text, has, odd) = (monacula.text.Text.new(), false, false)
     for f in list {
         let body = b[f.from..f.to]
         if f.kind == HEADER {
             header = Header.of(body)
+            if header is .None { odd = true }
         } else if f.kind == WHOLE {
             text = monacula.text.Text.of(body.to_vec())
             has = true
         } else if f.kind == SPAN && body.len >= 16 {
             let r = monacula.text.Range { from: std.bytes.load_u64_le(body, 0), to: std.bytes.load_u64_le(body, 8) }
             let _ = text.edit(r, body[16..body.len])
-        }
+        } else { odd = true }
     }
+    if odd { return (.None, .Odd) }
     let .Some(h) = header else { return (.None, if end == .Clean { .Cut } else { end }) }
     if !has { return (.None, if end == .Clean { .Cut } else { end }) }
     let all: Vec<u8> = Vec.with_capacity(text.len())

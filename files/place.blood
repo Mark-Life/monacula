@@ -9,14 +9,33 @@ const NEW: u8 = 3
 
 const COPY: str = ".save"
 
-fn in_place(bytes: [u8], o: Order, goal: Goal, safe: str) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock } {
-    let old = match move fetch(goal.path, std.sys.MAX_FILE_LEN - 1) { .Ok(x) => (move x).0, .Err(t) => return .Err(move t) }
-    // Between the last look and now somebody may have been here.
-    if !o.over && o.was is .Some(w) && w.sum != sum_of(old) { return .Err(.Changed) }
-    let copy = match move keep_both(goal.path, old, bytes, safe) { .Ok(c) => move c, .Err(t) => return .Err(move t) }
-    let done = try overwrite(goal.path, old.len(), bytes)
+fn in_place(bytes: [u8], o: Order, goal: Goal, g: Grip, safe: str) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    if !g.alone { return .Err(.Denied) }
+    for _ in 0..3 {
+        let old = match move read_grip(g) { .Ok(b) => move b, .Err(t) => return .Err(move t) }
+        if !o.over && o.was is .Some(w) && w.sum != sum_of(old) { return .Err(.Changed) }
+        let copy = match move keep_both(goal.path, old, bytes, safe) { .Ok(c) => move c, .Err(t) => return .Err(move t) }
+        // That took a while. A program without locks may have been here.
+        if is_still(g, goal.path, old) { return write_over(bytes, old, goal, g, move copy) }
+        drop_file(move copy)
+        if !o.over { return .Err(.Changed) }
+    }
+    .Err(.Changed)
+}
+
+fn read_grip(g: Grip) -> Result<Vec<u8>, Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    match move try fetch_open(g.fd, "", std.sys.MAX_FILE_LEN - 1) { .Ok(.Ok(x)) => .Ok((move x).0), .Ok(.Err(t)) => .Err(move t), .Err(e) => .Err(Trouble.of(e)) }
+}
+
+fn is_still(g: Grip, path: str, old: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(now) = move read_grip(g) else { return false }
+    std.bytes.eq(now, old) && (try { std.sys.Fs.stat_fd(g.fd)?.file_id() == std.sys.Fs.stat(path)?.file_id() } catch { _ => false })
+}
+
+fn write_over(bytes: [u8], old: [u8], goal: Goal, g: Grip, move copy: Fresh) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    let done = try overwrite(g.fd, old.len, bytes)
     if done is .Err(e) {
-        if !(put_back(goal.path, old) catch { _ => false }) {
+        if (try put_back(g.fd, old)).is_err() {
             let Fresh { fd, path } = move copy
             std.sys.Fs.close_quiet(move fd)
             return .Err(.Torn { copy: path })
@@ -25,7 +44,7 @@ fn in_place(bytes: [u8], o: Order, goal: Goal, safe: str) -> Result<Saved, Troub
         return .Err(Trouble.of(e))
     }
     drop_file(move copy)
-    match try std.sys.Fs.stat(goal.path) {
+    match try std.sys.Fs.stat_fd(g.fd) {
         .Ok(st) => .Ok(Saved { was: Was.of(goal.whole, st, sum_of(bytes), std.sys.Clock.wall().ns), way: .InPlace, sure: true })
         .Err(e) => .Err(Trouble.of(e))
     }
@@ -39,9 +58,7 @@ fn drop_file(move f: Fresh) needs { std.sys.Fs } {
 }
 
 /// `len`: how long the file may be now. What is new behind the end goes first: if there is no room for it, nothing old is lost yet.
-fn overwrite(path: str, len: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .WriteOnly)?
-    defer std.sys.Fs.close_quiet(move fd)
+fn overwrite(fd: std.os.Fd, len: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let head = std.num.min(len, bytes.len)
     if head < bytes.len {
         let _ = std.sys.Fs.write_at(fd, head, bytes[head..bytes.len])?
@@ -53,13 +70,10 @@ fn overwrite(path: str, len: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.
 }
 
 /// Writes only if it has to: on a full disk that can fail.
-fn put_back(path: str, old: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadWrite)?
-    defer std.sys.Fs.close_quiet(move fd)
+fn put_back(fd: std.os.Fd, old: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.size(fd)? > old.len { std.sys.Fs.truncate(fd, old.len)? }
     if !std.bytes.eq(std.sys.Fs.read_regular_bounded_fd(fd, old.len)?.view_of(), old) { let _ = std.sys.Fs.write_at(fd, 0, old)? }
     std.sys.Fs.sync(fd, .Stable)?
-    true
 }
 
 fn keep_both(path: str, old: [u8], new: [u8], safe: str) -> Result<Fresh, Trouble> needs { std.sys.Fs, std.sys.Clock } {
@@ -96,12 +110,13 @@ pub fn folder(path: str) -> Result<(), Trouble> needs { std.sys.Fs } {
 pub enum Mended {
     /// A save that was cut off: now it is done.
     Finished { path: str }
-    /// It was cut off, and then somebody else changed the file, or it cannot be written. Both texts stay in `copy`.
+    /// It was cut off, and then somebody else changed the file, or it cannot be written, or the copy is damaged.
+    /// What there is of both texts stays in `copy`. `path` is empty if the copy does not even tell that.
     Left { path: str, copy: str }
 }
 
 /// Finishes what was cut off in the middle of `in_place`. Once at each start, before anything is opened.
-pub fn mend(safe: str) -> Vec<Mended> needs { std.sys.Fs } {
+pub fn mend(safe: str) -> Vec<Mended> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<Mended> = []
     let list = std.sys.Fs.list(safe) catch { _ => return out }
     for x in list {
@@ -110,25 +125,33 @@ pub fn mend(safe: str) -> Vec<Mended> needs { std.sys.Fs } {
         let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => continue }
         // A living process is at work with it.
         if !holds(fd, path) { std.sys.Fs.close_quiet(move fd); continue }
-        let (goal, over) = finish(fd) catch { _ => ("", false) }
-        if over { drop_file(Fresh { fd: move fd, path: path.clone() }) } else { std.sys.Fs.close_quiet(move fd) }
-        if !goal.is_empty() { out.push(if over { Mended.Finished { path: goal } } else { .Left { path: goal, copy: path } }) }
+        let end = finish(fd, path) catch { _ => .Some(.Left { path: "", copy: path.clone() }) }
+        if end is .Some(.Left { .. }) { std.sys.Fs.close_quiet(move fd) } else { drop_file(Fresh { fd: move fd, path }) }
+        if end is .Some(m) { out.push(m.clone()) }
     }
     out
 }
 
-/// The file, if there is something to say about it, and whether the copy may go.
-fn finish(fd: std.os.Fd) -> (str, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// None: the file is whole, and the copy may go.
+fn finish(fd: std.os.Fd, copy: str) -> Option<Mended> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let b = std.sys.Fs.read_regular_bounded_fd(fd, std.sys.MAX_FILE_LEN - 1)?
+    let (list, end) = frames(b.view_of())
     // Cut off before it was whole: then the file was not touched yet.
-    let (list, _) = frames(b.view_of())
-    if list.len() < 3 { return ("", true) }
-    let path = std.bytes.to_str(b.view_range(list[0].from, list[0].to)) catch { _ => return ("", true) }
-    let (old, new) = (b.view_range(list[1].from, list[1].to), b.view_range(list[2].from, list[2].to))
-    let is = std.sys.Fs.read_regular_bounded(path, std.sys.MAX_FILE_LEN - 1) catch { _ => return (path, false) }
-    if std.bytes.eq(is.view_of(), old) || std.bytes.eq(is.view_of(), new) { return ("", true) }
-    if !is_mix(is.view_of(), old, new) { return (path, false) }
-    match try overwrite(path, is.len(), new) { .Ok(_) => (path, true), .Err(_) => (path, false) }
+    if list.len() < 3 && end != .Bad { return .None }
+    let path = if list.is_empty() { "" } else { std.bytes.to_str(b.view_range(list[0].from, list[0].to)) catch { _ => "" } }
+    let left = Mended.Left { path: path.clone(), copy: copy.clone() }
+    if path.is_empty() || list.len() < 2 { return .Some(move left) }
+    let (file, alone) = match move grip(path) { .Ok(.Some(Grip { fd, alone })) => (move fd, alone), .Ok(.None) | .Err(_) => return .Some(move left) }
+    defer std.sys.Fs.close_quiet(move file)
+    let now = std.sys.Fs.read_regular_bounded_fd(file, std.sys.MAX_FILE_LEN - 1)?
+    let is = now.view_of()
+    let old = b.view_range(list[1].from, list[1].to)
+    if std.bytes.eq(is, old) { return .None }
+    if list.len() < 3 { return .Some(move left) }
+    let new = b.view_range(list[2].from, list[2].to)
+    if std.bytes.eq(is, new) { return .None }
+    if !alone || !is_mix(is, old, new) || (try overwrite(file, is.len, new)).is_err() { return .Some(move left) }
+    .Some(.Finished { path })
 }
 
 /// Each byte is the old one, the new one, or was never written.

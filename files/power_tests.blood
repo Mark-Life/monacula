@@ -22,7 +22,7 @@ fn save_as(text: str) needs { std.sys.Fs, std.sys.Clock, Extras } fails { std.sy
 }
 
 /// As at the next start.
-fn is_whole(text: str) -> bool needs { std.sys.Fs } {
+fn is_whole(text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     for m in mend(SAFE) { if m is .Left { .. } { return false } }
     let now = text_of(FILE)
     names_in(SAFE).is_empty() && (now == BEFORE || now == text)
@@ -40,6 +40,16 @@ layer Shorter: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Extras 
     fn verify() -> bool fails { std.sys.IoError } { is_whole(SHORTER) }
 }
 
+const NEWS: str = "/home/news.txt"
+
+layer FirstSave: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Extras } {
+    fn setup() fails { std.sys.IoError } { set_up()? }
+    fn run() fails { std.sys.IoError } {
+        match save(std.bytes.of_str(LONGER), Order { path: NEWS }, SAFE) { .Ok(s) => if !s.sure { fail std.sys.io(.TimedOut, NEWS) }, .Err(_) => fail std.sys.io(.TimedOut, NEWS) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { !std.sys.Fs.exists(NEWS)? || text_of(NEWS) == LONGER }
+}
+
 fn is_good(s: std.sim.CutSweep, edges: u64) -> bool needs { std.test.Asserts } {
     std.test.assert_eq("first bad step", s.first_bad(), (0u64, false))
     s.baseline() && s.passed() && s.edges() >= edges && s.checks() >= edges * 32
@@ -47,6 +57,10 @@ fn is_good(s: std.sim.CutSweep, edges: u64) -> bool needs { std.test.Asserts } {
 
 test "power cut at each step of a save beside the file" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Longer } { assert is_good(std.sim.sim_fs_cut_sweep()?, 5) }
+}
+
+test "power cut at each step of the first save of a file" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, FirstSave } { assert is_good(std.sim.sim_fs_cut_sweep()?, 5) }
 }
 
 test "power cut at each step of a save in place: longer" {
@@ -79,6 +93,24 @@ test "a full disk: the old file stays whole, whatever room there is" {
         let saved: u64 = 0
         for space in 1..300 { if on_small_disk(space, LONGER, .InPlace)? { saved += 1 } }
         assert saved > 0 && saved < 299
+    }
+}
+
+/// A file that broke, with the last byte of its copy flipped: the old text in the copy is still good.
+test "a damaged copy of a broken file stays, and the app is told" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } {
+        set_up()?
+        let .Ok(copy) = move keep_both(FILE, std.bytes.of_str(BEFORE), std.bytes.of_str(LONGER), SAFE) else { assert false; return }
+        let Fresh { fd, path } = move copy
+        std.sys.Fs.close(move fd)?
+        let b = std.sys.Fs.read(path)?
+        b[b.len() - 1] = b[b.len() - 1] ^ 1
+        std.sys.Fs.write(path, b.clone())?
+        std.sys.Fs.write(FILE, b"ONE\ntwo\n".to_vec())?
+        assert mend(SAFE) == [Mended.Left { path: FILE, copy: path.clone() }] && std.sys.Fs.exists(path)?
+        // Nothing to save here: the file has the old text.
+        std.sys.Fs.write(FILE, std.bytes.of_str(BEFORE))?
+        assert mend(SAFE).is_empty() && names_in(SAFE).is_empty()
     }
 }
 

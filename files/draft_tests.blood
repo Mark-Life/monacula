@@ -108,7 +108,7 @@ test "when it is time" {
     assert g.due() is .None && g.next(t, 90 * SECOND, false) is .None
     g.heard(.Kept { key: "k", rev: 8, long: false }, 91 * SECOND)
     let .Some(.Keep { piece, .. }) = g.next(t, 91 * SECOND, false) else { assert false; return }
-    assert piece == Piece.Span { from: 8, to: 8, bytes: b"c".to_vec() }
+    assert piece == Piece.Span { base: 8, from: 8, to: 8, bytes: b"c".to_vec() }
     // It failed: the whole text, a little later.
     g.heard(.NotKept { key: "k", trouble: .Full }, 92 * SECOND)
     assert g.is_open() && g.next(t, 92 * SECOND, false) is .None
@@ -129,7 +129,7 @@ test "a draft with holes: what is whole comes back, nothing traps" {
         let t = monacula.text.Text.new()
         let g = guard_for(t)
         let s = Shelf.new(DRAFTS)
-        for i in 0..5 { put_in(mut t, mut g, "line $i\n", i * 10 * SECOND); let _ = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }); g.busy = 0 }
+        for i in 0..5 { put_in(mut t, mut g, "line $i\n", i * 10 * SECOND); let _ = s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }); g.busy = 0 }
         s.close()
         let path = name_of_draft(DRAFTS, "k", 0)
         let b = std.sys.Fs.read(path)?
@@ -152,7 +152,7 @@ test "a draft with holes: what is whole comes back, nothing traps" {
         let s2 = Shelf.new(DRAFTS)
         let news = s2.recover()
         s2.close()
-        assert news.len() == 2 && news[0] is .Broken { .. } && std.sys.Fs.exists(path)?
+        assert news.len() == 1 && news[0] is .Broken { .. } && std.sys.Fs.exists(path)?
     }
 }
 
@@ -163,18 +163,61 @@ test "no room for a draft, and then there is" {
         let g = guard_for(t)
         let s = Shelf.new(DRAFTS)
         put_in(mut t, mut g, "first ", 0)
-        g.heard(s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready, 0)
+        g.heard(s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0)
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 100 })
         put_in(mut t, mut g, "second ", 0)
-        let n = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready
+        let n = s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready
         assert n is .NotKept { trouble, .. } && trouble == .Full
         g.heard(n, 0)
-        let n2 = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready
+        let n2 = s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready
         assert n2 is .NotKept { .. }
         g.heard(n2, 0)
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-        assert s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) is .Some(.Kept { .. })
+        assert s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. })
         s.close()
         assert matches(come_back(), b"first second ")
+    }
+}
+
+test "a change goes only to the whole text that it was made for" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+        let _ = folder(DRAFTS)
+        let t = monacula.text.Text.of(b"hello world".to_vec())
+        let g = guard_for(t)
+        let s = Shelf.new(DRAFTS)
+        put_in(mut t, mut g, "!", 0)
+        g.heard(s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0)
+        // The next whole one finds no room. A small change was sent before that was heard.
+        g.whole = true
+        g.changed(t.edit(monacula.text.Range { from: 0, to: t.len() }, std.bytes.of_str(std.text.repeat("a", 800))).change, 0)
+        let first = g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }
+        g.changed(t.edit(monacula.text.Range { from: 5, to: 6 }, b"b").change, 0)
+        let second = g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 400 })
+        assert s.do(move first) is .Some(.NotKept { .. }) && s.do(move second) is .Some(.NotKept { .. })
+        s.close()
+        assert matches(come_back(), b"hello world!")
+    }
+}
+
+fn odd_draft(key: str, kind: u8, header: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(name_of_draft(DRAFTS, key, 0), .ReadWriteCreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(MARK))?
+    let _ = record(fd, 0, kind, header, [])?
+    let _ = record(fd, 1, WHOLE, [], b"hours of work")?
+}
+
+test "a draft of a newer Monacula stays, and the app is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras } {
+        let _ = folder(DRAFTS)
+        let odd = Header {}.bytes()
+        odd[0] = 6
+        odd_draft("encoding", HEADER, odd)?
+        odd_draft("record", 99, Header {}.bytes())?
+        let s = Shelf.new(DRAFTS)
+        let news = s.recover()
+        s.close()
+        assert news.len() == 2 && !news.any({ n => !(n is .Broken { .. }) }) && names_in(DRAFTS).len() == 2
     }
 }

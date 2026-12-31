@@ -1,13 +1,13 @@
 /// All drafts of this process, and what is done with them: one job after another, without a thread. So tests can step through it.
+/// Only the folder of the drafts is touched here. A file of the user may be on a disk that hangs: that is for `saver.blood`.
 namespace monacula.files
 
 linear struct Shelf { dir: str, drafts: Vec<Draft> }
 
 enum Job {
     Keep { key: str, rev: u64, piece: Piece }
-    /// Then the draft goes, if the disk says that all is written.
-    Save { key: str, rev: u64, text: Vec<u8>, order: Order }
-    Drop { key: str }
+    /// The draft goes, unless it has a later text than `rev`.
+    Drop { key: str, rev: u64 }
 }
 
 pub enum News {
@@ -56,37 +56,39 @@ fn Shelf.take(mut s: Shelf, key: str) -> Option<Draft> {
     .None
 }
 
-fn Shelf.do(mut s: Shelf, move j: Job) -> Option<News> needs { std.sys.Fs, std.sys.Clock, Extras } {
+fn Shelf.do(mut s: Shelf, move j: Job) -> Option<News> needs { std.sys.Fs } {
     match move j {
-        .Keep { key, rev, piece } => .Some(match s.keep(key, piece) { .Ok(long) => News.Kept { key, rev, long }, .Err(trouble) => .NotKept { key, trouble: trouble.clone() } })
-        .Save { key, rev, text, order } => match move save(move text, order, s.dir) {
-            .Ok(saved) => {
-                if saved.sure { s.drop(key) }
-                .Some(.Saved { key, rev, saved: move saved, path: order.path.clone(), form: order.form })
-            }
-            .Err(trouble) => .Some(.NotSaved { key, trouble: move trouble })
+        .Keep { key, rev, piece } => .Some(match s.keep(key, rev, piece) { .Ok(long) => News.Kept { key, rev, long }, .Err(trouble) => .NotKept { key, trouble: trouble.clone() } })
+        .Drop { key, rev } => {
+            for d in s.drafts.view_linear() { if d.key == key && d.rev > rev { return .None } }
+            s.drop(key)
+            .None
         }
-        .Drop { key } => { s.drop(key); .None }
     }
 }
 
 fn Shelf.drop(mut s: Shelf, key: str) needs { std.sys.Fs } { match move s.take(key) { .Some(d) => d.drop(), .None => () } }
 
 /// True: the next one should be whole.
-fn Shelf.keep(mut s: Shelf, key: str, p: Piece) -> Result<bool, Trouble> needs { std.sys.Fs } {
+fn Shelf.keep(mut s: Shelf, key: str, rev: u64, p: Piece) -> Result<bool, Trouble> needs { std.sys.Fs } {
     match p {
         .Whole { header, text } => {
             let gen: u64 = 0
             for d in s.drafts.view_linear() { if d.key == key { gen = d.gen + 1 } }
             let new = match move Draft.start(s.dir, key, gen, header, text) { .Ok(d) => move d, .Err(t) => return .Err(move t) }
+            new.rev = rev
+            new.base = .Some(rev)
             // Only now the one before may go.
             s.drop(key)
             s.drafts.push_linear(move new)
             .Ok(false)
         }
-        .Span { from, to, bytes } => {
+        .Span { base, from, to, bytes } => {
             let d = match move s.take(key) { .Some(d) => move d, .None => return .Err(.Missing) }
+            // The whole text before it did not reach the disk: what is there is an older one.
+            if d.base != .Some(base) { s.drafts.push_linear(move d); return .Err(.Missing) }
             let r = try d.add(from, to, bytes)
+            if r.is_ok() { d.rev = rev }
             let long = d.is_long()
             s.drafts.push_linear(move d)
             match r { .Ok(_) => .Ok(long), .Err(e) => .Err(Trouble.of(e)) }
@@ -94,10 +96,9 @@ fn Shelf.keep(mut s: Shelf, key: str, p: Piece) -> Result<bool, Trouble> needs {
     }
 }
 
-/// At the start: finishes saves that were cut off, then finds the drafts that no living process holds.
-fn Shelf.recover(mut s: Shelf) -> Vec<News> needs { std.sys.Fs, std.sys.Clock } {
+/// At the start: finds the drafts that no living process holds.
+fn Shelf.recover(mut s: Shelf) -> Vec<News> needs { std.sys.Fs } {
     let out: Vec<News> = []
-    for m in mend(s.dir) { out.push(.Mended(m.clone())) }
     let gens: Map<str, Vec<u64>> = Map.new()
     for x in std.sys.Fs.list(s.dir) catch { _ => [] } {
         if x.kind != .File { continue }
@@ -107,7 +108,6 @@ fn Shelf.recover(mut s: Shelf) -> Vec<News> needs { std.sys.Fs, std.sys.Clock } 
         gens.insert(key, move list)
     }
     for key in gens.keys_view() { s.recover_one(key, gens.lookup(key) ?? [], mut out) }
-    out.push(.Ready)
     out
 }
 
@@ -120,7 +120,7 @@ fn split_name(name: str) -> Option<(str, u64)> {
     .Some((body[0..at].clone(), gen))
 }
 
-fn Shelf.recover_one(mut s: Shelf, key: str, gens: Vec<u64>, mut out: Vec<News>) needs { std.sys.Fs, std.sys.Clock } {
+fn Shelf.recover_one(mut s: Shelf, key: str, gens: Vec<u64>, mut out: Vec<News>) needs { std.sys.Fs } {
     let held: Vec<Draft> = Vec.new_linear()
     let free = true
     let sorted = gens.clone()
@@ -144,28 +144,13 @@ fn Shelf.recover_one(mut s: Shelf, key: str, gens: Vec<u64>, mut out: Vec<News>)
         match move text_in(bytes.view_of()) {
             (.Some((header, text)), end) => {
                 found = true
-                if is_saved(header, text) { d.drop(); continue }
                 let written = match try std.sys.Fs.stat_fd(d.fd) { .Ok(st) => st.modified.ns, .Err(_) => 0 }
                 out.push(.Found(Found { key: key.clone(), header: move header, text: move text, written, hurt: end == .Bad }))
                 s.drafts.push_linear(move d)
             }
             // Cut off before its text was whole, so nobody was told that it is safe. If there is one before it, that is still good.
-            (.None, end) => if end == .Cut || held.len_linear() > 0 { d.drop() } else { out.push(.Broken { path: d.path.clone() }); d.close() }
+            (.None, end) => if end == .Cut || (end == .Bad && held.len_linear() > 0) { d.drop() } else { out.push(.Broken { path: d.path.clone() }); d.close() }
         }
     }
     held.drain_with() { move d => d.close() }
-}
-
-/// Nothing would be lost without this draft: the file holds just this text, or the text is as it was when the file was opened.
-fn is_saved(h: Header, text: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let .Some(path) = h.path.clone() else { return text.len == 0 }
-    let .Ok(bytes) = write(text.to_vec(), h.form) else { return false }
-    let sum = sum_of(bytes)
-    let untouched = h.was is .Some(w) && w.sum == sum && w.size == bytes.len()
-    match look_at(path, bytes.len()) { .Some(there) => untouched || there == sum, .None => false }
-}
-
-/// The sum of the file; 0 if it is longer than `most`. None: it cannot be read.
-fn look_at(path: str, most: u64) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
-    match fetch(path, most) { .Ok((_, w)) => .Some(w.sum), .Err(.TooBig { .. }) => .Some(0), .Err(_) => .None }
 }
