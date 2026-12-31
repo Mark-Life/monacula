@@ -1,0 +1,254 @@
+/// The review as a user drives it, without a window.
+namespace monacula.diff_view.tests
+
+const OLD: str = "import a\n\nfn one() {\n  let x = 1\n}\n\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\nend\n"
+const NEW: str = "import a\n\nfn one() {\n  let x = 2\n  more()\n}\n\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\nthe end\n"
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
+
+fn head(old: str, new: str) -> monacula.diff.Head { monacula.diff.Head { old_path: std.bytes.of_str(old), new_path: std.bytes.of_str(new) } }
+
+fn sheet(old: str, new: str, layout: monacula.diff.Layout) -> monacula.diff_view.Sheet { monacula.diff_view.Sheet.of(head("src/a.ts", "src/a.ts"), std.bytes.of_str(old), std.bytes.of_str(new), monacula.diff.Options { layout }) }
+
+fn finish(mut r: monacula.diff_view.Review) {
+    let e = monacula.colors.Engine.new()
+    while !r.work(mut e, 65_536) {}
+}
+
+/// 800 x 360 points: 20 rows of 18.
+fn review(files: u64, layout: monacula.diff.Layout) -> monacula.diff_view.Review {
+    let r = monacula.diff_view.Review.new(look(), monacula.diff.Options { layout })
+    for _ in 0..files { r.add(sheet(OLD, NEW, layout)) }
+    r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    finish(mut r)
+    r
+}
+
+/// Kinds of the rows on screen; `h` for a head.
+fn shape(r: monacula.diff_view.Review) -> str {
+    let s = ""
+    for x in r.lines(0.0) { s.push(match x.row.kind { .Same => "=", .Old => "-", .New => "+", .Both => "~", .Fold => "f${x.row.lines}", .Gap => "g${x.row.lines}", .Wait => "w${x.row.lines}" }) }
+    s
+}
+
+fn down(x: f32, y: f32) -> monacula.view.Event { .Down { x, y, clicks: 1, extend: false } }
+fn press(mut r: monacula.diff_view.Review, key: ui.KeyIn, mods: ui.Mods) { r.apply(.Key { key, mods }) }
+
+/// The top of the first row on screen with this number in the new text.
+fn y_of(r: monacula.diff_view.Review, file: u64, new: u64) -> f32 {
+    for x in r.lines(0.0) { if x.file == file && x.row.new == new && !(x.row.kind is .Fold) { return x.y } }
+    -1.0
+}
+
+test "one column and side by side show the same change, and the line at the top stays" {
+    let r = review(1, .One)
+    assert shape(r) == "===-++===f8===-+="
+    r.set_layout(.Two)
+    assert shape(r) == "===~+===f8===~="
+    r.apply(.Size(ui.Size { w: 800.0, h: 100.0 }))
+    r.apply(.Scroll { dx: 0.0, dy: 100.0 })
+    let y = y_of(r, 0, 5)
+    assert y > 0.0
+    r.set_layout(.One)
+    assert y_of(r, 0, 5) == y
+    r.set_layout(.Two)
+    assert y_of(r, 0, 5) == y
+}
+
+test "text is selected in one side only and copied without signs and numbers" {
+    let r = review(1, .Two)
+    let h = r.halves()
+    // The old side from the first letter of line 3 to a point in the new side: the side stays.
+    let (y3, y7) = (r.head().to_f32() + 3.5 * 18.0, r.head().to_f32() + 7.5 * 18.0)
+    r.apply(down(h[0].gutter + 1.0, y3))
+    r.apply(.Drag { x: 799.0, y: y7 })
+    r.apply(.Up)
+    assert r.selected() == "  let x = 1\n}\n\n1"
+    // The row of the added line has nothing on the old side: the next line counts.
+    let y4 = y3 + 18.0
+    r.apply(down(h[1].x + h[1].gutter + 1.0, y3))
+    r.apply(.Drag { x: h[1].x + h[1].gutter + 1.0, y: y4 })
+    assert r.selected() == "  let x = 2\n"
+    r.apply(.Up)
+    r.apply(.Down { x: h[1].x + h[1].gutter + 17.0, y: y4, clicks: 2, extend: false })
+    r.apply(.Up)
+    assert r.selected() == "more"
+    assert r.wish(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }) == .Copy
+    press(mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert r.selected() == NEW
+    r.set_layout(.One)
+    r.apply(down(r.halves()[0].gutter + 1.0, y3))
+    r.apply(.Drag { x: 700.0, y: y4 })
+    assert r.selected() == "  let x = 1\n"
+}
+
+test "a click on a number tells the app the line, and selects nothing" {
+    let r = review(2, .Two)
+    let h = r.halves()
+    let y = r.head().to_f32() + 3.5 * 18.0
+    assert r.wish(down(10.0, y)) == .Line { file: 0, side: .Old, line: 3, extend: false }
+    assert r.wish(down(h[1].x + 10.0, y)) == .Line { file: 0, side: .New, line: 3, extend: false }
+    assert r.wish(down(10.0, y + 18.0)) == .Nothing
+    assert r.wish(down(h[1].x + 10.0, y + 18.0)) == .Line { file: 0, side: .New, line: 4, extend: false }
+    r.apply(down(10.0, y))
+    r.apply(.Drag { x: 300.0, y: y + 50.0 })
+    assert r.selected().is_empty()
+    r.set_layout(.One)
+    assert r.wish(down(10.0, y - 18.0)) == .Line { file: 0, side: .Old, line: 2, extend: false }
+    assert r.wish(down(45.0, y - 18.0)) == .Line { file: 0, side: .New, line: 2, extend: false }
+}
+
+test "a fold opens by its buttons, by its text and by key" {
+    let many = ""
+    for i in 0..100u64 { many.push("line $i\n") }
+    let r = monacula.diff_view.Review.single(look(), sheet("a\n${many}b\nc\n", "A\n${many}B\nc\n", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 3000.0 }))
+    assert shape(r) == "-+===f94===-+=="
+    let y: f32 = 5.5 * 18.0
+    let gutter = r.halves()[0].gutter
+    r.apply(down(5.0, y))
+    assert r.lines(0.0)[25].row.kind is .Fold && r.lines(0.0)[25].row.lines == 74
+    r.apply(down(gutter - 5.0, y + 360.0))
+    assert r.lines(0.0)[25].row.lines == 54
+    r.apply(down(gutter + 50.0, y + 360.0))
+    assert r.lines(0.0).len() == 106
+    let r = monacula.diff_view.Review.single(look(), sheet("a\n${many}b\nc\n", "A\n${many}B\nc\n", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 180.0 }))
+    assert r.go(false) && r.go(false) && !r.go(false)
+    let was = y_of(r, 0, 101)
+    press(mut r, .Enter, ui.Mods {})
+    assert y_of(r, 0, 101) == was
+    assert r.sheet(0).diff().row(5).lines == 74
+    press(mut r, .Enter, ui.Mods { shift: true })
+    assert r.sheet(0).diff().rows() == 106 && y_of(r, 0, 101) == was
+}
+
+test "keys go from change to change through all open files" {
+    let r = review(3, .One)
+    let seen: Vec<(u64, u64)> = []
+    while r.go(false) { let h = r.here_rows() ?? (9, monacula.text.Range {}); seen.push((h.0, h.1.from)) }
+    assert seen == [(0, 3), (0, 13), (1, 3), (1, 13), (2, 3), (2, 13)]
+    r.open_file(1, false)
+    assert r.go(true) && r.go(true)
+    let h = r.here_rows() ?? (9, monacula.text.Range {})
+    assert h.0 == 0 && h.1 == (monacula.text.Range { from: 13, to: 15 })
+}
+
+test "a head stays while its file is on screen, and closing the file leaves it there" {
+    let r = review(3, .One)
+    r.apply(.Scroll { dx: 0.0, dy: 200.0 })
+    assert r.heads_shown()[0].file == 0 && r.heads_shown()[0].y == 0.0
+    let start = r.start_of(1)
+    r.top = start - 10.0
+    assert r.heads_shown()[0].y == 10.0 - r.head().to_f32() && r.heads_shown()[1].y == 10.0
+    r.top = start + 100.0
+    r.apply(down(100.0, 5.0))
+    assert !r.sheet(1).is_open() && r.heads_shown()[0].file == 1 && r.heads_shown()[0].y == 0.0
+    r.apply(down(100.0, 5.0))
+    assert r.sheet(1).is_open() && r.top == start
+}
+
+const PATCH: str = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -10,3 +10,4 @@ class A\n /* open\n-b\n+c\n+d\n end */\n@@ -50,2 +51,2 @@\n-let q = 1\n+let q = 2\n f()\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\ndiff --git a/o.ts b/n.ts\nsimilarity index 100%\nrename from o.ts\nrename to n.ts\n"
+
+test "a patch in pieces: numbers of the real file, what git says, and files without lines" {
+    for size in [1u64, 20, 1000] {
+        let r = monacula.diff_view.Review.new(look(), monacula.diff.Options {})
+        r.apply(.Size(ui.Size { w: 800.0, h: 900.0 }))
+        let at: u64 = 0
+        while at < PATCH.len() {
+            let to = std.num.min(at + size, PATCH.len())
+            r.push(std.bytes.of_str(PATCH[at..to]))
+            finish(mut r)
+            at = to
+        }
+        r.finish()
+        finish(mut r)
+        assert r.files() == 3 && shape(r) == "g9=-++=g37-+=g1g1"
+        let s = r.sheet(0)
+        assert r.lines(0.0)[1].row.old == 9 && s.line_in(.New, 51) == .Some(5) && s.number_of(.New, 5) == 51
+        assert s.title_after(s.diff().row(0)) == "class A"
+        // The comment of the first part does not reach the second.
+        assert s.code(.New).tokens(4)[0].kind().name() == "keyword.declaration"
+        assert r.sheet(1).note() == "Binary file" && r.sheet(2).note() == "Only the name changed"
+        assert r.sheet(2).names() == ("o.ts \u{2192} ", "n.ts")
+    }
+}
+
+test "text that streams in moves nothing above it, and the end is followed only when asked" {
+    let r = review(1, .One)
+    r.add(monacula.diff_view.Sheet.stream(head("b.ts", "b.ts"), std.bytes.of_str(OLD), monacula.diff.Options {}))
+    r.apply(.Size(ui.Size { w: 800.0, h: 200.0 }))
+    r.apply(.Scroll { dx: 0.0, dy: 60.0 })
+    let y = y_of(r, 0, 4)
+    let at: u64 = 0
+    while at < NEW.len() {
+        r.grow(1, std.bytes.of_str(NEW[at..std.num.min(at + 3, NEW.len())]))
+        at += 3
+        assert y_of(r, 0, 4) == y && y > 0.0
+    }
+    r.finish_file(1)
+    assert y_of(r, 0, 4) == y && r.changed_lines() == (6, 4)
+    let f = monacula.diff_view.Review.new(look(), monacula.diff.Options {})
+    f.follow = true
+    f.apply(.Size(ui.Size { w: 800.0, h: 100.0 }))
+    f.push(std.bytes.of_str(PATCH))
+    assert f.top == f.lowest() && f.top > 0.0
+    f.apply(.Scroll { dx: 0.0, dy: -90.0 })
+    let top = f.top
+    f.push(std.bytes.of_str(PATCH))
+    assert f.top == top
+}
+
+test "a sheet can be made in another thread" {
+    provide { std.tasks.PoolTasks } {
+        let s = scope {
+            let t = fork { sheet(OLD, NEW, .Two) }
+            t.join_ok()
+        }
+        assert s.diff().added() == 3
+    }
+}
+
+test "no size, place, name or event traps" {
+    for w in [0.0f32, -5.0, 1.0, 30.0, 1.0e9, 0.0 / 0.0] {
+        let r = review(2, .Two)
+        r.push(std.bytes.of_str("--- \"a/\\001\\n\\377\"\n+++ /dev/null\n@@ -1,9 +0,0 @@\n-x"))
+        r.finish()
+        r.apply(.Size(ui.Size { w, h: w }))
+        for k in [ui.KeyIn.Up, .Down, .Home, .End, .Enter, .Space, .Left, .Right] { for opt in [false, true] { press(mut r, k, ui.Mods { opt }) } }
+        r.apply(.Scroll { dx: w, dy: -w })
+        r.apply(down(w, w))
+        r.apply(.Drag { x: -w, y: w })
+        r.set_layout(.One)
+        r.open_file(77, true)
+        r.expand(5, 5, 5, .All)
+        r.grow(0, [1u8])
+        finish(mut r)
+        assert r.top >= 0.0 && r.top <= r.lowest()
+    }
+}
+
+const HUNKS: str = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,4 @@\n-a\n+b\n+c\n+d\n `open\n@@ -51,2 +53,2 @@\n-let x = 1\n+let x = 2\n let y = 1\n"
+
+test "each part of a patch starts with its own numbers and colors in both texts" {
+    let r = monacula.diff_view.Review.new(look(), monacula.diff.Options {})
+    r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    r.push(std.bytes.of_str(HUNKS))
+    r.finish()
+    finish(mut r)
+    let s = r.sheet(0)
+    assert s.number_of(.Old, 2) == 50 && s.number_of(.New, 4) == 52
+    assert s.code(.Old).tokens(2)[0].kind().name() == "keyword.declaration" && s.code(.New).tokens(4)[0].kind().name() == "keyword.declaration"
+}
+
+test "a file that comes after another layout was chosen has that layout" {
+    let r = monacula.diff_view.Review.new(look(), monacula.diff.Options {})
+    r.apply(.Size(ui.Size { w: 800.0, h: 900.0 }))
+    r.push(std.bytes.of_str(HUNKS[0..15]))
+    r.set_layout(.Two)
+    r.push(std.bytes.of_str(HUNKS[15..HUNKS.len()]))
+    r.push(std.bytes.of_str(HUNKS))
+    r.finish()
+    let first = shape(r)
+    assert r.files() == 2 && first == "~++=g48~=~++=g48~=" && r.sheet(1).rows() == r.sheet(0).rows()
+}

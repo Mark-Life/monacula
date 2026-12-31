@@ -1,0 +1,231 @@
+/// Changes of files: the time from the texts to the first picture, frames while the colors still come, scrolling, patches in pieces.
+namespace monacula.bench.times
+
+const SCREEN: ui.Size = ui.Size { w: 1440.0, h: 900.0 }
+
+struct Page { r: monacula.diff_view.Review, theme: monacula.colors.Theme }
+
+/// A review with what draws it.
+struct Desk { p: Page, e: monacula.colors.Engine, scene: ui.Scene<Msg>, host: ui.Window }
+
+fn desk(layout: monacula.diff.Layout, context: u64) -> Desk needs { ui.WindowHost } {
+    let r = monacula.diff_view.Review.new(LOOK, monacula.diff.Options { layout, context })
+    r.apply(.Size(SCREEN))
+    r.focused = true
+    Desk { p: Page { r: move r, theme: monacula.colors.Theme.dark() }, e: monacula.colors.Engine.new(), scene: ui.Scene.new<Msg>(SCREEN.w, SCREEN.h), host: ui.Window.headless(ui.tokens.Theme.Dark) }
+}
+
+/// One step of work and one frame, as in the app. True when no work is left.
+fn turn(mut d: Desk) -> bool needs { ui.WindowHost } {
+    let done = d.p.r.work(mut d.e, STEP)
+    d.scene.invalidate()
+    let _ = d.scene.step_host_with(d.p, mut d.host, { p, mut v => monacula.diff_view.show(mut v, "review", p.r, p.theme, { move _ => Msg {} }) })
+    done
+}
+
+fn ready(mut d: Desk) needs { ui.WindowHost } { while !turn(mut d) {} }
+
+fn named(i: u64) -> monacula.diff.Head {
+    let name = std.bytes.of_str("src/part ${i}/file.ts")
+    monacula.diff.Head { old_path: name.clone(), new_path: move name, old_mode: 0o100644u32, new_mode: 0o100644u32 }
+}
+
+fn sheet(old: Vec<u8>, new: Vec<u8>, layout: monacula.diff.Layout, context: u64) -> monacula.diff_view.Sheet { monacula.diff_view.Sheet.of(named(0), old.clone(), new.clone(), monacula.diff.Options { layout, context }) }
+
+/// Each line, or one of so many, with a word more in its middle.
+fn rewritten(b: [u8], every: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(b.len + b.len / 4)
+    let (at, n): (u64, u64) = (0, 0)
+    while at < b.len {
+        let to = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        let middle = if n % every == 0 { std.num.max(std.bytes.find_byte(b, at, to, ' '), at) } else { to }
+        if middle >= to && n % every == 0 { middle = to - 1 }
+        out.push_bytes(b[at..middle])
+        if n % every == 0 { out.push_str(" again") }
+        out.push_bytes(b[middle..to])
+        at = to
+        n += 1
+    }
+    out
+}
+
+fn layout_name(l: monacula.diff.Layout) -> str { if l is .One { "one column" } else { "side by side" } }
+
+/// Two texts of 10,000 lines without one equal line.
+fn rewrite(old: Vec<u8>, new: Vec<u8>, name: str, layout: monacula.diff.Layout) needs { std.sys.Stdio, ui.WindowHost } {
+    let (made, first, slowest, rest): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for _ in 0..15u64 {
+        let d = desk(layout, 3)
+        ready(mut d)
+        let t = now()
+        d.p.r.add(sheet(old, new, layout, 3))
+        made.push(now() - t)
+        let done = turn(mut d)
+        first.push(now() - t)
+        let worst: u64 = 0
+        for _ in 0..30u64 {
+            let a = now()
+            d.p.r.apply(.Scroll { dx: 0.0, dy: 540.0 })
+            done = turn(mut d)
+            worst = std.num.max(worst, now() - a)
+            rest.push(now() - a)
+        }
+        slowest.push(worst)
+        let _ = done
+    }
+    let l = layout_name(layout)
+    say("$name, $l: compare", mut made)
+    say("$name, $l: texts to the first picture", mut first)
+    say("$name, $l: slowest of the next 30 frames, each 30 lines on", mut slowest)
+    say("$name, $l: those frames", mut rest)
+}
+
+/// Scrolling to far places and by three lines, and the other layout.
+fn scrolled(mut d: Desk, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let (far, near, still, turned): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    let seed: u64 = 3
+    for _ in 0..60u64 {
+        let place = next(mut seed, d.p.r.height().to_u64()).to_f64()
+        let dy = (place - d.p.r.top).to_f32()
+        let t = now()
+        d.p.r.apply(.Scroll { dx: 0.0, dy })
+        let _ = turn(mut d)
+        far.push(now() - t)
+        for _ in 0..5u64 {
+            let t = now()
+            d.p.r.apply(.Scroll { dx: 0.0, dy: 54.0 })
+            let _ = turn(mut d)
+            near.push(now() - t)
+        }
+        ready(mut d)
+        let t = now()
+        let _ = turn(mut d)
+        still.push(now() - t)
+    }
+    for _ in 0..8u64 {
+        let t = now()
+        d.p.r.set_layout(if d.p.r.layout() is .One { .Two } else { .One })
+        let _ = turn(mut d)
+        turned.push(now() - t)
+    }
+    say("$name: frame at a far place", mut far)
+    say("$name: frame three lines on", mut near)
+    say("$name: frame with nothing new", mut still)
+    say("$name: the other layout", mut turned)
+}
+
+fn large_change(b: Vec<u8>, lines: u64, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let old = repeated(b, lines)
+    let new = rewritten(old, 20)
+    let made: Vec<u64> = []
+    let d = desk(.Two, 1 << 40)
+    for i in 0..3u64 {
+        let t = now()
+        let s = sheet(old, new, .Two, 1 << 40)
+        made.push(now() - t)
+        if i == 2 { d.p.r.add(move s) }
+    }
+    say("$name, one of 20 changed, nothing folded: compare", mut made)
+    ready(mut d)
+    let rows = d.p.r.sheet(0).rows()
+    std.sys.Stdio.eprintln("$name: $rows rows, texts ${old.len() + new.len()} bytes, kept in ${d.p.r.memory()}, of it rows ${d.p.r.sheet(0).diff().memory()}")
+    scrolled(mut d, name)
+}
+
+/// A patch of many files, from texts of our own.
+fn patch_of(b: Vec<u8>, files: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..files {
+        let old = b.slice(0, b.len() - i % 7 * 400)
+        let new = rewritten(old, 5 + i % 40)
+        monacula.diff.write_patch(mut out, named(i), old, new, monacula.diff.compare(old, new, .Exact), 3)
+    }
+    out
+}
+
+/// The patch in pieces, a frame after each, with the reader at the top, at the end, or in the middle.
+fn pieces(patch: Vec<u8>, size: u64, most: u64, place: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = desk(.One, 3)
+    let (read, all): (Vec<u64>, Vec<u64>) = ([], [])
+    let from = if place == "in the middle" { patch.len() / 2 } else { 0 }
+    d.p.r.push(patch.view_of()[0..from])
+    d.p.r.follow = place == "at the end"
+    if from > 0 { d.p.r.apply(.Scroll { dx: 0.0, dy: (d.p.r.height() / 2.0).to_f32() }) }
+    ready(mut d)
+    let was = d.p.r.lines(0.0)
+    let wrong: u64 = 0
+    while from < patch.len() && read.len() < most {
+        let to = std.num.min(from + size, patch.len())
+        let t = now()
+        d.p.r.push(patch.view_of()[from..to])
+        read.push(now() - t)
+        let _ = turn(mut d)
+        all.push(now() - t)
+        if place == "in the middle" && (d.p.r.lines(0.0)[0].y != was[0].y || d.p.r.lines(0.0)[0].row != was[0].row) { wrong += 1 }
+        from = to
+    }
+    say("patch in pieces of $size bytes, reader $place: read a piece", mut read)
+    say("patch in pieces of $size bytes, reader $place: read, colors, frame", mut all)
+    if place == "in the middle" { note("jumps", wrong) }
+}
+
+fn many_files(patch: Vec<u8>, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = desk(.Two, 3)
+    let (steps, first, closed): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let from: u64 = 0
+    let start = now()
+    while from < patch.len() {
+        let to = std.num.min(from + 131_072, patch.len())
+        let t = now()
+        d.p.r.push(patch.view_of()[from..to])
+        let _ = turn(mut d)
+        steps.push(now() - t)
+        if from == 0 { first.push(now() - start) }
+        from = to
+    }
+    d.p.r.finish()
+    let all = now() - start
+    ready(mut d)
+    let count = d.p.r.changed_lines()
+    std.sys.Stdio.eprintln("$name: ${patch.len()} bytes, ${d.p.r.files()} files, +${count.0} -${count.1}, read and drawn in ${us(all)} us, kept in ${d.p.r.memory()}")
+    say("$name: to the first picture", mut first)
+    say("$name: frame with 128 KB of the patch", mut steps)
+    let seed: u64 = 5
+    for _ in 0..200u64 {
+        let i = next(mut seed, d.p.r.files())
+        let t = now()
+        d.p.r.open_file(i, !d.p.r.sheet(i).is_open())
+        let _ = turn(mut d)
+        closed.push(now() - t)
+    }
+    say("$name: close or open a file", mut closed)
+    scrolled(mut d, name)
+}
+
+/// `patches`: real ones to read as well.
+fn changes(small: Vec<u8>, large: Vec<u8>, patches: [str]) needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let shifted = rewritten(large, 1)
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        rewrite(large, shifted, "10,000 lines, each with a word more", l)
+        rewrite(large, backwards(large), "10,000 lines, turned around", l)
+    }
+    let patch = patch_of(small, 1000)
+    for place in ["at the top", "in the middle", "at the end"] { pieces(patch, 20, 3000, place) }
+    many_files(patch, "patch of 1,000 files")
+    for p in patches { many_files(std.sys.Fs.read(p)?, "patch of the caller") }
+    large_change(large, 100_000, "100k lines")
+    large_change(large, 1_000_000, "1M lines")
+}
+
+/// The same lines, the last one first.
+fn backwards(b: Vec<u8>) -> Vec<u8> {
+    let t = monacula.text.Text.of(b.clone())
+    let out: Vec<u8> = Vec.with_capacity(b.len() + 1)
+    let n = t.lines()
+    for i in 0..n {
+        let l = t.line(n - 1 - i)
+        out.push_bytes(b.view_of()[l.from..l.to])
+        out.push('\n')
+    }
+    out
+}

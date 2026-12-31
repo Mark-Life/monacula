@@ -1,0 +1,348 @@
+/// Changes of several files: texts, a patch in pieces and a text that streams in, against their own lines counted from the top.
+namespace monacula.random
+
+/// `old[i]` and `new[i]` are the whole texts of file `i`.
+struct Pile {
+    r: monacula.diff_view.Review
+    old: Vec<Vec<u8>> = []
+    new: Vec<Vec<u8>> = []
+    look: monacula.view.Look
+    patch: Vec<u8> = []
+    sent: u64 = 0
+    /// The file that streams, or a number past all files, and how much of it is there.
+    stream: u64 = std.u64.MAX
+    came: u64 = 0
+    /// The last step had to leave what stands at the top in its place.
+    kept: bool = false
+}
+
+const NO: u64 = monacula.diff.NO_LINE
+
+/// The text with up to six places changed.
+priv fn changed_text(a: [u8], mut seed: u64) -> Vec<u8> {
+    let b = a.to_vec()
+    for _ in 0..next(mut seed, 7) {
+        let from = next(mut seed, b.len() + 1)
+        let to = std.num.min(from + [0u64, 3, 40, 900][next(mut seed, 4)], b.len())
+        b = replaced(b, from, to, bits(mut seed, next(mut seed, 30), one_in(mut seed, 2)))
+    }
+    b
+}
+
+priv fn head_of(i: u64, mut seed: u64) -> monacula.diff.Head {
+    let end = [".ts", ".py", ".css", "", ".json"][next(mut seed, 5)]
+    let name = std.bytes.of_str("src/a long folder/\u{e9}t\u{e9} ${i}$end")
+    let mode = 0o100644u32
+    monacula.diff.Head { change: if one_in(mut seed, 5) { .Rename } else { .Edit }, old_path: std.bytes.of_str("src/old ${i}$end"), new_path: move name, old_mode: mode, new_mode: mode }
+}
+
+priv fn pile(mut seed: u64) -> Pile {
+    let look = look_of(mut seed)
+    let options = monacula.diff.Options { layout: if one_in(mut seed, 2) { .One } else { .Two }, context: next(mut seed, 6) }
+    let p = Pile { r: monacula.diff_view.Review.new(look, options), look }
+    if one_in(mut seed, 8) {
+        let (a, b) = pair(mut seed)
+        p.r = monacula.diff_view.Review.single(look, monacula.diff_view.Sheet.of(head_of(0, mut seed), a.clone(), b.clone(), options))
+        p.old.push(move a)
+        p.new.push(move b)
+    }
+    for i in 0..next(mut seed, 4) {
+        let (a, b) = pair(mut seed)
+        p.r.add(monacula.diff_view.Sheet.of(head_of(i, mut seed), a.clone(), b.clone(), options))
+        p.old.push(move a)
+        p.new.push(move b)
+    }
+    if one_in(mut seed, 2) {
+        let (a, b) = pair(mut seed)
+        p.stream = p.old.len()
+        p.r.add(monacula.diff_view.Sheet.stream(head_of(9, mut seed), a.clone(), options))
+        p.old.push(move a)
+        p.new.push(move b)
+    } else {
+        for i in 0..1 + next(mut seed, 6) {
+            let (a, b) = pair(mut seed)
+            let was = p.patch.len()
+            monacula.diff.write_patch(mut p.patch, head_of(20 + i, mut seed), a, b, monacula.diff.compare(a, b, .Exact), next(mut seed, 5))
+            if p.patch.len() == was { continue }
+            p.old.push(move a)
+            p.new.push(move b)
+        }
+    }
+    p.r.follow = one_in(mut seed, 3)
+    p.r.apply(.Size(ui.Size { w: 200.0 + next(mut seed, 1200).to_f32(), h: 60.0 + next(mut seed, 800).to_f32() }))
+    p
+}
+
+priv fn pair(mut seed: u64) -> (Vec<u8>, Vec<u8>) {
+    let a = if one_in(mut seed, 10) { opening(mut seed) } else { bits(mut seed, next(mut seed, 400), false) }
+    let b = if one_in(mut seed, 10) { bits(mut seed, 100, false) } else { changed_text(a, mut seed) }
+    (move a, move b)
+}
+
+/// Files, texts and streams until all is there, with scrolling, folds, layouts and other sizes between.
+fn review_session(start: u64, mut e: monacula.colors.Engine, mut steps: u64) -> Option<str> needs { ui.WindowHost } {
+    let seed = start
+    let p = pile(mut seed)
+    let theme = monacula.colors.Theme.dark()
+    let count = 30 + next(mut seed, 80)
+    for step in 0..count {
+        steps += 1
+        let at = std.perf.now_ns()
+        let wrong = move_pile(mut p, mut e, mut seed)
+        if std.perf.now_ns() - at > SLOWEST { return .Some("changes, step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms") }
+        if wrong is .None { wrong = lines_are_wrong(p) }
+        if wrong is .None && one_in(mut seed, 8) { wrong = changes_picture_is_wrong(p, theme) }
+        if wrong is .Some(w) { return .Some("changes, step $step of $count: $w") }
+    }
+    while !feed(mut p, 5000) {}
+    p.r.apply(.Scroll { dx: 0.0, dy: 1.0 - next(mut seed, 3).to_f32() })
+    let turns: u64 = 0
+    while !p.r.work(mut e, 1 + next(mut seed, 60_000)) { turns += 1; if turns > 100_000 { return .Some("work never ends") } }
+    if lines_are_wrong(p) is .Some(w) { return .Some("changes, at the end: $w") }
+    ends_are_wrong(p)
+}
+
+/// More of the patch and of the stream. True when all is there.
+priv fn feed(mut p: Pile, n: u64) -> bool {
+    if p.sent < p.patch.len() {
+        let to = std.num.min(p.sent + n, p.patch.len())
+        p.r.push(p.patch.view_of()[p.sent..to])
+        p.sent = to
+        return false
+    }
+    if p.stream < p.new.len() && p.came < p.new[p.stream].len() {
+        let to = std.num.min(p.came + n, p.new[p.stream].len())
+        p.r.grow(p.stream, p.new[p.stream].view_of()[p.came..to])
+        p.came = to
+        return false
+    }
+    if p.stream < p.new.len() { p.r.finish_file(p.stream) } else { p.r.finish() }
+    true
+}
+
+priv fn move_pile(mut p: Pile, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str> {
+    let was = first_shown(p.r)
+    let next_head = first_head(p.r)
+    let wrong = move_one(mut p, mut e, mut seed, was)
+    if wrong is .Some(_) { return wrong }
+    // What moves the reader on purpose clears `kept`.
+    if p.kept && next_head is .Some(h) && !at_limit(p.r) && !near(p.r.head_y(h.0).to_f32(), h.1) { return .Some("the head of file ${h.0} moved from ${h.1} to ${p.r.head_y(h.0)}") }
+    .None
+}
+
+priv fn move_one(mut p: Pile, mut e: monacula.colors.Engine, mut seed: u64, was: Option<monacula.diff_view.Shown>) -> Option<str> {
+    let follow = p.r.follow
+    let what = next(mut seed, 15)
+    p.kept = !follow && (what <= 4 || what >= 13)
+    match what {
+        13 => if p.r.files() < 12 {
+            let (a, b) = pair(mut seed)
+            let i = p.r.files()
+            p.r.add(monacula.diff_view.Sheet.of(head_of(50 + i, mut seed), a.clone(), b.clone(), monacula.diff.Options { layout: p.r.layout(), context: next(mut seed, 6) }))
+            p.old.insert(i, move a) catch { _ => () }
+            p.new.insert(i, move b) catch { _ => () }
+        }
+        0 | 1 | 2 | 3 => { let _ = feed(mut p, 1 + next(mut seed, [20u64, 300, 20_000][next(mut seed, 3)])) }
+        4 => { p.r.set_layout(if p.r.layout() is .One { .Two } else { .One }); return if follow { .None } else { stays(p.r, was, true) } }
+        5 => {
+            let n = p.r.files()
+            if n > 0 {
+                let i = next(mut seed, n)
+                let y = p.r.head_y(i)
+                p.r.open_file(i, !p.r.sheet(i).is_open())
+                if y >= 0.0 && y < 300.0 && !near(p.r.head_y(i).to_f32(), y) && !at_limit(p.r) { return .Some("a head that moved from $y to ${p.r.head_y(i)}") }
+            }
+            return .None
+        }
+        6 => {
+            for x in p.r.lines(0.0) { if x.row.kind is .Fold && one_in(mut seed, 2) { p.r.expand(x.file, x.n, 1 + next(mut seed, 30), [monacula.diff.Edge.Top, .Bottom, .All][next(mut seed, 3)]); break } }
+            return if p.r.follow { .None } else { stays(p.r, was, false) }
+        }
+        7 => {
+            let now = look_of(mut seed)
+            p.r.restyle(now)
+            p.look = now
+            p.r.apply(.Size(ui.Size { w: 100.0 + next(mut seed, 1200).to_f32(), h: 20.0 + next(mut seed, 800).to_f32() }))
+            return .None
+        }
+        8 => { let _ = p.r.go(one_in(mut seed, 2)); return .None }
+        9 => { p.r.apply(.Key { key: .Enter, mods: ui.Mods { shift: one_in(mut seed, 2) } }); return .None }
+        10 => { p.r.apply(key(mut seed)); return .None }
+        11 | 12 => {
+            let x = event(mut seed)
+            let _ = p.r.wish(x)
+            p.r.apply(x)
+            let _ = p.r.selected()
+            return .None
+        }
+        _ => { let _ = p.r.work(mut e, 1 + next(mut seed, 30_000)); return stays(p.r, was, false) }
+    }
+    if follow { .None } else { stays(p.r, was, false) }
+}
+
+/// The line right below the head, if it has a number of its own.
+priv fn first_shown(r: monacula.diff_view.Review) -> Option<monacula.diff_view.Shown> {
+    for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && x.y.to_f64() + r.look.row().to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) { return .Some(x) } }
+    .None
+}
+
+/// The first head below the place of the one on top, when no row stands between them.
+priv fn first_head(r: monacula.diff_view.Review) -> Option<(u64, f64)> {
+    for h in r.heads_shown() {
+        let y = r.head_y(h.file)
+        if y <= 0.0 { continue }
+        for x in r.lines(0.0) { if x.file < h.file && x.y.to_f64() + r.look.row().to_f64() > r.head() { return .None } }
+        return .Some((h.file, y))
+    }
+    .None
+}
+
+priv fn at_limit(r: monacula.diff_view.Review) -> bool { r.top <= 0.0 || r.top >= r.lowest() - 0.5 }
+
+/// The line that stood at the top stands there still.
+priv fn stays(r: monacula.diff_view.Review, was: Option<monacula.diff_view.Shown>, old_first: bool) -> Option<str> {
+    let .Some(x) = was else { return .None }
+    if at_limit(r) { return .None }
+    for y in r.lines(0.0) {
+        if y.file != x.file { continue }
+        let same = if x.row.new == NO || (old_first && x.row.old != NO) { y.row.old == x.row.old } else { y.row.new == x.row.new }
+        if same && near(y.y, x.y.to_f64()) { return .None }
+    }
+    .Some("line ${x.row.old} ${x.row.new} of file ${x.file} left its place ${x.y}")
+}
+
+priv fn line_text(t: monacula.text.Text, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let l = t.line(n)
+    t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+    b
+}
+
+/// Line `n` of the bytes, without its break.
+priv fn line_at(b: [u8], n: u64) -> [u8] from { b } {
+    let at: u64 = 0
+    for _ in 0..n { at = std.bytes.find_byte(b, at, b.len, '\n') + 1 }
+    let to = std.num.min(std.bytes.find_byte(b, at, b.len, '\n'), b.len)
+    if to < b.len && to > at && b[to - 1] == '\r' { b[at..to - 1] } else { b[at..to] }
+}
+
+/// The rows on screen are those of a walk over all files, and each shows its line of the real texts.
+priv fn lines_are_wrong(p: Pile) -> Option<str> {
+    let r = p.r
+    if !(r.top >= 0.0 && r.top <= r.lowest() && r.left >= 0.0) { return .Some("the scroll place ${r.top} ${r.left}") }
+    let row = p.look.row().to_f64()
+    let shown = r.lines(0.0)
+    let k: u64 = 0
+    let y = -r.top
+    for f in 0..r.files() {
+        let s = r.sheet(f)
+        let start = y + r.head()
+        let n: u64 = 0
+        let wrong: Option<str> = .None
+        if s.is_open() {
+            s.diff().each(0) { x =>
+                let at = start + n.to_f64() * row
+                if at + row > (if y < 0.0 { r.head() } else { 0.0 }) + 0.01 && at < r.size.h.to_f64() - 0.01 {
+                    while k < shown.len() && (shown[k].file < f || shown[k].n < n) { k += 1 }
+                    if k == shown.len() || shown[k].file != f || shown[k].n != n || !near(shown[k].y, at) || shown[k].row != x { wrong = .Some("row $n of file $f"); return false }
+                    k += 1
+                    for old in [true, false] {
+                        let line = if old { x.old } else { x.new }
+                        if line == NO || x.kind is .Fold | .Gap | .Wait { continue }
+                        let side = if old { monacula.diff_view.Side.Old } else { monacula.diff_view.Side.New }
+                        let .Some(i) = s.line_in(side, line) else { wrong = .Some("no text for line $line of file $f"); return false }
+                        let whole = if old { p.old[f] } else { p.new[f] }
+                        let t = s.code(side).text()
+                        // The last line of a stream or a patch still grows.
+                        if i + 1 == t.lines() { continue }
+                        if line_text(t, i) != line_at(whole, line).to_vec() { wrong = .Some("line $line of file $f, old: $old"); return false }
+                    }
+                }
+                n += 1
+                true
+            }
+        }
+        if wrong is .Some(_) { return wrong }
+        if s.rows() != n + (if s.is_open() && !s.note().is_empty() { 1 } else { 0 }) { return .Some("the rows of file $f") }
+        y += (r.item(f).c).to_f64()
+    }
+    if !near(y.to_f32(), r.height() - r.top) { return .Some("the height of all") }
+    .None
+}
+
+/// When all came: the counts, and the texts of files that came whole.
+priv fn ends_are_wrong(p: Pile) -> Option<str> {
+    if p.r.files() != p.new.len() { return .Some("${p.r.files()} files, not ${p.new.len()}") }
+    for i in 0..p.r.files() {
+        let s = p.r.sheet(i)
+        if s.file.hunks.is_empty() && s.diff().rows() > 0 && (all_of(s.code(.Old).text()) != p.old[i] || all_of(s.code(.New).text()) != p.new[i]) { return .Some("the texts of file $i") }
+        if s.file.body != .Lines { return .Some("file $i is not read") }
+    }
+    .None
+}
+
+/// Each run of the frame stands in the right row and column with the right letters.
+priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Option<str> needs { ui.WindowHost } {
+    let r = p.r
+    let scene = ui.Scene.new<Msg>(r.size.w, r.size.h)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(p, mut host, ui.OutlineText {}, { p, mut v => monacula.diff_view.show(mut v, "review", p.r, theme, { move _ => Msg {} }) })
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
+    let shown = r.lines(0.0)
+    let halves = r.halves()
+    let seen: u64 = 0
+    for x in fb.runs {
+        let at = std.simd.f32x4.to_array(x.rect)
+        let part = text[x.byte_off.to_u64()..x.byte_off.to_u64() + x.byte_len.to_u64()]
+        let h = if halves.len() > 1 && at[0] >= halves[1].x { halves[1] } else { halves[0] }
+        // Too narrow for its numbers.
+        if h.gutter + 3.0 * p.look.cell >= h.w { continue }
+        // Left of the text stand numbers and signs, and what is cut off from the half before.
+        for y in shown {
+            if !(at[1] + 0.6 >= y.y && at[1] + 0.6 < y.y + p.look.row()) || at[0] < h.x + h.gutter - 0.1 { continue }
+            let .Some(c) = monacula.diff_view.cell_of(y.row, r.layout(), h.side) else { continue }
+            if over_head(r, at[1] + 0.6) { continue }
+            let .Some(n) = r.sheet(y.file).line_in(c.side, c.line) else { return .Some("text in a row without a line") }
+            let t = r.sheet(y.file).code(c.side).text()
+            let l = t.line(n)
+            if is_note(r, y, part) { continue }
+            let column = std.f64.round(((at[0] - h.x - h.gutter).to_f64() + r.left) / p.look.cell.to_f64()).to_u64()
+            let s = monacula.view.seek(t, l, p.look.tab, std.u64.MAX, column)
+            let b: Vec<u8> = []
+            t.read(monacula.text.Range { from: l.from + s.at, to: std.num.min(l.from + s.at + part.len(), l.to) }, mut b)
+            let want = std.bytes.of_str(part)
+            if s.column != column || b.len() != want.len() { return .Some("\"$part\" in column $column of row ${y.n}, file ${y.file}") }
+            for i in 0..b.len() { if b[i] != want[i] && !(want[i] == '?' && b[i] >= 0x80u8) { return .Some("\"$part\" in column $column of row ${y.n}, file ${y.file}") } }
+            seen += 1
+        }
+    }
+    if seen == 0 && has_letters(r, shown) { return .Some("no text painted") }
+    .None
+}
+
+/// Words about the line break stand behind the line. In a half that is scrolled they can start left of it.
+priv fn is_note(r: monacula.diff_view.Review, y: monacula.diff_view.Shown, part: str) -> bool {
+    for side in [monacula.diff_view.Side.Old, .New] { if monacula.diff_view.cell_of(y.row, r.layout(), side) is .Some(c) { if part == r.sheet(y.file).break_note(c, y.row) { return true } } }
+    false
+}
+
+priv fn over_head(r: monacula.diff_view.Review, y: f32) -> bool {
+    for h in r.heads_shown() { if y >= h.y - 2.0 && y < h.y + r.head().to_f32() { return true } }
+    false
+}
+
+/// Some line starts with a letter that must be on screen.
+priv fn has_letters(r: monacula.diff_view.Review, shown: Vec<monacula.diff_view.Shown>) -> bool {
+    if r.left > 0.0 || r.size.w < 400.0 { return false }
+    for x in shown {
+        if over_head(r, x.y + 2.0) || x.y < 0.0 || x.y + r.look.row() > r.size.h { continue }
+        let .Some(c) = monacula.diff_view.cell_of(x.row, r.layout(), .New) else { continue }
+        let .Some(n) = r.sheet(x.file).line_in(c.side, c.line) else { continue }
+        let b = line_text(r.sheet(x.file).code(c.side).text(), n)
+        if b.len() > 0 && b[0] > ' ' && b[0] < 0x7Fu8 { return true }
+    }
+    false
+}

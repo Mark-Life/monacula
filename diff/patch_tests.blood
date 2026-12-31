@@ -31,6 +31,60 @@ priv fn check_file(f: monacula.diff.File, old: [u8], new: [u8]) {
     assert up == f.diff.added() && down == f.diff.removed()
 }
 
+/// Takes the files out after each piece, as a view does that keeps the texts itself, and gives the last one back with another layout.
+priv fn read_and_take(patch: [u8], mut seed: u64) -> Vec<monacula.diff.File> {
+    let r = monacula.diff.Reader.new(monacula.diff.Options {})
+    let all: Vec<monacula.diff.File> = []
+    let (old, new): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    let at: u64 = 0
+    while at <= patch.len {
+        let to = std.num.min(patch.len, at + 1 + next(mut seed, 40))
+        if all.try_pop() is .Some(last) {
+            last.diff.restyle(if next(mut seed, 2) == 0 { .One } else { .Two }, 1000)
+            r.resume(move last)
+        }
+        let first = all.len()
+        if at < patch.len { r.push(patch[at..to]) } else { r.finish() }
+        for f in move r.take() {
+            let k = all.len()
+            if k == old.len() { old.push([]); new.push([]) }
+            old[k].push_bytes(bytes(f.old))
+            new[k].push_bytes(bytes(f.new))
+            f.old = monacula.text.Text.new()
+            f.new = monacula.text.Text.new()
+            all.push(move f)
+        }
+        assert all.len() >= first
+        at = if at < patch.len { to } else { at + 1 }
+    }
+    for k in 0..all.len() {
+        all[k].old = monacula.text.Text.of(old[k].clone())
+        all[k].new = monacula.text.Text.of(new[k].clone())
+        all[k].diff.restyle(.One, 1000)
+    }
+    all
+}
+
+test "files taken out of the reader between two pieces end as those that stay in it" {
+    for k in 0..200u64 {
+        let seed = k * 77 + 5
+        let patch: Vec<u8> = []
+        let context = next(mut seed, 4)
+        for _ in 0..1 + next(mut seed, 4) {
+            let a = some(mut seed, 40, 200)
+            patch.push_bytes(patch_of(glue(a), glue(edited(a, mut seed, 3, 6, 200)), context))
+        }
+        let whole = monacula.diff.read_patch(patch, monacula.diff.Options {})
+        let taken = read_and_take(patch, mut seed)
+        assert whole.len() == taken.len()
+        for i in 0..whole.len() {
+            whole[i].diff.restyle(.One, 1000)
+            assert show(whole[i].diff) == show(taken[i].diff) && whole[i].diff.blocks() == taken[i].diff.blocks()
+            assert bytes(whole[i].old) == bytes(taken[i].old) && bytes(whole[i].new) == bytes(taken[i].new) && whole[i].body == taken[i].body
+        }
+    }
+}
+
 test "a written patch, read again, shows the right lines; also in random pieces" {
     for k in 0..400u64 {
         let seed = k * 5003 + 2

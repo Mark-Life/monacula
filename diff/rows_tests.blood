@@ -124,3 +124,71 @@ test "blanks that do not count: rows of both sides, and edits" {
     e = new.edit(monacula.text.Range { from: 3, to: 3 }, "z")
     assert d.edited(old, new, e.change) && show(d) == "=-+=-+"
 }
+
+test "the next change and the next fold are found from every row" {
+    for k in 0..60u64 {
+        let seed = k * 91 + 3
+        let a = some(mut seed, 90, 200)
+        let old = text(a)
+        let new = text(edited(a, mut seed, 5, 4, 200))
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two }, context: 2 })
+        let starts: Vec<(u64, bool)> = []
+        let n: u64 = 0
+        let was = false
+        d.each(0) { r =>
+            let plain = r.kind is .Same | .Fold
+            if r.kind is .Fold || (!plain && !was) { starts.push((n, r.kind is .Fold)) }
+            was = !plain
+            n += 1
+            true
+        }
+        for row in 0..d.rows() {
+            for up in [false, true] {
+                let change = NO
+                let fold = NO
+                for i in 0..starts.len() {
+                    let s = starts[if up { i } else { starts.len() - 1 - i }]
+                    if if up { s.0 >= row } else { s.0 <= row } { continue }
+                    if s.1 { fold = s.0 } else { change = s.0; fold = NO }
+                }
+                assert (d.next_change(row, up) ?? monacula.text.Range { from: NO, to: 0 }).from == change
+                assert (d.next_fold(row, up) ?? monacula.text.Range { from: NO, to: 0 }).from == fold
+            }
+        }
+    }
+}
+
+test "another layout keeps folds that were opened, and goes back" {
+    for k in 0..60u64 {
+        let seed = k * 17 + 1
+        let a = some(mut seed, 90, 200)
+        let old = text(a)
+        let new = text(edited(a, mut seed, 5, 4, 200))
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { context: 1 })
+        for _ in 0..3u64 { let _ = d.expand(next(mut seed, d.rows()), 5, if next(mut seed, 2) == 0 { .Top } else { .Bottom }) }
+        let was = show(d)
+        d.relayout(.Two)
+        check_rows(d, old, new)
+        let folds = (show(d).split("f").len(), was.split("f").len())
+        assert folds.0 == folds.1
+        d.relayout(.One)
+        assert show(d) == was
+    }
+}
+
+test "the lines above a row are those that a walk counts" {
+    for k in 0..60u64 {
+        let seed = k * 23 + 5
+        let a = some(mut seed, 90, 200)
+        let d = monacula.diff.Diff.of(text(a), text(edited(a, mut seed, 5, 9, 200)), monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two }, context: 1 })
+        let (n, old, new): (u64, u64, u64) = (0, 0, 0)
+        d.each(0) { r =>
+            assert d.lines_above(n, false) == old && d.lines_above(n, true) == new
+            if r.old != NO { old = r.old + r.lines }
+            if r.new != NO { new = r.new + r.lines }
+            n += 1
+            true
+        }
+        assert d.lines_above(n, false) == d.old_lines() && d.lines_above(n, true) == d.new_lines()
+    }
+}

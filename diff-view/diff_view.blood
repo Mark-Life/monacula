@@ -1,0 +1,237 @@
+/// Draws a `Review`: only what is on screen, with the drawing of `monacula.view`.
+namespace monacula.diff_view
+
+/// Colors that follow from the theme.
+struct Paints {
+    added: ui.Color
+    removed: ui.Color
+    added_word: ui.Color
+    removed_word: ui.Color
+    plus: ui.Color
+    minus: ui.Color
+    number: ui.Color
+    /// A half without a line, a fold, a head, and the lines between them.
+    empty: ui.Color
+    fold: ui.Color
+    head: ui.Color
+    edge: ui.Color
+    text: ui.Color
+    dim: ui.Color
+}
+
+priv fn push_away(c: u8, ground: u8) -> u8 {
+    let x = c.to_i64() + (c.to_i64() - ground.to_i64()) * 5 / 4
+    std.num.clamp(x, 0, 255).to_u8()
+}
+
+/// The ground of changed words: that of the line, further away from the ground of the text.
+pub fn word_ground(line: monacula.colors.Rgb, ground: monacula.colors.Rgb) -> monacula.colors.Rgb { monacula.colors.Rgb { r: push_away(line.r, ground.r), g: push_away(line.g, ground.g), b: push_away(line.b, ground.b) } }
+
+priv fn ink_of(theme: monacula.colors.Theme, kind: str) -> ui.Color { monacula.view.color(theme.ink(monacula.colors.Kind.named(kind) ?? monacula.colors.NONE).color) }
+
+priv fn Paints.of(theme: monacula.colors.Theme) -> Paints {
+    let (g, t) = (theme.ground, theme.text())
+    Paints {
+        added: monacula.view.color(theme.added), removed: monacula.view.color(theme.removed)
+        added_word: monacula.view.color(word_ground(theme.added, g)), removed_word: monacula.view.color(word_ground(theme.removed, g))
+        plus: ink_of(theme, "diff.plus"), minus: ink_of(theme, "diff.minus"), number: monacula.view.color(theme.number)
+        empty: monacula.view.color(g.mix(t, 7)), fold: monacula.view.color(g.mix(t, 14)), head: monacula.view.color(g.mix(t, 22)), edge: monacula.view.color(g.mix(t, 40))
+        text: monacula.view.color(t), dim: monacula.view.color(g.mix(t, 160))
+    }
+}
+
+/// The review as large as `Event.Size` said. The app gives each event to `Review.wish` and `Review.apply`.
+pub fn show<Msg>(mut v: ui.View<Msg>, key: str, r: Review, theme: monacula.colors.Theme, send: |move monacula.view.Event| -> Msg) {
+    let p = Paints.of(theme)
+    let (w, h) = (r.size.w, r.size.h)
+    let ground = v.style(ui.Style { bg: .Some(monacula.view.color(theme.ground)), clip_children: true })
+    let clip = v.style(ui.Style { clip_children: true })
+    let rows = r.lines(0.0)
+    let halves = r.halves()
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        v.row("rows", ui.Box { h: .Fixed(h) }) { mut v =>
+            for i in 0..halves.len() {
+                let x = halves[i]
+                v.stack_ix(2 * i, ui.Box { w: .Fixed(x.gutter), h: .Fixed(h), style: clip }) { mut v => gutter(mut v, r, rows, x, p) }
+                v.stack_ix(2 * i + 1, ui.Box { w: .Fixed(std.num.max(x.w - x.gutter, 0.0)), h: .Fixed(h), style: clip }) { mut v => code(mut v, r, rows, x, theme, p) }
+                if i + 1 < halves.len() { v.stack("edge", ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: clip }) { mut v => monacula.view.rect(mut v, 0.0, 0.0, 1.0, r.end_of_rows(), p.edge, 0.0) } }
+            }
+        }
+        v.stack("over", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v => over(mut v, r, rows, halves[0].gutter, theme, p) }
+    }
+    v.describe_label("Changes in ${counted(r.sheets.len(), "file", "files")}")
+    monacula.view.listen(mut v, r.down, send)
+}
+
+/// The point on screen below the last row of all.
+priv fn Review.end_of_rows(r: Review) -> f32 { std.num.min(r.height() - r.top, r.size.h.to_f64()).to_f32() }
+
+priv fn tone_of(c: Option<Cell>, row: monacula.diff.Row, p: Paints) -> Option<ui.Color> {
+    match c {
+        .Some(x) => match x.tone { .Plain => .None, .Added => .Some(p.added), .Removed => .Some(p.removed) }
+        .None => if row.kind is .Old | .New { .Some(p.empty) } else { .None }
+    }
+}
+
+/// Numbers, signs and the bar beside the current change.
+priv fn gutter<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, half: Half, p: Paints) {
+    let look = r.look
+    let cell = look.wide()
+    let digits = r.digits().to_f32()
+    let one = r.options.layout is .One
+    let current = r.here_rows()
+    for x in rows {
+        let c = cell_of(x.row, r.options.layout, half.side)
+        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, half.gutter, look.row(), fill, 0.0) }
+        if current is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to && half.x == 0.0 { monacula.view.rect(mut v, 0.0, x.y, 3.0, look.row(), p.text, 0.0) } }
+        let .Some(c) = c else { continue }
+        let (sign, ink) = match c.tone { .Plain => ("", p.number), .Added => ("+", p.plus), .Removed => ("-", p.minus) }
+        if look.numbers {
+            if one && x.row.old != NO_LINE { number(mut v, x.row.old, look.beside() + digits * cell, x.y, look, ink) }
+            let right = look.beside() + digits * cell + if one { (digits + 1.0) * cell } else { 0.0 }
+            if !one || x.row.new != NO_LINE { number(mut v, c.line, right, x.y, look, ink) }
+        }
+        if !sign.is_empty() { monacula.view.put(mut v, sign, half.gutter - 2.0 * cell, x.y, 3.0 * cell, look, look.face, ink) }
+    }
+}
+
+/// Ends at `right`, half a cell from the left edge of the gutter.
+priv fn number<Msg>(mut v: ui.View<Msg>, n: u64, right: f32, y: f32, look: monacula.view.Look, ink: ui.Color) {
+    let s = "${n + 1}"
+    let w = s.len().to_f32() * look.wide()
+    monacula.view.put(mut v, s, right + look.wide() / 2.0 - w, y, w + look.wide(), look, look.face, ink)
+}
+
+/// The text of one half.
+priv fn code<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, half: Half, theme: monacula.colors.Theme, p: Paints) {
+    let look = r.look
+    let slot = r.slot(half)
+    let chosen = monacula.view.color(if r.focused { theme.select } else { theme.select_idle })
+    let all: Vec<monacula.view.Run> = []
+    let none = (monacula.view.Spot {}, monacula.view.Spot {})
+    for x in rows {
+        let c = cell_of(x.row, r.options.layout, half.side)
+        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, slot.width, look.row(), fill, 0.0) }
+        let .Some(c) = c else { continue }
+        let s = r.sheets[x.file]
+        let .Some(n) = s.line_in(c.side, c.line) else { continue }
+        let t = s.code(c.side).text()
+        let part = monacula.view.Part.of(t, n, s.rulers(c.side), look, slot)
+        if pair_of(x.file, x.row) is .Some(pair) {
+            if r.known.get_view(pair) is .Some(k) {
+                let from = t.line(n).from
+                for m in if c.side is .Old { k.old } else { k.new } {
+                    part.band(mut v, x.y, look, slot, monacula.text.Range { from: from + m.from, to: from + m.to }, if c.side is .Old { p.removed_word } else { p.added_word }, true)
+                }
+            }
+        }
+        if r.select.file == x.file && r.select.side == c.side { part.band(mut v, x.y, look, slot, r.select.range(), chosen) }
+        part.paint(mut v, s.code(c.side), x.y, look, theme, slot, none, mut all)
+        let note = s.break_note(c, x.row)
+        let end = part.end(look, slot) + 2.0 * look.wide()
+        if !note.is_empty() && end < slot.width { monacula.view.put(mut v, note, end, x.y, (note.len() + 2).to_f32() * look.wide(), look, look.face, p.dim) }
+    }
+}
+
+/// Folds, heads and the place in the whole lie over both halves.
+priv fn over<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, gutter: f32, theme: monacula.colors.Theme, p: Paints) {
+    for x in rows {
+        if x.note { monacula.view.put(mut v, r.sheets[x.file].note(), gutter, x.y, r.size.w - gutter, r.look, r.look.face, p.dim) } else if x.row.kind is .Fold | .Gap | .Wait { bar(mut v, r, x, gutter, p) }
+    }
+    // The file at the top lies over the next one, which pushes it out.
+    for h in r.heads_shown() { head(mut v, r, h, p) }
+    monacula.view.thumb(mut v, r.size.w, r.size.h.to_f64(), r.top, r.lowest(), theme)
+}
+
+priv fn counted(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// How many lines are hidden, and where more of them can be had.
+priv fn bar<Msg>(mut v: ui.View<Msg>, r: Review, x: Shown, gutter: f32, p: Paints) {
+    let look = r.look
+    monacula.view.rect(mut v, 0.0, x.y, r.size.w, look.row(), p.fold, 0.0)
+    if x.row.kind is .Fold {
+        let edges = r.edges(x)
+        let at = [gutter / 4.0, gutter * 3.0 / 4.0]
+        for i in 0..2u64 {
+            if edges[0] == edges[1] && i == 1 { break }
+            let middle = if edges[0] == edges[1] { gutter / 2.0 } else { at[i] }
+            monacula.view.put(mut v, if edges[i] is .Top { "\u{2193}" } else { "\u{2191}" }, middle - look.wide() / 2.0, x.y, 3.0 * look.wide(), look, look.face, p.dim)
+        }
+    }
+    let text = match x.row.kind {
+        .Fold => counted(x.row.lines, "unchanged line", "unchanged lines")
+        .Wait => counted(x.row.lines, "old line still to come", "old lines still to come")
+        _ => counted(x.row.lines, "line between", "lines between")
+    }
+    let title = if x.row.kind is .Gap { r.sheets[x.file].title_after(x.row) } else { "" }
+    monacula.view.put(mut v, if title.is_empty() { text } else { "$text   $title" }, gutter, x.y, r.size.w - gutter, look, look.face, p.dim)
+}
+
+/// The words git writes behind the numbers of the part that follows a gap.
+fn Sheet.title_after(s: Sheet, gap: monacula.diff.Row) -> str {
+    let k = std.slice.partition_point(s.file.hunks.view_of()) { h => h.old <= gap.old && h.new <= gap.new }
+    if k < s.file.hunks.len() { path_of(s.file.hunks[k].title) } else { "" }
+}
+
+/// Name, what happened to the file, and the counts of its lines.
+priv fn head<Msg>(mut v: ui.View<Msg>, r: Review, h: Head, p: Paints) {
+    let look = r.look
+    let cell = look.wide()
+    let s = r.sheets[h.file]
+    let high = r.head().to_f32()
+    monacula.view.rect(mut v, 0.0, h.y, r.size.w, high, p.head, 0.0)
+    monacula.view.rect(mut v, 0.0, h.y + high - 1.0, r.size.w, 1.0, p.edge, 0.0)
+    let y = h.y + (high - 1.0 - look.row()) / 2.0
+    monacula.view.put(mut v, if s.open { "\u{25be}" } else { "\u{25b8}" }, look.beside() + cell, y, 3.0 * cell, look, look.face, p.dim)
+    let right = r.size.w - 2.0 * cell - 8.0
+    let counts: Vec<(str, ui.Color)> = []
+    if s.file.diff.removed() > 0 { counts.push(("-${s.file.diff.removed()}", p.minus)) }
+    if s.file.diff.added() > 0 { counts.push(("+${s.file.diff.added()}", p.plus)) }
+    for c in counts {
+        right -= c.0.len().to_f32() * cell
+        monacula.view.put(mut v, c.0, right, y, (c.0.len() + 2).to_f32() * cell, look, look.face, c.1)
+        right -= cell
+    }
+    let name = s.names()
+    let word = s.word()
+    let x = look.beside() + 3.0 * cell
+    let room = monacula.view.whole(((right - x) / cell).to_f64()).saturating_sub(word.len() + 3)
+    let file = shortened(name.1, room)
+    let folder = shortened(name.0, room - monacula.view.width(file))
+    let split = monacula.view.width(folder).to_f32() * cell
+    monacula.view.put(mut v, folder, x, y, split + 2.0 * cell, look, look.face, p.dim)
+    let wide = monacula.view.width(file).to_f32() * cell
+    monacula.view.put(mut v, file, x + split, y, wide + 2.0 * cell, look, look.bold, p.text)
+    let ink = match s.file.head.change { .Add => p.plus, .Delete => p.minus, _ => p.dim }
+    monacula.view.put(mut v, word, x + split + wide + 2.0 * cell, y, (word.len() + 2).to_f32() * cell, look, look.face, ink)
+}
+
+/// The folder and the name of a file. A file with another name now has both before the arrow.
+fn Sheet.names(s: Sheet) -> (str, str) {
+    let (old, new) = (path_of(s.file.head.old_path), path_of(s.file.head.new_path))
+    let path = if new.is_empty() { old.clone() } else { new.clone() }
+    let from = if !old.is_empty() && !new.is_empty() && old != new { "$old \u{2192} " } else { "" }
+    let b: [u8] = path
+    let k = b.len
+    while k > 0 && b[k - 1] != '/' { k -= 1 }
+    ("$from${path[0..k]}", path[k..path.len()].clone())
+}
+
+fn Sheet.word(s: Sheet) -> str {
+    if s.file.body is .Binary { return "binary" }
+    match s.file.head.change { .Edit => "", .Add => "new", .Delete => "deleted", .Rename => "renamed", .Copy => "copied" }
+}
+
+/// Without its start if it is too long.
+fn shortened(s: str, room: u64) -> str {
+    let n = monacula.view.width(s)
+    if n <= room { return s.clone() }
+    let cut: u64 = 0
+    let gone: u64 = 0
+    monacula.view.cells(s, monacula.view.Spot {}, 1) { c =>
+        cut = c.at + c.len
+        gone += c.width
+        n - gone + 1 > room
+    }
+    if cut >= s.len() { "" } else { "\u{2026}${s[cut..s.len()]}" }
+}

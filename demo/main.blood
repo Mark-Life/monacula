@@ -3,6 +3,7 @@
 /// monacula.demo --time <file> [stream]            frame times, no window
 /// monacula.demo --try <file> [stream]             the loop of the window for 200 turns, with one typed letter
 /// monacula.demo --themes <png> <file> <theme>...  one file in several themes, side by side
+/// monacula.demo --diff ...                        changes: see diff.blood
 /// Before all of these: --theme <theme>. A theme is `dark`, `light`, an id of `monacula.themes` or a Zed theme file.
 namespace monacula.demo
 
@@ -18,6 +19,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             for i in 3..args.len() { themes.push(theme_of(args[i])?) }
             return gallery(args[1], args[2], std.sys.Fs.read(args[2])?, themes)
         }
+        if args.len() > 1 && args[0].starts_with("--diff") { return changes(args, first)? }
         let mode = if args.len() > 0 && args[0].starts_with("--") { args[0].clone() } else { "" }
         let skip: u64 = if mode == "--shot" { 2 } else if mode == "--time" || mode == "--try" { 1 } else { 0 }
         if args.len() <= skip {
@@ -59,14 +61,30 @@ pub fn faces() -> [(u8, str); 4] {
     if std.os.target_os() == 1 { [(ui.FACE_USER, "Menlo-Regular"), (ui.FACE_USER + 1, "Menlo-Bold"), (ui.FACE_USER + 2, "Menlo-Italic"), (ui.FACE_USER + 3, "Menlo-BoldItalic")] } else { [(ui.FACE_USER, "DejaVu Sans Mono"), (ui.FACE_USER + 1, "DejaVuSansMono-Bold"), (ui.FACE_USER + 2, "DejaVuSansMono-Oblique"), (ui.FACE_USER + 3, "DejaVuSansMono-BoldOblique")] }
 }
 
-pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
-    let look = s.look
+pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } { let look = with_faces(s.look, sh); s.set_look(look) }
+
+/// The fonts of `faces`, and how wide their letters are in this window.
+fn with_faces(was: monacula.view.Look, sh: ui.Window) -> monacula.view.Look needs { ui.WindowHost } {
+    let look = was
     look.face = ui.FACE_USER
     look.bold = ui.FACE_USER + 1
     look.italic = ui.FACE_USER + 2
     look.bold_italic = ui.FACE_USER + 3
     look.cell = sh.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
-    s.set_look(look)
+    look
+}
+
+/// See demo/diff.blood.
+fn changes(args: Vec<str>, theme: monacula.colors.Theme) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } fails { std.sys.IoError } {
+    let mode = args[0].clone()
+    let files = args.slice(if mode == "--diff-shot" { 2 } else { 1 }, args.len())
+    if files.is_empty() || (files.len() > 1 && files.len() % 2 == 1) {
+        std.sys.Stdio.eprintln("usage: demo [--theme THEME] --diff | --diff-time | --diff-shot PNG   PATCH | OLD NEW [OLD NEW ...]")
+        return 2
+    }
+    if mode == "--diff-shot" { return diff_shot(Changes.open(files, theme, .One)?, Changes.open(files, theme, .Two)?, args[1]) }
+    let s = Changes.open(files, theme, .Two)?
+    if mode == "--diff-time" { diff_time(mut s) } else { diff_window(mut s) }
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.

@@ -8,13 +8,13 @@ cd "$(dirname "$0")/.."
 dir=.deps/build/$(basename "$out")
 rm -rf "$dir"
 mkdir -p "$dir"
-cp -R text colors code themes zed-theme view demo bench package.lock "$dir"
-members='"text", "colors", "code", "themes", "zed-theme", "view", "demo", "bench"'
+cp -R text diff colors code themes zed-theme view diff-view demo bench package.lock "$dir"
+members='"text", "diff", "colors", "code", "themes", "zed-theme", "view", "diff-view", "demo", "bench"'
 if [ -n "$own" ]; then
     cp -R "$own" "$dir/pkg"
     members="$members, \"pkg/**\""
     rm "$dir/package.lock"
-    for p in view demo bench; do
+    for p in view diff-view demo bench; do
         sed 's/, source: .Blood//; s/, allow_callbacks: .*\]//' "$p/package.blood" >"$dir/$p/package.blood"
     done
 fi

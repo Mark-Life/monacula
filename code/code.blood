@@ -18,6 +18,8 @@ pub struct Code {
     /// The stream added to the paused line: its tokens are good to show, but it has to be lexed again.
     priv outgrown: bool = false
     long: Vec<Long> = []
+    /// Lines that do not go on from the line before, in order.
+    heads: Vec<u64> = []
     fit: Fit = .Enough
     /// Bytes taken out of the text since unused states were dropped.
     gone: u64 = 0
@@ -71,11 +73,37 @@ pub fn Code.push(mut c: Code, bytes: [u8]) -> monacula.text.Change {
     x
 }
 
+/// The text has a gap before `line`, as between two parts of a patch: colors start anew there. Call it from the top down.
+/// The line may still have to come.
+pub fn Code.gap_before(mut c: Code, line: u64) {
+    if line == 0 || (c.heads.len() > 0 && line <= c.heads[c.heads.len() - 1]) { return }
+    c.heads.push(line)
+    if line <= c.text.lines() { c.todo.change(line - 1, 1, 1) }
+    c.long.retain() { l => l.line + 1 != line }
+}
+
+/// Not for bytes at the end of a stream: a line named before it came stays where it is.
+priv fn Code.move_gaps(mut c: Code, x: monacula.text.Change) {
+    if x.old_lines == x.new_lines || c.heads.is_empty() { return }
+    c.heads.retain() { h => h <= x.line || h >= x.line + x.old_lines }
+    for h in mut c.heads { if h > x.line { h = h + x.new_lines - x.old_lines } }
+}
+
+/// True when the state after `line` is of no use: the text ends there or has a gap.
+@inline
+fn Code.ends_at(c: Code, line: u64) -> bool {
+    if line + 1 == c.text.lines() { return true }
+    if c.heads.is_empty() { return false }
+    let k = std.slice.partition_point(c.heads.view_of()) { h => h <= line }
+    k < c.heads.len() && c.heads[k] == line + 1
+}
+
 /// The stream is over: nothing is held back any more.
 pub fn Code.finish(mut c: Code) { c.open = false }
 
 pub fn Code.edit(mut c: Code, at: monacula.text.Range, bytes: [u8]) -> monacula.text.Edited {
     let e = c.text.edit(at, bytes)
+    c.move_gaps(e.change)
     c.changed(e.change, true)
     e
 }
@@ -92,6 +120,7 @@ pub fn Code.edit_all(mut c: Code, cuts: [Cut], bytes: [u8]) -> Vec<monacula.text
         i -= 1
         let to = std.num.min(cuts[i].to, bytes.len)
         let e = c.text.edit(cuts[i].at, bytes[std.num.min(cuts[i].from, to)..to])
+        c.move_gaps(e.change)
         c.changed(e.change, cuts.len <= MANY)
         out.push(move e)
     }
@@ -100,6 +129,7 @@ pub fn Code.edit_all(mut c: Code, cuts: [Cut], bytes: [u8]) -> Vec<monacula.text
 
 pub fn Code.undo(mut c: Code, move u: monacula.text.Undo) -> monacula.text.Edited {
     let e = c.text.undo(move u)
+    c.move_gaps(e.change)
     c.changed(e.change, true)
     e
 }
