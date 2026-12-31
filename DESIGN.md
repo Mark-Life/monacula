@@ -481,10 +481,10 @@ The page in Chrome without a window and without a graphics card, AMD EPYC 9645, 
 
 | What | Program | Drawing | Together | 99% |
 |---|---:|---:|---:|---:|
-| A typed letter | 0.7 ms | 1.7 ms | 2.4 ms | 3.4 ms |
-| Wheel, 3 lines | 0.8 ms | 1.9 ms | 2.7 ms | 3.6 ms |
+| A typed letter | 0.6 ms | 1.5 ms | 2.2 ms | 3.1 ms |
+| Wheel, 3 lines | 0.7 ms | 1.8 ms | 2.5 ms | 3.7 ms |
 
-From the first byte of the page: program loaded after 41 ms, first picture after 113 ms, with the server on the same machine (32 to 60 and 86 to 148 ms over all runs). `demo.wasm` is 3.5 MB, 1.32 MB with gzip, with all 192 languages and 71 themes; `page.js` 11 KB.
+From the first byte of the page: program loaded after 30 ms, first picture after 77 ms, with the server on the same machine (30 to 60 and 77 to 148 ms over all runs). `demo.wasm` is 3.5 MB, 1.32 MB with gzip, with all 192 languages and 71 themes; `page.js` 11 KB.
 
 Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 

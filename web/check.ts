@@ -13,7 +13,7 @@ const CTRL = 2, SHIFT = 8, ALT = 1
 const key = async (name: string, modifiers = 0) => {
   const letter = name.length === 1
   const code = letter ? `Key${name.toUpperCase()}` : name
-  const vk = ({ Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Equal: 187, Minus: 189 } as Record<string, number>)[name] ?? name.toUpperCase().charCodeAt(0)
+  const vk = ({ Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Equal: 187, Minus: 189 } as Record<string, number>)[name] ?? name.toUpperCase().charCodeAt(0)
   const commands = modifiers === CTRL ? { c: ['copy'], x: ['cut'], v: ['paste'] }[name] : undefined
   const event = { key: ({ Equal: '=', Minus: '-' } as Record<string, string>)[name] ?? name, code, modifiers, windowsVirtualKeyCode: vk }
   await c.send('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown', commands })
@@ -70,7 +70,7 @@ try {
   want('input method', '日本', await all())
 
   const cell = 7.2246, left = 2 * 480 + 47, line = (n: number) => 34 + 8 + 9 + 18 * n
-  await fresh(); await type('one two one'); await key('f', ALT); await type('two'); await key('Escape')
+  await fresh(); await type('one two one'); await key('f', ALT); await type('two'); await wait(50); await key('Escape')
   want('Alt and F finds a word, Escape ends it', 'two', await copied())
   await fresh(); await type('alpha beta'); await key('Enter'); await type('gamma delta')
   await click(left + 2 * cell, line(0), 2); want('double click', 'alpha', await copied())
