@@ -22,7 +22,7 @@ There is no release yet. [Each run of this job](https://github.com/Mark-Life/mon
 
 | | First start |
 |---|---|
-| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, open it. macOS refuses. Then System Settings, Privacy & Security, at the bottom **Open Anyway**, and your password. Once for each version. Control and click does not help any more. Without a browser there may be no question: `gh run download -n downloads -R Mark-Life/monacula` (not tried) |
+| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, open it. macOS refuses. Then System Settings, Privacy & Security, at the bottom **Open Anyway**, and your password. Once for each version. Control and click does not help any more. Without a browser there may be no question: `gh run download -n downloads -R Mark-Life/monacula` (we have not tried it) |
 | **Windows** 10 or 11. `Monacula-windows-x64.zip` | "Windows protected your PC": **More info**, **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
 | **Linux**, x86-64, Debian 13, Ubuntu 24.04 or newer. `Monacula-linux-x64.tar.gz` | Nothing asks. `tar xzf`, then `./monacula` in the folder. If a library or the Vulkan driver is missing, it says which, and how to install it |
 
@@ -100,6 +100,8 @@ The app stays when its last window closes, so the next file is there sooner. Com
 ## Linux and Windows
 
 The folder can lie anywhere, and nothing is installed. The app ends with its last window.
+
+![The app on Windows, with the dialog to open a file](../docs/app-windows.png)
 
 **Open With.** `monacula --register`, or "Add to Open With" in the list of commands, puts it there for you alone. `--unregister` takes it out. No default changes. On Linux it is an entry among your apps without kinds of files, because a desktop could take the app as the default for a kind that has no other: you find it behind "Other application".
 
