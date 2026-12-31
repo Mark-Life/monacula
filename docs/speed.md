@@ -13,7 +13,7 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of a later one. The table of diffs against others is older still.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still.
 
 ## Without a window
 
@@ -121,20 +121,37 @@ One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a br
 
 | What | M4 | EPYC |
 |---|---:|---:|
-| A letter, rows | 0.02 / 0.03 | 0.04 / 0.12 |
-| The same with colors and the frame | 0.14 / 0.24 | 0.32 / 0.62 |
-| The same, long lines wrapped | 0.18 / 0.28 | 0.35 / 0.67 |
-| Reject all 1,000 changes, with the frame | 1.8 / 1.9 | 4.8 / 5.9 |
-| Undo of it, with the frame | 1.1 / 1.1 | 3.2 / 3.6 |
-| Paste 100,000 other lines: right rows, with the frame | 3.9 / 4.4 | 6.5 / 10.0 |
-| The comparison after it, in another thread | 25 / 25 | 51 / 53 |
-| Its result comes in, with the frame | 1.2 / 1.3 | 2.5 / 3.0 |
-| Patch of 1,000 files: wrap on, with the frame | 1.0 / 1.2 | 1.8 / 2.1 |
-| One step that counts the other rows, with the frame | 0.95 / 1.1 | 1.6 / 2.4 |
-| All of these steps | 118 / 122 | 212 / 219 |
-| The same, wrapped: a frame three lines on | 0.11 / 0.27 | 0.24 / 0.69 |
-| Find `return` in it, 26,900 hits, all steps with their frames | 27 / 142 | 63 / 284 |
-| To the next hit, with the frame | 0.15 / 0.24 | 0.34 / 0.69 |
+| A letter, rows | 0.02 / 0.03 | 0.05 / 0.12 |
+| The same with colors and the frame | 0.14 / 0.24 | 0.33 / 0.67 |
+| The same, long lines wrapped | 0.18 / 0.28 | 0.42 / 0.76 |
+| The same, not wrapped, a search on, 11,745 hits | 0.17 / 0.25 | 0.33 / 0.60 |
+| 20,000 changes, with colors and the frame | 0.21 / 0.30 | 0.47 / 0.86 |
+| The same, a search on, 13,787 hits | 0.24 / 0.34 | 0.52 / 0.84 |
+| Reject all 1,000 changes, with the frame | 2.0 / 2.1 | 5.6 / 6.3 |
+| Undo of it, with the frame | 1.2 / 1.2 | 3.5 / 5.5 |
+| Reject all 20,000 changes, with the frame | 17.0 / 17.2 | 29.5 / 35.5 |
+| Undo of it, with the frame | 5.0 / 5.1 | 13.6 / 17.3 |
+| Paste 100,000 other lines: right rows, with the frame | 4.1 / 4.3 | 6.6 / 6.9 |
+| The comparison after it, in another thread | 25 / 25 | 52 / 57 |
+| Its result comes in, with the frame | 1.1 / 1.2 | 3.0 / 3.4 |
+| Patch of 1,000 files: wrap on, with the frame | 1.1 / 1.2 | 2.3 / 3.1 |
+| One step that counts the other rows, with the frame | 0.96 / 1.0 | 1.7 / 2.5 |
+| All of these steps | 119 / 122 | 235 / 252 |
+| The same, wrapped: a frame three lines on | 0.11 / 0.26 | 0.24 / 0.65 |
+| Find `return` in it, 26,900 hits, all steps with their frames | 41 / 147 | 107 / 404 |
+| One step of it, with the frame | 0.22 / 1.1 | 0.55 / 2.9 |
+| To the next hit, with the frame | 0.12 / 0.22 | 0.33 / 0.68 |
+
+Many carets where long lines wrap: Down takes about 78 µs a caret on the EPYC. 51,584 carets took 4 s, in one call.
+
+A frame three lines on, against the version without edits, 10 rounds in turns, medians in µs:
+
+| Diff | M4 before | M4 now | EPYC before | EPYC now |
+|---|---:|---:|---:|---:|
+| 100,000 lines | 104.9 | 100.6 | 228 | 213 |
+| 1,000,000 lines | 108.5 | 103.2 | 249 | 212 |
+
+A piece of 20 bytes of a patch that arrives, without its frame, takes longer: 0.66 µs on the M4, before 0.58.
 
 ### Notes, and the list for completion
 
