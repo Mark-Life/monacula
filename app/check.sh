@@ -5,7 +5,8 @@ set -eu
 app=$(realpath "$1") png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/app-check/$$
 mkdir -p "$work"
-unset WAYLAND_DISPLAY XAUTHORITY
+# Without the bus of a desktop it asks for paths in a box of its own.
+unset WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
 export MONACULA_STATE="$work/state"
 Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
 server=$!
