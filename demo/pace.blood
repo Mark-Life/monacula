@@ -38,8 +38,8 @@ pub struct Pace {
     priv sent: u64 = 0
     /// The CPU time when the input was read.
     priv read: u64 = 0
-    /// The window changed size. `ui` then hands its frame over together with the window, at another time.
-    priv resized: bool = false
+    /// Until then it does not wait: the window changed size a moment ago. `ui` hands such a frame over together with the window, at another time.
+    priv resizing: u64 = 0
 }
 
 /// With `off` it draws as `ui` does.
@@ -55,12 +55,15 @@ fn next_start(now: u64, work: u64, taken: u64, every: u64) -> u64 {
     std.num.max(now, taken + every - ahead(every) - every * 15 / 100 - work)
 }
 
+/// The window changed size: the next three refreshes are not waited for.
+fn Pace.resized(mut p: Pace) needs { Screen } { p.resizing = Screen.now() + 3 * Screen.every() }
+
 fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
     let sent = Screen.sent(window)
     if p.off || sent == p.sent { return }
     p.sent = sent
-    if std.mem.replace(mut p.resized, false) { return }
     let (now, every) = (Screen.now(), Screen.every())
+    if now < p.resizing { return }
     let taken = Screen.after(now + ahead(every))
     if taken != 0 { Screen.sleep(next_start(now, Screen.work() - p.read, taken, every)) }
 }
@@ -143,7 +146,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 pump = r.end_on_any(slot, move sink)
             }
             .ShellChange { slot, info } => {
-                p.resized = true
+                p.resized()
                 probe = slot
                 seen = info
                 ask = 3

@@ -55,6 +55,11 @@ static void check_composing(void) {
     // In ABC and U.S. a dead key: then `e` with an accent, two bytes.
     if (dead) said("a dead key waits for its letter", seen.len == len + 2 && !marked(), [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
     else printf("C\tnote\tOption and E is no dead key here: %llu bytes\n", seen.len - len);
+    if (dead) {
+        len = seen.len;
+        [NSApp postEvent:hard_key(14, kCGEventFlagMaskAlternate, false) atStart:NO]; [NSApp postEvent:hard_key(53, 0, false) atStart:NO]; nap(0.2);
+        said("escape behind a dead key leaves nothing on its way", !marked() && seen.len <= len + 2, [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
+    }
     len = seen.len;
     for (int i = 0; i < 4; i++) { [NSApp postEvent:hard_key(14, 0, i > 0) atStart:NO]; nap(i ? 0.05 : 0.5); }
     nap(0.3);
