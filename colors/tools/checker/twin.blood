@@ -1,7 +1,9 @@
 /// The lexers written by hand against the translated ones: random mixes of real texts, tokens, cuts and bytes.
 namespace monacula.colors.checker
 
-const HAND: [str; 15] = ["json", "json5", "jsonl", "typescript", "javascript", "tsx", "jsx", "python", "shellscript", "css", "scss", "less", "rust", "go", "blood"]
+const HAND: [str; 14] = ["json", "json5", "jsonl", "typescript", "javascript", "tsx", "jsx", "python", "shellscript", "css", "scss", "less", "rust", "go"]
+/// These follow their own compiler, not Pierre: only pauses, cuts and stored states are checked.
+priv const OWN: [str; 2] = ["blood", "markdown"]
 const BITS: [str; 322] = ["{", "}", "[", "]", "(", ")", "<", ">", ",", ":", ";", ".", "?", "?.", "??", "!", "=", "=>", "==", "===", "&&", "||", "|", "&", "+", "++", "-", "--", "*", "**", "/", "//", "/*", "*/", "/**", "%", "^", "~", "@",
     "#", "#!", "\\", "\"", "'", "`", "$${", "$$", " ", "  ", "\t", "\n", "\r\n", "\r", "\u{b}", "\0", "é", "\u{a0}", "\u{2028}", "\u{feff}", "名", "🎈", "\\u", "\\u{41}", "\\x4", "\\u00e9", "\\\n", "\\\r\n", "\\\r",
     "true", "null", "Infinity", "NaN", "-1.5e+3", "0x1f", ".5", "1..", "1_000n", "a", "B", "T", "FOO_BAR", "undefined", "string", "number", "any", "html`", "css`", "/* html */", "template", "styles", "template: `<b>",
@@ -23,7 +25,7 @@ priv const WORDS: [str; 133] = ["break", "case", "catch", "class", "const", "con
 
 /// Languages with bodies of the above in them.
 priv const HOSTS: [str; 5] = ["markdown", "mdx", "html", "vue", "svelte"]
-priv const OPENERS: [str; 34] = ["```ts\nhtml`a b\n", "```js\nx = css`a{\n", "```rs\n", "```go\n", "```blood\n#!", "```ts\n", "```json\n", "~~~~jsx\n", "```js\r\n", "- ```tsx\n", "1. a\n   ```js\n", "    ```json5\n", "> ```ts\n", "\t```ts x\n", "```jsonl", "```\n", "```py\n", "```sh\n", "```css\n", "<style lang=\"scss\">\n", "<style lang='less'>\n\n", "<style>/* a\n",
+priv const OPENERS: [str; 33] = ["```ts\nhtml`a b\n", "```js\nx = css`a{\n", "```rs\n", "```go\n", "```ts\n", "```json\n", "~~~~jsx\n", "```js\r\n", "- ```tsx\n", "1. a\n   ```js\n", "    ```json5\n", "> ```ts\n", "\t```ts x\n", "```jsonl", "```\n", "```py\n", "```sh\n", "```css\n", "<style lang=\"scss\">\n", "<style lang='less'>\n\n", "<style>/* a\n",
     "<script>\n", "<script lang=\"ts\">\n", "<script>", "<SCRIPT type=module>\n\n", "<script setup lang='ts'>\r\n", "<script>// a\n", "<script>/* a\n", "<script context=\"module\">\n", "<style>\n", "<script type=\"application/json\">\n", "```html\n<script>\n", "<div>\n"]
 priv const CLOSERS: [str; 20] = ["\r```\n", "```\n", "```", "  ```  \n", "~~~~\n", "`````\n", "- a\n", "x\n", "   ```\n", "      ```\n", "</script>\n", "</script>", "  </SCRIPT >\n", "</scriptx>\n", "</style>\n", "a {</STYLE ><b>", "</style", "</script", "\r```\r\n", "``` a\n"]
 
@@ -149,22 +151,34 @@ priv fn finer(old: Doc, new: Doc) -> u64 {
     n
 }
 
+/// Blood in a text of its own and in fences of Markdown.
+priv fn own(mut r: Random, name: str, all: Vec<Vec<u8>>) -> Vec<u8> {
+    if name == "blood" { return mixed(mut r, all) }
+    let t = std.bytes.of_str("- a\n```blood\n").clone()
+    t.push_bytes(mixed(mut r, all))
+    t.push_str(CLOSERS[below(mut r, CLOSERS.len)])
+    t.push_bytes(mixed(mut r, all))
+    t
+}
+
 pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
     let all = sources(cases, HAND)
+    for t in sources(cases, ["blood"]) { all.push(t.clone()) }
     let foreign = sources(cases, OTHERS)
     let hosts = sources(cases, HOSTS)
     let e = monacula.colors.Engine.new()
     let old = monacula.colors.Engine.new().translated()
     let (texts, lines, bad, split, apart): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
     for i in 0..rounds {
-        for k in 0..HAND.len + HOSTS.len {
-            let host = k >= HAND.len
-            let name = if host { HOSTS[k - HAND.len] } else { HAND[k] }
+        for k in 0..HAND.len + HOSTS.len + OWN.len {
+            let alike = k < HAND.len + HOSTS.len
+            let host = k >= HAND.len && alike
+            let name = if !alike { OWN[k - HAND.len - HOSTS.len] } else if host { HOSTS[k - HAND.len] } else { HAND[k] }
             let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
-            let t = if host && name == "markdown" && i % 2 == 0 { prose(mut r, hosts) } else if host { nested(mut r, hosts, all) } else if i % 4 == 0 { broken(mut r, all) } else { mixed(mut r, all) }
+            let t = if !alike { own(mut r, name, all) } else if host && name == "markdown" && i % 2 == 0 { prose(mut r, hosts) } else if host { nested(mut r, hosts, all) } else if i % 4 == 0 { broken(mut r, all) } else { mixed(mut r, all) }
             // One text in five as a single long line.
-            if !host && below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
+            if !host && name != "markdown" && below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
             let s = monacula.colors.States.new()
             let s_old = monacula.colors.States.new()
             // A text of another language that stops anywhere, then one that stops in a string.
@@ -172,7 +186,7 @@ pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.
             let _ = pass(mut e, mut monacula.colors.States.new(), other, cut(mixed(mut r, foreign)))
             if below(mut r, 2) == 0 { soil(mut e, below(mut r, 7)) }
             let got = pass(mut e, mut s, lang, cut(t))
-            let want = pass(mut old, mut s_old, lang, cut(t))
+            let want = if alike { pass(mut old, mut s_old, lang, cut(t)) } else { got.clone() }
             texts += 1
             lines += got.lines.len()
             let more = finer(want, got)
