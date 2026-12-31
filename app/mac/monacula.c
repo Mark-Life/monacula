@@ -123,7 +123,7 @@ int main(int n, char **all) {
     char answer = 0;
     if (runs) {
         if (!waits) (void)!read(fd, &answer, 1);
-        raise_app(app, state);
+        raise_app(app, NULL);
     }
     if (!waits) return 0;
     while (read(fd, &answer, 1) < 0 && errno == EINTR) {}
