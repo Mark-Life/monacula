@@ -59,16 +59,16 @@ The next seven, the same way, but each version in four builds with its functions
 
 | Real files | Before | Now | Times as fast |
 |---|---:|---:|---:|
-| HTML: 3 pages, 1 to 485 KB | 252 to 418 | 696 to 905 | 1.9 to 3.5 |
-| HTML: a page that is mostly script | 174 | 195 | 1.1 |
-| C: 3 files, 121 to 294 KB | 172 to 278 | 352 to 552 | 1.9 to 2.1 |
-| C++: 3 files, 49 to 199 KB | 148 to 204 | 328 to 460 | 2.1 to 2.3 |
-| Java: 3 files, 49 to 170 KB | 216 to 265 | 461 to 584 | 2.1 to 2.2 |
-| C#: 3 files, 17 to 94 KB | 180 to 218 | 411 to 488 | 2.2 to 2.3 |
-| YAML: 5 files, 2 to 300 KB | 186 to 496 | 389 to 1,070 | 2.1 to 2.2 |
-| SQL: 3 files, 50 to 122 KB | 133 to 212 | 286 to 426 | 2.0 to 2.2 |
+| HTML: 3 pages, 1 to 485 KB | 220 to 418 | 588 to 905 | 2.0 to 2.7 |
+| HTML: a page that is mostly script | 168 | 188 | 1.1 |
+| C: 3 files, 121 to 294 KB | 170 to 269 | 351 to 534 | 2.0 to 2.1 |
+| C++: 3 files, 49 to 199 KB | 148 to 201 | 325 to 447 | 2.1 to 2.2 |
+| Java: 3 files, 49 to 170 KB | 210 to 260 | 454 to 578 | 2.2 |
+| C#: 3 files, 17 to 94 KB | 174 to 209 | 410 to 474 | 2.3 to 2.4 |
+| YAML: 5 files, 2 to 300 KB | 184 to 487 | 389 to 1,064 | 2.1 to 2.3 |
+| SQL: 3 files, 50 to 122 KB | 134 to 213 | 286 to 423 | 2.0 to 2.1 |
 
-"Before" and "Now" in millions of bytes a second. The page of 1 KB takes 1 µs now, so its 3.5 is rough. The files are those of `colors/tools/real.sh` and a few more of the same projects. In the same runs the 9 other lexers by hand were 0.97 to 1.04 times as fast as before: Blood lost 3% (800 to 827 µs for 252 KB), Markdown chats won 4%. Vue, PHP, Kotlin and TOML, all translated: 0.99 to 1.03. Not measured on the M4 yet.
+"Before" and "Now" in millions of bytes a second. The page of 1 KB takes 1 to 3 µs now, so its 2.7 is rough. The files are those of `colors/tools/real.sh` and a few more of the same projects. In the same runs TypeScript, JSON, CSS, Python, shell, Rust, Go, Blood and Markdown were 1.00 to 1.05 times as fast as before. Vue, PHP, Kotlin and TOML, all translated: 0.97 to 1.04. Not measured on the M4 yet.
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
@@ -384,7 +384,7 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
 
-The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 206 KB to a program with the whole core (the checker, Linux x86-64: 2,167,680 to 2,373,960 bytes). The translated ones stay in it: a quote in Markdown, tags and templates still use them.
+The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 174 KB to a program with the whole core (one checker with the old and the new `colors`, Linux x86-64: 2,197,208 to 2,370,840 bytes). The translated ones stay in it: a quote in Markdown, tags and templates still use them.
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
