@@ -104,7 +104,7 @@ To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh
 
 The lexer for Blood follows the compiler of Blood 0.0.28. `from`, `layer` or `default` is a keyword only where the compiler takes it as one. Types, constants, enum cases, module paths, effect words and attributes have kinds of their own.
 
-A style is a short list of inks for one language. It lies over your theme: ground and caret stay. Blood wears the look of its website in every theme, with its selection: white letters on red, which also covers the marks of found words.
+A style is a short list of inks for one language. It lies over your theme: ground and caret stay. Blood wears the look of its website in every theme, with its selection: white letters on red, where found words have a line around them.
 
 ```blood
 theme.wear(monacula.colors.BLOOD, monacula.colors.Style.compiler())    // or website(), vs_code(); for a menu: Style.for_blood()
