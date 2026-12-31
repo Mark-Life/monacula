@@ -20,10 +20,8 @@ blood build monacula.app.main -o "$app/Contents/MacOS/$command"
 strip -x "$app/Contents/MacOS/$command"
 cp LICENSE NOTICE licenses/*.txt "$app/Contents/Resources"
 cp themes/NOTICE.md "$app/Contents/Resources/NOTICE-themes.md"
-# Many of these have no type of their own in macOS, and it takes .ts for a film.
-endings='ts mts cts tsx js mjs cjs jsx json json5 jsonc jsonl md markdown mdx html htm css scss sass less styl vue svelte py pyi rs go java kt kts swift c h cc cpp cxx hh hpp hxx m mm cs php rb lua sh bash zsh fish sql yaml yml toml xml ini cfg conf env properties lock log txt text csv tsv diff patch blood zig nix tf hcl proto graphql gql ex exs erl hs ml mli scala clj dart r jl pl vim cmake gradle tex rst adoc'
-{
-    cat <<END
+# No list of endings: with one, macOS made this app the default for 61 of 94 kinds of files after its first start.
+cat >"$app/Contents/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -39,14 +37,10 @@ endings='ts mts cts tsx js mjs cjs jsx json json5 jsonc jsonl md markdown mdx ht
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array>
-<dict><key>CFBundleTypeName</key><string>Text</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Alternate</string>
+<dict><key>CFBundleTypeName</key><string>Text</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>public.text</string><string>public.source-code</string><string>public.script</string></array></dict>
-<dict><key>CFBundleTypeName</key><string>Source code</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Alternate</string>
-<key>CFBundleTypeExtensions</key><array>
+</array></dict></plist>
 END
-    for e in $endings; do echo "<string>$e</string>"; done
-    echo '</array></dict></array></dict></plist>'
-} >"$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
@@ -55,7 +49,9 @@ echo "$app"
 to=${APPLICATIONS:-/Applications}/$name.app
 if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Info.plist")" != "$id" ]; then echo "$to is another app"; exit 1; fi
 if pgrep -qf "^$to/Contents/MacOS/$command"; then echo "quit $name first"; exit 1; fi
+rm -rf "${to:?}.new"
 ditto "$app" "$to.new"
+codesign --verify --strict "$to.new"
 rm -rf "${to:?}"
 mv "$to.new" "$to"
 echo "$to"

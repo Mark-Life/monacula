@@ -65,6 +65,10 @@ run=$!
 window Untitled; want 'no file: an empty text' 'Untitled ' "$(titles)"
 shut; ends; want 'and it ends' 'ended well' "$end"
 want 'a wrong name: no window, a message' "monacula: $work/none: No such file or directory" "$("$app" "$work/none" 2>&1 || true)"
+mkfifo "$work/pipe"
+want 'a pipe does not hold it up' "monacula: $work/pipe: not a file, or over 1 GB" "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
+want 'a device does not either' 'monacula: /dev/zero: not a file, or over 1 GB' "$(timeout 10 "$app" /dev/zero 2>&1 || true)"
+want 'no display: it ends' 'monacula: no window can be opened here' "$(unset DISPLAY; timeout 10 "$app" "$work/one.ts" 2>&1 | tail -1)"
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
 rm -r "$work"

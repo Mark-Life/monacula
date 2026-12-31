@@ -50,18 +50,29 @@ test "a file has one window, a text without a file comes only when nothing is op
         assert s.docs[0].id == FIRST && text_of(s.docs[0]) == TEXT && s.docs[0].title() == "a.ts"
         let _ = s.answer("")
         assert s.answer("/a.ts") == .Some(FIRST) && s.docs.len() == 1
-        assert s.answer("/none.md") is .None && !s.docs[1].note.is_empty()
+        assert s.answer("/none.md") is .None && s.docs[1].note == NO_READ
+        std.sys.Fs.write("/none.md", std.bytes.of_str("now"))?
+        assert s.answer("/none.md") == .Some(FIRST + 1) && s.docs[1].note.is_empty() && text_of(s.docs[1]) == "now"
         for id in [FIRST, FIRST + 1] { s.close(id) }
         let _ = s.answer("")
         assert s.docs.len() == 1 && s.docs[0].title() == "Untitled"
     }
 }
 
-test "the system says nothing: an empty text, but never beside a file" {
-    let s = with([])
-    on(mut s, .Late, mut ui.Cmds.new<Msg>())
-    on(mut s, .Late, mut ui.Cmds.new<Msg>())
-    assert s.docs.len() == 1 && s.docs[0].id == FIRST
+test "asked again, a file shows what it has now, and the caret stays at its word" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.ts", std.bytes.of_str(TEXT))?
+        let s = with([])
+        let _ = s.answer("/a.ts")
+        s.docs[0].pane.go(12, 17)
+        for new in ["// new\n$TEXT", "// new\n${TEXT}end", "// é\n${TEXT}end", "// é\n$TEXT", TEXT, TEXT] {
+            std.sys.Fs.write("/a.ts", std.bytes.of_str(new))?
+            assert s.answer("/a.ts") == .Some(FIRST) && text_of(s.docs[0]) == new
+            assert s.docs[0].pane.selected(s.docs[0].code) == "const" && s.docs[0].pane.caret() == new.find("const b")? + 5
+        }
+        std.sys.Fs.remove("/a.ts")?
+        assert s.answer("/a.ts") == .Some(FIRST) && s.docs[0].note == NO_READ && text_of(s.docs[0]) == TEXT
+    }
 }
 
 test "the next window in front after one closes, and a late event of it does nothing" {

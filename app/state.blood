@@ -1,7 +1,7 @@
 /// The open files and how they are drawn. Opens no window and reads no file.
 namespace monacula.app
 
-pub enum Msg { Size(u64, ui.WindowInfo), At(u64, monacula.view.Event), Work, Pull(u64), Blink(u64), Closed(u64), Fresh(u64), Asked, Late }
+pub enum Msg { Size(u64, ui.WindowInfo), At(u64, monacula.view.Event), Work, Pull(u64), Blink(u64), Closed(u64), Fresh(u64), Asked }
 
 pub struct Doc {
     /// The number of its window.
@@ -68,6 +68,28 @@ pub fn State.add(mut s: State, path: str, move bytes: Vec<u8>, note: str) -> u64
     s.docs.push(move d)
     let _ = s.color(PATIENCE)
     id
+}
+
+pub const NO_READ: str = "This file cannot be read now"
+
+/// What the file has now, `.None` when it cannot be read. Between the first and the last difference all is new. Around it caret and scroll stay with their text.
+fn State.renew(mut s: State, id: u64, now: Option<Vec<u8>>) {
+    let look = s.look
+    if s.place(id) is .Some(i) { renew(mut s.docs[i], look, now) }
+}
+
+priv fn renew(mut d: Doc, look: monacula.view.Look, now: Option<Vec<u8>>) {
+    let .Some(new) = now else { d.note = NO_READ; return }
+    d.note = ""
+    let old: Vec<u8> = []
+    d.code.text().read(monacula.text.Range { from: 0, to: d.code.text().len() }, mut old)
+    if old == new { return }
+    let least = std.num.min(old.len(), new.len())
+    let (from, tail) = (0u64, 0u64)
+    while from < least && old[from] == new[from] { from += 1 }
+    while tail < least - from && old[old.len() - 1 - tail] == new[new.len() - 1 - tail] { tail += 1 }
+    let done = d.code.edit(monacula.text.Range { from, to: old.len() - tail }, new.view_of()[from..new.len() - tail])
+    d.pane.moved(d.code, look, done.change)
 }
 
 fn room(all: ui.Size) -> ui.Size { ui.Size { w: all.w, h: std.num.max(all.h - HEAD, 0.0) } }
@@ -146,7 +168,6 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Work => s.working = false
         .Closed(id) => s.close(id)
         .Asked => ()
-        .Late => if s.waiting { let _ = s.add("", [], "") }
     }
     if of is .Some(i) { let front = s.docs[i].id == s.front; tick(mut s.docs[i], look, s.wants.beat, front, mut cmds) }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.

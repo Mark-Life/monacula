@@ -23,7 +23,8 @@ static void ask(const char *path) {
 static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *urls) {
     (void)self, (void)cmd, (void)app;
     times_mark(0);
-    for (NSURL *u in urls) if (u.isFileURL) ask(u.fileSystemRepresentation);
+    // An address of a website is no file: then as if nothing was named.
+    for (NSURL *u in urls) ask(u.isFileURL ? u.fileSystemRepresentation : "");
 }
 
 static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
