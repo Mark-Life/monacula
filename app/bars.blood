@@ -1,0 +1,211 @@
+/// How a window looks: a title, news, the search, the text, and the words of the status bar, which a click changes.
+namespace monacula.app
+
+pub const HEAD: f32 = 34.0
+const ROW: f32 = 34.0
+const FOOT: f32 = 26.0
+/// The window buttons of macOS lie on the title.
+const BUTTONS: f32 = 78.0
+pub const PANE: str = "pane"
+const COMPARE: str = "compare"
+
+/// What stands above the text: news first, then what has become of the file.
+fn Doc.news(d: Doc) -> Option<Box> {
+    if !d.strip.is_empty() { return .Some(d.strip[0].clone()) }
+    if !d.notice.is_empty() { return .Some(d.notice[0].clone()) }
+    match d.theirs {
+        .Changed(_) if !d.compare.is_empty() => .Some(Box { title: "Red: the file. Green: your text.", picks: [Pick { label: "Keep mine", does: .Act(.KeepMine) }, Pick { label: "Load theirs", does: .Act(.LoadTheirs) }, Pick { label: "Back", does: .Act(.EndCompare) }] })
+        .Changed(_) => .Some(outside(false))
+        .Gone => .Some(outside(true))
+        .Same => if d.editor.read_only && !d.loading { .Some(read_only()) } else { .None }
+    }
+}
+
+/// Points above the text.
+fn Doc.above(d: Doc) -> f32 { HEAD + (if d.news().is_some() { ROW } else { 0.0 }) + (if d.search.open && d.compare.is_empty() { 2.0 * ROW } else { 0.0 }) }
+
+fn Doc.room(d: Doc) -> ui.Size { ui.Size { w: d.size.w, h: std.num.max(d.size.h - d.above() - FOOT, 0.0) } }
+
+/// The node that should have the keys.
+fn Doc.target(d: Doc) -> ui.Id {
+    let (root, page) = (ui.key("root"), ui.key("root").child("page"))
+    match d.aimed {
+        .Find => page.child("find").child("words")
+        .With => page.child("with").child("words")
+        .Box => if !d.box.is_empty() && !d.box[0].label.is_empty() { root.child("over").child("mid").child("line").child("box").child("words") } else { root.child("over").child("mid").child("line").child("box") }
+        .Text => monacula.view.focus_id(page.child(if d.compare.is_empty() { PANE } else { COMPARE }))
+    }
+}
+
+/// Colors that fit every theme.
+@derive(Copy)
+struct Paint { ground: ui.Color, text: ui.Color, bar: ui.StyleId, strong: ui.StyleId, weak: ui.StyleId, link: ui.StyleId, field: ui.StyleId, warn: ui.StyleId }
+
+priv fn paint(mut v: ui.View<Msg>, theme: monacula.colors.Theme) -> Paint {
+    let (ground, text) = (monacula.view.color(theme.ground), monacula.view.color(theme.text()))
+    let small = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let side = ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 }
+    Paint {
+        ground, text
+        bar: v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.05)), pad: side })
+        warn: v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.14)), pad: side })
+        strong: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.85)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+        weak: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.6)), font: small })
+        link: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.75)), hover_color: .Some(ui.Color.mix_srgb(ground, text, 1.0)), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.mix_srgb(ground, text, 0.18)), font: small, radius: 4.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 } })
+        field: v.style(ui.Style { bg: .Some(ground), color: .Some(ui.Color.mix_srgb(ground, text, 0.95)), border: .Some(ui.Color.mix_srgb(ground, text, 0.25)), border_w: 1.0, radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets { left: 8.0, right: 8.0, top: 3.0, bottom: 3.0 } })
+    }
+}
+
+priv fn line(h: f32, style: ui.StyleId) -> ui.Box { ui.Box { h: .Fixed(h), w: .Fill, gap: 8.0, align: .Center, style } }
+
+priv fn link(mut v: ui.View<Msg>, key: str, words: str, p: Paint, move m: Msg) { v.button_styled(key, words, p.link, move m) }
+
+pub fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
+    let p = paint(mut v, s.theme)
+    let ground = v.style(ui.Style { bg: .Some(p.ground) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        if s.place(id) is .Some(i) {
+            v.col("page", ui.Box.fill()) { mut v => page(mut v, p, id, s, s.docs[i]) }
+            if !s.docs[i].box.is_empty() { over(mut v, p, id, s.docs[i].box[0]) }
+        }
+    }
+}
+
+priv fn page(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
+    // `ui` gives them also while a field has the keys.
+    if d.box.is_empty() { for k in keys(monacula.view.Platform.here()) { v.key(k.key, k.mods, .Act(id, k.act)) } }
+    if d.box.is_empty() && d.escapes() is .Some(a) { v.key(.Escape, ui.Mods {}, .Act(id, a)) }
+    title(mut v, p, d, s.home)
+    if d.news() is .Some(b) { strip(mut v, p, id, b) }
+    if d.compare.is_empty() {
+        if d.search.open { search(mut v, p, id, d) }
+        monacula.view.edit(mut v, PANE, d.code, d.pane, s.look, s.theme) { move e => .At(id, move e) }
+    } else { monacula.diff_view.show(mut v, COMPARE, d.compare[0], s.theme) { move e => .At(id, move e) } }
+    status(mut v, p, id, d)
+}
+
+priv fn title(mut v: ui.View<Msg>, p: Paint, d: Doc, home: str) {
+    let left: f32 = if std.os.target_os() == 1 { BUTTONS } else { 12.0 }
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.05)), pad: ui.Insets { left, right: 12.0, top: 0.0, bottom: 0.0 } })
+    v.row("title", line(HEAD, bar)) { mut v =>
+        v.text("name", d.marked(), p.strong)
+        let folder = if d.path.is_empty() { "" } else { std.path.parent_in(std.path.host_flavor(), d.path) ?? "" }
+        v.text("folder", if !home.is_empty() && folder.starts_with(home) { "~${folder[home.len()..folder.len()]}" } else { folder }, p.weak)
+    }
+}
+
+priv fn strip(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
+    v.row("news", line(ROW, p.warn)) { mut v =>
+        v.text("words", b.title, p.strong)
+        v.describe_live_polite()
+        for i in 0..b.picks.len() { link(mut v, "pick$i", b.picks[i].label, p, .PickStrip(id, b.picks[i].does)) }
+    }
+}
+
+priv fn search(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc) {
+    let q = d.search.find.query()
+    let spec = ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 26.0 }, style: p.field }
+    v.row("find", line(ROW, p.bar)) { mut v =>
+        v.field("words", "Find", q.text, spec) { move words => .Seek(id, move words) }
+        v.on_key(.Enter, ui.Mods {}, .Act(id, .Next))
+        v.on_key(.Enter, ui.Mods { shift: true }, .Act(id, .Last))
+        v.on_key(.Escape, ui.Mods {}, .Act(id, .EndFind))
+        link(mut v, "last", "Back", p, .Act(id, .Last))
+        link(mut v, "next", "Next", p, .Act(id, .Next))
+        v.toggle_on_styled("case", "Aa", q.same_case, p.link) { _ => .Act(id, .SameCase) }
+        v.toggle_on_styled("whole", "Word", q.whole_words, p.link) { _ => .Act(id, .WholeWords) }
+        v.toggle_on_styled("regex", "Regex", q.regex, p.link) { _ => .Act(id, .Regex) }
+        v.text("found", d.found(), p.weak)
+    }
+    v.row("with", line(ROW, p.bar)) { mut v =>
+        v.field("words", "Replace with", d.search.with, spec) { move words => .With(id, move words) }
+        v.on_key(.Enter, ui.Mods {}, .Act(id, .SwapOne))
+        v.on_key(.Escape, ui.Mods {}, .Act(id, .EndFind))
+        link(mut v, "one", "Replace", p, .Act(id, .SwapOne))
+        link(mut v, "all", "Replace all", p, .Act(id, .SwapAll))
+    }
+}
+
+priv fn status(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc) {
+    v.row("status", line(FOOT, p.bar)) { mut v =>
+        if d.loading { v.text("note", d.note, p.weak); return }
+        link(mut v, "place", d.where_is(), p, .Act(id, .GoTo))
+        link(mut v, "lang", d.code.lang().name(), p, .Act(id, .Lang))
+        link(mut v, "encoding", name_of(d.form.encoding), p, .Act(id, .Encoding))
+        link(mut v, "ending", end_name(d.form.ending), p, .Act(id, .Ending))
+        link(mut v, "indent", indent_name(d.shown_indent), p, .Act(id, .Indent))
+        let (words, serious) = d.words()
+        v.text("note", words, if serious { p.strong } else { p.weak })
+    }
+}
+
+/// What is not safe now, else the last note. True: a kill would lose text that was typed longer ago than it should.
+fn Doc.words(d: Doc) -> (str, bool) {
+    let why = if !d.changed && !d.unsure { "" } else if d.late && d.unkept.is_empty() { SILENT } else { d.unkept.clone() }
+    if d.slow {
+        let more = if !why.is_empty() { " What you typed last is only in memory." } else if d.guard.is_empty() || d.guard[0].is_open() { "" } else { " Your text is in a draft." }
+        return ("Not saved yet: the disk does not answer.$more", !why.is_empty())
+    }
+    if why.is_empty() { (d.note.clone(), false) } else { ("What you typed last is only in memory. $why", true) }
+}
+
+/// Line and column of the caret, and how much is selected.
+fn Doc.where_is(d: Doc) -> str {
+    let t = d.code.text()
+    let at = std.num.min(d.pane.caret(), t.len())
+    let n = t.line_of(at)
+    let from = t.line(n).from
+    let count = d.pane.count_carets()
+    let size = d.pane.select.to - d.pane.select.from
+    let more = if count > 1 { " ($count carets)" } else if size > 0 { " ($size bytes selected)" } else { "" }
+    // A line of many megabytes would cost time with each key.
+    if at - from > 65_536 { return "Line ${n + 1}$more" }
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from, to: at }, mut b)
+    let column = 1u64
+    for x in b { if x & 0xC0u8 != 0x80u8 { column += 1 } }
+    "Line ${n + 1}, column $column$more"
+}
+
+/// The start of a letter in a line, both count from 1. Too large: the last one.
+fn Doc.show_spot(mut d: Doc, look: monacula.view.Look, s: Spot) {
+    let t = d.code.text()
+    let l = t.line(std.num.min(s.line, t.lines()) - 1)
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from.saturating_add(s.column.saturating_mul(4))) }, mut b)
+    let (at, left) = (0u64, s.column - 1)
+    while left > 0 && at < b.len() { at += 1; while at < b.len() && b[at] & 0xC0u8 == 0x80u8 { at += 1 }; left -= 1 }
+    d.pane.show_range(d.code, look, monacula.text.Range { from: l.from + at, to: l.from + at })
+}
+
+/// The box over the text. Nothing behind it takes a click or a key.
+priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
+    let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45)) })
+    let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.08)), border_w: 1.0, border: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.3)), radius: 8.0, pad: ui.Insets.all(16.0) })
+    let here = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.25)), color: .Some(ui.Color.mix_srgb(p.ground, p.text, 1.0)), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 } })
+    v.stack("over", ui.Box { style: veil, w: .Fill, h: .Fill }) { mut v =>
+        v.col("mid", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fixed { pt: 90.0 })
+            v.row("line", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+                v.col("box", ui.Box { style: panel, w: .Fill, max_w: 520.0, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .Cancel(id))
+                    v.key(.Enter, ui.Mods {}, .Enter(id))
+                    v.key(.Up, ui.Mods {}, .Step(id, true))
+                    v.key(.Down, ui.Mods {}, .Step(id, false))
+                    v.key(.Tab, ui.Mods {}, .Step(id, false))
+                    v.key(.Tab, ui.Mods { shift: true }, .Step(id, true))
+                    v.text("title", b.title, p.strong)
+                    if !b.label.is_empty() {
+                        v.field("words", b.label, b.words, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: p.field }) { move words => .Words(id, move words) }
+                        for (key, m) in [(ui.KeyIn.Enter, Msg.Enter(id)), (.Escape, .Cancel(id)), (.Up, .Step(id, true)), (.Down, .Step(id, false))] { v.on_key(key, ui.Mods {}, m.clone()) }
+                    }
+                    let list = b.fits()
+                    let (from, to) = b.shown(list.len())
+                    for k in from..to { v.button_styled("pick$k", b.picks[list[k]].label, if k == b.at { here } else { p.link }, .Pick(id, b.picks[list[k]].does)) }
+                    if b.enter != .Nothing { v.text("help", "Enter: go. Escape: back.", p.weak) }
+                }
+            }
+        }
+    }
+}

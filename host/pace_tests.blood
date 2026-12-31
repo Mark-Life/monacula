@@ -62,7 +62,7 @@ test "a frame after a pause starts at once" {
 }
 
 /// A screen without a window. Each of the first `frames` looks finds one more frame, that took 10.
-struct Fake { now: u64 = 1065, work: u64 = 0, sent: u64 = 0, frames: u64, sleeps: Vec<u64> = [] }
+struct Fake { now: u64 = 1065, work: u64 = 0, sent: u64 = 0, frames: u64, sleeps: Vec<u64> = [], waits: Vec<u64> = [], comes: Came = .Nothing }
 
 priv layer Screen.Fake(move st: std.sync.Shared<std.sync.Mutex<Fake>>): Screen {
     fn sent(_window: u64) -> u64 {
@@ -77,6 +77,9 @@ priv layer Screen.Fake(move st: std.sync.Shared<std.sync.Mutex<Fake>>): Screen {
     fn work() -> u64 { std.sync.Shared.with_mutex<Fake, u64>(st, |mut f: Fake| -> u64 { f.work }) }
     fn sleep(until: u64) -> () {
         std.sync.Shared.with_mutex<Fake, ()>(st, |mut f: Fake| -> () { f.now = std.num.max(f.now, until); f.sleeps.push(until) })
+    }
+    fn idle(ms: u64, _windows: u64) -> Came {
+        std.sync.Shared.with_mutex<Fake, Came>(st, |mut f: Fake| -> Came { f.waits.push(ms); if f.comes == .Nothing { f.now += ms * 1_000_000 } else { f.now += 1_000_000 }; f.comes })
     }
 }
 
@@ -115,4 +118,37 @@ test "after a new size of the window it draws at once for three refreshes, then 
         let at = sleeps(false, 35, true, 60)
         assert at.len() == 6 && at[0] == 1535
     }
+}
+
+/// How long the loop waits each time, in 200 turns of 16 ms without a window.
+priv fn waits(comes: Came, due: u64 = LONGEST) -> Vec<u64> needs { ui.WindowHost } {
+    let st = std.sync.Shared.new_mutex<Fake>(Fake { frames: 0, comes })
+    let got: Vec<u64> = []
+    provide { Screen.Fake(st.share()) } {
+        let r = ui.app.Runner.open_headless<u64, u64>()
+        let (p, drawn) = (Pace.new(), 0u64)
+        for _ in 0..200u64 {
+            p.due = due
+            let _ = p.next(mut r, 0, mut drawn, { _, mut _sh => () }, { _, _, mut _v => () }, { mut _s, move _m, mut _c => () })
+            std.sync.Shared.with_mutex<Fake, ()>(st, |mut f: Fake| -> () { f.now += 16_000_000 })
+        }
+        r.close()
+        got = std.sync.Shared.with_mutex<Fake, Vec<u64>>(st, |mut f: Fake| -> Vec<u64> { f.waits.clone() })
+    }
+    std.sync.Shared.release_mutex(move st)
+    move got
+}
+
+test "with nothing to do it waits until the app is due" {
+    provide { ui.WindowHost } {
+        let all = waits(.Nothing)
+        // On Linux not in the first second.
+        assert all.len() > 100 && !all.any() { ms => ms != 1000 }
+        assert waits(.Nothing, 250_000_000)[0] == 250
+        assert waits(.Nothing, 9_000_000).is_empty()
+    }
+}
+
+test "calls that `ui` knows nothing of do not make it spin" {
+    provide { ui.WindowHost } { let n = waits(.Something).len(); assert n > 20 && n < 100 }
 }

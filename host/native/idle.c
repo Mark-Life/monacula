@@ -1,0 +1,41 @@
+// Waits until something comes for any window of this program. Reads nothing: that is for `ui`.
+// Gives 1 when something came, 0 when the time is over, 2 when it cannot tell here: then `ui` has to look by itself.
+#include <stdint.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+uint64_t idle_wait(uint64_t ms, uint64_t windows) {
+    (void)windows;
+    DWORD got = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    return got == WAIT_OBJECT_0 ? 1 : got == WAIT_TIMEOUT ? 0 : 2;
+}
+#else
+#include <poll.h>
+#include <stddef.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+// Each window of `ui` 0.0.28 has its own connection to the X server or to the Wayland compositor.
+static int to_screen(int fd) {
+    struct sockaddr_un at;
+    socklen_t n = sizeof at;
+    memset(&at, 0, sizeof at);
+    if (getpeername(fd, (struct sockaddr *)&at, &n) || at.sun_family != AF_UNIX) return 0;
+    // An abstract name starts with a zero.
+    const char *name = at.sun_path[0] ? at.sun_path : at.sun_path + 1;
+    if (strnlen(name, sizeof at.sun_path - 1) == sizeof at.sun_path - 1) return 0;
+    return strstr(name, "/.X11-unix/") || strstr(name, "/wayland-");
+}
+
+uint64_t idle_wait(uint64_t ms, uint64_t windows) {
+    struct pollfd all[64];
+    nfds_t n = 0;
+    for (int fd = 3; fd < 1024 && n < 64; fd++) if (to_screen(fd)) all[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
+    if (n < windows || n == 64) return 2;
+    int got = poll(all, n, ms > 60000 ? 60000 : (int)ms);
+    return got > 0 ? 1 : got == 0 ? 0 : 2;
+}
+#endif

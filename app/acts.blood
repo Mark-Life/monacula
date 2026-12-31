@@ -1,0 +1,135 @@
+/// What the user can ask for, and the keys for it.
+namespace monacula.app
+
+@derive(Copy, Eq, Show)
+pub enum Do {
+    New, Open, Save, SaveAs, Close, Quit
+    Find, Replace, Next, Last, SwapOne, SwapAll, SameCase, WholeWords, Regex, EndFind
+    GoTo, Lang, Encoding, Ending, Indent
+    /// The file has changed outside, and here is own text.
+    KeepMine, LoadTheirs, Compare, EndCompare
+    /// Change a text that cannot be saved under its name.
+    Allow
+}
+
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
+
+/// `ui` gives Ctrl on Linux and Windows as `cmd`.
+priv const ALL: [monacula.view.Bind<Do>; 11] = [
+    monacula.view.Bind { key: .Char { ch: 'n' }, mods: CMD, act: .New }
+    monacula.view.Bind { key: .Char { ch: 'o' }, mods: CMD, act: .Open }
+    monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD, act: .Save }
+    monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD_SHIFT, act: .SaveAs }
+    monacula.view.Bind { key: .Char { ch: 'w' }, mods: CMD, act: .Close }
+    monacula.view.Bind { key: .Char { ch: 'q' }, mods: CMD, act: .Quit }
+    monacula.view.Bind { key: .Char { ch: 'f' }, mods: CMD, act: .Find }
+    monacula.view.Bind { key: .Char { ch: 'l' }, mods: CMD, act: .GoTo }
+    monacula.view.Bind { key: .F { n: 3 }, act: .Next }
+    monacula.view.Bind { key: .F { n: 3 }, mods: ui.Mods { shift: true }, act: .Last }
+    monacula.view.Bind { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, opt: true }, act: .Replace }
+]
+priv const MAC: [monacula.view.Bind<Do>; 2] = [monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .Next }, monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD_SHIFT, act: .Last }]
+priv const PC: [monacula.view.Bind<Do>; 2] = [monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .GoTo }, monacula.view.Bind { key: .Char { ch: 'h' }, mods: CMD, act: .Replace }]
+
+pub fn keys(p: monacula.view.Platform) -> Vec<monacula.view.Bind<Do>> {
+    let all: Vec<monacula.view.Bind<Do>> = []
+    for k in ALL { all.push(k) }
+    if p == .Mac { for k in MAC { all.push(k) } } else { for k in PC { all.push(k) } }
+    all
+}
+
+fn State.act(mut s: State, id: u64, a: Do) {
+    let .Some(i) = s.place(id) else { return }
+    let look = s.look
+    let now = std.perf.now_ns()
+    if s.docs[i].loading && !(a is .New | .Open | .Close | .Quit) { return }
+    match a {
+        .New => { let _ = s.put(Doc.blank()) }
+        .Open => s.todo.push(.AskOpen(id))
+        .Save => s.save(i)
+        .SaveAs => s.todo.push(.AskSave(id))
+        .Close => s.ask_to_close(i)
+        .Quit => s.quit(now)
+        .KeepMine => { keep_mine(mut s.docs[i], now); aim(mut s.docs[i], .Text) }
+        .LoadTheirs => { take_theirs(mut s.docs[i], look, now); aim(mut s.docs[i], .Text) }
+        .Compare => { let read_aloud = s.wants.read_aloud; compare(mut s.docs[i], look, read_aloud); aim(mut s.docs[i], .Text) }
+        _ => act(mut s.docs[i], look, a, now)
+    }
+}
+
+priv fn keep_mine(mut d: Doc, now: u64) { d.keep_mine(now) }
+priv fn take_theirs(mut d: Doc, look: monacula.view.Look, now: u64) { d.take_theirs(look, now) }
+priv fn aim(mut d: Doc, a: Aim) { d.aim(a) }
+
+/// Mine beside that of the file, only to read.
+priv fn compare(mut d: Doc, look: monacula.view.Look, read_aloud: bool) {
+    let .Changed(theirs) = d.theirs.clone() else { return }
+    let layout: monacula.diff.Layout = if d.size.w > 1100.0 { .Two } else { .One }
+    let head = monacula.diff.Head { old_path: std.bytes.of_str(d.path), new_path: std.bytes.of_str(d.path) }
+    let r = monacula.diff_view.Review.single(look, monacula.diff_view.Sheet.of(move head, move theirs.text, d.bytes(), monacula.diff.Options { layout }))
+    r.read_aloud = read_aloud
+    d.compare = [move r]
+    d.fitted = ui.Size { w: 0.0, h: 0.0 }
+}
+
+priv fn act(mut d: Doc, look: monacula.view.Look, a: Do, now: u64) {
+    let q = d.search.query()
+    match a {
+        .Find | .Replace => { d.compare = []; d.open_search(); d.aim(if a == .Replace && d.search.find.is_on() { .With } else { .Find }); return }
+        .Next | .Last => { if d.search.open { d.go_on(a == .Last) } else { d.open_search(); d.aim(.Find) }; return }
+        .SwapOne => { d.swap_one(look, now); return }
+        .SwapAll => { d.start_all(); return }
+        .SameCase => { q.same_case = !q.same_case; d.look_for(move q); d.aim(.Find); return }
+        .WholeWords => { q.whole_words = !q.whole_words; d.look_for(move q); d.aim(.Find); return }
+        .Regex => { q.regex = !q.regex; d.look_for(move q); d.aim(.Find); return }
+        .EndFind => d.close_search()
+        .GoTo => d.box = [ask_line(d.code.text().lines())]
+        .Lang => d.box = [pick_lang(d.code.lang())]
+        .Encoding => d.box = [pick_encoding(d.form.encoding, d.was.is_some() && !d.changed)]
+        .Ending => d.box = [pick_ending(d.form.ending)]
+        .Indent => d.box = [pick_indent(d.indent())]
+        .EndCompare => d.compare = []
+        .Allow => d.editor.read_only = false
+        _ => return
+    }
+    d.aim(if d.box.is_empty() { .Text } else { .Box })
+}
+
+/// An answer of a box: `path` and `words` are those of the box.
+fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
+    let look = s.look
+    let now = std.perf.now_ns()
+    let id = s.docs[i].id
+    match x {
+        .Save => if s.docs[i].changed || s.docs[i].unsure { s.docs[i].closing = true; s.save(i) } else { s.close(id) }
+        .Discard => s.close(id)
+        .SaveAs => s.todo.push(.AskSave(id))
+        .OpenWords => if !words.is_empty() { s.ask_open(s.at_home(words)) }
+        .SaveWords => if !words.is_empty() { s.save_as(i, s.at_home(words), false) }
+        .Over => s.save_as(i, path, true)
+        .AsUtf8 => { set_form(mut s.docs[i], monacula.files.Form { encoding: .Utf8, ending: s.docs[i].form.ending }, now); s.save(i) }
+        .Read(e) => { s.docs[i].reread = true; s.asks.push(.Open { path: s.docs[i].path.clone(), encoding: .Some(e) }) }
+        .QuitAnyway => { let lost = std.mem.take(mut s.losing); s.quit(now); s.losing = move lost }
+        .Act(a) => s.act(id, a)
+        _ => answer(mut s.docs[i], look, x, words, now)
+    }
+}
+
+priv fn set_form(mut d: Doc, f: monacula.files.Form, now: u64) { d.form = f; d.retell(now) }
+
+priv fn answer(mut d: Doc, look: monacula.view.Look, x: Does, words: str, now: u64) {
+    match x {
+        .ToLine => { if split_spot("x:$words") is .Some((_, at)) { d.show_spot(look, at) } }
+        .Show(at) => d.pane.show_range(d.code, look, monacula.text.Range { from: at, to: monacula.view.right_of(d.code.text(), at) })
+        .Lang(l) => { d.by_name = false; d.code.relang(l) }
+        .Write(e) => set_form(mut d, monacula.files.Form { encoding: e, ending: d.form.ending }, now)
+        .End(e) => {
+            // A mixed text has its CR in it. In the others only the save knows about them.
+            if d.form.ending == .Mixed { d.become(look, monacula.files.even(d.bytes()), now) }
+            set_form(mut d, monacula.files.Form { encoding: d.form.encoding, ending: e }, now)
+        }
+        .Indent(i) => { d.editor.options.indent = i; d.shown_indent = d.indent() }
+        _ => ()
+    }
+}

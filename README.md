@@ -46,7 +46,7 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `vscode-theme` | `monacula.vscode_theme` | Add-on: reads VS Code theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
-| `app` | `monacula.app` | A light text editor for macOS, Linux and Windows. It shows files, it cannot save yet: [app/README.md](app/README.md) |
+| `app` | `monacula.app` | A light text editor for macOS, Linux and Windows: [app/README.md](app/README.md) |
 | `web` | `monacula.web` | The demo in a browser |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
@@ -214,7 +214,7 @@ let g = k.guard(monacula.files.Header { path: .Some(path.clone()), form: o.form,
 g.changed(change, now)                                  // after each edit
 k.keep(mut g, code.text(), now, false)                  // each turn; g.due() says when it is needed next
 k.save(mut g, code.text(), monacula.files.Order { path: path.clone(), form: g.header().form, was: g.header().was.clone() }, now)
-for n in k.news() { ... g.heard(n, now) }               // Found: a draft of before. Saved, NotSaved, NotKept: tell the user
+for n in k.news() { ... g.heard(n, now) }               // Found: a draft of before. Saved, NotSaved, NotKept: tell the user. No answer for long: g.waited(now)
 k.finish()                                              // waits until all is written
 ```
 

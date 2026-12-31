@@ -15,6 +15,8 @@ const plist = async (key: string) => (await Bun.$`plutil -extract ${key} raw ${b
 const program = `${bundle}/Contents/MacOS/${await plist("CFBundleExecutable")}`
 const log = `${bundle}.times`
 const second = `${bundle}.second.ts`
+// The drafts of the user stay out of it.
+const state = `${bundle}.state`
 await Bun.write(second, "export const second = 2\n")
 
 const now = () => performance.timeOrigin + performance.now()
@@ -38,14 +40,14 @@ const stop = async () => {
 const direct = async () => {
 	rmSync(log, { force: true })
 	const zero = now()
-	Bun.spawn([program, file], { env: { ...process.env, MONACULA_TIMES: log }, stdout: "ignore", stderr: "ignore" })
+	Bun.spawn([program, file], { env: { ...process.env, MONACULA_TIMES: log, MONACULA_STATE: state }, stdout: "ignore", stderr: "ignore" })
 	const run = await read(0, zero)
 	await stop()
 	return run
 }
 const opened = async (path: string, from: number) => {
 	const zero = now()
-	Bun.spawn(["open", "-a", bundle, "--env", `MONACULA_TIMES=${log}`, path])
+	Bun.spawn(["open", "-a", bundle, "--env", `MONACULA_TIMES=${log}`, "--env", `MONACULA_STATE=${state}`, path])
 	return read(from, zero)
 }
 
@@ -75,6 +77,7 @@ for (let i = 0; i < Number(rounds); i++) {
 }
 rmSync(log, { force: true })
 rmSync(second, { force: true })
+rmSync(state, { force: true, recursive: true })
 console.log(`first start: ${Math.round((first.seen ?? Number.NaN) - (first.start ?? 0))} ms\n`)
 console.log(`ms, medians | ${steps.join(" | ")} | slowest | runs`)
 console.log(`|---|${steps.map(() => "---:|").join("")}---:|---:|`)

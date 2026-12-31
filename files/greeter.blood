@@ -1,0 +1,71 @@
+/// What was there at the start: drafts of before, and saves that were cut off. Each file of the user is looked at on a thread of
+/// its own, so one that hangs hides no other draft, and holds up no save.
+namespace monacula.files
+
+struct Greeting { dir: str, found: std.sync.Channel<Vec<News>>, jobs: std.sync.Sink<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
+
+/// So long a draft waits for its file. After that it is shown: at worst the file has this text already.
+const PATIENCE: u64 = 250_000_000
+
+fn greet_all(move w: Greeting) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } {
+    let late = w.sort(w.found.recv() catch { _ => [] })
+    for m in mend(w.dir) { tell(w.news, .Mended(m.clone())) }
+    tell(w.news, .Ready)
+    late.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
+    let Greeting { found, jobs, news, .. } = move w
+    std.sync.Channel.release(move found)
+    std.sync.Sink.release(move jobs)
+    std.sync.Shared.release_mutex(move news)
+}
+
+/// Tells of each draft that is of use, as soon as that is known, and drops the others. Gives the looks that still wait for a disk.
+fn Greeting.sort(w: Greeting, found: Vec<News>) -> Vec<std.sys.Thread<(u64, bool)>> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } {
+    let end = std.sys.Clock.now() + PATIENCE
+    let looks: Vec<std.sys.Thread<(u64, bool)>> = Vec.new_linear()
+    let open = Vec.filled<bool>(found.len(), false)
+    for i in 0..found.len() {
+        let peek: Option<Peek> = if found[i] is .Found(f) { Peek.of(i, f) } else { .None }
+        let .Some(p) = peek else { w.say(found[i], found[i] is .Found(f) && f.header.path is .None && f.text.is_empty()); continue }
+        match move std.sys.Thread.spawn(move p, std.sys.Thread.Options {}, { move p => (p.at, p.is_needless()) }) {
+            .Ok(t) => { open[i] = true; looks.push_linear(move t) }
+            // Nobody can look, so the user does.
+            .Err(_) => w.say(found[i], false)
+        }
+    }
+    while looks.len_linear() > 0 && std.sys.Clock.now() < end {
+        for (i, needless) in done(mut looks) { open[i] = false; w.say(found[i], needless) }
+        std.sys.Clock.sleep(std.time.nanos(200_000))
+    }
+    for i in 0..found.len() { if open[i] { w.say(found[i], false) } }
+    looks
+}
+
+fn Greeting.say(w: Greeting, n: News, needless: bool) { if needless && n is .Found(f) { let _ = w.jobs.send(.Drop { key: f.key.clone(), rev: 0 }) } else { tell(w.news, n) } }
+
+/// What the threads that have ended say. The others stay.
+fn done(mut looks: Vec<std.sys.Thread<(u64, bool)>>) -> Vec<(u64, bool)> {
+    let out: Vec<(u64, bool)> = []
+    let rest: Vec<std.sys.Thread<(u64, bool)>> = Vec.new_linear()
+    loop {
+        let t = looks.pop_linear() catch { _ => break }
+        if t.is_finished() { out.push(std.sys.Thread.join(move t)) } else { rest.push_linear(move t) }
+    }
+    rest.drain_with() { move t => looks.push_linear(move t) }
+    out
+}
+
+/// Is the draft of any use? `untouched`: its text is that of the file when it was opened.
+struct Peek { at: u64, path: str, sum: u64, size: u64, untouched: bool }
+
+/// None: there is no file, or it cannot hold this text.
+fn Peek.of(at: u64, f: Found) -> Option<Peek> {
+    let path = f.header.path.clone()?
+    let .Ok(bytes) = write(f.text.clone(), f.header.form) else { return .None }
+    let (sum, size) = (sum_of(bytes), bytes.len())
+    .Some(Peek { at, path, sum, size, untouched: f.header.was is .Some(w) && w.sum == sum && w.size == size })
+}
+
+/// Nothing would be lost without this draft: the file holds just this text, or nobody has changed it.
+fn Peek.is_needless(p: Peek) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    match fetch(p.path, p.size) { .Ok((_, w)) => p.untouched || w.sum == p.sum, .Err(.TooBig { .. }) => p.untouched, .Err(_) => false }
+}

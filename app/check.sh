@@ -1,11 +1,12 @@
 #!/bin/sh
-# app/check.sh PROGRAM [PNG]: does the app show the right file, and leave it alone? In a window on Linux.
-# Starts an X server of its own, as tools/window.sh does, and needs the same programs.
+# app/check.sh PROGRAM [PNG]: does the app save what is typed, just that, and lose nothing? In a window on Linux.
+# Starts an X server of its own, as tools/window.sh does, and needs the same programs, and Clang.
 set -eu
 app=$(realpath "$1") png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/app-check/$$
 mkdir -p "$work"
 unset WAYLAND_DISPLAY XAUTHORITY
+export MONACULA_STATE="$work/state"
 Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
 server=$!
 run= manager= bad=0 steps=0
@@ -24,7 +25,7 @@ cp "$work/one.ts" "$work/one.before"
 # window TITLE: waits for it, brings it to the front.
 window() {
     tries=0
-    until id=$(xdotool search --onlyvisible --name "^$1\$" 2>/dev/null | head -1) && [ -n "$id" ]; do [ $((tries += 1)) -le 100 ] || { echo "no window named $1"; exit 1; }; sleep 0.1; done
+    until id=$(xdotool search --onlyvisible --name "^(.* )?$1\$" 2>/dev/null | head -1) && [ -n "$id" ]; do [ $((tries += 1)) -le 100 ] || { echo "no window named $1"; exit 1; }; sleep 0.1; done
     xdotool windowactivate --sync "$id" 2>/dev/null || true
     sleep 1
 }
@@ -35,7 +36,8 @@ want() {
     steps=$((steps + 1))
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$(brief "$2")', found '$(brief "$3")'"; bad=$((bad + 1)); fi
 }
-titles() { xdotool search --onlyvisible --name '^(one.ts|two.md|Untitled)$' getwindowname %@ 2>/dev/null | sort | tr '\n' ' '; }
+# `ui` 0.0.28 writes the old name of a window wrong when it is not ASCII, so the new one is read.
+titles() { for w in $(xdotool search --onlyvisible --name '^(.* )?(one.ts|two.md|three.txt|slow.txt|well.txt|Untitled)$' 2>/dev/null); do xprop -id "$w" -f _NET_WM_NAME 8u ' $0\n' _NET_WM_NAME | sed 's/.*"\(.*\)"/\1/'; done | sort | tr '\n' ' '; }
 # The close button of openbox stands at the right end of its bar, above our window.
 shut() { xdotool mousemove --window "$id" -- 950 -10; xdotool click 1; sleep 1; }
 # Sets `end`.
@@ -45,29 +47,85 @@ ends() {
     if wait $run; then end='ended well'; else end="ended with $?"; fi
 }
 
-"$app" "$work/one.ts" "$work/two.md" >"$work/app.log" 2>&1 &
-run=$!
+type() { xdotool type --clearmodifiers --delay 8 -- "$1"; sleep 0.2; }
+# until_same FILE TEXT: waits for at most five seconds.
+until_same() { tries=0; while [ "$(cat "$1" 2>/dev/null)" != "$2" ] && [ $((tries += 1)) -le 50 ]; do sleep 0.1; done; cat "$1" 2>/dev/null || echo 'no file'; }
+go() { "$app" "$@" >"$work/app.log" 2>&1 & run=$!; }
+
+go "$work/one.ts" "$work/two.md"
 window two.md
 keys ctrl+a; want 'the second file' "$(cat "$work/two.md")" "$(copied)"
 window one.ts
 keys ctrl+a; want 'the first file' "$(cat "$work/one.ts")" "$(copied)"
-xdotool type --delay 30 'lost?'; keys Return BackSpace ctrl+x ctrl+v ctrl+z; keys ctrl+a
-want 'typing changes nothing' "$(cat "$work/one.ts")" "$(copied)"
-keys ctrl+End shift+Home ctrl+Home shift+End; want 'the caret moves' 'const line1 = 1' "$(copied)"
-[ -z "$png" ] || ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$png"
 want 'one window for each file' 'one.ts two.md ' "$(titles)"
-shut; want 'one closes, the other stays' 'two.md ' "$(titles)"
-window two.md; shut; ends; want 'the last one ends the app' 'ended well' "$end"
+keys ctrl+Home; type '// typed'; keys Return
+want 'typed, and the title has a mark' '• one.ts two.md ' "$(titles)"
 want 'the file is as before' same "$(cmp -s "$work/one.ts" "$work/one.before" && echo same)"
+keys ctrl+s
+{ echo '// typed'; cat "$work/one.before"; } >"$work/one.want"
+want 'saved: just these bytes' same "$(until_same "$work/one.ts" "$(cat "$work/one.want")" >/dev/null; cmp -s "$work/one.ts" "$work/one.want" && echo same)"
+sleep 0.3; want 'the mark is gone' 'one.ts two.md ' "$(titles)"
+keys ctrl+z ctrl+z ctrl+z ctrl+s
+want 'undo, then saved again' same "$(until_same "$work/one.ts" "$(cat "$work/one.before")" >/dev/null; cmp -s "$work/one.ts" "$work/one.before" && echo same)"
+keys ctrl+f; type 'line12 '; keys Return Escape shift+End; want 'find' 'line12 = 12' "$(copied)"
+keys ctrl+f; kill -STOP $run; type 'line3 '; keys Escape; type 'XYZ'; kill -CONT $run; sleep 1; keys shift+Home
+want 'letters right after Escape, in a slow moment' 'const XYZ' "$(copied)"; keys ctrl+z ctrl+z ctrl+z
+keys ctrl+g; type '399'; keys Return Home shift+End; want 'go to line' 'const line399 = 399' "$(copied)"
+[ -z "$png" ] || ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$png"
 
-"$app" >"$work/app.log" 2>&1 &
-run=$!
-window Untitled; want 'no file: an empty text' 'Untitled ' "$(titles)"
-shut; ends; want 'and it ends' 'ended well' "$end"
-want 'a wrong name: no window, a message' "monacula: $work/none: No such file or directory" "$("$app" "$work/none" 2>&1 || true)"
+echo 'from outside' >"$work/two.md"
+window two.md; sleep 3; keys ctrl+a; want 'changed outside: loaded' 'from outside' "$(copied)"
+type 'mine'; echo 'again' >"$work/two.md"; sleep 3
+keys ctrl+a; want 'with own text: not loaded' 'mine' "$(copied)"
+keys ctrl+s; sleep 0.5; want 'and not saved over it' 'again' "$(cat "$work/two.md")"
+window one.ts; type 'x'
+shut; want 'close asks' '• one.ts • two.md ' "$(titles)"
+keys Down Return; sleep 0.5; want 'discard: it closes' '• two.md ' "$(titles)"
+want 'and the file is as before' same "$(cmp -s "$work/one.ts" "$work/one.before" && echo same)"
+
+window two.md; keys ctrl+End; type ' and more'; sleep 6; type ' lost'
+kill -9 $run; wait $run 2>/dev/null || true
+want 'killed: the file is as it was' 'again' "$(cat "$work/two.md")"
+go
+window two.md; keys ctrl+a
+back=$(copied); want 'started again: the text is back' 'mine and more' "$(printf %s "$back" | cut -c1-13)"
+# `ui` 0.0.28 on Linux makes Ctrl and Q the same as the close button of this window.
+keys ctrl+End; type '!'; keys ctrl+q; type 'lost?'; keys Escape ctrl+a; want 'Ctrl and Q asks, and Escape goes back' "$back!" "$(copied)"
+sleep 5; kill -9 $run; wait $run 2>/dev/null || true
+go "$work/one.ts:12"
+window two.md; keys ctrl+a; want 'and the text is there again' "$back!" "$(copied)"
+window one.ts; keys Home shift+End; want 'a file with a line' 'const line12 = 12' "$(copied)"
+shut; window two.md; shut; keys Down Return; ends; want 'the last one ends the app' 'ended well' "$end"
+
+go
+window Untitled; want 'no file and no draft: an empty text' 'Untitled ' "$(titles)"
+type 'a new text'; keys ctrl+s; keys ctrl+a; type "$work/three.txt"; keys Return
+want 'a new file' 'a new text' "$(until_same "$work/three.txt" 'a new text')"
+sleep 0.3; want 'its name in the title' 'three.txt ' "$(titles)"
+type ' x'; sleep 0.2; before=$(ls "$work/state/drafts" | wc -l); keys ctrl+s; sleep 0.5
+keys ctrl+q; ends; want 'and it ends' 'ended well' "$end"
+want 'no draft is left' '' "$(find "$work/state/drafts" -type f -size +0 -name '*.draft')"
+want 'a wrong name: no window, a message' "monacula: $work/none: There is no such file." "$("$app" "$work/none" 2>&1 || true)"
+
+# A disk that hangs: all calls for a path with /far/ in it wait while the flag is there.
+"${BLOOD_CC:-clang}" -shared -fPIC -o "$work/hang.so" "$(dirname "$0")/hang.c"
+export HANG_FLAG="$work/flag" HANG_PATH=/far/
+far() { LD_PRELOAD="$work/hang.so" "$app" "$@" >"$work/app.log" 2>&1 & run=$!; }
+mkdir "$work/far"; echo slow >"$work/far/slow.txt"; echo well >"$work/well.txt"
+far "$work/far/slow.txt" "$work/well.txt"
+window slow.txt; window well.txt; type 'B '; touch "$HANG_FLAG"
+window slow.txt; type 'A '; sleep 2
+kill -9 $run; wait $run 2>/dev/null || true
+far "$work/well.txt"
+window slow.txt; window well.txt; keys ctrl+a; want 'one file hangs: the draft of another comes' 'B well' "$(copied)"
+keys ctrl+s; want 'and that one is saved' 'B well' "$(until_same "$work/well.txt" 'B well')"
+window slow.txt; keys ctrl+a; want 'the draft of the hanging one comes too' 'A slow' "$(copied)"
+rm "$HANG_FLAG"; keys ctrl+s; want 'the disk answers again: saved' 'A slow' "$(until_same "$work/far/slow.txt" 'A slow')"
+shut; window well.txt; shut; ends; want 'and it ends well' 'ended well' "$end"
+
 mkfifo "$work/pipe"
-want 'a pipe does not hold it up' "monacula: $work/pipe: not a file, or over 1 GB" "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
-want 'a device does not either' 'monacula: /dev/zero: not a file, or over 1 GB' "$(timeout 10 "$app" /dev/zero 2>&1 || true)"
+want 'a pipe does not hold it up' "monacula: $work/pipe: This is a device or a pipe, not a file." "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
+want 'a device does not either' 'monacula: /dev/zero: This is a device or a pipe, not a file.' "$(timeout 10 "$app" /dev/zero 2>&1 || true)"
 want 'no display: it ends' 'monacula: no window can be opened here' "$(unset DISPLAY; timeout 10 "$app" "$work/one.ts" 2>&1 | tail -1)"
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
