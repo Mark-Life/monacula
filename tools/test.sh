@@ -2,4 +2,4 @@
 # Unit tests of all packages.
 set -eu
 cd "$(dirname "$0")/.."
-for p in text files notes diff colors languages code zed-theme vscode-theme themes find view editor diff-view hints lsp lsp-run rich rich-copy host demo app; do blood test "$p"; done
+for p in text files notes diff colors languages code zed-theme vscode-theme themes find view editor diff-view window diff-window hints lsp lsp-run rich rich-copy host demo app; do blood test "$p"; done

@@ -36,7 +36,7 @@ It does not become the default for any file. A list of endings would offer it ev
 
 ## Linux and Windows
 
-They build and run in the same way; what Linux needs: [README](../README.md#linux). Files come from the command line only, and each start is a program of its own. It ends with its last window.
+They build and run in the same way; what Linux needs: [docs/demo.md](../docs/demo.md#linux). Files come from the command line only, and each start is a program of its own. It ends with its last window.
 
 ```sh
 sh app/check.sh .deps/monacula    # Linux: the right files, no change, windows open and close

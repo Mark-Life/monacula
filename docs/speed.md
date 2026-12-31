@@ -232,7 +232,7 @@ Refreshes for which no new frame was ready, and the CPU time of the main thread 
 
 A frame without a window, with the time of the graphics system, three panes of 1440 x 900 in all at double resolution: 2.2 ms when nothing changes, 2.2 for typing, 2.5 for a new page, 2.4 for another theme, slowest 1% up to 3.1 (the middle one of three runs). Our own part of it is 0.08 to 0.13 ms.
 
-How to run it: [README](../README.md#times-in-a-real-window).
+How to run it: [checks.md](checks.md#times-in-a-real-window).
 
 ## Start of the app
 
