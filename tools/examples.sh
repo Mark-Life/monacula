@@ -58,7 +58,11 @@ shut() {
     app=
 }
 keys() { xdotool key --clearmodifiers --delay 40 "$@"; sleep 0.3; }
-title() { xdotool getwindowname "$window"; }
+# titled TITLE: the title of the window, as soon as it is this one, or after 5 seconds.
+titled() {
+    tries=0; until [ "$(xdotool getwindowname "$window")" = "$1" ] || [ $((tries += 1)) -gt 25 ]; do sleep 0.2; done
+    xdotool getwindowname "$window"
+}
 # A slow machine needs a moment for it. The keys are pressed once: a lost key is a mistake.
 copied() {
     printf none | xclip -selection clipboard -i >/dev/null 2>&1
@@ -69,7 +73,7 @@ copied() {
 }
 
 open show docs/sample/queue.ts
-want 'show: the file is its title' docs/sample/queue.ts "$(title)"
+want 'show: the file is its title' docs/sample/queue.ts "$(titled docs/sample/queue.ts)"
 want 'show: all of the text can be copied' "$(cat docs/sample/queue.ts)" "$(copied)"
 shut
 
@@ -81,22 +85,22 @@ shut
 
 printf 'let a = 1\n' >"$work/a.ts"
 open edit "$work/a.ts"
-want 'edit: before' "$work/a.ts: 10 bytes, 0 changes" "$(title)"
+want 'edit: before' "$work/a.ts: 10 bytes, 0 changes" "$(titled "$work/a.ts: 10 bytes, 0 changes")"
 xdotool type --delay 40 '// '; sleep 0.3
-want 'edit: hears each letter' "$work/a.ts: 13 bytes, 3 changes" "$(title)"
+want 'edit: hears each letter' "$work/a.ts: 13 bytes, 3 changes" "$(titled "$work/a.ts: 13 bytes, 3 changes")"
 want 'edit: the text' '// let a = 1' "$(copied)"
 printf 'let b' | xclip -selection clipboard -i >/dev/null 2>&1; keys ctrl+a ctrl+v
-want 'edit: hears a paste' "$work/a.ts: 5 bytes, 4 changes" "$(title)"
+want 'edit: hears a paste' "$work/a.ts: 5 bytes, 4 changes" "$(titled "$work/a.ts: 5 bytes, 4 changes")"
 shut
 
 open theme docs/sample/queue.ts
 keys space
-want 'theme: the space bar gives another' Dracula "$(title)"
+want 'theme: the space bar gives another' Dracula "$(titled Dracula)"
 shut
 
 open changes docs/sample/before/queue.ts docs/sample/queue.ts
 keys F7; keys ctrl+Return
-want 'changes: one is accepted' accepted "$(title)"
+want 'changes: one is accepted' accepted "$(titled accepted)"
 shut
 [ $bad = 0 ] && rm -r "$work"
 exit $bad

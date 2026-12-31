@@ -53,6 +53,10 @@ const PATIENCE: u64 = 4_000_000
 const STEP: u64 = 65_536
 const NOWHERE: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 
+fn declare<Msg>(mut sh: ui.app.Shell<ui.app.Main, Msg>, now: Spec, size: ui.Size) {
+    sh.window_with(ui.app.MAIN, now.title, ui.app.WindowSpec { theme: if now.dark { .Dark } else { .Light }, ..ui.app.WindowSpec.standard(size.w, size.h) })
+}
+
 /// Runs until the window is closed. Gives 0, or 2 if no window can be opened here.
 ///
 /// `placed` makes a message of the room that `draw` has in the window. It comes first, and after each change of the size.
@@ -71,11 +75,18 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
     let fonts = ui.app.FontSet.new()
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
-    let (s, pace, ready) = (move state, monacula.host.Pace.new(), false)
+    let (s, pace) = (move state, monacula.host.Pace.new())
     let first = spec(s)
+    let size = first.size
+    r.sh.clear()
+    declare(mut r.sh, first, size)
+    r.reconcile_windows()
+    if !r.send(mut s, ui.app.MAIN, placed(room(size.w, size.h)), { mut s, move m, mut c =>
+        if first.focus is .Some(id) { c.focus(id) }
+        on(mut s, move m, mut c)
+    }) { return 2 }
     while pace.next(mut r, ui.app.MAIN, mut s, { s, mut sh =>
-        let now = spec(s)
-        sh.window_with(ui.app.MAIN, now.title, ui.app.WindowSpec { theme: if now.dark { .Dark } else { .Light }, ..ui.app.WindowSpec.standard(first.size.w, first.size.h) })
+        declare(mut sh, spec(s), size)
         sh.on_change() { w => placed(room(w.w, w.h)) }
     }, { _, s, mut v =>
         v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(monacula.view.color(spec(s).ground)) }) }) { mut v =>
@@ -83,18 +94,11 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
             draw(s, mut v)
         }
     }, { mut s, move m, mut c => on(mut s, move m, mut c) }) {
-        if r.open_count() == 0 { return if ready { 0 } else { 2 } }
-        if !ready {
-            let _ = r.send(mut s, ui.app.MAIN, placed(room(first.size.w, first.size.h)), { mut s, move m, mut c =>
-                if first.focus is .Some(id) { c.focus(id) }
-                on(mut s, move m, mut c)
-            })
-        }
+        if r.open_count() == 0 { return 0 }
         let (next, wants) = (Next {}, monacula.host.Wants.now())
         let _ = r.with_window(ui.app.MAIN) { mut w => next = turn(mut s, mut w, wants) }
-        if next.draw || !ready { r.invalidate(ui.app.MAIN) }
-        ready = true
+        if next.draw { r.invalidate(ui.app.MAIN) }
         r.set_idle_wait_ms(std.num.clamp(next.after / 1_000_000, 1, 1000))
     }
-    if ready { 0 } else { 2 }
+    0
 }
