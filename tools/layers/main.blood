@@ -1,0 +1,75 @@
+/// monacula.layers FILE ... : one number for all that the packages without a window make of the files.
+/// It must be the same on every system. A build for the web has no `main` and exports `layers`.
+namespace monacula.layers
+
+@overflow(wrap)
+fn mix(h: u64, x: u64) -> u64 { (h ^ x) * 1_099_511_628_211 }
+
+priv fn mix_all(h: u64, b: [u8]) -> u64 { let sum = h; for x in b { sum = mix(sum, x.to_u64()) }; sum }
+
+/// Each kind and length, line by line.
+priv fn colors(h: u64, mut c: monacula.code.Code, mut e: monacula.languages.Engine) -> u64 {
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 40 }, 65_536) {}
+    let sum = h
+    for n in 0..c.text().lines() { for t in c.tokens(n) { sum = mix(mix(sum, t.kind().number()), t.len()) } }
+    sum
+}
+
+/// Whole, edited, undone and streamed, in one language.
+priv fn code(h: u64, lang: monacula.colors.Lang, b: [u8], mut e: monacula.languages.Engine) -> u64 {
+    let c = monacula.code.Code.of(lang, b.to_vec())
+    let sum = colors(h, mut c, mut e)
+    let middle = c.text().line(c.text().lines() / 2).from
+    let x = c.edit(monacula.text.Range { from: middle, to: middle }, std.bytes.of_str("\"/* `<é日\n"))
+    sum = colors(sum, mut c, mut e)
+    let _ = c.undo(move x.undo)
+    sum = colors(sum, mut c, mut e)
+    let s = monacula.code.Code.stream(lang)
+    let at: u64 = 0
+    while at < b.len {
+        let to = std.num.min(at + 997, b.len)
+        let _ = s.push(b[at..to])
+        let _ = s.work(mut e, monacula.text.Range { from: 0, to: 40 }, 256)
+        at = to
+    }
+    s.finish()
+    colors(sum, mut s, mut e)
+}
+
+/// The text against itself with every seventh line changed: rows, a patch, and the patch read again.
+priv fn changes(h: u64, b: [u8]) -> u64 {
+    let new: Vec<u8> = []
+    let line: u64 = 0
+    for x in b { new.push(x); if x == '\n' { line += 1; if line % 7 == 0 { new.push_str("changed ") } } }
+    let sum = h
+    let d = monacula.diff.Diff.of(monacula.text.Text.of(b.to_vec()), monacula.text.Text.of(new.clone()), monacula.diff.Options {})
+    d.each(0) { r => sum = mix(mix(sum, r.old), r.new); true }
+    let patch: Vec<u8> = []
+    let head = monacula.diff.Head { old_path: std.bytes.of_str("a.ts"), new_path: std.bytes.of_str("a.ts") }
+    monacula.diff.write_patch(mut patch, head, b, new, monacula.diff.compare(b, new, .Exact), 3)
+    let r = monacula.diff.Reader.new(monacula.diff.Options {})
+    r.push(patch)
+    r.finish()
+    mix(mix_all(sum, patch), r.files().len())
+}
+
+priv fn themes(h: u64) -> u64 {
+    let sum = h
+    for id in monacula.themes.IDS { if monacula.themes.named(id) is .Some(t) { sum = mix_all(sum, std.bytes.of_str("${t.name}${t.ground.r}${t.text().g}")) } }
+    sum
+}
+
+@export("layers")
+pub fn layers(b: [u8]) -> u64 {
+    let e = monacula.languages.Engine.new()
+    let sum = themes(changes(14_695_981_039_346_656_037, b))
+    for name in monacula.colors.gen.LANGS { sum = code(sum, monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, b, mut e) }
+    sum
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        for path in std.os.args() { std.sys.Stdio.write_out("${layers(std.sys.Fs.read(path)?)}\n")? }
+        0
+    }
+}
