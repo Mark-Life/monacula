@@ -1,0 +1,76 @@
+/// Texts with gaps, as the lines of a patch have them: each part has the colors it has alone.
+namespace monacula.code.gaps
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+priv fn lang(name: str) -> monacula.colors.Lang { monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN }
+
+priv fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine, mut seed: u64) {
+    loop {
+        let line = next(mut seed, c.text().lines())
+        if c.work(mut e, monacula.text.Range { from: line, to: line + 9 }, 1 + next(mut seed, 3000)) { return }
+    }
+}
+
+const LINES: [str; 9] = ["let a = `x", "} /* open", "still */ f(1)", "`; const b = 2", "\"\"\"doc", "x: 'y'", "", "end */", "return `$${a}`"]
+
+priv fn part(mut seed: u64) -> str {
+    let r: Vec<str> = []
+    for _ in 0..1 + next(mut seed, 12) { r.push(LINES[next(mut seed, 9)].clone()) }
+    if next(mut seed, 20) == 0 { r.push(std.text.repeat("f(\"a\", 12); /* b */ ", 2000)) }
+    std.text.join(r, "\n")
+}
+
+priv fn is_right(c: monacula.code.Code, parts: Vec<str>, mut e: monacula.colors.Engine) -> bool {
+    let line: u64 = 0
+    for p in parts {
+        let alone = monacula.code.Code.of(c.lang(), std.bytes.of_str(p))
+        while !alone.work(mut e, monacula.text.Range { from: 0, to: 9 }, std.u64.MAX) {}
+        for i in 0..alone.text().lines() { if !std.slice.eq(alone.tokens(i), c.tokens(line + i)) { return false } }
+        line += alone.text().lines()
+    }
+    line == c.text().lines() && c.audit()
+}
+
+test "each part has the colors it has alone, streamed in any pieces and edited" {
+    let e = monacula.colors.Engine.new()
+    let seed: u64 = 3
+    for round in 0..240u64 {
+        let c = monacula.code.Code.stream(lang(["typescript", "python", "css"][round % 3]))
+        let parts: Vec<str> = []
+        for k in 0..1 + next(mut seed, 5) {
+            let p = part(mut seed)
+            let late = next(mut seed, 4) == 0
+            let line = c.text().lines()
+            if k > 0 && !late { c.gap_before(line) }
+            let all = if k > 0 { "\n$p" } else { p.clone() }
+            let at: u64 = 0
+            while at < all.len() {
+                let to = std.num.min(at + 1 + next(mut seed, if all.len() > 1000 { 9000 } else { 60 }), all.len())
+                let _ = c.push(std.bytes.of_str(all[at..to]))
+                at = to
+                if next(mut seed, 2) == 0 { let _ = c.work(mut e, monacula.text.Range { from: line, to: line + 9 }, next(mut seed, 400)) }
+            }
+            if k > 0 && late { c.gap_before(line) }
+            parts.push(p)
+        }
+        finish(mut c, mut e, mut seed)
+        assert is_right(c, parts, mut e)
+        for _ in 0..6u64 {
+            let k = next(mut seed, parts.len())
+            let start: u64 = 0
+            for i in 0..k { start += parts[i].len() + 1 }
+            let at = next(mut seed, parts[k].len() + 1)
+            let new = ["`", "\n", "/*", "\nx\n", "a"][next(mut seed, 5)]
+            let _ = c.edit(monacula.text.Range { from: start + at, to: start + at }, std.bytes.of_str(new))
+            parts[k] = "${parts[k][0..at]}$new${parts[k][at..parts[k].len()]}"
+            if next(mut seed, 2) == 0 { finish(mut c, mut e, mut seed); assert is_right(c, parts, mut e) }
+        }
+        finish(mut c, mut e, mut seed)
+        assert is_right(c, parts, mut e)
+    }
+}

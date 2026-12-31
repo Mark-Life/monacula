@@ -21,12 +21,15 @@ priv fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane,
     v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
         v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
             v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, look, theme, gutter) }
-            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, look, theme, caret); thumb(mut v, c, p, look, theme, gutter) }
+            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, look, theme, caret); thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) }
         }
     }
     v.describe_label("${c.lang().name()}, ${c.text().lines()} lines")
-    v.on_input() { move e => reply(move e, p.down, send) }
+    listen(mut v, p.down, send)
 }
+
+/// Gives what the user does with the last container as an `Event`. `down`: the mouse is held.
+pub fn listen<Msg>(mut v: ui.View<Msg>, down: bool, send: |move Event| -> Msg) { v.on_input() { move e => reply(move e, down, send) } }
 
 priv fn reply<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg) -> ui.Reply<Msg> {
     let (x, y, mods) = (e.x, e.y, e.mods)
@@ -43,22 +46,21 @@ priv fn reply<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg)
     }
 }
 
-priv fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
+/// Nothing when it has no size.
+pub fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
     if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
 }
 
 priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() + look.above() - p.scroll(true)).to_f32() }
 
-priv fn x_of(p: Pane, look: Look, column: u64) -> f32 { (column.to_f64() * look.wide().to_f64() - p.scroll(false)).to_f32() }
-
 /// Puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
-priv fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
+pub fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
     let h = std.f32.round(look.size_pt * 1.2)
     let top = std.f32.round((y + (look.row() - h) / 2.0) * 2.0) / 2.0
     let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: top, w, h: h + 4.0 }, color: ink, font: ui.Font.sized(look.size_pt, face) })
 }
 
-priv fn face_of(look: Look, ink: monacula.colors.Ink) -> u8 {
+fn face_of(look: Look, ink: monacula.colors.Ink) -> u8 {
     if ink.bold && ink.italic { look.bold_italic } else if ink.bold { look.bold } else if ink.italic { look.italic } else { look.face }
 }
 
@@ -88,26 +90,22 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
     let t = c.text()
     let row = look.row()
     let cell = look.wide()
-    let first = whole(p.left / cell.to_f64())
-    let last = first + whole((p.size.w / cell).to_f64()) + 2
+    let slot = Slot { left: p.scroll(false), width: p.size.w }
+    let last = slot.last(look)
     let shown = p.lines(c, look)
-    let hold = c.hold()
     let select = p.chosen(t)
     let line = t.line_of(p.here(t))
     let chosen = color(if p.focused { theme.select } else { theme.select_idle })
     let all: Vec<Run> = []
     for n in shown.from..shown.to {
-        let l = t.line(n)
+        let part = Part.of(t, n, p.rulers, look, slot)
+        let l = part.at
         let y = y_of(p, look, n)
         // Between CR and LF the caret stands at the end of the line.
         let place = std.num.min(p.here(t), l.to)
         let here = n == line
         if caret && here && select.from == select.to { rect(mut v, 0.0, y, p.size.w, row, color(theme.line), 0.0) }
-        if select.from < l.next && select.to > l.from && select.from < select.to {
-            let a = std.num.max(p.seek(t, n, l, look, select.from.saturating_sub(l.from), last).column, first.saturating_sub(1))
-            let b = std.num.max(p.seek(t, n, l, look, select.to - l.from, last).column + (if select.to > l.to { 1 } else { 0 }), a)
-            rect(mut v, x_of(p, look, a), y, (b - a).to_f32() * cell, row, chosen, 0.0)
-        }
+        part.band(mut v, y, look, slot, select, chosen, 0.0)
         let at = Spot {}
         let next = Spot {}
         if caret && here && p.focused {
@@ -115,39 +113,16 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
             // Past the right edge the search stops before the caret.
             if snap(t, place) == l.from + at.at {
                 if look.caret != .Bar && at.at < l.to - l.from { next = p.seek(t, n, l, look, right_of(t, place) - l.from, last + look.stop()) }
-                caret_mark(mut v, look, x_of(p, look, at.column), y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
+                caret_mark(mut v, look, slot.x(look, at.column), y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
             }
         }
-        let start = p.seek(t, n, l, look, std.u64.MAX, first)
-        let s = read_until(t, l, start, look.stop(), last)
-        all.clear()
-        let near = c.token_at(n, start.at)
-        let tokens = c.tokens(n)
-        runs(s, start, tokens[near.k..tokens.len], near.at, theme, look.stop(), last, hold.saturating_sub(l.from), mut all)
-        for r in all {
-            let ink = theme.ink(r.kind)
-            let face = face_of(look, ink)
-            let paint = color(ink.color)
-            let x = x_of(p, look, r.column)
-            if ink.underline { rect(mut v, x, std.f32.round(y + (row + look.size_pt) / 2.0 + 1.0), r.cells.to_f32() * cell, 1.0, paint, 0.0) }
-            if at.at >= next.at || at.at < r.from || at.at >= r.to || look.caret != .Block {
-                put(mut v, s[r.from - start.at..r.to - start.at], x, y, (r.cells + 2).to_f32() * cell, look, face, paint)
-                continue
-            }
-            // The character on a block caret takes the color of the ground.
-            for part in [(r.from, at.at, r.column, paint), (at.at, next.at, at.column, color(theme.ground)), (next.at, r.to, next.column, paint)] {
-                if part.0 < part.1 { put(mut v, s[part.0 - start.at..part.1 - start.at], x_of(p, look, part.2), y, (part.1 - part.0 + 2).to_f32() * cell, look, face, part.3) }
-            }
-        }
+        part.paint(mut v, c, y, look, theme, slot, (at, if look.caret == .Block { next } else { at }), mut all)
     }
 }
 
-/// Where the screen is in the text.
-priv fn thumb<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, gutter: f32) {
-    let low = p.lowest(c, look)
-    let h = p.size.h.to_f64()
+/// Where the screen is in the text: `h` points are shown, `low` is the greatest `top`.
+pub fn thumb<Msg>(mut v: ui.View<Msg>, right: f32, h: f64, top: f64, low: f64, theme: monacula.colors.Theme) {
     if low <= 0.0 || h <= 0.0 { return }
     let size = std.num.max(h * h / (low + h), 24.0)
-    let y = p.scroll(true) / low * (h - size)
-    rect(mut v, p.size.w - gutter - 8.0, y.to_f32(), 5.0, size.to_f32(), color(theme.ground.mix(theme.text(), 64)), 2.5)
+    rect(mut v, right - 8.0, (top / low * (h - size)).to_f32(), 5.0, size.to_f32(), color(theme.ground.mix(theme.text(), 64)), 2.5)
 }

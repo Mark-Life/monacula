@@ -124,3 +124,36 @@ test "blanks that do not count: rows of both sides, and edits" {
     e = new.edit(monacula.text.Range { from: 3, to: 3 }, "z")
     assert d.edited(old, new, e.change) && show(d) == "=-+=-+"
 }
+
+test "the next change and the next fold are found from every row" {
+    for k in 0..60u64 {
+        let seed = k * 91 + 3
+        let a = some(mut seed, 90, 200)
+        let old = text(a)
+        let new = text(edited(a, mut seed, 5, 4, 200))
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two }, context: 2 })
+        let starts: Vec<(u64, bool)> = []
+        let n: u64 = 0
+        let was = false
+        d.each(0) { r =>
+            let plain = r.kind is .Same | .Fold
+            if r.kind is .Fold || (!plain && !was) { starts.push((n, r.kind is .Fold)) }
+            was = !plain
+            n += 1
+            true
+        }
+        for row in 0..d.rows() {
+            for up in [false, true] {
+                let change = NO
+                let fold = NO
+                for i in 0..starts.len() {
+                    let s = starts[if up { i } else { starts.len() - 1 - i }]
+                    if if up { s.0 >= row } else { s.0 <= row } { continue }
+                    if s.1 { fold = s.0 } else { change = s.0; fold = NO }
+                }
+                assert (d.next_change(row, up) ?? monacula.text.Range { from: NO, to: 0 }).from == change
+                assert (d.next_fold(row, up) ?? monacula.text.Range { from: NO, to: 0 }).from == fold
+            }
+        }
+    }
+}

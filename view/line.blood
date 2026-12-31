@@ -1,0 +1,99 @@
+/// One line of code as every view draws it: marks behind parts of it, then its text. Also finds the place under a point.
+namespace monacula.view
+
+/// How far lines are scrolled to the right, and how much room they have, in points.
+@derive(Copy)
+pub struct Slot { pub left: f64 = 0.0, pub width: f32 = 0.0 }
+
+fn Slot.first(s: Slot, look: Look) -> u64 { whole(s.left / look.wide().to_f64()) }
+
+/// A column behind the right edge.
+fn Slot.last(s: Slot, look: Look) -> u64 { s.first(look) + whole((s.width / look.wide()).to_f64()) + 2 }
+
+fn Slot.x(s: Slot, look: Look, column: u64) -> f32 { (column.to_f64() * look.wide().to_f64() - s.left).to_f32() }
+
+/// The part of a line that can be seen, read once for all that is drawn of it.
+pub struct Part { line: u64, at: monacula.text.Line, start: Spot, text: str }
+
+pub fn Part.of(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, slot: Slot) -> Part {
+    let at = t.line(line)
+    let start = seek_in(rulers, t, line, at, look, std.u64.MAX, slot.first(look))
+    Part { line, at, start, text: read_until(t, at, start, look.stop(), slot.last(look)) }
+}
+
+/// A mark behind bytes `r` of the text. It covers one cell more when it goes on in the next line.
+pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, r: monacula.text.Range, fill: ui.Color, radius: f32) {
+    if r.from >= r.to || r.from >= p.at.next || r.to <= p.at.from { return }
+    let least = slot.first(look).saturating_sub(1)
+    let a = std.num.max(p.column(r.from, look, slot), least)
+    let b = std.num.max(p.column(r.to, look, slot) + (if r.to > p.at.to { 1 } else { 0 }), a)
+    rect(mut v, slot.x(look, a), y, (b - a).to_f32() * look.wide(), look.row(), fill, radius)
+}
+
+/// The column of a byte of the text; those off the screen give one near its edge.
+priv fn Part.column(p: Part, at: u64, look: Look, slot: Slot) -> u64 {
+    if at <= p.at.from + p.start.at { return p.start.column }
+    walk(p.text, p.start, look.stop(), std.num.min(at, p.at.to) - p.at.from, slot.last(look)).column
+}
+
+/// The text in its colors. The character between `under.0` and `under.1`, if there is one, takes the color of the ground.
+pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: (Spot, Spot), mut all: Vec<Run>) {
+    let (at, next) = under
+    let cell = look.wide()
+    all.clear()
+    let near = c.token_at(p.line, p.start.at)
+    let tokens = c.tokens(p.line)
+    runs(p.text, p.start, tokens[near.k..tokens.len], near.at, theme, look.stop(), slot.last(look), c.hold().saturating_sub(p.at.from), mut all)
+    for r in all {
+        let ink = theme.ink(r.kind)
+        let face = face_of(look, ink)
+        let paint = color(ink.color)
+        let x = slot.x(look, r.column)
+        if ink.underline { rect(mut v, x, std.f32.round(y + (look.row() + look.size_pt) / 2.0 + 1.0), r.cells.to_f32() * cell, 1.0, paint, 0.0) }
+        if at.at >= next.at || at.at < r.from || at.at >= r.to {
+            put(mut v, p.text[r.from - p.start.at..r.to - p.start.at], x, y, (r.cells + 2).to_f32() * cell, look, face, paint)
+            continue
+        }
+        for part in [(r.from, at.at, r.column, paint), (at.at, next.at, at.column, color(theme.ground)), (next.at, r.to, next.column, paint)] {
+            if part.0 < part.1 { put(mut v, p.text[part.0 - p.start.at..part.1 - p.start.at], slot.x(look, part.2), y, (part.1 - part.0 + 2).to_f32() * cell, look, face, part.3) }
+        }
+    }
+}
+
+/// Columns from the start of the text to a point `x` points right of the left edge.
+pub fn Slot.column(s: Slot, look: Look, x: f32) -> f64 {
+    let column = (x.to_f64() + s.left) / look.wide().to_f64()
+    if column > 0.0 { std.num.min(column, 1.0e15) } else { 0.0 }
+}
+
+/// The place between two characters of a line that is nearest to a column.
+pub fn nearest(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, column: f64) -> u64 {
+    let l = t.line(line)
+    let a = seek_in(rulers, t, line, l, look, std.u64.MAX, whole(column))
+    let at = l.from + a.at
+    if at >= l.to { return l.to }
+    let next = right_of(t, at)
+    let end = a.column
+    cells(read_line(t, l, a.at, next - l.from), a, look.stop()) { x => end = x.column + x.width; true }
+    if column - a.column.to_f64() < end.to_f64() - column { at } else { next }
+}
+
+/// What one, two or three clicks at a column of a line select: nothing, a word, the line.
+pub fn clicked(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, column: f64, clicks: u32) -> monacula.text.Range {
+    let l = t.line(line)
+    if clicks == 2u32 { return word_at(t, l.from + seek_in(rulers, t, line, l, look, std.u64.MAX, whole(column)).at) }
+    if clicks >= 3u32 { return monacula.text.Range { from: l.from, to: l.next } }
+    let at = nearest(t, line, rulers, look, column)
+    monacula.text.Range { from: at, to: at }
+}
+
+/// How far right the lines may go so that the end of the widest of them, `widest` columns long, can be read.
+pub fn Slot.farthest(s: Slot, look: Look, widest: u64) -> f64 { std.num.max(s.left, widest.to_f64() * look.wide().to_f64() - s.room(look)) }
+
+/// Points in which the caret may stand.
+fn Slot.room(s: Slot, look: Look) -> f64 { s.width.to_f64() - 3.0 * look.wide().to_f64() }
+
+/// The columns of a line, or more than can be seen after scrolling to `want`.
+pub fn Slot.reach(s: Slot, t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, want: f64) -> u64 {
+    seek_in(rulers, t, line, t.line(line), look, std.u64.MAX, whole((want + s.room(look)) / look.wide().to_f64()) + look.stop() + 1).column
+}

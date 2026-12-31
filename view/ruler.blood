@@ -15,7 +15,8 @@ priv const NO_TAB: u64 = std.u64.MAX
 @derive(Copy, Eq)
 struct Gauge { bytes: u64, before: u64, behind: u64 = NO_TAB }
 
-struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [] }
+/// Belongs to one text. See `rule`.
+pub struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [] }
 
 @inline
 fn Gauge.end(g: Gauge, column: u64, tab: u64) -> u64 { if g.behind == NO_TAB { column + g.before } else { next_stop(column + g.before, tab) + g.behind } }
@@ -106,13 +107,15 @@ fn Ruler.near(r: Ruler, at: u64, column: u64) -> Spot {
     p
 }
 
-/// The last place in line `n` that is not past byte `at` nor past column `column`.
-fn Pane.seek(p: Pane, t: monacula.text.Text, n: u64, l: monacula.text.Line, look: Look, at: u64, column: u64) -> Spot {
+/// The last place in line `n` that is not past byte `at` nor past column `column`. `rulers` are those of the text.
+pub fn seek_in(rulers: Vec<Ruler>, t: monacula.text.Text, n: u64, l: monacula.text.Line, look: Look, at: u64, column: u64) -> Spot {
     let tab = look.stop()
     let from = Spot {}
-    if l.to - l.from >= LONG { for r in p.rulers { if r.fits(t, n, tab) { from = r.near(at, column); break } } }
+    if l.to - l.from >= LONG { for r in rulers { if r.fits(t, n, tab) { from = r.near(at, column); break } } }
     seek_from(t, l, tab, from, at, column)
 }
+
+fn Pane.seek(p: Pane, t: monacula.text.Text, n: u64, l: monacula.text.Line, look: Look, at: u64, column: u64) -> Spot { seek_in(p.rulers, t, n, l, look, at, column) }
 
 /// Makes the missing rulers for the lines on screen and the line of the caret.
 fn Pane.measure(mut p: Pane, c: monacula.code.Code, look: Look) {
@@ -124,17 +127,20 @@ fn Pane.measure(mut p: Pane, c: monacula.code.Code, look: Look) {
     if p.rulers.len() > MOST_RULERS { p.rulers.retain() { r => r.line == here || (r.line >= shown.from && r.line < shown.to) } }
 }
 
-fn Pane.rule(mut p: Pane, t: monacula.text.Text, n: u64, look: Look) {
+fn Pane.rule(mut p: Pane, t: monacula.text.Text, n: u64, look: Look) { rule(mut p.rulers, t, n, look) }
+
+/// A line that is long gets a ruler that fits.
+pub fn rule(mut rulers: Vec<Ruler>, t: monacula.text.Text, n: u64, look: Look) {
     let l = t.line(n)
     if l.to - l.from < LONG { return }
-    let old = p.rulers.len()
-    for i in 0..p.rulers.len() { if p.rulers[i].line == n { old = i } }
-    if old == p.rulers.len() { p.rulers.push(Ruler.of(t, n, look.stop())) } else if !p.rulers[old].fits(t, n, look.stop()) { p.rulers[old] = Ruler.of(t, n, look.stop()) }
+    let old = rulers.len()
+    for i in 0..rulers.len() { if rulers[i].line == n { old = i } }
+    if old == rulers.len() { rulers.push(Ruler.of(t, n, look.stop())) } else if !rulers[old].fits(t, n, look.stop()) { rulers[old] = Ruler.of(t, n, look.stop()) }
 }
 
 /// Keeps the rulers that can follow the change.
-fn Pane.follow_rulers(mut p: Pane, t: monacula.text.Text, x: monacula.text.Change) {
-    if p.rulers.is_empty() { return }
-    let old = std.mem.take(mut p.rulers)
-    for r in move old { if r.follow(t, x) { p.rulers.push(move r) } }
+pub fn follow_rulers(mut rulers: Vec<Ruler>, t: monacula.text.Text, x: monacula.text.Change) {
+    if rulers.is_empty() { return }
+    let old = std.mem.take(mut rulers)
+    for r in move old { if r.follow(t, x) { rulers.push(move r) } }
 }
