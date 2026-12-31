@@ -131,6 +131,7 @@ f.moved_all(code.text(), r.changes)                                 // whatever 
 
 e.run(mut code, mut pane, look, .Comment, now)                      // a command from a menu, a list or a test: monacula.view.ACTS
 e.heard(code, mut pane, look, change)                               // after a change of a stream or an agent: undo leaves it alone
+e.heard_all(code, mut pane, look, all.changes)                      // the same after Code.edit_all, such as by a formatter
 e.read_only = true                                                  // moves and copies only
 e.options.close_quotes = false                                      // also close_brackets, type_over, wrap, delete_pairs, indent_lines, indent, pause, memory
 ```
@@ -145,7 +146,7 @@ e.options.close_quotes = false                                      // also clos
 | Move lines; copy them with Shift | Command, Control, Up or Down | Alt, Up or Down |
 | Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
 
-Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 1.6 ms, the slowest command 27 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
+Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 1.7 ms, the slowest command 25 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
 
 ## Editing, for everyone
 
@@ -191,7 +192,7 @@ Replace all, as one step of undo:
 
 ```blood
 let r = f.replacing(monacula.find.Swap { with: "$1()", groups: true }, [])       // or keep_case; ranges instead of [] for a selection
-while !r.work(mut f, text, 131_072) {}                                           // or a step in each frame
+while !r.work(mut f, text, 1_048_576) {}                                         // about 1 ms each: or a step in each frame
 let reply = e.replace(mut code, mut pane, look, std.mem.take(mut r.cuts), std.mem.take(mut r.bytes))
 ```
 

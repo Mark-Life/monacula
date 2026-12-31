@@ -12,6 +12,10 @@ pub struct Replacing {
     within: Vec<monacula.text.Range>
     whole: bool
     rev: monacula.text.Rev
+    /// The hits of the bytes `[lot_at, at)`, and how many of them are done.
+    lot: Vec<monacula.text.Range> = []
+    lot_at: u64 = 0
+    next: u64 = 0
     at: u64 = 0
     k: u64 = 0
     /// In the order of the text, for `Text.edit_all`. Good for the text that the last step has seen.
@@ -20,16 +24,20 @@ pub struct Replacing {
     /// Hits that stay as they are, because their line is no UTF-8.
     pub left_out: u64 = 0
     window: Window = Window {}
+    scratch: regex.Scratch = regex.Scratch.new()
 }
 
 /// The bytes that the pattern sees for a hit, kept for the next hit beside it.
 struct Window { from: u64 = std.u64.MAX, text: str = "" }
 
-/// Hits are looked up for so many bytes of the text at once.
+/// Hits are looked up for so many bytes of the text at once, and kept from step to step.
 priv const LOT: u64 = 262_144
-/// What one hit costs, in bytes that a search could have read: as it is, and with groups or cases.
+/// What one hit costs, in bytes that a search could have read: as it is, with its case kept, and with groups. The last two cost more for each byte of the hit.
 priv const PLAIN: u64 = 64
-priv const WORKED: u64 = 8192
+priv const CASED: u64 = 128
+priv const CASED_BYTE: u64 = 16
+priv const GROUPED: u64 = 768
+priv const GROUPED_BYTE: u64 = 64
 
 /// Starts with all hits, or those that lie in `within`, ranges in order that do not overlap, such as the selections.
 pub fn Find.replacing(f: Find, move swap: Swap, move within: Vec<monacula.text.Range>) -> Replacing { Replacing { swap: move swap, whole: within.is_empty(), within: move within, rev: f.rev } }
@@ -47,19 +55,29 @@ pub fn Replacing.work(mut r: Replacing, mut f: Find, t: monacula.text.Text, byte
     let left = bytes
     let easy = !r.swap.keep_case && !(r.swap.groups && f.pattern.len() > 0)
     if easy && r.bytes.is_empty() { r.bytes.push_str(r.swap.with) }
-    while left > 0 && r.at < t.len() {
-        let end = std.num.min(r.at + LOT, t.len())
-        for h in f.hits(monacula.text.Range { from: r.at, to: end }) {
-            if h.from < r.at || !r.holds(h) { continue }
-            left = left.saturating_sub(if easy { PLAIN } else { WORKED })
-            if easy { r.cuts.push(monacula.text.Cut { at: h, from: 0, to: r.bytes.len() }); continue }
-            let Some(b) = f.swapped(t, h, r.swap, mut r.window) else { r.left_out += 1; continue }
-            r.put(h, b)
-            if left == 0 { end = h.to; break }
+    while left > 0 {
+        if r.next == r.lot.len() {
+            if r.at >= t.len() { break }
+            r.lot_at = r.at
+            r.at = std.num.min(r.at + LOT, t.len())
+            r.lot = f.hits(monacula.text.Range { from: r.lot_at, to: r.at })
+            r.next = 0
+            left = left.saturating_sub(LOT / 64)
+            continue
         }
-        r.at = end
+        let h = r.lot[r.next]
+        r.next += 1
+        // One that reaches in from the lot before is done already.
+        if h.from < r.lot_at || !r.holds(h) { continue }
+        left = left.saturating_sub(if easy { PLAIN } else { r.cost(f, h) })
+        if easy { r.cuts.push(monacula.text.Cut { at: h, from: 0, to: r.bytes.len() }); continue }
+        if f.swapped(t, h, r.swap, mut r.window, mut r.scratch) is .Some(b) { r.put(h, b) } else { r.left_out += 1 }
     }
-    r.at >= t.len()
+    r.next == r.lot.len() && r.at >= t.len()
+}
+
+priv fn Replacing.cost(r: Replacing, f: Find, h: monacula.text.Range) -> u64 {
+    if r.swap.groups && f.pattern.len() > 0 { GROUPED + (h.to - h.from) * GROUPED_BYTE } else { CASED + (h.to - h.from) * CASED_BYTE }
 }
 
 /// Hits come in order.
@@ -83,21 +101,20 @@ priv fn Replacing.put(mut r: Replacing, h: monacula.text.Range, b: [u8]) {
 
 /// What goes in the place of one hit. None if its line is no UTF-8 and groups are asked for.
 pub fn Find.replacement(f: Find, t: monacula.text.Text, hit: monacula.text.Range, swap: Swap) -> Option<Vec<u8>> {
-    let w = Window {}
-    f.swapped(t, hit, swap, mut w)
+    let (w, scratch) = (Window {}, regex.Scratch.new())
+    f.swapped(t, hit, swap, mut w, mut scratch)
 }
 
-priv fn Find.swapped(f: Find, t: monacula.text.Text, hit: monacula.text.Range, swap: Swap, mut w: Window) -> Option<Vec<u8>> {
+priv fn Find.swapped(f: Find, t: monacula.text.Text, hit: monacula.text.Range, swap: Swap, mut w: Window, mut scratch: regex.Scratch) -> Option<Vec<u8>> {
     let b: Vec<u8> = []
     if swap.groups && f.pattern.len() > 0 {
         w.move_to(t, hit)
         let at = hit.from - w.from
         if at >= w.text.len() { return .None }
-        let .Some(found) = f.pattern[0].m.captures_at(w.text, at) else { return .None }
-        let .Some(all) = found.get(0) else { return .None }
-        if all.lo != at || all.hi != hit.to - w.from { return .None }
+        // The place is known, so the pattern reads no more than the hit.
+        let .Some(found) = f.pattern[0].m.captures_bytes_span_scratch(w.text, regex.Span { lo: at, hi: hit.to - w.from }, mut scratch) else { return .None }
         let out = std.bytes.Bytes.new()
-        regex.expand_template_into(swap.with, std.bytes.of_str(w.text), found, mut out)
+        regex.expand_template_into(swap.with, w.text, found, mut out)
         b.push_bytes(out)
     } else { b.push_str(swap.with) }
     if !swap.keep_case { return .Some(move b) }
