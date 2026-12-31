@@ -13,7 +13,13 @@ esac
 word() { sed -n "s/^pub const $1: str = \"\(.*\)\"/\1/p" app/name.blood; }
 name=${BUNDLE_NAME:-$(word NAME)} command=$(word COMMAND) id=${BUNDLE_ID:-$(word ID)} version=$(word VERSION)
 [ -n "$name" ] && [ -n "$command" ] && [ -n "$id" ] && [ -n "$version" ]
-app=$out/$name.app
+app=$out/$name.app to=${APPLICATIONS:-/Applications}/$name.app
+if [ $install = 1 ]; then
+    if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Info.plist")" != "$id" ]; then echo "$to is another app"; exit 1; fi
+    if pgrep -qf "^$to/Contents/MacOS/$command"; then echo "quit $name first"; exit 1; fi
+fi
+# Which commit it is, for "About Monacula".
+build=$(git rev-list --count HEAD 2>/dev/null || echo 0)
 mkdir -p "$out"
 rm -rf "${app:?}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
@@ -36,7 +42,7 @@ cat >"$app/Contents/Info.plist" <<END
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>$build</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -54,12 +60,11 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "$app"
 [ $install = 1 ] || exit 0
-to=${APPLICATIONS:-/Applications}/$name.app
-if [ -e "$to" ] && [ "$(plutil -extract CFBundleIdentifier raw "$to/Contents/Info.plist")" != "$id" ]; then echo "$to is another app"; exit 1; fi
-if pgrep -qf "^$to/Contents/MacOS/$command"; then echo "quit $name first"; exit 1; fi
 rm -rf "${to:?}.new"
 ditto "$app" "$to.new"
 codesign --verify --strict "$to.new"
 rm -rf "${to:?}"
 mv "$to.new" "$to"
+# A second one with the same id could be opened in the place of this one.
+rm -rf "${app:?}"
 echo "$to"
