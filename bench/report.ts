@@ -31,6 +31,9 @@ const delays = (b: Block) => {
     return f ? [f.shown - t] : []
   })
 }
+/** A frame handed over before a refresh shows at the refresh after it: the least delay, if drawing took no time. */
+const least = (b: Block) => b.posts.map(([t]) => (Math.ceil((t - b.tick) / b.period) + 1) * b.period + b.tick - t)
+const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length
 const steps = (b: Block) => {
   const f = during(b).toSorted((x, y) => seen(b, x) - seen(b, y))
   return f.slice(1).map((x, i) => ({ refreshes: Math.round((seen(b, x) - seen(b, f[i])) / b.period), moved: x.value - f[i].value }))
@@ -57,10 +60,11 @@ const row = (app: string, mode: string, all: Block[]) => {
     ms(at(cpu, 0.5)), ms(at(cpu, 0.99)),
     Math.round(all.reduce((n, b) => n + b.cpu, 0) / all.reduce((n, b) => n + b.end - b.begin, 0)),
     `${Math.round(100 * frames.filter(f => f.waited > 0.005).length / frames.length)}%`,
+    ms(mean(d)), ms(at(all.flatMap(least), 0.5)), ms(mean(all.flatMap(least))),
   ].join('\t')
 }
 
-console.log(['app', 'case', 'blocks', 'in front', 'events', 'lost', 'p50', 'p90', 'p99', 'p50 of each block', 'frames', 'replaced', 'missed/refreshes', 'missed in each block', 'longest gap', 'even steps', 'off grid', 'cpu p50', 'cpu p99', 'cpu ms a second, all threads', 'waited over 5 ms'].join('\t'))
+console.log(['app', 'case', 'blocks', 'in front', 'events', 'lost', 'p50', 'p90', 'p99', 'p50 of each block', 'frames', 'replaced', 'missed/refreshes', 'missed in each block', 'longest gap', 'even steps', 'off grid', 'cpu p50', 'cpu p99', 'cpu ms a second, all threads', 'waited over 5 ms', 'mean', 'least p50', 'least mean'].join('\t'))
 for (const mode of new Set(blocks.map(b => b.mode))) for (const app of [...new Set(blocks.map(b => b.app))].toSorted()) {
   const all = blocks.filter(b => b.app === app && b.mode === mode)
   if (all.length) console.log(row(app, mode, all))

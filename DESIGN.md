@@ -26,7 +26,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
-| `demo` | `monacula.demo` | all, `ui` | - |
+| `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen | being used by another package but `bench` |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 ## Main types
@@ -484,6 +484,8 @@ In a window, `bench/run.sh` with `VIEW=changes`, 4 seconds each of steady, fling
 | 1,006,725 lines, one of 20 changed | 1 of 1,404 | 1.9 to 2.6 / 3.2 to 9.5 ms |
 | Patch of 1,974 files | 1 of 1,404 | 1.6 to 2.1 / 2.1 to 3.8 ms |
 
+This was before the window used the loop of the demo. With it, in a text of 100,000 lines with one in ten changed, 2 runs: steady scroll takes 49 ms (p50) from event to screen, 73 without it. 4 of 696 refreshes had no new frame, 0 without it. Flings: 34 and 36 ms, 3 and 0 of 864.
+
 The 9.5 ms are in the first block of steady scrolling; its cause was not looked for. No refresh was missed there.
 
 ## Themes
@@ -563,63 +565,86 @@ The times in this part are from before the lexers written by hand, but for those
 
 `bench` runs the demo app in a window on macOS and sends keys, mouse and trackpad events to it. Those start inside the app, so the keyboard, the trackpad and the way through the system are not in the times. The end is `presentedTime`, which macOS reports, not light from the screen.
 
-MacBook Air M4, 60 Hz, AC power, Low Power Mode off, window of 1440 x 820 and in front, a file of 108,251 lines on the left and in the editor. "Changed `ui`" is a local copy of Blood's `ui`, not in this repo: it lets a new frame replace the one that still waits for the screen. "Blood's `ui`" is an unchanged copy, built the same way. 7 runs each, 3 with text streaming, taking turns.
+MacBook Air M4, 60 Hz, AC power, Low Power Mode off, window of 1440 x 820 and in front, a file of 108,251 lines on the left and in the editor, 31 Dec 2026. Blood's `ui` 0.0.28 with and without the loop of `demo/pace.blood`: one program, `PLAIN=1` turns the loop off. They took turns.
 
-How long an event waits depends on its place between two refreshes. So a run has 8 flings, each at another place. Steady scroll has 2 events a refresh and uses 2 places a run.
+**The least that is possible.** The screen takes a frame at a refresh and shows it at the next one. So an event at any time is seen 1 to 2 refreshes later: 16.7 to 33.3 ms, 25 on average, if drawing took no time.
 
-Event to screen, ms. p50 and p99 of all events, then the lowest and highest p50 of a block:
+**`ui` by itself** draws after each batch of input. With input faster than the screen up to three frames wait in line.
 
-| Input | Blocks | Blood's `ui` | Changed `ui` |
+**The loop of the demo.** `Pace.next` does what `ui.app.Runner.next` does, from its public parts. After a frame it sleeps, and only then reads the input:
+
+```
+refresh            40%        60%                 refresh
+   |----------------|----------|---------------------|
+   sleep ...        read, draw |                     takes the frame
+                               last moment to send a frame
+```
+
+- `ui` 0.0.28 has to send a frame 40% of a refresh before the one that takes it. A frame sent later than about 10 ms after a refresh missed the next one. So the next frame starts as late as fits: its CPU time (like that of the last one) and 15% more before that moment.
+- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and one for a new window size, which `ui` hands over together with the window.
+- The times of the refreshes come from a small Objective-C file (`demo/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
+- On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. `demo --plain` does so everywhere.
+
+Event to screen, ms. p50 / p99 of all events. 4 runs each, with the stream 3:
+
+| Input | Least, p50 | Blood's `ui` | With the loop |
 |---|---:|---:|---:|
-| Single keys | 4 | 38 / 58, 34 to 54 | 31 / 50, 25 to 42 |
-| Key repeat, 30 ms apart | 10 | 33 / 47, 31 to 36 | 27 / 51, 25 to 44 |
-| Keys 8 ms apart | 4 | 73 / 81, 73 to 73 | 40 / 63, 37 to 56 |
-| Steady scroll, 120 events/s | 14 | 73 / 82, 73 to 73 | 29 / 56, 24 to 49 |
-| Flings, 60 events/s, 500 points an event at the start | 80 | 37 / 50, 27 to 47 | 28 / 50, 20 to 50 |
-| A new page at each refresh | 32 | 39 / 50, 29 to 48 | 30 / 52, 22 to 50 |
-| Keys 8 ms apart while text streams | 3 | 86 / 98, 73 to 90 | 52 / 64, 40 to 58 |
-| Steady scroll while text streams | 6 | 88 / 98, 73 to 90 | 55 / 64, 40 to 56 |
-| Flings while text streams | 24 | 86 / 98, 67 to 95 | 43 / 57, 23 to 54 |
+| Single keys | 25 | 33 / 41 | 33 / 42 |
+| Key repeat, 30 ms apart | 25 | 33 / 41 | 34 / 41 |
+| Keys 8 ms apart | 25 | 73 / 81 | 35 / 43 |
+| Steady scroll, 120 events/s | 32 | 73 / 82 | 33 / 41 |
+| Flings, 60 events/s | 26 | 34 / 47 | 34 / 43 |
+| A new page at each refresh | 26 | 37 / 49 | 34 / 43 |
+| Keys 8 ms apart while text streams | 25 | 73 / 81 | 36 / 45 |
+| Steady scroll while text streams | 32 | 73 / 82 | 33 / 41 |
+| Flings while text streams | 26 | 72 / 80 | 37 / 55 |
 
-**In some runs every delay is one refresh longer.** With the stream this was so in 2 of 3 runs of both versions. Without it, in 1 of 7 runs of the changed `ui`: steady scroll then took 40 to 49 ms. In an earlier set, with the app not in front, it took 53 ms (3 runs). The cause is not known.
+Refreshes without a new frame, and the price of steady scroll:
 
-Refreshes without a new frame:
-
-| Case | Blood's `ui` | Changed `ui` |
+| Case | Blood's `ui` | With the loop |
 |---|---:|---:|
-| Steady scroll | 0 of 3,276 | 1 of 3,276 |
-| Flings | 5 of 4,345 | 304 of 4,330 |
-| The same: blocks with one or more | 5 of 80 | 41 of 80 |
-| A new page at each refresh | 2 of 970 | 70 of 965 |
-| Steady scroll while text streams | 0 of 1,404 | 0 of 1,404 |
-| Flings while text streams | 0 of 1,303 | 7 of 1,303 |
-| Window size changes at each refresh (time of drawing, 3 runs) | 16 of 535 | 23 of 546 |
+| Steady scroll | 0 of 912 | 1 of 912 |
+| Flings | 1 of 1,728 | 3 of 1,728 |
+| A new page at each refresh | 2 of 1,727 | 9 of 1,728 |
+| Flings while text streams | 0 of 1,296 | 8 of 1,295 |
+| Flings, each event up to 4 ms late, 6 runs | 2 of 2,598 | 29 of 2,597 |
+| Window size changes at each refresh (time of drawing) | 8 of 708 | 9 of 708 |
+| Frames drawn in steady scroll, for 912 refreshes | 976 | 959 |
+| CPU time of all threads in a second of it | 127 ms | 121 ms |
 
-303 of the 304 come when the events fall into the second half of the time between two refreshes: there up to 1 refresh in 4 has no new frame.
+With each frame made heavier. 2 runs each, 6 with 10 ms CPU, 3 with 20 ms CPU:
 
-The price of steady scroll:
+| Extra work a frame | Steady scroll: p50, `ui` / loop | No new frame | Flings: p50, `ui` / loop | No new frame |
+|---|---:|---:|---:|---:|
+| 10 ms CPU | 75 / 57 | 0 / 1 of 1,368 | 47 / 53 | 0 / 2 of 2,592 |
+| 14 ms CPU | 90 / 57 | 0 / 0 of 456 | 57 / 57 | 0 / 1 of 864 |
+| 20 ms CPU | 73 / 73 | 119 / 119 of 683 | 70 / 72 | 221 / 223 of 1,287 |
+| 12 ms GPU | 82 / 65 | 0 / 0 of 456 | 86 / 70 | 2 / 0 of 856 |
+| 20 ms GPU | 99 / 90 | 93 / 146 of 452 | 101 / 87 | 175 / 256 of 833 |
 
-| What | Blood's `ui` | Changed `ui` |
+- **The loop halves the delay** when input comes faster than the screen refreshes, or while text streams. The CPU time is about the same.
+- **It changes nothing** for single keys, key repeat, flings and paging without a stream.
+- **The price:** it leaves out a few more refreshes, up to 1 in 90 when events come at uneven times. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
+- **Limit: a frame that keeps the GPU busy for longer than a refresh.** Then the loop leaves out a third of the refreshes, `ui` a fifth. The loop cannot see how long the GPU takes.
+- Main thread CPU for a frame, Blood's `ui`: 1.3 to 2.1 ms while typing and scrolling and for a new page, slowest 1% 1.6 to 3.2 ms. With a stream 2.2 to 2.4 ms.
+- Every shown time falls on a refresh. Tearing was not checked by eye.
+
+**In some runs every delay is one refresh longer,** with the loop and without it. Each way was started 10 times for a short run: 1 of 10 with the loop and 1 of 10 without, in the same round, one after the other. With 10 ms of extra CPU it was 3 of 6 with the loop and 1 of 6 without, which is why flings look slower in that row: in runs that were not hit they take 44 to 47 ms both ways. With late events it was 1 of 6 against none of 6. The tables hold all runs of their sets, hit or not. The cause is not known. We cannot rule out that the loop makes it a little more likely.
+
+**Two changed copies of `ui`,** not in this repo, on the same day in an earlier set of 4 runs. "Newest wins" lets a new frame replace the one that waits. "One a refresh" also holds the input, like the loop:
+
+| p50, ms | Newest wins | One a refresh |
 |---|---:|---:|
-| Frames drawn for 3,276 refreshes | 3,398 | 6,715 |
-| CPU time of all threads in a second | 138 ms | 223 ms |
+| Single keys | 27 | 40, in a run that was not hit 26 |
+| Steady scroll | 32 | 41, in a run that was not hit 32 |
+| Flings | 28 | 41, in a run that was not hit 26 |
+| CPU time in a second of steady scroll | 225 | 144 |
 
-With each frame made heavier on purpose, steady scroll. This is an earlier set with the window in front, 3 runs each, at whatever place between two refreshes a run started. The two versions of `ui` were not built in quite the same way there:
+So a change in `ui` could still save 6 to 7 ms on single keys and flings, as it can send a frame later.
 
-| Extra work a frame | p50, Blood's / changed | Refreshes without a new frame | Refreshes that move by exactly the same distance |
-|---|---:|---:|---:|
-| None (the runs above) | 73 / 29 ms | 0 / 1 of 3,276 | 81% / 100% |
-| 10 ms CPU | 73 / 39 ms | 0 / 0 | 99% / 36% |
-| 12 ms GPU | 90 / 61 ms | 6 / 14 of 519 | 78% / 40% |
-| 20 ms GPU | 105 / 85 ms | 124 / 144 of 519 | 40% / 18% |
+**Correction.** This part once said that "newest wins" leaves out 304 of 4,330 refreshes in flings. That was mostly our bench: its events came up to 7 ms early or late, because macOS wakes a sleeping program late to save power. With exact timers it is 0 of 1,728, and 30 of 863 when each event is up to 4 ms late.
 
-- Main thread CPU for a frame, Blood's `ui`: 1.6 ms while typing and scrolling, 2.0 ms for a new page, slowest 1% 2.0 to 3.1 ms. With a stream 2.4 to 2.7 ms.
-- **The change helps** most when input comes faster than the screen refreshes, or while text streams. Blood's `ui` then has up to three frames waiting. For single keys, key repeat and flings it saves about 6 to 10 ms.
-- **It does nothing** for window resize.
-- **It hurts** even motion in flings and paging, and in steady scroll when a frame takes 10 ms or more. Two frames can fall into one refresh and none into the next. It also draws twice as many frames when input is faster than the screen, for 62% more CPU time. So it needs a limit of one frame a refresh before we use it.
-- Every shown time falls on a refresh, with and without the change. Tearing was not checked by eye.
-
-**Very long lines.** The editor holds a caret at the end of a line of 1 MB, the file pane shows column 65,000 of 400 lines of 64 KB each. Blood's `ui`, 2 runs each, before and after taking turns, 31 Dec 2026, the rest as above:
+**Very long lines.** The editor holds a caret at the end of a line of 1 MB, the file pane shows column 65,000 of 400 lines of 64 KB each. Blood's `ui`, 2 runs each, before and after taking turns, 31 Dec 2026, before the loop of the demo and the exact timers, the rest as above:
 
 | Input | Event to screen p50 / p99, before | Now | CPU a frame, before | Now | Refreshes without a new frame, before | Now |
 |---|---:|---:|---:|---:|---:|---:|
@@ -631,7 +656,7 @@ With each frame made heavier on purpose, steady scroll. This is an earlier set w
 
 The flings came to the end of the file early, so most of their delays cannot be told.
 
-Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens.
+Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens, a move to another screen. The loop knows the refreshes of one window only. Sleep and wake of the Mac were not tried.
 
 Checks of the parts, from programs that are not in this repo:
 
@@ -655,7 +680,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 210 pass on Linux. On the Mac 196, all there were then |
+| `tools/test.sh` | 215 pass, on Linux and on the Mac |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -671,8 +696,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
-`bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28. With the changed `ui` they passed before the themes came in, not run since. Copy and paste are not in it: they would change the clipboard of the user.
-With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass with the `ui` of 0.0.28.
+`bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
+With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass, with and without the loop.
 
 More runs by hand, after `tools/gate.sh`:
 

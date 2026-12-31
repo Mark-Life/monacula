@@ -1,0 +1,111 @@
+/// The screen of these tests refreshes every 100. A frame sent up to 60 after a refresh is taken by the next one, later by the one after it.
+namespace monacula.demo
+
+const EVERY: u64 = 100
+
+/// When each event is on the screen, and when each frame started.
+struct Ride { shown: Vec<u64>, starts: Vec<u64>, taken: Vec<u64> }
+
+/// The loop of the window: it waits for input, reads all that is there, draws for `work`, rests.
+priv fn ride(events: Vec<u64>, work: u64) -> Ride {
+    let r = Ride { shown: [], starts: [], taken: [] }
+    let at: u64 = 0
+    while r.shown.len() < events.len() {
+        let start = std.num.max(at, events[r.shown.len()])
+        let end = start + work
+        let first = (end + ahead(EVERY) + EVERY - 1) / EVERY * EVERY
+        let taken = if r.taken.len() == 0 { first } else { std.num.max(first, r.taken[r.taken.len() - 1] + EVERY) }
+        r.starts.push(start)
+        r.taken.push(taken)
+        while r.shown.len() < events.len() && events[r.shown.len()] <= start { r.shown.push(taken + EVERY) }
+        at = next_start(end, work, first, EVERY)
+    }
+    move r
+}
+
+priv fn events(count: u64, gap: u64, place: u64) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for i in 0..count { v.push(1000 + place + i * gap) }
+    v
+}
+
+priv fn missed(r: Ride) -> u64 { (r.taken[r.taken.len() - 1] - r.taken[0]) / EVERY + 1 - r.taken.len() }
+
+test "one event for each refresh: each frame starts at its event, wherever that falls" {
+    for place in 0..100 {
+        let e = events(60, EVERY, place)
+        let r = ride(e, 10)
+        for i in 10..60 { assert r.shown[i] - e[i] <= (if place <= 50 { 200 } else { 300 }) - place }
+        assert missed(r) == 0
+    }
+}
+
+test "input faster than the screen: one frame for each refresh, and none waits" {
+    for work in [10u64, 40, 70, 85] {
+        let e = events(400, 12, 0)
+        let r = ride(e, work)
+        assert missed(r) <= 1
+        for i in 5..r.starts.len() { assert r.taken[i] - r.starts[i] == work + ahead(EVERY) + 15 }
+    }
+}
+
+test "a frame that takes a whole refresh or more starts at once, as in `ui`" {
+    for work in [95u64, 120, 150] {
+        let r = ride(events(400, 12, 0), work)
+        for i in 1..r.starts.len() { assert r.starts[i] - r.starts[i - 1] <= work + 12 }
+    }
+}
+
+test "a frame after a pause starts at once" {
+    let e: Vec<u64> = [1000, 1250, 1777, 2391]
+    assert ride(e, 10).starts == e
+}
+
+/// A screen without a window. Each of the first `frames` looks finds one more frame, that took 10.
+struct Fake { now: u64 = 1065, work: u64 = 0, sent: u64 = 0, frames: u64, sleeps: Vec<u64> = [] }
+
+priv layer Screen.Fake(move st: std.sync.Shared<std.sync.Mutex<Fake>>): Screen {
+    fn sent(_window: u64) -> u64 {
+        std.sync.Shared.with_mutex<Fake, u64>(st, |mut f: Fake| -> u64 {
+            if f.sent < f.frames { f.sent += 1; f.now += 10; f.work += 10 }
+            f.sent
+        })
+    }
+    fn now() -> u64 { std.sync.Shared.with_mutex<Fake, u64>(st, |mut f: Fake| -> u64 { f.now }) }
+    fn after(ns: u64) -> u64 { (ns + EVERY - 1) / EVERY * EVERY }
+    fn every() -> u64 { EVERY }
+    fn work() -> u64 { std.sync.Shared.with_mutex<Fake, u64>(st, |mut f: Fake| -> u64 { f.work }) }
+    fn sleep(until: u64) -> () {
+        std.sync.Shared.with_mutex<Fake, ()>(st, |mut f: Fake| -> () { f.now = std.num.max(f.now, until); f.sleeps.push(until) })
+    }
+}
+
+/// Where the loop itself sleeps in 20 turns without a window.
+priv fn sleeps(off: bool, frames: u64, resized: bool = false) -> Vec<u64> needs { ui.WindowHost } {
+    let st = std.sync.Shared.new_mutex<Fake>(Fake { frames })
+    let got: Vec<u64> = []
+    provide { Screen.Fake(st.share()) } {
+        let r = ui.app.Runner.open_headless<u64, u64>()
+        let p = Pace.new(off)
+        let drawn: u64 = 0
+        for _ in 0..20 {
+            p.resized = resized
+            r.wake_now()
+            let _ = p.next(mut r, 0, mut drawn, { _, mut sh => sh.window_with(0, "", ui.app.WindowSpec.standard(100.0, 80.0)) }, { _, _, mut _v => () }, { mut _s, move _m, mut _c => () })
+        }
+        r.close()
+        got = std.sync.Shared.with_mutex<Fake, Vec<u64>>(st, |mut f: Fake| -> Vec<u64> { f.sleeps.clone() })
+    }
+    std.sync.Shared.release_mutex(move st)
+    move got
+}
+
+test "the loop rests after each frame, until 35 after a refresh, and only then" {
+    provide { ui.WindowHost } {
+        let at = sleeps(false, 12)
+        assert at.len() == 12 && at[0] == 1235
+        for i in 1..12 { assert at[i] == at[0] + i * EVERY }
+        assert sleeps(true, 12).len() == 0
+        assert sleeps(false, 12, true).len() == 0
+    }
+}

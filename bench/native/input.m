@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/event.h>
 #include <sys/resource.h>
 #include <dlfcn.h>
 
@@ -11,7 +12,7 @@ enum { MAX_POSTS = 16384 };
 static double posted[MAX_POSTS], want[MAX_POSTS];
 static int posts;
 static NSWindow *win;
-static double tick_at, tick_len;
+static double tick_at, tick_len, stray;
 static _Atomic bool live;
 
 @interface ProbeTick : NSObject @end
@@ -21,10 +22,13 @@ static _Atomic bool live;
 
 static void on_main(void (^f)(void)) { dispatch_sync(dispatch_get_main_queue(), f); }
 static void nap(double s) { [NSThread sleepForTimeInterval:s]; }
+// `mach_wait_until` comes back up to 7 ms late here, to save power. A critical timer is on time.
 static void until(double t) {
-    static mach_timebase_info_data_t b; if (!b.denom) mach_timebase_info(&b);
-    double left = t - CACurrentMediaTime();
-    if (left > 0) mach_wait_until(mach_absolute_time() + (uint64_t)(left * 1e9 * b.denom / b.numer));
+    static mach_timebase_info_data_t b; static int queue;
+    if (!b.denom) { mach_timebase_info(&b); queue = kqueue(); }
+    struct kevent64_s timer, done;
+    EV_SET64(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_CRITICAL, (int64_t)(t * 1e9 * b.denom / b.numer), 0, 0, 0);
+    if (t > CACurrentMediaTime()) kevent64(queue, &timer, 1, &done, 1, 0, NULL);
 }
 static double cpu_ms(void) {
     struct rusage u; getrusage(RUSAGE_SELF, &u);
@@ -81,7 +85,7 @@ static void scroll(const char *mode, double secs) {
     double x = places.file + 100, y = 300;
     int turn = 0;
     for (; at < start + secs; at = start + every * ++turn) {
-        until(at);
+        until(at + stray * drand48());
         double in = fmod(at - start, 1.0);
         int d = page ? 780 : fling ? (int)(500 * exp(-in / 0.25)) : 12;
         if (d < 1) continue;
@@ -266,7 +270,7 @@ void *drive(void *unused) {
     @autoreleasepool {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         srand48(7);
-        busy_cpu = atof(getenv("PROBE_CPU_MS") ?: "0") / 1e3; busy_gpu = atof(getenv("PROBE_GPU_MS") ?: "0") / 1e3;
+        busy_cpu = atof(getenv("PROBE_CPU_MS") ?: "0") / 1e3; busy_gpu = atof(getenv("PROBE_GPU_MS") ?: "0") / 1e3; stray = atof(getenv("PROBE_STRAY_MS") ?: "0") / 1e3;
         double opened = CACurrentMediaTime();
         id act = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"timing"];
         nap(0.5);
