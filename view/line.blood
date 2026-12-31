@@ -17,20 +17,27 @@ fn Slot.last(s: Slot, look: Look) -> u64 { s.first(look) + whole((s.width / look
 fn Slot.x(s: Slot, look: Look, column: u64) -> f32 { (column.to_f64() * look.wide().to_f64() - s.left).to_f32() }
 
 /// The part of a line that can be seen, read once for all that is drawn of it.
-pub struct Part { line: u64, at: monacula.text.Line, start: Spot, text: str, from: u64, to: u64 }
+pub struct Part { line: u64, at: monacula.text.Line, start: Spot, text: str, to: u64 }
 
 pub fn Part.of(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, slot: Slot) -> Part {
     let at = t.line(line)
     let first = slot.first(look)
     let start = if first == slot.from.column { slot.from } else { seek_in(rulers, t, line, at, look, std.u64.MAX, first) }
     let to = std.num.min(slot.to, at.to - at.from)
-    Part { line, at, start, text: read_until(t, at, start, look.stop(), slot.last(look), to), from: at.from + slot.from.at, to: at.from + to }
+    Part { line, at, start, text: read_until(t, at, start, look.stop(), slot.last(look), to), to: at.from + to }
+}
+
+/// The bytes that were read, with the end of the line if they reach it.
+fn Part.seen(p: Part) -> monacula.text.Range {
+    let from = p.at.from + p.start.at
+    let to = from + p.text.len()
+    monacula.text.Range { from, to: if to < p.to { to } else if p.to == p.at.to { p.at.next } else { p.to } }
 }
 
 /// A mark behind bytes `r` of the text, with `round` corners and a little lower than the line. It covers one cell more when it goes on in the next line.
 pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, r: monacula.text.Range, fill: ui.Color, round: bool = false) {
-    let ends = p.to == p.at.to
-    if r.from >= r.to || r.from >= (if ends { p.at.next } else { p.to }) || r.to <= p.from { return }
+    let (ends, seen) = (p.to == p.at.to, p.seen())
+    if r.from >= r.to || r.from >= seen.to || r.to <= seen.from { return }
     let least = slot.first(look).saturating_sub(1)
     let a = std.num.max(p.column(r.from, look, slot), least)
     let b = std.num.max(p.column(r.to, look, slot) + (if ends && r.to > p.at.to { 1 } else { 0 }), a)

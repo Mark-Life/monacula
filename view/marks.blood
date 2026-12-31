@@ -5,17 +5,17 @@ namespace monacula.view
 @derive(Copy, Eq)
 pub struct Mark { pub at: monacula.text.Range = monacula.text.Range {}, pub here: bool = false }
 
-/// The bytes on screen, in order: whole lines, but only the part that can be seen of very long ones.
+/// The bytes on screen, in order. Of a line that is wider than the pane only the part that can be seen.
 pub fn Pane.seen_bytes(p: Pane, c: monacula.code.Code, look: Look) -> Vec<monacula.text.Range> {
     let t = c.text()
     let out: Vec<monacula.text.Range> = []
     for x in p.shown(c, look) {
         let l = t.line(x.line)
         let r = monacula.text.Range { from: l.from + x.slot.from.at, to: if x.ends { l.next } else { l.from + x.slot.to } }
-        if x.ends && l.to - l.from >= LONG {
+        if x.k == 0 && x.ends && l.to - l.from > x.slot.last(look) - x.slot.first(look) {
             let from = p.seek(t, x.line, l, look, std.u64.MAX, x.slot.first(look))
             let to = p.seek(t, x.line, l, look, std.u64.MAX, x.slot.last(look))
-            r = monacula.text.Range { from: l.from + std.num.max(from.at, x.slot.from.at), to: std.num.min(l.from + to.at + 1, l.to) }
+            r = monacula.text.Range { from: l.from + from.at, to: if l.from + to.at < l.to { l.from + to.at + 1 } else { l.next } }
         }
         let n = out.len()
         if n > 0 && out[n - 1].to == r.from { out[n - 1].to = r.to } else { out.push(r) }
@@ -26,11 +26,11 @@ pub fn Pane.seen_bytes(p: Pane, c: monacula.code.Code, look: Look) -> Vec<monacu
 /// Takes marks for what is on screen, in order. Call before each frame: they do not move with the text.
 pub fn Pane.set_marks(mut p: Pane, move marks: Vec<Mark>) { p.marks = move marks }
 
-/// The marks that reach into the bytes `[from, to)`.
-fn Pane.marks_in(p: Pane, from: u64, to: u64) -> [Mark] from { p } {
+/// The marks that reach into these bytes.
+fn Pane.marks_in(p: Pane, r: monacula.text.Range) -> [Mark] from { p } {
     let all = p.marks.view_of()
-    let a = std.slice.partition_point(all) { m => m.at.to <= from }
-    let b = std.slice.partition_point(all) { m => m.at.from < to }
+    let a = std.slice.partition_point(all) { m => m.at.to <= r.from }
+    let b = std.slice.partition_point(all) { m => m.at.from < r.to }
     all[a..std.num.max(a, b)]
 }
 
