@@ -1,0 +1,99 @@
+/// usage: roles FILE...: our kind and the role of the compiler for each word and sign of real files of Blood. Prints where the two differ; fails at a pair that is not in `accepted.blood`.
+namespace monacula.colors.roles
+
+struct Pair { role: str, kind: str, words: u64 = 0, seen: Map<str, u64> = Map.new(), first: str = "" }
+
+fn role_name(r: blood.diag.Role) -> str {
+    match r {
+        .Kw => "keyword", .Fx => "effect", .Ty => "type", .Pth => "path", .Str => "string", .Num => "number", .Com => "comment", .Doc => "doc"
+        .Att => "attribute", .Var => "variant", .Pun => "sign", .Fnn => "function", _ => "text"
+    }
+}
+
+/// The number of a role for each byte. None if the compiler cannot read the file: it gives plain lines then.
+fn roles(src: str) -> Option<Vec<blood.diag.Role>> {
+    if (try blood.parse_lex_for_parse(src)) is .Err(_) { return .None }
+    let all: Vec<blood.diag.Role> = []
+    for l in blood.diag.highlight_blood(src) {
+        for x in l.spans { for _ in 0..x.text.len() { all.push(x.style.role) } }
+        while all.len() < src.len() && (src.byte(all.len()) == '\r' || src.byte(all.len()) == '\n') { all.push(.Txt); if src.byte(all.len() - 1) == '\n' { break } }
+    }
+    if all.len() == src.len() { .Some(all) } else { .None }
+}
+
+fn kinds(mut e: monacula.colors.Engine, src: [u8]) -> Vec<monacula.colors.Kind> {
+    let s = monacula.colors.States.new()
+    let lang = monacula.colors.Lang.named("blood") ?? monacula.colors.PLAIN
+    let all: Vec<monacula.colors.Kind> = []
+    let tokens: Vec<monacula.colors.Token> = []
+    let at: u64 = 0
+    while at < src.len {
+        let to = std.num.min(std.bytes.find_byte(src, at, src.len, '\n') + 1, src.len)
+        if at == 0 { e.open(s, lang, monacula.colors.START, to) } else { e.next(to - at) }
+        e.put(src[at..to])
+        tokens.clear()
+        while !e.run(std.u64.MAX, mut tokens) {}
+        let _ = e.close(mut s)
+        for t in tokens { for _ in 0..t.len() { all.push(t.kind()) } }
+        while all.len() < to { all.push(monacula.colors.NONE) }
+        at = to
+    }
+    all
+}
+
+fn is_name(c: u8) -> bool { std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '_' }
+
+fn line_at(src: str, at: u64) -> str {
+    let b: [u8] = src
+    let from = at
+    while from > 0 && b[from - 1] != '\n' { from -= 1 }
+    let to = std.bytes.find_byte(b, at, b.len, '\n')
+    std.text.trim(src[from..to]).clone()
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let all: Map<str, Pair> = Map.new()
+        let e = monacula.colors.Engine.new()
+        let (files, lines, words, skipped): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for path in std.os.args() {
+            let src = std.text.from_utf8(std.sys.Fs.read(path)?) catch { _ => { skipped += 1; continue } }
+            let .Some(want) = roles(src) else { skipped += 1; continue }
+            let got = kinds(mut e, src)
+            files += 1
+            let at: u64 = 0
+            while at < src.len() {
+                let c = src.byte(at)
+                let to = at + 1
+                if is_name(c) { while to < src.len() && is_name(src.byte(to)) { to += 1 } } else if c <= ' ' || c >= 128 { if c == '\n' { lines += 1 }; at = to; continue }
+                let (role, kind) = (role_name(want[at]), got[at].name())
+                words += 1
+                let key = "$role|$kind"
+                if !all.contains(key) { all.insert(key.clone(), Pair { role, kind, first: "$path: ${line_at(src, at)}" }) }
+                let p = all.remove(key) ?? continue
+                p.words += 1
+                let word = src[at..to].clone()
+                p.seen.insert(word.clone(), (p.seen.lookup(word) ?? 0) + 1)
+                all.insert(key, move p)
+                at = to
+            }
+        }
+        std.sys.Stdio.write_out("$files files, $lines lines, $words words and signs, $skipped files left out\n")?
+        let list: Vec<Pair> = []
+        let unknown: u64 = 0
+        all.for_each() { _, p => list.push(p.clone()) }
+        list.sort_by() { a, b => b.words.cmp(a.words) }
+        for p in list {
+            let why = reason(p.role, p.kind)
+            if why is .Some(x) && x.is_empty() { continue }
+            if why is .None { unknown += 1 }
+            let top: Vec<(str, u64)> = []
+            p.seen.for_each() { w, n => top.push((w.clone(), n)) }
+            top.sort_by() { a, b => b.1.cmp(a.1) }
+            let s = ""
+            for i in 0..std.num.min(top.len(), 8) { s.push(" ${top[i].0}:${top[i].1}") }
+            std.sys.Stdio.write_out("${p.words} ${p.role} is ${p.kind} here:$s\n    ${why ?? "UNKNOWN, first in ${p.first}"}\n")?
+        }
+        if unknown == 0 && files > 0 { 0 } else { 1 }
+    }
+}

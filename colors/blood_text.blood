@@ -1,0 +1,134 @@
+/// The strings and characters of Blood, with their escapes and holes.
+/// After `blood.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+fn Blood.close_hole(mut s: Blood, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+    s.text = s.around
+    let hole = s.holes.pop() ?? 0
+    s.around = (hole >> 14).to_u8()
+    s.braces = (hole & 0x3fff).to_u32()
+    if s.at < n { s.string(b, n, s.at, mut pen, mut out) }
+}
+
+/// Goes on at `from` in a string whose token starts at `s.at`, to its end or to a hole.
+@inline(never)
+fn Blood.string(mut s: Blood, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    s.after(DONE)
+    while true {
+        at = find4(b, n, at, '"', '\\', '$', '$')
+        if at >= n { break }
+        let (c, c2) = (b[at], b[at + 1])
+        if c == '"' {
+            if s.text == IN_BLOCK_STRING && (c2 != '"' || b[at + 2] != '"') {
+                at += 1
+                continue
+            }
+            at += if s.text == IN_BLOCK_STRING { 3 } else { 1 }
+            s.text = 0
+            break
+        }
+        if c == '$' && c2 != '$' && c2 != '{' && c2 < 128 && !starts_tag(c2) {
+            at += 1
+            continue
+        }
+        let hole = c == '$' && c2 == '{'
+        if hole && (s.holes.len() >= MOST_AROUND || s.braces > MOST_BRACES) {
+            at += 1
+            continue
+        }
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        if hole {
+            s.at = at + 2
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+            if s.braces > 0 { s.holes.push((s.around.to_u16() << 14) | s.braces.to_u16()) }
+            s.around = s.text
+            s.braces = 1
+            s.text = 0
+            s.before = WANTS
+            return
+        }
+        let kind = monacula.colors.kind.STRING_ESCAPE
+        if c == '\\' { at = escape_end(b, n, at) } else if c2 == '$' { at += 2 } else {
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, at + 1, mut out)
+            at = word_end(b, n, at + 1)
+            kind = monacula.colors.kind.VARIABLE
+        }
+        pen.emit(b, kind, at, mut out)
+        start = at
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at
+}
+
+/// The same for a string of bytes, which goes on in the next line, and for a character, which does so only behind a `\`.
+@inline(never)
+fn Blood.quoted(mut s: Blood, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at, kind) = (s.at, from, s.text)
+    let ends: (u8, u8, u8) = if kind == IN_LETTER { ('\'', '\n', '\r') } else { ('"', '"', '"') }
+    // As in Pierre: a character that came from the line before and runs to the end of the text stays open.
+    let open = kind == IN_BYTES || from == 0
+    s.text = 0
+    while true {
+        at = find4(b, n, at, ends.0, '\\', ends.1, ends.2)
+        if at >= n {
+            if open { s.text = kind }
+            break
+        }
+        if b[at] == ends.0 {
+            at += 1
+            break
+        }
+        if b[at] != '\\' { break }
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        at = escape_end(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        start = at
+        if at == n && (b[at - 1] == '\n' || b[at - 1] == '\r') { s.text = kind }
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at
+}
+
+/// Goes on in an open raw string.
+fn Blood.raw_text(mut s: Blood, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (to, closed) = raw_end(b, n, s.at, s.raw - 1)
+    pen.emit_some(b, monacula.colors.kind.STRING, s.at, to, mut out)
+    s.at = to
+    if closed { s.raw = 0 }
+}
+
+/// `r"`, `r#"` and `b"`: false if this is a name.
+@inline(always)
+fn Blood.prefixed(mut s: Blood, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let (from, c2) = (s.at, b[s.at + 1])
+    if c != 'r' {
+        if c2 != '"' || (b[from + 2] == '"' && b[from + 3] == '"') { return false }
+        s.text = IN_BYTES
+        s.quoted(b, n, from + 2, mut pen, mut out)
+    } else {
+        if c2 != '"' && c2 != '#' { return false }
+        let to = hashes_end(b, n, from + 1, std.u32.MAX)
+        if b[to] != '"' { return false }
+        s.raw = (to - from).to_u32()
+        s.at = to + 1
+        pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+        if s.at < n { s.raw_text(b, n, mut pen, mut out) }
+    }
+    s.params.pattern = false
+    s.after(DONE)
+    true
+}
+
+/// Past the escape at `from`: a line break, `\x7f`, `\u{1f600}`, or a `\` and one character.
+@inline(never)
+priv fn escape_end(b: [u8], n: u64, from: u64) -> u64 {
+    let c = b[from + 1]
+    if c == 'x' { return hex_end(b, n, from + 2, 2) }
+    if c == 'u' && b[from + 2] == '{' {
+        let at = hex_end(b, n, if b[from + 3] == '+' { from + 4 } else { from + 3 }, 8)
+        if at < n && b[at] == '}' { return at + 1 }
+    }
+    past_break(b, n, from)
+}

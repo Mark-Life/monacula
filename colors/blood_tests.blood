@@ -13,4 +13,66 @@ const BLOOD: [str; 9] = [
     "fn \u{e9}(\u{540d}: \"$$\u{e9}\u{540d}-\", mut view a, b { c, d }, e = f<g, h>, i; j)\r\n"
 ]
 
-test "Blood, cut at every byte" { assert equal(["blood"], BLOOD) }
+/// The kind of the token that holds the first `word` in the text.
+fn kind_of(text: str, word: str) -> str {
+    let e = monacula.colors.Engine.new()
+    let at = std.text.find(text, word) ?? return "no such word"
+    let from: u64 = 0
+    for line in rows(mut e, "blood", std.bytes.of_str(text), std.u64.MAX) {
+        let to = from
+        for t in line { to += t.len(); if to > at { return t.kind().name() } }
+        from = std.bytes.find_byte(text, from, text.len(), '\n') + 1
+    }
+    "none"
+}
+
+fn wrong(cases: [(str, str, str)]) -> Vec<str> {
+    let all: Vec<str> = []
+    for (text, word, want) in cases {
+        let got = kind_of(text, word)
+        if got != want { all.push("$text : $word is $got, not $want") }
+    }
+    all
+}
+
+test "words are keywords only where the compiler takes them as such" {
+    assert wrong([
+        ("let from = 1", "from", "variable"), ("let quote = b", "quote", "variable"), ("layer.push(a)", "layer", "variable"), ("a.default", "default", "property")
+        ("test \"a\" from b {", "from", "keyword"), ("quote { a }", "quote", "keyword"), ("layer A.B(): C {", "layer", "keyword.declaration.effect"), ("a ?? default(b)", "default", "function")
+        ("fn all(a: b)", "all", "function.definition"), ("let x = all {", "all", "keyword.control"), ("if all { }", "all", "variable"), ("all: u64", "all", "variable")
+        ("scope { }", "scope", "keyword.control"), ("scope(max_concurrency = 4) {", "scope", "keyword.control"), ("scope(a)", "scope", "function"), ("scope(a == b)", "scope", "function")
+        ("fn f() needs { A }", "needs", "keyword.effect"), ("fn f() fails { A }", "fails", "keyword.effect"), ("let needs = 1", "needs", "variable")
+        ("for a in b {", "in", "keyword.control"), ("a is .B", "is", "keyword"), ("let is = 1", "is", "variable"), ("f(in: 1)", "in:", "variable")
+        ("type A = B", "type", "keyword.declaration"), ("let type = 1", "type", "variable"), ("x = try a", "try", "keyword.control.effect"), ("fail .A", "fail", "keyword.effect"), ("a catch { _ => b }", "catch", "keyword.control.effect")
+        ("a: buf<u8, 4>", "buf", "type.builtin"), ("buf < 4", "buf", "variable"), ("r#fn(a)", "r#fn", "function"), ("let str: str", "str:", "variable"), ("let a: str", "str", "type.builtin")
+    ]) == []
+}
+
+test "types, constants, enum cases and modules" {
+    assert wrong([
+        ("a.MAX_LEN", "MAX_LEN", "constant"), ("MAX", "MAX", "constant"), ("Vec.new()", "Vec", "type"), ("G(h)", "G", "type")
+        ("f(.Some(a))", "Some", "variant"), ("Option.Some(a)", "Some", "variant"), ("Option.Some(a)", "Option", "type"), ("Option<u8>.None", "None", "variant"), ("BirScalar.U64", "U64", "variant"), ("U256.MAX", "MAX", "constant")
+        ("std.sys.Fs.read(a)", "std", "namespace"), ("std.sys.Fs.read(a)", "sys", "namespace"), ("std.sys.Fs.read(a)", "Fs", "type"), ("std.sys.Fs.read(a)", "read", "function.method"), ("std.test.r#fn.X", "r#fn", "namespace"), ("a..MAX", "a", "variable"), ("a.b..C", "a", "variable")
+        ("a.b_of_a_long_name.and_another.Type", "a", "namespace"), ("a.b_of_a_long_name.and_another()", "a", "variable")
+        ("enum A { B(C), D { e: F }, G }", "B", "variant"), ("enum A { B(C), D { e: F }, G }", "C", "type"), ("enum A { B(C), D { e: F }, G }", "D", "variant"), ("enum A { B(C), D { e: F }, G }", "F", "type"), ("enum A { B(C), D { e: F }, G }", "G", "variant")
+        ("enum A {\n    B\n    C(D)\n}\nE", "C", "variant"), ("enum A {\n    B\n}\nE", "E", "type")
+    ]) == []
+}
+
+test "calls, holes, escapes, attributes and `_`" {
+    assert wrong([
+        ("f<A, [u8]>(b)", "f", "function"), ("a.f<fn(B) -> C>(b)", "f", "function.method"), ("f < b > (c)", "f", "variable"), ("a.f < (b)", "f", "property")
+        ("\"a $$b c\"", "$$", "punctuation.special"), ("\"a $$b c\"", "b", "variable"), ("\"a $${b.c()} d\"", "c", "function.method"), ("\"a $$$$ d\"", "$$", "string.escape")
+        ("\"\\x7f\"", "7f", "string.escape"), ("\"\\u{1f388}\"", "388", "string.escape"), ("'\\n'", "n", "string.escape")
+        ("_ => a", "_", "keyword.wildcard"), ("let _a = 1", "_a", "variable"), ("@std.cli.Command(a: 1)", "Command", "attribute"), ("@#test", "test", "attribute")
+    ]) == []
+}
+
+test "Blood, cut at every byte and paused at every token" {
+    let e = monacula.colors.Engine.new()
+    for text in BLOOD {
+        let b = std.bytes.of_str(text)
+        for n in 1..=b.len() { assert rows(mut e, "blood", b[0..n], std.u64.MAX) == rows(mut e, "blood", b[0..n], 1) }
+        for n in 1..b.len() { assert rows(mut e, "blood", b[n..b.len()], std.u64.MAX) == rows(mut e, "blood", b[n..b.len()], 1) }
+    }
+}
