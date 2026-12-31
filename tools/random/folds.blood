@@ -1,0 +1,178 @@
+/// Folds against a plain list of them, and each block against a search that starts at its line.
+namespace monacula.random
+
+@derive(Copy)
+struct Mark { at: u64, opens: bool }
+
+/// Brackets of a line that are code, by the token of each byte.
+priv fn marks_of(d: Doc, line: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let l = d.c.text().line(line)
+    if l.next - l.from > 4096 { return out }
+    let at = l.from
+    let kind: Vec<bool> = []
+    for t in d.c.tokens(line) { for _ in 0..t.len() { kind.push(t.kind().is_prose()) } }
+    for i in l.from..l.to {
+        let b = d.bytes[i]
+        if (b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}') && !(i - at < kind.len() && kind[i - at]) { out.push(Mark { at: i, opens: b == '(' || b == '[' || b == '{' }) }
+    }
+    out
+}
+
+/// Columns of the indent, or none for a line without text.
+priv fn indent_of(d: Doc, line: u64) -> Option<u64> {
+    let l = d.c.text().line(line)
+    let n: u64 = 0
+    for i in l.from..l.to {
+        let b = d.bytes[i]
+        if b == ' ' || b == '\r' { n += 1 } else if b == '\t' { n = (n / d.look.tab + 1) * d.look.tab } else { return .Some(n) }
+    }
+    .None
+}
+
+/// The last line that belongs to a line, or the line itself.
+fn block_of(d: Doc, line: u64) -> u64 {
+    let lines = d.c.text().lines()
+    let last = line
+    let depth: u64 = 0
+    for m in marks_of(d, line) { if m.opens { depth += 1 } else { depth = depth.saturating_sub(1) } }
+    if depth > 0 {
+        // The first bracket that stays open closes last.
+        for n in line + 1..lines {
+            let all = marks_of(d, n)
+            for m in all {
+                if m.opens { depth += 1 } else { depth -= 1 }
+                if depth > 0 { continue }
+                let first = !std.slice.any(d.bytes.view_of()[d.c.text().line(n).from..m.at]) { b => b != ' ' && b != '\t' && b != ')' && b != ']' && b != '}' }
+                let left: u64 = 0
+                for x in all { if x.opens { left += 1 } else { left = left.saturating_sub(1) } }
+                last = if first || left > 0 { n - 1 } else { n }
+                break
+            }
+            if depth == 0 { break }
+        }
+        if depth > 0 { for n in line + 1..lines { if indent_of(d, n).is_some() { last = n } } }
+    }
+    let .Some(here) = indent_of(d, line) else { return last }
+    for n in line + 1..lines {
+        let .Some(columns) = indent_of(d, n) else { continue }
+        if columns <= here { break }
+        last = std.num.max(last, n)
+    }
+    last
+}
+
+fn is_hidden(d: Doc, line: u64) -> bool { std.slice.any(d.folds.view_of()) { f => f.line < line && line <= f.last } }
+
+/// Opens or closes one block, or all. Large texts are left out: the slow search takes a square.
+fn fold_turn(mut d: Doc, mut e: monacula.languages.Engine, mut seed: u64) -> Option<str> {
+    let lines = d.c.text().lines()
+    if lines > 1500 || d.bytes.len() > 60_000 { return .None }
+    while !d.work(mut e, 1 + next(mut seed, 60_000)) {}
+    let was = d.pane.caret()
+    let gone = is_hidden(d, d.c.text().line_of(was))
+    if one_in(mut seed, 12) { d.pane.open_all(d.c, d.look); d.folds = [] } else if one_in(mut seed, 8) && lines < 200 {
+        d.pane.fold_all(d.c, d.look)
+        d.folds = []
+        for n in 0..lines {
+            let last = block_of(d, n)
+            if last > n && !std.slice.any(d.folds.view_of(), { f => n <= f.last && last > f.last }) { d.folds.push(monacula.view.Fold { line: n, last }) }
+        }
+    } else {
+        let line = next(mut seed, lines)
+        if is_hidden(d, line) { return .None }
+        d.pane.toggle_fold(d.c, d.look, line)
+        let kept: Vec<monacula.view.Fold> = []
+        let open = true
+        for f in d.folds { if f.line == line { open = false } else { kept.push(f) } }
+        if open {
+            let last = block_of(d, line)
+            if last > line {
+                kept = []
+                for f in d.folds { if !(f.line > line && f.line <= last && f.last > last) { kept.push(f) } }
+                kept.push(monacula.view.Fold { line, last })
+                kept.sort_by_key() { f => f.line }
+            }
+        }
+        d.folds = move kept
+    }
+    while !d.work(mut e, 1 + next(mut seed, 60_000)) {}
+    if folds_are_wrong(d) is .Some(w) { return .Some(w) }
+    if signs_are_wrong(d) is .Some(w) { return .Some(w) }
+    if pair_is_wrong(d) is .Some(w) { return .Some(w) }
+    if !is_hidden(d, d.c.text().line_of(was)) && d.pane.caret() != was { return .Some("a fold moved the caret") }
+    // Three clicks on a line that hides others put the caret behind its break.
+    if !gone && is_hidden(d, d.c.text().line_of(d.pane.caret())) { return .Some("the caret is in a fold") }
+    .None
+}
+
+/// Each line with a sign starts a block, and in a small text each block has one.
+priv fn signs_are_wrong(d: Doc) -> Option<str> {
+    for r in d.pane.seen(d.c, d.look) { for n in d.c.starts(r, d.look.tab) { if block_of(d, n) == n { return .Some("a sign at line $n, which starts no block") } } }
+    let lines = d.c.text().lines()
+    if lines > 200 { return .None }
+    let all = d.c.starts(monacula.text.Range { from: 0, to: lines }, d.look.tab)
+    for n in 0..lines { if (block_of(d, n) > n) != all.contains(n) { return .Some("the sign of line $n") } }
+    .None
+}
+
+fn folds_are_wrong(d: Doc) -> Option<str> {
+    let now = d.pane.folds()
+    for i in 0..std.num.min(now.len, d.folds.len()) { if now[i] != d.folds[i] { return .Some("fold $i: ${now[i].line} to ${now[i].last}, not ${d.folds[i].line} to ${d.folds[i].last}") } }
+    if now.len != d.folds.len() { .Some("${now.len} folds, not ${d.folds.len()}") } else { .None }
+}
+
+/// What an edit does to the list: a fold with a changed line in it opens, but not for an edit inside of its first line.
+fn Doc.refold(mut d: Doc, x: monacula.text.Change) {
+    let kept: Vec<monacula.view.Fold> = []
+    let end = x.line + x.old_lines
+    for f in d.folds {
+        if f.last < x.line || (f.line == x.line && x.old_lines == 1 && x.new_lines == 1) { kept.push(f) } else if f.line >= end { kept.push(monacula.view.Fold { line: f.line + x.new_lines - x.old_lines, last: f.last + x.new_lines - x.old_lines }) }
+    }
+    d.folds = move kept
+}
+
+/// What a caret or a hit at a byte has opened.
+fn Doc.opened(mut d: Doc, byte: u64) {
+    let at = d.c.text().line_of(byte)
+    let kept: Vec<monacula.view.Fold> = []
+    for f in d.folds { if !(f.line < at && at <= f.last) { kept.push(f) } }
+    d.folds = move kept
+}
+
+/// A click can hit the sign of a fold: then the pane tells what it did.
+fn clicked(mut d: Doc, mut e: monacula.languages.Engine, x: monacula.view.Event) -> Option<str> {
+    let (was, gutter) = (d.pane.select, d.pane.gutter(d.c, d.look))
+    let .Down { x: at, .. } = x else { return .None }
+    if at >= gutter && d.folds.is_empty() { return .None }
+    while !d.work(mut e, 60_000) {}
+    if folds_are_wrong(d) is .None { return .None }
+    if at < gutter && !d.look.folds { return .Some("a fold without a sign") }
+    let all = d.pane.folds()
+    let count = all.len
+    if count > d.folds.len() + 1 { return .Some("one click closed more than one fold") }
+    if count > d.folds.len() && was != d.pane.select && !(d.pane.select.from == d.pane.select.to) { return .Some("a click on a sign selects") }
+    d.folds = all.to_vec()
+    .None
+}
+
+/// The bracket that belongs to the one at the caret.
+fn pair_is_wrong(d: Doc) -> Option<str> {
+    if !d.pane.focused || d.c.text().lines() > 1500 || longest(d) >= 4096 { return .None }
+    let at = d.pane.caret()
+    let line = d.c.text().line_of(at)
+    let all: Vec<Mark> = []
+    for n in 0..d.c.text().lines() { all.append_copy(marks_of(d, n)) }
+    let k = std.slice.find_index(all.view_of()) { m => m.at + 1 == at } ?? std.slice.find_index(all.view_of()) { m => m.at == at } ?? all.len()
+    let want: Option<monacula.code.Pair> = .None
+    if k < all.len() {
+        let depth: u64 = 0
+        let i = k
+        loop {
+            if all[i].opens == all[k].opens { depth += 1 } else { depth -= 1 }
+            if depth == 0 { want = .Some(if all[k].opens { monacula.code.Pair { open: all[k].at, close: all[i].at } } else { monacula.code.Pair { open: all[i].at, close: all[k].at } }); break }
+            if all[k].opens { i += 1; if i == all.len() { break } } else { if i == 0 { break }; i -= 1 }
+        }
+    }
+    if d.pane.pair(d.c) == want { .None } else { .Some("the bracket that belongs to the one at byte $at, line $line") }
+}

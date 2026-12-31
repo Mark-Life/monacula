@@ -1,0 +1,144 @@
+/// Hits against a search that starts at each byte of the whole text.
+namespace monacula.random
+
+const PATTERNS: [str; 12] = ["[a-z]+", "\\d+", "^\\s+", "\\w+$", "a|a.*z", "(const|let) \\w", ".", "x*", "[^ ]+ ", "\"[^\"]*\"", "\\bif\\b", ".*\u{65e5}"]
+
+fn a_query(d: Doc, mut seed: u64) -> monacula.find.Query {
+    let regex = one_in(mut seed, 3)
+    let (same_case, whole_words) = (one_in(mut seed, 2), one_in(mut seed, 3))
+    if regex { return monacula.find.Query { text: PATTERNS[next(mut seed, 12)].clone(), same_case, whole_words, regex } }
+    let from = next(mut seed, d.bytes.len() + 1)
+    let part = std.text.from_utf8_lossy(d.bytes.view_of()[from..std.num.min(from + 1 + next(mut seed, [3u64, 12][next(mut seed, 2)]), d.bytes.len())])
+    let text = if one_in(mut seed, 8) { "aa" } else if one_in(mut seed, 2) { part.upper() } else { part.clone() }
+    monacula.find.Query { text, same_case, whole_words, regex }
+}
+
+priv fn stands(b: [u8], at: u64, q: monacula.find.Query) -> Option<u64> {
+    let i = at
+    for c in q.text.chars() {
+        let forms: Vec<Vec<u8>> = [one(c)]
+        if !q.same_case {
+            let (low, high) = (one(std.text.lower_char(c)), one(std.text.upper_char(c)))
+            if low.len() == high.len() { forms = [low.clone(), high.clone()] }
+        }
+        let n = forms[0].len()
+        if i + n > b.len { return .None }
+        let same = std.slice.any(forms.view_of()) { f => std.slice.eq(b[i..i + n], f.view_of()) }
+        if !same { return .None }
+        i += n
+    }
+    if q.whole_words && ((letter_ends(b, at) && letter_starts(b, at)) || (letter_ends(b, i) && letter_starts(b, i))) { return .None }
+    .Some(i)
+}
+
+/// What starts at a byte, or ends there: a letter, a digit, `_`, an accent, or bytes that are no character.
+priv fn letter_starts(b: [u8], at: u64) -> bool {
+    if at >= b.len { return false }
+    for n in 1..5u64 {
+        if at + n > b.len { break }
+        let s = std.text.from_utf8_lossy(b[at..at + n])
+        if std.slice.eq(std.bytes.of_str(s).view_of(), b[at..at + n]) { return regex.is_word_scalar(std.text.decode_char(s, 0).c) }
+    }
+    true
+}
+priv fn letter_ends(b: [u8], at: u64) -> bool {
+    for n in 1..5u64 {
+        if n > at { break }
+        if (b[at - n] & 0xC0u8) != 0x80u8 { return letter_starts(b[at - n..at], 0) }
+    }
+    at > 0
+}
+
+priv fn one(c: u32) -> Vec<u8> { let b: Vec<u8> = []; let _ = b.push_scalar(c); b }
+
+fn all_hits(b: [u8], q: monacula.find.Query) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    if q.text.is_empty() { return out }
+    if q.regex { return by_line(b, q) }
+    let at: u64 = 0
+    while at < b.len {
+        if stands(b, at, q) is .Some(to) { out.push(monacula.text.Range { from: at, to }); at = to } else { at += 1 }
+    }
+    out
+}
+
+/// Each line whole, from its start.
+priv fn by_line(b: [u8], q: monacula.find.Query) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    let s = regex.Scratch.new()
+    try {
+        let m = regex.Matcher.compile(if q.same_case { q.text.clone() } else { "(?i)${q.text}" }, regex.CompileOptions { word: q.whole_words })?
+        let t = monacula.text.Text.of(b.to_vec())
+        for n in 0..t.lines() {
+            let l = t.line(n)
+            let at: u64 = 0
+            let line = b[l.from..l.to]
+            while at < line.len {
+                let .Some(x) = m.find_bytes_at_scratch(line, at, mut s) else { break }
+                if x.lo == x.hi { at = x.lo + 1; while at < line.len && (line[at] & 0xC0u8) == 0x80u8 { at += 1 }; continue }
+                out.push(monacula.text.Range { from: l.from + x.lo, to: l.from + x.hi })
+                at = x.hi
+            }
+        }
+    } catch { _ => () }
+    out
+}
+
+/// A new query, a step, or the way to a hit from a random place.
+fn search_turn(mut d: Doc, mut seed: u64) -> Option<str> {
+    if one_in(mut seed, 3) {
+        let q = a_query(d, mut seed)
+        let _ = d.find.set(d.c.text(), q.clone())
+        d.asked = move q
+        return .None
+    }
+    let seen = d.pane.seen_bytes(d.c, d.look)
+    if one_in(mut seed, 2) { let _ = d.find.work(d.c.text(), seen, next(mut seed, 200_000)); return .None }
+    let (from, back) = (next(mut seed, d.bytes.len() + 1), one_in(mut seed, 2))
+    d.find.go(from, back)
+    // A search that has missed a change sees that in `work`.
+    let _ = d.find.work(d.c.text(), seen, 1)
+    let got = d.find.take()
+    while got is .Waits { let _ = d.find.work(d.c.text(), seen, 1 + next(mut seed, 100_000)); got = d.find.take() }
+    if longest(d) >= 2048 && d.asked.regex { return .None }
+    // `aa` in `aaaa`: which ones count is known when all before them is searched.
+    if !d.find.is_done() && overlaps(d.asked) { return .None }
+    let all = all_hits(d.bytes, d.asked)
+    let k = std.slice.partition_point(all.view_of()) { r => r.from < from }
+    let want = if back { if k > 0 { k - 1 } else { all.len() } } else { k }
+    let turned = want >= all.len()
+    if all.is_empty() { return if got is .None { .None } else { .Some("a hit for \"${d.asked.text}\", which has none") } }
+    if turned { want = if back { all.len() - 1 } else { 0 } }
+    if got != (monacula.find.Found.Hit { at: all[want], turned }) { return .Some("the hit for \"${d.asked.text}\" from byte $from, back $back: not ${all[want].from}") }
+    d.pane.show_range(d.c, d.look, all[want])
+    d.opened(all[want].from)
+    d.opened(all[want].to)
+    if one_in(mut seed, 2) { return .None }
+    caret_is_hidden(d)
+}
+
+fn longest(d: Doc) -> u64 {
+    let n: u64 = 0
+    for i in 0..d.c.text().lines() { let l = d.c.text().line(i); n = std.num.max(n, l.to - l.from) }
+    n
+}
+
+/// Finishes the search. A pattern sees a line longer than a block in parts, so then only the shape of the hits is looked at.
+fn hits_are_wrong(mut d: Doc, mut seed: u64) -> Option<str> {
+    while !d.find.work(d.c.text(), [], 1 + next(mut seed, 300_000)) {}
+    let all = d.find.hits(monacula.text.Range { from: 0, to: d.bytes.len() })
+    if all.len() != d.find.count() { return .Some("the count of hits") }
+    if longest(d) >= 2048 && d.asked.regex { return .None }
+    let want = all_hits(d.bytes, d.asked)
+    for i in 0..std.num.min(all.len(), want.len()) { if all[i] != want[i] { return .Some("hit $i of \"${d.asked.text}\", regex ${d.asked.regex}: ${all[i].from} to ${all[i].to}, not ${want[i].from} to ${want[i].to}") } }
+    if all.len() != want.len() { return .Some("${all.len()} hits of \"${d.asked.text}\", regex ${d.asked.regex}, not ${want.len()}") }
+    if want.len() > 0 { let i = next(mut seed, want.len()); if d.find.number(want[i].from) != .Some(i) { return .Some("the number of hit $i") } }
+    .None
+}
+
+/// Can a hit start inside of another one?
+priv fn overlaps(q: monacula.find.Query) -> bool {
+    let b = std.bytes.of_str(q.text.lower())
+    for n in 1..b.len() { if std.slice.eq(b.view_of()[0..n], b.view_of()[b.len() - n..b.len()]) { return true } }
+    q.regex
+}

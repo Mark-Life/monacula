@@ -1,0 +1,148 @@
+/// Parts of a text that can be folded away. A line starts a block when a bracket is still open at its end, or when the
+/// next line with text stands further to the right; the longer one counts. A bracket that nothing closes goes to the last line with text. Lines are gone through once, from top to bottom.
+namespace monacula.code
+
+/// Lines `line + 1` to `last` belong to `line`.
+@derive(Copy, Eq)
+pub struct Block { pub line: u64 = 0, pub last: u64 = 0 }
+
+/// Brackets in a line that is longer do not count here, so a step and a frame stay short.
+pub const WIDE: u64 = 4096
+
+@derive(Copy)
+struct Dent { line: u64, columns: u64 }
+
+/// A bracket that closed one of a line above. `first`: nothing but others that close stand before it.
+@derive(Copy)
+struct Closed { line: u64, first: bool }
+
+/// A search for one block or for all of them, in steps.
+pub struct Blocks {
+    /// Only the block of this line.
+    priv one: Option<u64> = .None
+    /// The next line.
+    priv line: u64 = 0
+    /// One behind the last line with text.
+    priv ink: u64 = 0
+    priv tab: u64 = 4
+    /// The lines of the brackets that are open.
+    priv open: Vec<u64> = []
+    /// Lines that wait for one that stands no further to the right.
+    priv dents: Vec<Dent> = []
+    /// The last line of the block of each line from `start` on, or 0.
+    priv start: u64 = 0
+    priv last: Vec<u64> = []
+    priv round: u64 = 0
+}
+
+pub fn Blocks.of(line: u64, tab: u64) -> Blocks { Blocks { one: .Some(line), line, start: line, tab } }
+pub fn Blocks.all(tab: u64) -> Blocks { Blocks { tab } }
+
+pub fn Blocks.is_all(f: Blocks) -> bool { f.one is .None }
+
+/// The line where the search stands. A change from there on does it no harm.
+pub fn Blocks.at(f: Blocks) -> u64 { f.line }
+
+/// Goes on for about `bytes` bytes. True when all is known. Lines that may still change their colors are waited for.
+pub fn Code.find_blocks(c: Code, mut f: Blocks, bytes: u64) -> bool {
+    if f.round != c.round { f = Blocks { one: f.one, line: f.start, start: f.start, tab: f.tab, round: c.round } }
+    let left = bytes
+    while f.line < c.text.lines() {
+        if left == 0 || !c.is_sure(f.line) { return false }
+        left = left.saturating_sub(c.pass(mut f, std.num.min(c.todo.first(), c.text.lines())) + 16)
+        if f.one is .Some(n) { if f.line > n && f.dents.is_empty() && f.open.is_empty() { return true } }
+    }
+    f.leave(0)
+    // A bracket that nothing closes, as in code that still arrives, holds all that follows.
+    for n in std.mem.take(mut f.open) { f.put(n, f.ink.saturating_sub(1)) }
+    true
+}
+
+/// The blocks that were found, in order, one for a line at most.
+pub fn Blocks.found(f: Blocks) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for i in 0..f.last.len() { if f.last[i] > 0 { out.push(Block { line: f.start + i, last: f.last[i] }) } }
+    out
+}
+
+/// Which of the lines start a block, as far as these lines and a few behind them tell. For the screen. `find_blocks` finds a block for each.
+pub fn Code.starts(c: Code, lines: monacula.text.Range, tab: u64) -> Vec<u64> {
+    let f = Blocks { line: lines.from, start: lines.from, ink: lines.from, tab }
+    let end = std.num.min(lines.to + 8, c.text.lines())
+    while f.line < end { let _ = c.pass(mut f, end) }
+    let out: Vec<u64> = []
+    for x in f.found() { out.push(x.line) }
+    for n in f.open { if n + 1 < f.ink { out.push(n) } }
+    for x in f.dents { if x.line + 1 < f.ink { out.push(x.line) } }
+    out.sort()
+    out.dedup()
+    out.truncate(std.slice.partition_point(out.view_of()) { n => n < lines.to })
+    out
+}
+
+/// Some whole lines, none from `until` on. Gives their bytes; of a very long line only the start is read.
+priv fn Code.pass(c: Code, mut f: Blocks, until: u64) -> u64 {
+    let from = c.text.line(f.line).from
+    let stop = if until < c.text.lines() { c.text.line(until).from } else { c.text.len() }
+    let end = std.num.min(from + LOT, stop)
+    let n = c.text.line_of(end)
+    let to = if end == stop { stop } else if n > f.line { c.text.line(n).from } else { end }
+    let b: Vec<u8> = []
+    c.text.read(monacula.text.Range { from, to }, mut b)
+    let all: Vec<Bracket> = []
+    if n > f.line || to - from <= WIDE { c.brackets(b, from, mut all) }
+    let (at, k): (u64, u64) = (0, 0)
+    let last = if end == stop { until } else { std.num.max(n, f.line + 1) }
+    while f.line < last {
+        let next = std.num.min(std.bytes.find_byte(b, at, b.len(), '\n') + 1, b.len())
+        let i = k
+        while k < all.len() && all[k].line == f.line { k += 1 }
+        let part = all.view_of()[i..k]
+        f.add(b.view_of()[at..next], from + at, if next - at > WIDE { part[0..0] } else { part })
+        at = next
+    }
+    to - from
+}
+
+/// The next line: its bytes, its place and its brackets.
+priv fn Blocks.add(mut f: Blocks, b: [u8], from: u64, brackets: [Bracket]) {
+    let n = f.line
+    f.line += 1
+    if f.wants(n) { f.last.push(0) }
+    let (i, columns): (u64, u64) = (0, 0)
+    while i < b.len && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+        columns = if b[i] == '\t' { (columns / f.tab + 1) * f.tab } else { columns + 1 }
+        i += 1
+    }
+    if i < b.len {
+        f.leave(columns)
+        if f.wants(n) { f.dents.push(Dent { line: n, columns }) }
+        f.ink = n + 1
+    }
+    let lead = i
+    while lead < b.len && (b[lead] == ')' || b[lead] == ']' || b[lead] == '}' || b[lead] == ' ' || b[lead] == '\t') { lead += 1 }
+    let closed: Vec<Closed> = []
+    for x in brackets {
+        if x.opens { f.open.push(n); continue }
+        let .Some(line) = f.open.try_pop() else { continue }
+        // The outermost one that its line left open.
+        if line < n && (f.open.is_empty() || f.open[f.open.len() - 1] != line) { closed.push(Closed { line, first: x.at < from + lead }) }
+    }
+    let goes_on = f.open.len() > 0 && f.open[f.open.len() - 1] == n
+    for x in closed { f.put(x.line, if x.first || goes_on { n - 1 } else { n }) }
+}
+
+priv fn Blocks.wants(f: Blocks, line: u64) -> bool { match f.one { .Some(n) => n == line, .None => true } }
+
+priv fn Blocks.put(mut f: Blocks, line: u64, last: u64) {
+    if last > line && f.wants(line) { let i = line - f.start; f.last[i] = std.num.max(f.last[i], last) }
+}
+
+/// A line with text at a column: blocks of lines that stand as far right or further end above it.
+priv fn Blocks.leave(mut f: Blocks, columns: u64) {
+    while f.dents.len() > 0 && f.dents[f.dents.len() - 1].columns >= columns {
+        let line = f.dents[f.dents.len() - 1].line
+        f.put(line, f.ink - 1)
+        f.dents.truncate(f.dents.len() - 1)
+    }
+}

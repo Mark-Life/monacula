@@ -1,0 +1,39 @@
+/// Blocks in a scroll view: their height, the part that is drawn, and what they ask the app to scroll.
+namespace monacula.view.blocks
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, numbers: false, pad_y: 10.0 } }
+fn code(lines: u64) -> monacula.code.Code { monacula.view.wrap.code(std.text.repeat("one two three\n", lines)) }
+
+test "a block is as high as its rows, and grows with the text and with a smaller width" {
+    let c = code(4)
+    let p = monacula.view.Pane.new()
+    let l = look()
+    assert p.height_for(c, l, 400.0) == 5.0 * 18.0 + 20.0
+    let x = c.edit(monacula.text.Range { from: 0, to: 0 }, b"\n\n")
+    p.moved(c, l, x.change)
+    assert p.height_for(c, l, 400.0) == 7.0 * 18.0 + 20.0
+    l.wrap = true
+    assert p.height_for(c, l, 96.0) == 11.0 * 18.0 + 20.0
+}
+
+test "only the part on screen is shown; a key past its edge asks the app to scroll" {
+    let c = code(1000)
+    let p = monacula.view.Pane.new()
+    let l = look()
+    let high = p.height_for(c, l, 400.0)
+    p.show_part(c, l, 9010.0, 180.0)
+    assert p.wants() == 0.0 && p.lines(c, l) == monacula.text.Range { from: 500, to: 511 }
+    p.go(14 * 509, 14 * 509)
+    p.apply(c, l, .Key { key: .Down, mods: ui.Mods {} })
+    assert p.wants() > 0.0 && p.wants() < 40.0
+    p.show_part(c, l, 9010.0 + p.wants(), 180.0)
+    assert p.wants() == 0.0
+    // All of it on screen: a mouse held below it scrolls nothing.
+    p.show_part(c, l, 0.0, high.to_f32())
+    p.apply(c, l, .Down { x: 20.0, y: 50.0, clicks: 1, extend: false })
+    p.apply(c, l, .Drag { x: 20.0, y: 30_000.0 })
+    p.pull(c, l, 0.1)
+    assert p.wants() == 0.0 && p.caret() == c.text().len()
+    p.show_part(c, l, 40.0, 0.0)
+    assert p.wants() == 0.0
+}

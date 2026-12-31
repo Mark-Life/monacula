@@ -1,0 +1,96 @@
+/// Folds in a text of a million lines: one that holds all of it, all of them, and what signs and guide lines add to a frame.
+namespace monacula.bench.times
+
+const SIGNS: monacula.view.Look = monacula.view.Look { folds: true, guides: 2 }
+
+fn folding(large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let e = monacula.colors.Engine.new()
+    let b = std.bytes.of_str("{\n")
+    b.push_bytes(times(large, 100))
+    b.push_str("\n}\n")
+    let c = monacula.code.Code.of(ts(), move b)
+    finish(mut c, mut e, 0)
+    let r = reader(move c, SIGNS, 480.0)
+    let _ = r.work(mut e)
+    let theme = monacula.colors.Theme.dark()
+    let stage = Stage.of(480.0)
+    let first = r.p.lines(r.c, SIGNS).from
+    let (plain, signs, small): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let whole = monacula.code.Blocks.of(0, 4)
+    while !r.c.find_blocks(mut whole, 10_000_000) {}
+    if whole.found().is_empty() { note("the text does not close its brackets", 0); return }
+    let _ = r.event(.Scroll { dx: 0.0, dy: 9000.0 })
+    first = r.p.lines(r.c, SIGNS).from
+    let starts = r.c.starts(monacula.text.Range { from: first, to: first + 50 }, 4)
+    for i in 0..400u64 {
+        r.look = LOOK
+        plain.push(stage.frame(r, theme))
+        r.look = SIGNS
+        signs.push(stage.frame(r, theme))
+        small.push(r.fold(starts[i / 2 % starts.len()]))
+    }
+    say("1M lines: describe a frame, plain", mut plain)
+    say("1M lines: the same with signs and guide lines", mut signs)
+    say("1M lines: fold or open a block", mut small)
+    let (one, step, all, first_step): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for _ in 0..10u64 {
+        let sum = r.fold(0)
+        while r.p.folds().len == 0 { let t = r.work(mut e).0; step.push(t); sum += t }
+        one.push(sum)
+        let _ = r.fold(0)
+    }
+    say("1M lines: fold all of it, one step", mut step)
+    say("1M lines: fold all of it, until it is done", mut one)
+    let (step, last, open): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for _ in 0..10u64 {
+        let look = r.look
+        let t = now()
+        r.p.fold_all(r.c, look)
+        let sum = now() - t
+        first_step.push(sum)
+        while r.p.folds().len == 0 { let t = r.work(mut e).0; sum += t; if r.p.folds().len > 0 { last.push(t) } else { step.push(t) } }
+        all.push(sum)
+        t = now()
+        r.p.open_all(r.c, look)
+        open.push(now() - t)
+    }
+    say("1M lines: fold all blocks, one step", mut step)
+    say("1M lines: fold all blocks, the last step", mut last)
+    say("1M lines: fold all blocks, until it is done", mut all)
+    say("1M lines: open all blocks", mut open)
+    let (over, edit): (Vec<u64>, Vec<u64>) = ([], [])
+    for _ in 0..5u64 {
+        r.p.fold_all(r.c, r.look)
+        while r.p.folds().len == 0 { let _ = r.work(mut e) }
+        note("1M lines: folds", r.p.folds().len)
+        let end = r.c.text().len()
+        let t = now()
+        let x = r.c.edit(monacula.text.Range { from: 0, to: end }, b"x")
+        edit.push(now() - t)
+        t = now()
+        r.p.moved(r.c, r.look, x.change)
+        over.push(now() - t)
+        let back = r.c.undo(move x.undo)
+        r.p.moved(r.c, r.look, back.change)
+        while !r.work(mut e).1 {}
+    }
+    say("1M lines, all folded: a letter over all of it, the text", mut edit)
+    say("1M lines, all folded: a letter over all of it, the pane", mut over)
+    let (pair, whole): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..20u64 {
+        r.p.go(i % 2, i % 2)
+        r.p.go(if i % 2 == 0 { 0 } else { r.c.text().len() - 1 }, if i % 2 == 0 { 0 } else { r.c.text().len() - 1 })
+        let sum: u64 = 0
+        loop { let (t, done) = r.work(mut e); pair.push(t); sum += t; if done { break } }
+        whole.push(sum)
+    }
+    say("1M lines: the other bracket at the far end, one step", mut pair)
+    say("1M lines: the other bracket at the far end, until it is found", mut whole)
+}
+
+priv fn Reader.fold(mut r: Reader, line: u64) -> u64 {
+    let look = r.look
+    let t = now()
+    r.p.toggle_fold(r.c, look, line)
+    now() - t
+}

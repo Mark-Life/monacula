@@ -12,14 +12,14 @@ Early. Typing, selection, mouse and clipboard work on four systems:
 | System | State | Missing |
 |---|---|---|
 | macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
-| Linux, x86-64 | Tests, gate, and a check in a window under X11: 26 of 26. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Colored emoji, scrolling sideways, screen readers, input methods under Wayland: `ui` 0.0.28 has none. Speed on a real screen: not known |
-| Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 22 of 22 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). Double click in the diff view is not sure |
-| Web, Wasm | Check in Chrome 23 of 23, first picture after 0.1 s, a key in 2.3 ms | Screen readers, touch, find in the page. Other browsers: not run |
-| Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64. Never run | |
+| Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Colored emoji, scrolling sideways, screen readers, input methods under Wayland: `ui` 0.0.28 has none. Speed on a real screen: not known |
+| Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
+| Web, Wasm | Check in Chrome 23 of 23, first picture after 0.1 s, a key in 2.4 ms | Screen readers, touch, find in the page. Other browsers: not run |
+| Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
 
 ![The demo under Linux, in Chrome and under Windows](docs/platforms.png)
 
-Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
+Not built yet: input methods (Chinese, Japanese), caret blink, exact caret places in right-to-left text.
 
 ## Packages
 
@@ -29,6 +29,7 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
 | `languages` | `monacula.languages` | Add-on: 152 rarer languages |
 | `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches |
+| `find` | `monacula.find` | Finds words or a pattern, in small steps, kept right under edits |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
@@ -84,6 +85,56 @@ Give the view another theme and the next frame shows it. No line is lexed again.
 Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). VS Code theme files cannot be read yet.
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
+
+## Reading
+
+```blood
+let look = monacula.view.Look { wrap: true, folds: true, guides: 2 }    // long lines go on in the next row, signs to fold, lines in the indent
+
+pane.toggle_fold(code, look, line)                                      // by code what a click on the sign does
+pane.fold_all(code, look)
+pane.open_all(code, look)
+pane.show_range(code, look, range)                                      // scrolls there, selects it, opens folds
+```
+
+`copy: true` shows a button that copies all of the text: `Pane.wish` gives `CopyAll`, and `monacula.view.whole_text(code)` is the text. A double click and a drag select by words, three clicks and a drag by lines. While the mouse is held outside, `pane.pulls` is true: then call `pane.pull(code, look, seconds)` about 60 times a second.
+
+Call `Pane.work` before each frame, as the demo does. It colors, counts rows, and looks for the end of a long fold and for the bracket that belongs to the one at the caret, in steps.
+
+### Many blocks in one scroll view
+
+For code in a chat: each block is as high as its text, the app scrolls. A block keeps no scroll place up and down and draws only the part on screen.
+
+```blood
+let high = pane.height_for(code, look, width)            // for each block, before a frame; next to nothing when nothing changed
+pane.show_part(code, look, from, visible)                // for each block: which points of it can be seen, 0 for none
+monacula.view.block(mut v, "code", code, pane, look, theme) { move e => .At(i, move e) }
+
+pane.apply(code, look, e)                                // for each event
+list_top += pane.wants()                                 // a key or a drag went past the edge
+```
+
+The wheel goes on to your scroll view, a turn sideways stays in the block. The full example, with an answer that arrives: [demo/chat.blood](demo/chat.blood).
+
+![An answer with three code blocks, each with a button that copies it](docs/chat.png)
+
+## Find
+
+`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of at most about 2 ms, and what is on screen comes first.
+
+```blood
+let f = monacula.find.Find.new()
+let ok = f.set(text, monacula.find.Query { text: "return", whole_words: true })   // or same_case, regex; false: see f.error()
+f.go(pane.caret(), false)                                                         // the next hit, or with true the one before
+
+let done = f.work(text, pane.seen_bytes(code, look), 1_048_576)                   // before each frame
+if f.take() is .Hit { at, .. } { pane.show_range(code, look, at) }
+pane.set_marks(marks)                                                             // from f.hits(range)
+
+f.moved(text, change)                                                             // after each edit or chunk
+```
+
+`f.count()` counts so far, `f.is_done()` says if that is all, `f.number(at)` tells "3 of 12". The full example: [demo/search.blood](demo/search.blood).
 
 ## Diffs
 
@@ -164,13 +215,21 @@ blood build monacula.demo.main -o .deps/demo
 
 On Linux and Windows press Ctrl where this text says Command, and Alt for Option. The usual keys of these systems work: Ctrl and Left for a word, Ctrl and Home, Ctrl and Y, Shift and Insert. `monacula.view.pc_key` turns them into those of the Mac.
 
-In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret.
+In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
+
+Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression.
 
 On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
 
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
+```
+
+An answer in Markdown that arrives bit by bit, with blocks of code:
+
+```sh
+.deps/demo --chat docs/sample/answer.md
 ```
 
 Changes of two files, or of a patch:
@@ -219,7 +278,7 @@ The browser keeps Ctrl and T for itself. In the page the keys of the demo take A
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open; or: file python FILE
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks; or: file python FILE
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
@@ -236,7 +295,7 @@ bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
-- `FILE` and `STREAM` name the texts. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
 - `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
 - `VIEW=changes FILE=old STREAM=new` shows a diff, `VIEW=changes FILE=patch` a patch. Its `check` needs `docs/sample/before/queue.ts` and `docs/sample/queue.ts`.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.

@@ -67,11 +67,11 @@ pub fn Review.apply(mut r: Review, e: monacula.view.Event) {
         .Focus(on) => r.focused = on
         .Scroll { dx, dy } => { r.scroll(dy.to_f64()); r.sideways(dx.to_f64()) }
         .Down { x, y, clicks, extend } => r.press(x, y, clicks, extend)
-        .Drag { x, y } => if r.down {
-            let at = r.place(r.select.file, r.select.side, x, y)
-            r.select.caret = at
+        .Drag { x, y } => if r.drag.on {
+            r.drag.move_to(x, y)
+            r.drag_to(x, y)
         }
-        .Up => r.down = false
+        .Up => r.drag.on = false
         .Key { key, mods } => r.key(key, mods)
         .Type(_) => ()
     }
@@ -108,7 +108,7 @@ priv fn Review.sideways(mut r: Review, dx: f64) {
 }
 
 priv fn Review.press(mut r: Review, x: f32, y: f32, clicks: u32, extend: bool) {
-    r.down = false
+    r.drag.on = false
     match r.spot(x, y) {
         .Nothing => ()
         .Head { file } => r.open_file(file, !r.sheets[file].open)
@@ -118,23 +118,50 @@ priv fn Review.press(mut r: Review, x: f32, y: f32, clicks: u32, extend: bool) {
             if at.row.kind is .Gap | .Wait { return }
             if !(at.row.kind is .Same) { r.here = .Some(Stop { file: at.file, old: at.row.old, new: at.row.new }) }
             if number && r.look.numbers { return }
-            r.down = true
             if extend && r.select.file == at.file && clicks <= 1u32 {
-                let to = r.place(r.select.file, r.select.side, x, y)
-                r.select.caret = to
+                let from = r.select.anchor
+                r.drag = monacula.view.Drag.of(1, monacula.text.Range { from, to: from }, x, y)
+                r.drag_to(x, y)
                 return
             }
             let .Some(n) = r.sheets[at.file].line_in(side, if side is .Old { at.row.old } else { at.row.new }) else {
                 let from = r.place(at.file, side, x, y)
+                r.drag = monacula.view.Drag.of(1, monacula.text.Range { from, to: from }, x, y)
                 r.select = Select { file: at.file, side, anchor: from, caret: from }
                 return
             }
             let s = r.sheets[at.file]
             let half = r.halves()[if r.options.layout is .Two && side is .New { 1 } else { 0 }]
             let c = monacula.view.clicked(s.code(side).text(), n, s.rulers(side), r.look, r.slot(half).column(r.look, right), clicks)
+            r.drag = monacula.view.Drag.of(clicks, c, x, y)
             r.select = Select { file: at.file, side, anchor: c.from, caret: c.to }
         }
     }
+}
+
+priv fn Review.drag_to(mut r: Review, x: f32, y: f32) {
+    let (file, side) = (r.select.file, r.select.side)
+    if file >= r.sheets.len() { return }
+    let (anchor, caret) = r.drag.selects(r.sheets[file].code(side).text(), r.place(file, side, x, y))
+    r.select = Select { file, side, anchor, caret }
+}
+
+/// Scrolls while the mouse is held outside of the view, as `monacula.view.Pane.pull` does.
+pub fn Review.pull(mut r: Review, seconds: f32) {
+    let (dx, dy) = r.pulled()
+    if dx == 0.0 && dy == 0.0 { return }
+    r.scroll((dy * seconds).to_f64())
+    r.sideways((dx * seconds).to_f64())
+    let (x, y) = r.drag.at()
+    r.drag_to(x, y)
+}
+
+pub fn Review.pulls(r: Review) -> bool { r.pulled() != (0.0, 0.0) }
+
+/// Seen from the half in which the drag began.
+priv fn Review.pulled(r: Review) -> (f32, f32) {
+    let half = r.halves()[if r.options.layout is .Two && r.select.side is .New { 1 } else { 0 }]
+    r.drag.pull(half.x + half.gutter, ui.Size { w: half.x + half.w, h: r.size.h })
 }
 
 /// The left part of the numbers shows more of the lines above the fold, the right part more of those below, the rest all.

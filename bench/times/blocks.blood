@@ -1,0 +1,64 @@
+/// A chat of 500 code blocks of 60 lines: heights of all of them and the part on screen, for a chunk and for a scroll.
+namespace monacula.bench.times
+
+fn chat_blocks(small: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let e = monacula.colors.Engine.new()
+    let look = monacula.view.Look { wrap: true, numbers: false, copy: true, pad_y: 10.0 }
+    let t = monacula.text.Text.of(small.clone())
+    let all: Vec<Reader> = []
+    for i in 0..500u64 {
+        let c = monacula.code.Code.stream(ts())
+        let from = t.line(i % 50).from
+        let _ = c.push(small.view_of()[from..std.num.min(t.line(i % 50 + 60).from, small.len())])
+        finish(mut c, mut e, 0)
+        all.push(Reader { c: move c, p: monacula.view.Pane.new(), look })
+    }
+    let theme = monacula.colors.Theme.dark()
+    let stage = Stage.of(700.0)
+    let first = place_all(mut all, 0.0, 700.0)
+    note("500 blocks: the first heights, us", first / 1000)
+    let (chunk, scroll, wide, drawn): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for i in 0..300u64 {
+        let n = all.len() - 1
+        let a = now()
+        all[n].grow(b"  const x = f(1)\n")
+        let _ = all[n].work(mut e)
+        chunk.push(now() - a + place_all(mut all, 200_000.0, 700.0))
+        scroll.push(place_all(mut all, (i % 20).to_f64() * 54.0, 700.0))
+        drawn.push(stage.block(all[0], theme))
+        if i % 10 == 0 { wide.push(place_all(mut all, 0.0, 600.0)); let _ = place_all(mut all, 0.0, 700.0) }
+    }
+    say("500 blocks: a chunk, colors and all places", mut chunk)
+    say("500 blocks: scroll, all places", mut scroll)
+    say("500 blocks: another width, all places", mut wide)
+    say("a block of 60 lines: describe a frame", mut drawn)
+}
+
+priv fn Reader.grow(mut r: Reader, bytes: [u8]) {
+    let look = r.look
+    let x = r.c.push(bytes)
+    r.p.moved(r.c, look, x)
+}
+
+/// What an app does before a frame: the height of each block, then the part of it that can be seen.
+priv fn place_all(mut all: Vec<Reader>, top: f64, width: f32) -> u64 {
+    let a = now()
+    let y = 0.0 - top
+    for r in mut all { y += r.place(y, width) }
+    now() - a
+}
+
+priv fn Reader.place(mut r: Reader, y: f64, width: f32) -> f64 {
+    let look = r.look
+    let high = r.p.height_for(r.c, look, width)
+    let from = std.num.clamp(0.0 - y, 0.0, high)
+    r.p.show_part(r.c, look, from, (std.num.clamp(900.0 - y, from, high) - from).to_f32())
+    high
+}
+
+priv fn Stage.block(mut s: Stage, r: Reader, theme: monacula.colors.Theme) -> u64 needs { ui.WindowHost } {
+    s.scene.invalidate()
+    let t = now()
+    let _ = s.scene.step_host_with(r, mut s.host, { r, mut v => monacula.view.block(mut v, "block", r.c, r.p, r.look, theme, { move _ => Msg {} }) })
+    now() - t
+}

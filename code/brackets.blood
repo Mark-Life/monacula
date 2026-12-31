@@ -1,0 +1,90 @@
+/// Brackets of the text, but for those in strings and comments, and which two belong together.
+namespace monacula.code
+
+/// Bytes read at once.
+const LOT: u64 = 16_384
+
+@derive(Copy, Eq)
+struct Bracket { at: u64, line: u64, opens: bool }
+
+/// Two brackets that belong together: their bytes.
+@derive(Copy, Eq)
+pub struct Pair { pub open: u64 = 0, pub close: u64 = 0 }
+
+/// `(`, `[`, `{` and those that close them.
+@inline
+priv fn is_bracket(b: u8) -> bool { (b & 0xFEu8) == '(' || (b & 0xDFu8) == '[' || (b & 0xDFu8) == ']' }
+@inline
+priv fn opens(b: u8) -> bool { b == '(' || (b & 2u8) != 0u8 }
+
+/// The brackets in the bytes `b`, which stand in the text from `from` on. Lines that wait for their colors count as they are now.
+fn Code.brackets(c: Code, b: [u8], from: u64, mut out: Vec<Bracket>) {
+    let line = c.text.line_of(from)
+    let col = from - c.text.line(line).from
+    let i: u64 = 0
+    c.pages.lines_from(line) { tokens =>
+        let p = if col > 0 { c.pages.token_at(line, col) } else { Place {} }
+        for t in tokens[std.num.min(p.k, tokens.len)..tokens.len] {
+            if i >= b.len { break }
+            let end = std.num.min(i + t.len() - (if col > p.at { col - p.at } else { 0 }), b.len)
+            col = 0
+            p.at = 0
+            if !t.kind().is_prose() { for k in i..end { if is_bracket(b[k]) { out.push(Bracket { at: from + k, line, opens: opens(b[k]) }) } } }
+            i = end
+        }
+        col = 0
+        // The end of the line, or bytes that no lexer has seen.
+        while i < b.len && b[i] != '\n' {
+            if is_bracket(b[i]) { out.push(Bracket { at: from + i, line, opens: opens(b[i]) }) }
+            i += 1
+        }
+        i += 1
+        line += 1
+        i < b.len
+    }
+}
+
+/// A search for the other one of a bracket, in steps. Kinds of brackets are not told apart: `(]` is a pair.
+@derive(Copy)
+pub struct Mate { from: u64 = 0, at: u64 = 0, back: bool = false, depth: u64 = 0 }
+
+pub enum Mated { Waits, None, Pair(Pair) }
+
+/// Starts at the bracket left of byte `at`, else at the one right of it.
+pub fn Code.mate(c: Code, at: u64) -> Option<Mate> {
+    let b: Vec<u8> = []
+    let from = at.saturating_sub(1)
+    c.text.read(monacula.text.Range { from, to: std.num.min(at + 1, c.text.len()) }, mut b)
+    let all: Vec<Bracket> = []
+    c.brackets(b, from, mut all)
+    if all.is_empty() { return .None }
+    let x = all[0]
+    .Some(Mate { from: x.at, at: if x.opens { x.at } else { x.at + 1 }, back: !x.opens })
+}
+
+/// Looks at about `bytes` bytes. Lines that may still change their colors are waited for.
+pub fn Code.find_mate(c: Code, mut m: Mate, bytes: u64) -> Mated {
+    let left = bytes
+    let b: Vec<u8> = []
+    let all: Vec<Bracket> = []
+    while left > 0 {
+        let from = if m.back { m.at.saturating_sub(LOT) } else { m.at }
+        let to = if m.back { m.at } else { std.num.min(m.at + LOT, c.text.len()) }
+        if from == to { return .None }
+        if !c.is_sure(c.text.line_of(to - 1)) { return .Waits }
+        b.clear()
+        all.clear()
+        c.text.read(monacula.text.Range { from, to }, mut b)
+        c.brackets(b, from, mut all)
+        for i in 0..all.len() {
+            let x = all[if m.back { all.len() - 1 - i } else { i }]
+            if x.opens != m.back { m.depth += 1; continue }
+            if m.depth == 0 { return .None }
+            m.depth -= 1
+            if m.depth == 0 { return .Pair(if m.back { Pair { open: x.at, close: m.from } } else { Pair { open: m.from, close: x.at } }) }
+        }
+        m.at = if m.back { from } else { to }
+        left = left.saturating_sub(to - from)
+    }
+    .Waits
+}

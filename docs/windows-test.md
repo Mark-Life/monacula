@@ -41,27 +41,28 @@ Write down each number with "ok" or with what you saw.
 7. Ctrl and Backspace, Ctrl and Delete delete a word.
 8. Ctrl and Z undoes. Ctrl and Y, or Ctrl, Shift and Z, does it again.
 9. Page Up and Page Down.
-10. Ctrl and `+`, Ctrl and `-` change the size of the text. Ctrl and L: line numbers. Ctrl and K: another caret.
+10. Ctrl and F, then type a word: it is found and marked. Enter goes to the next one, Escape ends. Ctrl and R wraps long lines.
+11. Ctrl and `+`, Ctrl and `-` change the size of the text. Ctrl and L: line numbers. Ctrl and K: another caret.
 
 **Mouse**
 
-11. A click sets the caret where you clicked, also at the end of a line.
-12. A double click selects a word, a triple click a line. Shift and click, and a drag, select from here to there.
-13. The wheel scrolls the part under the pointer. Three lines or so for each step, no jumps.
-14. On a touchpad: two fingers, slow and fast, up and down, left and right. It follows your fingers.
+12. A click sets the caret where you clicked, also at the end of a line.
+13. A double click selects a word, a triple click a line. Shift and click, and a drag, select from here to there.
+14. The wheel scrolls the part under the pointer. Three lines or so for each step, no jumps.
+15. On a touchpad: two fingers, slow and fast, up and down, left and right. It follows your fingers.
 
 **Clipboard**
 
-15. Select in the left part, Ctrl and C, paste into Notepad. It is the same text.
-16. Copy some lines in Notepad or a browser and paste them on the right. The lines are the same, with no empty lines between them.
-17. Ctrl and X cuts.
+16. Select in the left part, Ctrl and C, paste into Notepad. It is the same text.
+17. Copy some lines in Notepad or a browser and paste them on the right. The lines are the same, with no empty lines between them.
+18. Ctrl and X cuts.
 
 **Screen**
 
-18. Letters are sharp, not blurred. Say which scale you have: Settings, Display, Scale.
-19. Two screens, best with two scales: move the window from one to the other. Size and sharpness fit, clicks still hit the right letter.
-20. Change the size of the window, maximize it, minimize it and bring it back.
-21. Ctrl and T: the next theme. Hold it to run through some. Everything changes at once, also the numbers at the left.
+19. Letters are sharp, not blurred. Say which scale you have: Settings, Display, Scale.
+20. Two screens, best with two scales: move the window from one to the other. Size and sharpness fit, clicks still hit the right letter.
+21. Change the size of the window, maximize it, minimize it and bring it back.
+22. Ctrl and T: the next theme. Hold it to run through some. Everything changes at once, also the numbers at the left.
 
 **A big file.** Close the window. In the same PowerShell window:
 
@@ -70,8 +71,8 @@ $one = Get-Content queue.ts; 1..2000 | ForEach-Object { $one } | Set-Content big
 .\monacula-demo.exe big.ts answer.md
 ```
 
-22. The window opens quickly. Say how long it took if you had to wait.
-23. Scroll with the wheel as fast as you can. No white areas, no stops. Ctrl and End, Ctrl and Home jump at once.
+23. The window opens quickly. Say how long it took if you had to wait.
+24. Scroll with the wheel as fast as you can. No white areas, no stops. Ctrl and End, Ctrl and Home jump at once.
 
 **Two versions of a file**
 
@@ -79,18 +80,18 @@ $one = Get-Content queue.ts; 1..2000 | ForEach-Object { $one } | Set-Content big
 .\monacula-demo.exe --diff queue-old.ts queue.ts
 ```
 
-24. Red lines are gone, green lines are new. Ctrl and D puts them side by side, and back.
-25. Alt and Down goes to the next change. A click on a grey bar opens the lines hidden there.
+25. Red lines are gone, green lines are new. Ctrl and D puts them side by side, and back.
+26. Alt and Down goes to the next change. A click on a grey bar opens the lines hidden there.
 
 **Chinese, Japanese, Korean**
 
-26. Paste `漢字 かな 한국어 👍` on the right. You should see the characters, not empty boxes. The thumb may be missing or have no color.
-27. If you use such an input method: type a word with it. We know this is not finished: the word may show only when you accept it, and the list of choices may stand in a wrong place. Say what happens. Do letters get lost?
+27. Paste `漢字 かな 한국어 👍` on the right. You should see the characters, not empty boxes. The thumb may be missing or have no color.
+28. If you use such an input method: type a word with it. We know this is not finished: the word may show only when you accept it, and the list of choices may stand in a wrong place. Say what happens. Do letters get lost?
 
 **Longer**
 
-28. Leave it open for half an hour next to your own work, and use it now and then. Look at it in the Task Manager: memory at the start and at the end, and the processor when you do nothing.
-29. Lock the screen or let the computer sleep, then come back. The window still works.
+29. Leave it open for half an hour next to your own work, and use it now and then. Look at it in the Task Manager: memory at the start and at the end, and the processor when you do nothing.
+30. Lock the screen or let the computer sleep, then come back. The window still works.
 
 ## Tell us
 
