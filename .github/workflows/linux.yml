@@ -1,0 +1,62 @@
+name: Linux
+
+# The public side of the packages: names, licenses and links, the examples in a window, and fresh projects outside of the repo as the README tells it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['**.blood', '**.md', '*/native/**', 'docs/sample/**', '**/LICENSE', '**/NOTICE', '**/licenses/**', 'tools/*', .github/workflows/linux.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: blood-0.0.28-linux-x86_64.tar.gz
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+  BLOOD_CC: clang-19
+
+jobs:
+  examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Blood 0.0.28
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.28/$BLOOD"
+          echo "$BLOOD_SHA256  $BLOOD" | sha256sum -c
+          mkdir blood && tar xf "$BLOOD" -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)" >>"$GITHUB_PATH"
+      - name: Packages of the system
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers fonts-dejavu-core \
+            xvfb openbox xdotool xclip x11-utils ffmpeg
+          sudo sh tools/wgpu.sh
+      - name: Names, licenses, links
+        if: always()
+        run: bun tools/release.ts; bun tools/surface.ts
+      - name: The examples, each in a window
+        if: always()
+        run: PICTURES=.deps/pictures sh tools/examples.sh
+      - name: From outside of the repo
+        if: always()
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh tools/outside.sh "$REF" readme print changes
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: examples
+          path: .deps/pictures
+          retention-days: 30

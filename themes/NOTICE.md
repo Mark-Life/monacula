@@ -139,4 +139,4 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 `github-dark-default`, the Material themes (Copyright 2017 Mattia Astorino) and the Pierre themes
 (Copyright 2025 Pierre Computer Company). The first and the last also derive from the MIT theme of GitHub/Primer
-named above. Text of the license: [Apache-2.0.txt](../licenses/Apache-2.0.txt).
+named above. Text of the license: [Apache-2.0.txt](licenses/Apache-2.0.txt).
