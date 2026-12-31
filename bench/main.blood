@@ -1,5 +1,5 @@
 /// monacula.bench PLAN FILE [FILE TO STREAM]: the demo app, driven by `native/input.m`
-/// WRAP=1 wraps long lines. AT=end starts at the end of a line: the editor in line 1, the file in line 2.
+/// WRAP=1 wraps long lines. READER=1 does as if a screen reader is on. AT=end starts at the end of a line: the editor in line 1, the file in line 2.
 namespace monacula.bench
 
 pub shareable extern service Probe {
@@ -36,7 +36,7 @@ fn far(mut b: monacula.demo.Block, look: monacula.view.Look, line: u64) {
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, ui.WindowHost, Probe, monacula.demo.Refresh, monacula.demo.Screen.Real } {
+    provide { std.sys.Host, ui.WindowHost, Probe, monacula.demo.Refresh, monacula.demo.User, monacula.demo.Screen.Real } {
         let args = std.os.args()
         if args.len() < 2 { std.sys.Stdio.eprintln("usage: bench PLAN FILE [FILE TO STREAM]"); return 2 }
         let plain = std.sys.Env.var("PLAIN") is .Some(_)
@@ -44,9 +44,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let file = std.sys.Fs.read(args[1])?
         let streams = args.len() > 2
         let s = monacula.demo.State.new(args[1], file, if streams { args[2] } else { args[1] }, if streams { std.sys.Fs.read(args[2])? } else { [] })
+        let _ = s.heed(monacula.demo.Wants { read_aloud: std.sys.Env.var("READER") is .Some(_) })
         s.look.wrap = std.sys.Env.var("WRAP") is .Some(_)
         if !args[0].starts_with("shot") {
-            s.blocks[monacula.demo.EDITOR].code = monacula.code.Code.of(monacula.demo.lang_of(args[1]), if args[0] == "check" { std.bytes.of_str(SHORT) } else { move file })
+            s.blocks[monacula.demo.EDITOR].code = monacula.code.Code.of(monacula.demo.lang_of(args[1]), if args[0] == "check" || args[0] == "people" { std.bytes.of_str(SHORT) } else { move file })
         }
         let r = ui.app.Runner.open<u64, monacula.demo.Msg>()
         defer r.close()
@@ -59,11 +60,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             sh.window_with(WINDOW, "Monacula bench", ui.app.WindowSpec.standard(1440.0, 820.0))
             sh.on_change() { w => .Window(w) }
         }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => monacula.demo.on(mut s, move m, mut c); place(s) }) {
+            let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
             if ready { continue }
             ready = true
             let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
             r.send(mut s, WINDOW, if streams { .Chunk } else { .Work }, { mut s, move m, mut c =>
-                c.focus(ui.key("root").index(monacula.demo.EDITOR).child("pane"))
+                c.focus(monacula.view.focus_id(ui.key("root").index(monacula.demo.EDITOR).child("pane")))
                 monacula.demo.on(mut s, move m, mut c)
             })
             if (std.os.env("AT") ?? "") == "end" {

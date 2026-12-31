@@ -1,5 +1,5 @@
 // Sends keys, mouse and scrolling to our own window only, following the plan in the first argument:
-// "check", "shot PNG" or a list such as "single 40,repeat 60,fast 250,steady 3,fling 3,page 3,idle 1,resize 3".
+// "check", "people", "shot PNG" or a list such as "single 40,repeat 60,fast 250,steady 3,fling 3,page 3,idle 1,resize 3".
 #include "probe.h"
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -165,6 +165,8 @@ static const double BAR = 34, PAD = 8;
 static double line(int n) { return BAR + PAD + (n + 0.5) * places.row; }
 static void press(double x, double y, int clicks) { mouse(NSEventTypeLeftMouseDown, x, y, clicks); mouse(NSEventTypeLeftMouseUp, x, y, clicks); }
 
+#include "people.h"
+
 // The editor holds "alpha beta\ngamma delta\nepsilon\n".
 static void check(void) {
     press(column(6), line(1), 1); expect("click between two letters", 31, 17, 17);
@@ -239,9 +241,22 @@ static void check_changes(void) {
 }
 
 // Only our own window. The call is out of the SDK, but still there.
-static void shot(const char *png) {
+static void picture(const char *png) {
     typedef CGImageRef (*Take)(CGRect, uint32_t, uint32_t, uint32_t);
     Take take = (Take)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    __block bool ok = false;
+    on_main(^{
+        CGImageRef i = take ? take(CGRectNull, 1u << 3, (uint32_t)win.windowNumber, 1u | 1u << 3) : NULL;
+        if (!i) return;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:i];
+        ok = [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(png) atomically:YES];
+        printf("N\tpicture %ld x %ld\n", (long)rep.pixelsWide, (long)rep.pixelsHigh);
+        CGImageRelease(i);
+    });
+    bad += !ok;
+}
+
+static void shot(const char *png) {
     arrow(125, NSDownArrowFunctionKey, NSEventModifierFlagCommand);
     for (const char *s = "const typed = [1, 2, `${greet('you')}`]"; *s; s++) {
         if (*s == ' ') key(49, @" ", 0, false); else key(0, [NSString stringWithFormat:@"%c", *s], 0, false);
@@ -253,16 +268,7 @@ static void shot(const char *png) {
     nap(0.3);
     press(places.editor + 41 * places.cell, line(9), 1);
     nap(1.5);
-    __block bool ok = false;
-    on_main(^{
-        CGImageRef i = take ? take(CGRectNull, 1u << 3, (uint32_t)win.windowNumber, 1u | 1u << 3) : NULL;
-        if (!i) return;
-        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:i];
-        ok = [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(png) atomically:YES];
-        printf("N\tpicture %ld x %ld\n", (long)rep.pixelsWide, (long)rep.pixelsHigh);
-        CGImageRelease(i);
-    });
-    bad += !ok;
+    picture(png);
 }
 
 void *drive(void *unused) {
@@ -286,6 +292,7 @@ void *drive(void *unused) {
         nap(1.0);
         char *plan = strdup(NSProcessInfo.processInfo.arguments[1].UTF8String), *one;
         if (!strcmp(plan, "check")) { if (getenv("VIEW")) check_changes(); else check(); }
+        else if (!strcmp(plan, "people")) check_people();
         else if (!strncmp(plan, "shot ", 5)) shot(plan + 5);
         else {
             // macOS gives no shown time for the first frame we watch.
