@@ -19,7 +19,9 @@ const isUsed = (folder: string, name: string) => [...words].some(([f, w]) => fol
 
 const namesOf = (folder: string): Name[] => {
   const prefix = `monacula.${folder.replaceAll('-', '_')}`
-  const list: Name[] = JSON.parse(run('blood', '--json', 'map', '--sig', '--docs', `${prefix}.*`)).sigs
+  const told = run('blood', '--json', 'map', '--sig', '--docs', `${prefix}.*`)
+  const list: Name[] | undefined = JSON.parse(told).sigs
+  if (!list) throw new Error(`blood map ${prefix}: ${told}`)
   return list.filter((n) => n.sig?.startsWith('pub ') && !n.name.includes('.gen.') && n.kind !== 'impl' && !MADE.includes(n.file))
 }
 
