@@ -443,12 +443,12 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/test.sh` | 143 pass, on Linux and on the Mac |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
-| `tools/random`: edits, undo, streams, scroll, clicks, selection in all languages, three texts at a time with one engine, against a list of bytes and a lexer that goes line by line | @RANDOM@ |
+| `tools/random`: edits, undo, streams, scroll, clicks, selection in all languages, three texts at a time with one engine, against a list of bytes and a lexer that goes line by line | 744,355 sessions, 51,740,259 steps in 1,500 s: nothing wrong. Before the themes were merged in: 1,800 s, 898,765 sessions, nothing wrong. Earlier, after 259,635 sessions, it found one bug in new code, now fixed |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
-`bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass, with both versions of `ui`. Copy and paste are not in it: they would change the clipboard of the user.
+`bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28. With the changed `ui` they passed before the themes came in, not run since. Copy and paste are not in it: they would change the clipboard of the user.
 
 More runs by hand, after `tools/gate.sh`:
 
