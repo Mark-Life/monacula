@@ -1,0 +1,149 @@
+/// The space at the start of lines: a new line, Tab, and whole lines further in or out.
+namespace monacula.editor
+
+/// The file is read so far to learn its indent.
+priv const LOOKED: u64 = 65_536
+/// Blanks at the start of a line that count.
+priv const WIDEST: u64 = 1024
+
+/// The blanks a line starts with.
+fn blanks(t: monacula.text.Text, l: monacula.text.Line) -> Vec<u8> {
+    let b: Vec<u8> = []
+    t.parts(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + WIDEST) }) { x =>
+        let n: u64 = 0
+        while n < x.len && is_blank(x[n]) { b.push(x[n]); n += 1 }
+        n == x.len
+    }
+    b
+}
+
+/// Tabs or spaces, and how many: from the lines that stand further in than the one before.
+pub fn Indent.of(t: monacula.text.Text) -> Option<Indent> {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: std.num.min(t.len(), LOOKED) }, mut b)
+    let (tabs, spaces) = (0u64, [0u64; 9])
+    let (i, last) = (0u64, 0u64)
+    while i < b.len() {
+        let end = std.bytes.find_byte(b, i, b.len(), '\n')
+        let k = i
+        while k < end && b[k] == ' ' { k += 1 }
+        if k < end && b[k] == '\t' { tabs += 1 } else if k < end && b[k] != '\r' && b[k] != '*' {
+            if k - i > last && k - i - last <= 8 { spaces[k - i - last] += 1 }
+            last = k - i
+        }
+        i = end + 1
+    }
+    let best: u64 = 0
+    for n in 2..9u64 { if spaces[n] > spaces[best] { best = n } }
+    if tabs > 0 && tabs >= spaces[best] { .Some(.Tabs) } else if best > 0 { .Some(.Spaces(best)) } else { .None }
+}
+
+/// One step of indent, as bytes.
+fn Editor.unit(mut e: Editor, t: monacula.text.Text, look: monacula.view.Look) -> Vec<u8> {
+    if e.found_indent is .None { e.found_indent = Indent.of(t) }
+    match e.options.indent ?? e.found_indent ?? .Spaces(look.stop()) { .Tabs => b"\t".to_vec(), .Spaces(n) => Vec.filled(std.num.clamp(n, 1, 64), ' ') }
+}
+
+/// Does line `n`, which is `l`, up to this place end with a bracket that is still open there, or with the colon of a block in Python?
+fn ends_open(c: monacula.code.Code, n: u64, l: monacula.text.Line, at: u64) -> bool {
+    let s = bytes_of(c.text(), std.num.max(l.from, at.saturating_sub(64)), at)
+    let k = s.len()
+    while k > 0 && is_blank(s[k - 1]) { k -= 1 }
+    if k == 0 { return false }
+    let b = s[k - 1]
+    (opens(b) || (b == ':' && raises_by_colon(c.lang()))) && !words_in(c, n, l, at - (s.len() - k))
+}
+
+/// A line break at each caret. Two of them between a bracket and the one that closes it.
+fn Editor.enter(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>) -> Plan {
+    let t = c.text()
+    let end = line_break(t) ?? "\n"
+    let plan = Plan {}
+    if !e.options.indent_lines {
+        for x in all { let _ = plan.put(x.at, std.bytes.of_str(end)); plan.stand(plan.end()) }
+        return plan
+    }
+    let unit = e.unit(t, look)
+    for x in all {
+        let n = t.line_of(x.at.from)
+        let l = t.line(n)
+        let own = blanks(t, l)
+        own.truncate(std.num.min(own.len(), x.at.from - l.from))
+        let raised = ends_open(c, n, l, x.at.from)
+        let b: Vec<u8> = []
+        b.push_str(end)
+        b.append_copy(own)
+        if raised { b.append_copy(unit) }
+        let inside = b.len()
+        let to = x.at.to
+        if raised { while to < x.at.to + 64 && is_blank(byte_at(t, to)) { to += 1 } }
+        if raised && closes(byte_at(t, to)) { b.push_str(end); b.append_copy(own) } else { to = x.at.to }
+        // Blanks alone are not left behind.
+        let from = if x.at.from == l.to && l.from + own.len() == l.to { l.from } else { x.at.from }
+        if raised { while from > l.from && is_blank(byte_at(t, from - 1)) { from -= 1 } }
+        let start = plan.put(monacula.text.Range { from, to }, b)
+        plan.stand(start + inside)
+    }
+    plan
+}
+
+/// Where Backspace goes in the blanks before a line: to the stop before.
+fn Editor.stop_before(mut e: Editor, t: monacula.text.Text, look: monacula.view.Look, l: monacula.text.Line, at: u64) -> Option<u64> {
+    if !e.options.indent_lines || at <= l.from || byte_at(t, at - 1) != ' ' { return .None }
+    let own = blanks(t, l)
+    let unit = e.unit(t, look)
+    if own.len() < at - l.from || unit[0] != ' ' { return .None }
+    let n = (at - l.from - 1) % unit.len() + 1
+    for i in 0..n { if own[at - l.from - 1 - i] != ' ' { return .None } }
+    .Some(at - n)
+}
+
+/// Tab: the lines, if one caret selects more than one line, else blanks up to the next stop.
+fn Editor.tab(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>) -> Plan {
+    let t = c.text()
+    for x in all { if !x.is_empty() && t.line_of(x.at.from) != t.line_of(x.at.to) { return e.deeper(c, look, all) } }
+    let unit = e.unit(t, look)
+    let plan = Plan {}
+    for x in all {
+        let n = if unit[0] == '\t' { 1 } else { unit.len() - column(t, x.at.from, look.stop()) % unit.len() }
+        let _ = plan.put(x.at, unit.view_of()[0..n])
+        plan.stand(plan.end())
+    }
+    plan
+}
+
+/// The column of a place, a tab up to its stop and each other character one.
+priv fn column(t: monacula.text.Text, at: u64, stop: u64) -> u64 {
+    let b: Vec<u8> = []
+    let from = t.line(t.line_of(at)).from
+    t.read(monacula.text.Range { from: std.num.max(from, at.saturating_sub(WIDEST)), to: at }, mut b)
+    let n: u64 = 0
+    for x in b { if x == '\t' { n = (n / stop + 1) * stop } else if (x & 0xC0u8) != 0x80u8 { n += 1 } }
+    n
+}
+
+fn Editor.deeper(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>) -> Plan {
+    let t = c.text()
+    let unit = e.unit(t, look)
+    let plan = Plan {}
+    for r in blocks(t, all) { for n in r.from..r.to { let l = t.line(n); if l.to > l.from { let _ = plan.put(monacula.text.Range { from: l.from, to: l.from }, unit) } } }
+    plan.carry(all)
+    plan
+}
+
+fn Editor.shallower(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>) -> Plan {
+    let t = c.text()
+    let size = match e.options.indent ?? e.found_indent ?? Indent.of(t) ?? .Spaces(look.stop()) { .Tabs => look.stop(), .Spaces(n) => std.num.clamp(n, 1, 64) }
+    let plan = Plan {}
+    for r in blocks(t, all) {
+        for n in r.from..r.to {
+            let l = t.line(n)
+            let own = blanks(t, l)
+            let k: u64 = 0
+            while k < own.len() && k < size { k += 1; if own[k - 1] == '\t' { break } }
+            let _ = plan.put(monacula.text.Range { from: l.from, to: l.from + k }, [])
+        }
+    }
+    plan.carry(all)
+    plan
+}

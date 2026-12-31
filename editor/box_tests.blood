@@ -1,0 +1,72 @@
+/// A small editor for the tests of this package.
+namespace monacula.editor.box
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, numbers: false } }
+
+struct Box { c: monacula.code.Code, p: monacula.view.Pane, e: monacula.editor.Editor, now: u64 = 0, copied: str = "", changes: u64 = 0 }
+
+/// `|` is a caret, `[` with `]` in double form `<<` and `>>` a selection. The last one is the main one.
+fn box(lang: str, s: str) -> Box {
+    let (text, all) = marked(s)
+    let c = monacula.code.Code.of(monacula.colors.Lang.named(lang) ?? monacula.colors.PLAIN, std.bytes.of_str(text))
+    let p = monacula.view.Pane.new()
+    p.platform = .Mac
+    p.apply(c, look(), .Size(ui.Size { w: 400.0, h: 200.0 }))
+    p.apply(c, look(), .Focus(true))
+    p.set_carets(monacula.view.Carets { main: all.len() - 1, list: move all })
+    let b = Box { c: move c, p: move p, e: monacula.editor.Editor.new() }
+    b.color()
+    b
+}
+
+fn marked(s: str) -> (str, Vec<monacula.view.Caret>) {
+    let (out, from) = ("", 0u64)
+    let list: Vec<monacula.view.Caret> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let two = s[i..std.num.min(i + 2, s.len())]
+        if s.byte(i) == '|' { list.push(monacula.view.Caret.of(out.len(), out.len())); i += 1 } else if two == "<<" { from = out.len(); i += 2 } else if two == ">>" { list.push(monacula.view.Caret.of(from, out.len())); i += 2 } else { out.push(s[i..i + 1]); i += 1 }
+    }
+    (move out, move list)
+}
+
+/// As an app does before each frame.
+fn Box.color(mut b: Box) {
+    let e = monacula.languages.Engine.new()
+    while !b.p.work(mut b.c, look(), mut e, 1_000_000) { }
+}
+
+fn Box.event(mut b: Box, x: monacula.view.Event) {
+    b.now += 1_000_000
+    let r = b.e.on(mut b.c, mut b.p, look(), x, b.now)
+    b.changes += r.changes.len()
+    if r.need is .Copy(s) { b.copied = s.clone() }
+    if r.need is .Paste { let s = b.copied.clone(); let _ = b.e.paste(mut b.c, mut b.p, look(), s) }
+    b.color()
+}
+
+/// Letter by letter.
+fn Box.type_in(mut b: Box, s: str) { for i in 0..s.len() { b.event(.Type(s[i..i + 1].clone())) } }
+fn Box.act(mut b: Box, act: monacula.view.Act) { b.event(.Do { act, extend: false }) }
+
+/// Another user, or an agent.
+fn Box.other(mut b: Box, from: u64, to: u64, s: str) {
+    let x = b.c.edit(monacula.text.Range { from, to }, std.bytes.of_str(s))
+    b.e.heard(b.c, mut b.p, look(), x.change)
+}
+
+fn Box.shows(b: Box) -> str {
+    let s = monacula.view.whole_text(b.c)
+    let (out, at) = ("", 0u64)
+    for x in b.p.carets().list {
+        out.push(s[at..x.at.from])
+        if x.is_empty() { out.push("|") } else { out.push("<<${s[x.at.from..x.at.to]}>>") }
+        at = x.at.to
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// What a text is after one command, or after some letters.
+fn after(lang: str, s: str, act: monacula.view.Act) -> str { let b = box(lang, s); b.act(act); b.shows() }
+fn typed(lang: str, s: str, letters: str) -> str { let b = box(lang, s); b.type_in(letters); b.shows() }

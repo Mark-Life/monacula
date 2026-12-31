@@ -1,0 +1,173 @@
+/// Undo and redo in groups. Changes of others may come between own ones: an undo goes past them and takes only what the user did.
+namespace monacula.editor
+
+@derive(Copy, Eq)
+enum How { Type, Erase, Alone }
+
+/// `over`: changes of others since this group was the last thing that happened, as one list. `before` and `after`: the carets around the change.
+priv struct Group {
+    steps: Vec<monacula.text.Undos>
+    over: Vec<monacula.text.Shift> = []
+    before: monacula.view.Carets
+    after: monacula.view.Carets
+    how: How = .Alone
+    /// The last typed letter was a blank.
+    blank: bool = false
+    at: u64 = 0
+    /// Changes in it. Letters in a row are one step.
+    count: u64 = 1
+    size: u64 = 0
+}
+
+/// `rev`: the text that the last groups belong to.
+struct History {
+    back: Vec<Group> = []
+    forth: Vec<Group> = []
+    rev: monacula.text.Rev = monacula.text.Rev {}
+    size: u64 = 0
+}
+
+/// Changes in one group; after that a new one starts.
+priv const LONG_GROUP: u64 = 500
+/// Changes of others between two groups that are not one after the other. With more the history is given up.
+priv const STRANGE: u64 = 10_000
+
+priv fn carets_size(x: monacula.view.Carets) -> u64 { x.list.cap() * std.mem.size_of<monacula.view.Caret>() }
+
+priv fn Group.weigh(g: Group) -> u64 {
+    let n = std.mem.size_of<Group>() + carets_size(g.before) + carets_size(g.after) + g.over.len() * SHIFT
+    for u in g.steps { n += u.memory() }
+    n
+}
+
+fn History.clear(mut h: History) { h.back = []; h.forth = []; h.size = 0 }
+
+fn History.memory(h: History) -> u64 { h.size }
+
+/// An own change has been made. `rev`: of the text before it. `typed`: the letters, if it was typing.
+fn History.did(mut h: History, move undo: monacula.text.Undos, rev: monacula.text.Rev, now_rev: monacula.text.Rev, move before: monacula.view.Carets, move after: monacula.view.Carets, how: How, typed: [u8], now: u64, pause: u64) {
+    if h.rev != rev { h.clear() }
+    h.rev = now_rev
+    for g in h.forth { h.size -= g.size }
+    h.forth = []
+    let n = h.back.len()
+    let blank = typed.len > 0 && typed[typed.len - 1] <= ' '
+    if n > 0 && h.back[n - 1].takes(how, typed, before, now, pause) {
+        let was = h.back[n - 1].size
+        h.back[n - 1].grow(move undo, move after, blank, now)
+        h.size += h.back[n - 1].size
+        h.size -= was
+        return
+    }
+    let g = Group { steps: [move undo], before: move before, after: move after, how, blank, at: now }
+    g.size = g.weigh()
+    h.size += g.size
+    h.back.push(move g)
+}
+
+/// Letters of one word and the blanks behind it, or deleting without a rest.
+priv fn Group.takes(g: Group, how: How, typed: [u8], before: monacula.view.Carets, now: u64, pause: u64) -> bool {
+    if how == .Alone || g.how != how || g.over.len() > 0 || now.saturating_sub(g.at) > pause || g.count >= LONG_GROUP || g.after != before { return false }
+    how == .Erase || !(g.blank && typed.len > 0 && typed[0] > ' ')
+}
+
+priv fn Group.grow(mut g: Group, move undo: monacula.text.Undos, move after: monacula.view.Carets, blank: bool, now: u64) {
+    g.size = g.size - carets_size(g.after) + carets_size(after)
+    g.after = move after
+    g.blank = blank
+    g.at = now
+    g.count += 1
+    let last = g.steps.len() - 1
+    let was = g.steps[last].memory()
+    if g.steps[last].join(undo) { g.size = g.size - was + g.steps[last].memory(); return }
+    g.size += undo.memory()
+    g.steps.push(move undo)
+}
+
+/// Carets that went on without a change, as over a bracket: what is typed next still belongs to the group.
+fn History.went(mut h: History, before: monacula.view.Carets, move after: monacula.view.Carets) {
+    let n = h.back.len()
+    if n > 0 && h.back[n - 1].over.is_empty() && h.back[n - 1].after == before { h.back[n - 1].after = move after }
+}
+
+/// Drops the oldest groups, an eighth of the memory at once, so that not each key moves the list. The last one always stays.
+fn History.fit(mut h: History, most: u64) {
+    if h.size <= most { return }
+    let (gone, size) = (0u64, h.size)
+    while size > most - most / 8 && gone + 1 < h.back.len() { size -= h.back[gone].size; gone += 1 }
+    if gone == 0 { return }
+    h.size = size
+    let k: u64 = 0
+    h.back.retain() { _ => k += 1; k > gone }
+}
+
+/// Changes of others, made in one go.
+fn History.heard(mut h: History, xs: [monacula.text.Change]) {
+    if xs.len == 0 { return }
+    let was = h.rev.n
+    h.rev = xs[xs.len - 1].rev
+    if h.back.is_empty() && h.forth.is_empty() { return }
+    if was + xs.len != h.rev.n { h.clear(); return }
+    let new = monacula.text.shifts_of(xs)
+    if new.is_empty() { return }
+    let most = std.num.max(pass_on(mut h.back, new, mut h.size), pass_on(mut h.forth, new, mut h.size))
+    if most > STRANGE { h.clear() }
+}
+
+priv const SHIFT: u64 = std.mem.size_of<monacula.text.Shift>()
+
+/// Changes of others now stand behind the last group too. Gives how many places it has to remember.
+priv fn pass_on(mut list: Vec<Group>, new: [monacula.text.Shift], mut size: u64) -> u64 {
+    let n = list.len()
+    if n == 0 { return 0 }
+    let was = list[n - 1].over.len()
+    let over = monacula.text.both(list[n - 1].over, new)
+    let now = over.len()
+    list[n - 1].over = move over
+    list[n - 1].size = list[n - 1].size + now * SHIFT - was * SHIFT
+    size = size + now * SHIFT - was * SHIFT
+    now
+}
+
+/// The same changes as cuts, to move places along. They have no bytes.
+fn cuts_of(over: [monacula.text.Shift]) -> Vec<monacula.text.Cut> {
+    let out: Vec<monacula.text.Cut> = Vec.with_capacity(over.len)
+    for s in over { out.push(monacula.text.Cut { at: monacula.text.Range { from: s.from, to: s.to }, from: 0, to: s.len }) }
+    out
+}
+
+priv fn carried(move x: monacula.view.Carets, over: [monacula.text.Shift]) -> monacula.view.Carets {
+    if over.len == 0 { return move x }
+    let plan = Plan { cuts: cuts_of(over) }
+    plan.carry(x.list)
+    monacula.view.Carets { list: std.mem.take(mut plan.carets), main: x.main }
+}
+
+/// Takes the last group back, or puts it in again. The pane moves with each step, while the text is the one of that step. Gives the changes and the carets that belong there.
+fn History.turn(mut h: History, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, again: bool) -> Option<(Vec<monacula.text.Change>, monacula.view.Carets)> {
+    if h.rev != c.text().rev() { h.clear(); return .None }
+    let changes: Vec<monacula.text.Change> = []
+    loop {
+        let .Some(g) = (if again { h.forth.try_pop() } else { h.back.try_pop() }) else { return .None }
+        h.size -= g.size
+        let here = carried(move g.after, g.over)
+        let steps: Vec<monacula.text.Undos> = []
+        loop {
+            let .Some(u) = g.steps.try_pop() else { break }
+            let x = c.undo_all(if g.over.is_empty() { move u } else { u.over(mut g.over) })
+            p.moved_all(c, look, x.changes)
+            changes.append_copy(x.changes)
+            steps.push(move x.undo)
+        }
+        h.rev = c.text().rev()
+        let then = carried(move g.before, g.over)
+        if g.over.len() > 0 { let _ = if again { pass_on(mut h.forth, g.over, mut h.size) } else { pass_on(mut h.back, g.over, mut h.size) } }
+        // What others have deleted since is no step for the user.
+        if changes.is_empty() { continue }
+        let back = Group { steps: move steps, before: move here, after: then.clone(), how: .Alone }
+        back.size = back.weigh()
+        h.size += back.size
+        if again { h.back.push(move back) } else { h.forth.push(move back) }
+        return .Some((move changes, move then))
+    }
+}

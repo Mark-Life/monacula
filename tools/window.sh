@@ -15,7 +15,9 @@ trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
 # The server takes a free number and writes it when it is ready.
 until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
 export DISPLAY=:$(cat "$work/screen")
-openbox >/dev/null 2>&1 &
+# The mouse is for the program alone: openbox would move the window with Alt and a click.
+printf '<openbox_config xmlns="http://openbox.org/3.4/rc"><keyboard/><mouse/></openbox_config>' >"$work/openbox.xml"
+openbox --config-file "$work/openbox.xml" >/dev/null 2>&1 &
 manager=$!
 until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done
 
@@ -52,7 +54,7 @@ want() {
 fresh() { keys ctrl+a BackSpace; }
 
 fresh
-type 'let Ab = {[(<"é'; want 'typed text' 'let Ab = {[(<"é' "$(all)"
+type 'let Ab = {[(<"é'; want 'typed text, and what closes it' 'let Ab = {[(<"é")]}' "$(all)"
 fresh; type 'one two three'
 keys ctrl+shift+Left; want 'Ctrl, Shift and Left select a word' three "$(copied)"
 keys ctrl+Left Home shift+End; want 'Home, Shift and End select the line' 'one two three' "$(copied)"
@@ -61,9 +63,9 @@ keys ctrl+z; want 'Ctrl and Z' 'one two three' "$(all)"
 keys ctrl+y; want 'Ctrl and Y' 'one two ' "$(all)"
 keys ctrl+z ctrl+shift+z; want 'Ctrl, Shift and Z' 'one two ' "$(all)"
 keys ctrl+Home ctrl+Delete; want 'Ctrl and Delete' ' two ' "$(all)"
-fresh; type '  a'; keys Return; type b; keys Tab; type c; want 'Enter keeps the indent, Tab' '  a|  b    c' "$(all)"
+fresh; type '  a'; keys Return; type b; keys Tab; type c; want 'Enter keeps the indent, Tab goes to the next stop' '  a|  b c' "$(all)"
 keys ctrl+Home shift+Down; want 'Ctrl and Home, Shift and Down' '  a|' "$(copied | tr '\n' '|')"
-keys ctrl+End shift+Up; want 'Ctrl and End, Shift and Up' '|  b    c' "$(copied | tr '\n' '|')"
+keys ctrl+End shift+Up; want 'Ctrl and End, Shift and Up' '|  b c' "$(copied | tr '\n' '|')"
 fresh; put '日本 한국 👩‍💻'; keys ctrl+v; want 'paste' '日本 한국 👩‍💻' "$(all)"
 keys BackSpace; put gone; keys shift+Insert; want 'Shift and Insert' gone "$(all)"
 want 'Ctrl and X copies' gone "$(keys ctrl+a; copied ctrl+x)"; type z; want 'Ctrl and X deletes' z "$(all)"
@@ -80,6 +82,16 @@ click $(at 2 1) 3; want 'triple click' 'gamma delta' "$(copied)"
 click $(at 0 0); xdotool keydown shift; click $(at 5 1); xdotool keyup shift; want 'Shift and click' 'alpha beta|gamma' "$(copied | tr '\n' '|')"
 go $(at 6 0); xdotool mousedown 1; sleep 0.1; go $(at 8 0); sleep 0.1; go $(at 10 0); sleep 0.1; xdotool mouseup 1; sleep 0.1
 want 'drag' beta "$(copied)"
+
+fresh; type 'ab ab'; keys Return; type 'ab ab'
+click $(at 0 0); xdotool keydown alt; click $(at 0 1); xdotool keyup alt; type x; want 'Alt and a click: one more cursor' 'xab ab|xab ab' "$(all)"
+keys ctrl+z; want 'one Ctrl and Z for all cursors' 'ab ab|ab ab' "$(all)"
+click $(at 1 0); keys ctrl+d ctrl+d ctrl+d; type cd; want 'Ctrl and D: the next same word' 'cd cd|cd ab' "$(all)"
+click $(at 0 0); keys ctrl+alt+Down; type y; want 'Ctrl, Alt and Down' 'ycd cd|ycd ab' "$(all)"
+go $(at 1 0); xdotool keydown alt keydown shift mousedown 1; sleep 0.1; go $(at 2 1); sleep 0.1; go $(at 3 1); sleep 0.1; xdotool mouseup 1 keyup shift keyup alt; sleep 0.1
+keys BackSpace; want 'Alt, Shift and a drag select columns' 'y cd|y ab' "$(all)"
+click $(at 0 0); keys alt+Down; want 'Alt and Down moves the line' 'y ab|y cd' "$(all)"
+click $(at 0 0); keys ctrl+slash; want 'Ctrl and slash' '// y ab|y cd' "$(all)"
 
 first() { click 100 $((top + 45)) 3; copied; }
 want 'third line of the file' 'const line3 = 3' "$(first)"

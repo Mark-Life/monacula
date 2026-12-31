@@ -1,0 +1,187 @@
+/// Many carets: how they are added, move, meet and follow changes of the text.
+namespace monacula.view.carets
+
+const CTRL: ui.Mods = ui.Mods { ctrl: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+fn look() -> monacula.view.Look { monacula.view.acts.look() }
+fn x(column: f32) -> f32 { 8.0 + column * 8.0 + 1.0 }
+fn y(row: f32) -> f32 { row * 18.0 + 9.0 }
+
+/// `^` before each caret, `[` and `]` around what one selects, and `!` for the main one.
+fn shows(b: monacula.view.acts.Box) -> str {
+    let s = monacula.view.whole_text(b.c)
+    let (out, at) = ("", 0u64)
+    let all = b.p.carets()
+    for i in 0..all.list.len() {
+        let r = all.list[i].at
+        out.push(s[at..r.from])
+        if i == all.main { out.push("!") }
+        if r.from == r.to { out.push("^") } else { out.push("[${s[r.from..r.to]}]") }
+        at = r.to
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+fn add(mut b: monacula.view.acts.Box, column: f32, row: f32, clicks: u32) { b.p.apply(b.c, look(), .Add { x: x(column), y: y(row), clicks }) }
+fn drag(mut b: monacula.view.acts.Box, column: f32, row: f32) { b.p.apply(b.c, look(), .Drag { x: x(column), y: y(row) }) }
+fn up(mut b: monacula.view.acts.Box) { b.p.apply(b.c, look(), .Up) }
+fn act(mut b: monacula.view.acts.Box, act: monacula.view.Act, extend: bool) { b.p.apply(b.c, look(), .Do { act, extend }) }
+
+test "a click adds a caret, one on a caret takes it away, a drag selects with it, two clicks take the word" {
+    let b = monacula.view.acts.box("o|ne two\nthree\nfour", .Mac)
+    add(mut b, 2.0, 1.0, 1)
+    up(mut b)
+    assert shows(b) == "o^ne two\nth!^ree\nfour"
+    add(mut b, 1.0, 2.0, 1)
+    drag(mut b, 3.0, 2.0)
+    up(mut b)
+    assert shows(b) == "o^ne two\nth^ree\nf![ou]r"
+    add(mut b, 2.0, 1.0, 1)
+    up(mut b)
+    assert shows(b) == "o^ne two\nthree\nf![ou]r"
+    add(mut b, 5.0, 0.0, 1)
+    add(mut b, 5.0, 0.0, 2)
+    up(mut b)
+    assert shows(b) == "o^ne ![two]\nthree\nf[ou]r"
+    act(mut b, .OneCaret, false)
+    assert shows(b) == "one ![two]\nthree\nfour"
+    act(mut b, .OneCaret, false)
+    assert shows(b) == "one two!^\nthree\nfour"
+    // The last one stays.
+    add(mut b, 7.0, 0.0, 1)
+    assert shows(b) == "one two!^\nthree\nfour"
+}
+
+test "two clicks on a caret select its word, and all others stay" {
+    let b = monacula.view.acts.box("o|ne two\nthree\nfour", .Mac)
+    for i in 0..3u64 { add(mut b, 2.0, i.to_f32(), 1); up(mut b) }
+    let n = b.p.count_carets()
+    add(mut b, 2.0, 1.0, 1)
+    assert b.p.count_carets() == n - 1
+    up(mut b)
+    add(mut b, 2.0, 1.0, 2)
+    up(mut b)
+    assert b.p.count_carets() == n && shows(b) == "o^n^e two\n![three]\nfo^ur"
+}
+
+test "a drag over the others takes them in, and gives them back" {
+    let b = monacula.view.acts.box("|abcdef", .Mac)
+    add(mut b, 2.0, 0.0, 1)
+    up(mut b)
+    add(mut b, 5.0, 0.0, 1)
+    drag(mut b, 1.0, 0.0)
+    assert shows(b) == "^a![bcde]f"
+    drag(mut b, 4.0, 0.0)
+    assert shows(b) == "^ab^cd![e]f"
+}
+
+test "above and below keep the column, also over short lines, and stop at the ends" {
+    let b = monacula.view.acts.box("abcd\nab\nabc|d\nabcd", .Mac)
+    act(mut b, .AddAbove, false)
+    assert shows(b) == "abcd\nab!^\nabc^d\nabcd"
+    act(mut b, .AddAbove, false)
+    assert shows(b) == "abc!^d\nab^\nabc^d\nabcd"
+    act(mut b, .AddAbove, false)
+    act(mut b, .AddBelow, false)
+    assert shows(b) == "abc^d\nab!^\nabc^d\nabc^d"
+    let c = monacula.view.acts.box("a|bc|d\nabcd\n\nabcd", .Mac)
+    act(mut c, .AddBelow, false)
+    assert shows(c) == "a[bc]d\na![bc]d\n\nabcd"
+}
+
+test "columns by a drag: rows that are too short are left out, a drag to the left turns the carets" {
+    let b = monacula.view.acts.box("abcdef\nab\nabcd\n|", .Mac)
+    b.p.apply(b.c, look(), .Column { x: x(3.0), y: y(0.0) })
+    drag(mut b, 5.0, 2.0)
+    assert shows(b) == "abc[de]f\nab\nabc![d]"
+        || shows(b) == "abc[de]f\nab\nabc![d]\n"
+    drag(mut b, 1.0, 1.0)
+    assert shows(b) == "a[bc]def\na![b]\nabcd\n" && b.p.caret() == 8
+    drag(mut b, 3.0, 2.0)
+    assert shows(b) == "abc^def\nab\nabc!^d\n"
+    up(mut b)
+    b.p.apply(b.c, look(), .Column { x: x(5.0), y: y(1.0) })
+    assert shows(b) == "abcdef\nab!^\nabcd\n"
+}
+
+test "moves work for all, and carets that meet are one" {
+    let b = monacula.view.acts.box("a|bc def\nabc def", .Mac)
+    act(mut b, .AddBelow, false)
+    act(mut b, .WordRight, true)
+    assert shows(b) == "a[bc] def\na![bc] def"
+    assert b.p.selected(b.c) == "bc\nbc"
+    act(mut b, .LineEnd, true)
+    assert shows(b) == "a[bc def]\na![bc def]"
+    act(mut b, .Left, false)
+    assert shows(b) == "a^bc def\na!^bc def"
+    act(mut b, .Up, false)
+    assert shows(b) == "a!^bc def\nabc def" || shows(b) == "^a!^bc def\nabc def"
+    let c = monacula.view.acts.box("a|b", .Mac)
+    add(mut c, 2.0, 0.0, 1)
+    up(mut c)
+    act(mut c, .Right, true)
+    assert shows(c) == "a![b]" || shows(c) == "a![b]^"
+    act(mut c, .Bottom, false)
+    assert shows(c) == "ab!^"
+}
+
+test "all carets are drawn, with their lines and selections" {
+    let b = monacula.view.acts.box("a|bcd\nabcd\nabcd", .Mac)
+    add(mut b, 2.0, 1.0, 1)
+    up(mut b)
+    let one: [f32; 4] = [7.0, 1.0, 2.0, 16.0]
+    let two: [f32; 4] = [15.0, 19.0, 2.0, 16.0]
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, b"abcd\nabcd\nabcd")
+    let boxes = monacula.view.paint.rects(monacula.view.paint.Frame { c: move c, pane: b.p.clone(), caret: true, look: look() })
+    assert std.slice.any(boxes.view_of()) { r => r == one } && std.slice.any(boxes.view_of()) { r => r == two }
+}
+
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (seed >> 33) % n
+}
+
+/// Some places in a text of `len` bytes, in order and apart.
+fn places(len: u64, mut seed: u64, n: u64) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    let at: u64 = 0
+    for _i in 0..n {
+        let from = at + next(mut seed, 9)
+        let to = from + next(mut seed, 5)
+        if to > len { break }
+        out.push(monacula.text.Range { from, to })
+        at = to + 1
+    }
+    out
+}
+
+test "very many changes in one go leave the pane as one after the other does" (start: u64) {
+    let seed = start
+    let s: Vec<u8> = []
+    for _i in 0..4000u64 { s.push(if next(mut seed, 7) == 0 { '\n' } else { 'a' }) }
+    let look = monacula.view.Look { wrap: seed % 2 == 0, ..look() }
+    let one = monacula.code.Code.of(monacula.colors.PLAIN, move s)
+    let p = monacula.view.Pane.new()
+    p.apply(one, look, .Size(ui.Size { w: 100.0, h: 200.0 }))
+    p.apply(one, look, .Scroll { dx: 0.0, dy: next(mut seed, 3000).to_f32() })
+    let all: Vec<monacula.view.Caret> = []
+    for r in places(4000, mut seed, 300) { all.push(monacula.view.Caret.of(r.from, r.to)) }
+    p.set_carets(monacula.view.Carets { list: move all, main: 5 })
+    let cuts: Vec<monacula.text.Cut> = []
+    for r in places(4000, mut seed, 800) { cuts.push(monacula.text.Cut { at: r, from: 0, to: next(mut seed, 4) }) }
+    let (a, b) = (p.clone(), p.clone())
+    let x = one.edit_all(cuts, b"x\ny")
+    assert x.changes.len() > 256
+    a.moved_all(one, look, x.changes)
+    for i in 0..x.changes.len() { b.moved(one, look, x.changes[i]) }
+    assert a.carets() == b.carets()
+    // Which line is at the top may differ when it was cut into parts. Never by more than the parts of one line.
+    assert std.num.max(a.top, b.top) - std.num.min(a.top, b.top) <= 18.0 * 12.0
+    let fresh = monacula.view.Pane.new()
+    fresh.apply(one, look, .Size(ui.Size { w: 100.0, h: 200.0 }))
+    let _ = a.count_more(one.text(), look, 1_000_000)
+    let _ = fresh.count_more(one.text(), look, 1_000_000)
+    assert a.rows.count(one.text()) == fresh.rows.count(one.text())
+}

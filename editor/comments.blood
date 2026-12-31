@@ -1,0 +1,73 @@
+/// Turns lines into comments and back, with the signs of the language that each line is in.
+namespace monacula.editor
+
+@derive(Copy)
+priv struct Row { from: u64, to: u64, own: u64, signs: Signs, on: bool, group: u64 }
+
+/// If each line that can be one is a comment, the signs go. Else each gets them, at the smallest indent of its block.
+fn comment(c: monacula.code.Code, all: Vec<monacula.view.Caret>) -> Plan {
+    let t = c.text()
+    let hosts = Hosts.of(c.lang())
+    let rows: Vec<Row> = []
+    let lowest: Vec<u64> = []
+    let b: Vec<u8> = []
+    // Most texts have one language: its signs are looked up once.
+    let last = c.lang()
+    let signs = Signs.of(last)
+    for r in blocks(t, all) {
+        let low = std.u64.MAX
+        for n in r.from..r.to {
+            let lang = hosts.at(t, n)
+            if lang != last { last = lang; signs = Signs.of(lang) }
+            let l = t.line(n)
+            let own = blanks(t, l).len()
+            let .Some(s) = signs else { continue }
+            if own == l.to - l.from { continue }
+            let (open, close) = (s.from(), s.to())
+            let to = if s.is_line() { l.to } else { trimmed(t, l) }
+            b.clear()
+            t.read(monacula.text.Range { from: l.from + own, to: std.num.min(to, l.from + own + open.len()) }, mut b)
+            let on = b.view_of() == std.bytes.of_str(open)
+            if !s.is_line() {
+                b.clear()
+                t.read(monacula.text.Range { from: std.num.max(l.from + own, to.saturating_sub(close.len())), to }, mut b)
+                on = on && b.view_of() == std.bytes.of_str(close) && to - l.from - own >= open.len() + close.len()
+                // A comment in the line would end the new one too early: such a line stays as it is and has no say.
+                let inner = bytes_of(t, if on { l.from + own + open.len() } else { l.from }, if on { to - close.len() } else { to })
+                if std.text.contains(std.text.from_utf8_lossy(inner), close) { continue }
+            }
+            low = std.num.min(low, own)
+            rows.push(Row { from: l.from, to, own, signs: s, on, group: lowest.len() })
+        }
+        lowest.push(low)
+    }
+    let off = !std.slice.any(rows.view_of()) { x => !x.on }
+    let plan = Plan {}
+    for x in rows { if off { plan.uncover(t, x) } else { plan.cover(t, x, x.from + lowest[x.group]) } }
+    plan.carry(all)
+    plan
+}
+
+priv fn trimmed(t: monacula.text.Text, l: monacula.text.Line) -> u64 {
+    let at = l.to
+    while at > l.from && is_blank(byte_at(t, at - 1)) { at -= 1 }
+    at
+}
+
+priv fn Plan.cover(mut p: Plan, t: monacula.text.Text, x: Row, at: u64) {
+    let (open, close) = ("${x.signs.from()} ", " ${x.signs.to()}")
+    if x.signs.is_line() { let _ = p.put(monacula.text.Range { from: at, to: at }, std.bytes.of_str(open)); return }
+    let _ = p.put(monacula.text.Range { from: at, to: at }, std.bytes.of_str(open))
+    let _ = p.put(monacula.text.Range { from: x.to, to: x.to }, std.bytes.of_str(close))
+}
+
+priv fn Plan.uncover(mut p: Plan, t: monacula.text.Text, x: Row) {
+    let from = x.from + x.own
+    let to = from + x.signs.from().len()
+    let last = x.to - x.signs.to().len()
+    if to < last && byte_at(t, to) == ' ' { to += 1 }
+    let _ = p.put(monacula.text.Range { from, to }, [])
+    if x.signs.is_line() { return }
+    if last > to && byte_at(t, last - 1) == ' ' { last -= 1 }
+    let _ = p.put(monacula.text.Range { from: last, to: x.to }, [])
+}

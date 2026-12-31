@@ -32,10 +32,6 @@ enum Fit { Enough, Tried, Plain }
 
 const CROWD: u64 = 1024
 
-/// Replace `at` by `[from, to)` of the typed bytes of the same call.
-@derive(Copy, Eq)
-pub struct Cut { pub at: monacula.text.Range = monacula.text.Range {}, pub from: u64 = 0, pub to: u64 = 0 }
-
 priv fn start(move text: monacula.text.Text, lang: monacula.colors.Lang, open: bool) -> Code {
     let lines = text.lines()
     Code { text: move text, lang, open, pages: Pages.of(lines), todo: Todo.all(lines) }
@@ -84,7 +80,7 @@ pub fn Code.gap_before(mut c: Code, line: u64) {
 }
 
 /// Not for bytes at the end of a stream: a line named before it came stays where it is.
-priv fn Code.move_gaps(mut c: Code, x: monacula.text.Change) {
+fn Code.move_gaps(mut c: Code, x: monacula.text.Change) {
     if x.old_lines == x.new_lines || c.heads.is_empty() { return }
     c.heads.retain() { h => h <= x.line || h >= x.line + x.old_lines }
     for h in mut c.heads { if h > x.line { h = h + x.new_lines - x.old_lines } }
@@ -107,25 +103,6 @@ pub fn Code.edit(mut c: Code, at: monacula.text.Range, bytes: [u8]) -> monacula.
     c.move_gaps(e.change)
     c.changed(e.change, true)
     e
-}
-
-/// Above this many places at once old tokens are not moved: work on the screen comes first anyway.
-const MANY: u64 = 1000
-
-/// Many places at once. `cuts` are sorted, do not overlap and use offsets from before the call.
-/// The changes come in the order they were made, last place first, so undo runs through them backwards.
-pub fn Code.edit_all(mut c: Code, cuts: [Cut], bytes: [u8]) -> Vec<monacula.text.Edited> {
-    let out: Vec<monacula.text.Edited> = Vec.with_capacity(cuts.len)
-    let i = cuts.len
-    while i > 0 {
-        i -= 1
-        let to = std.num.min(cuts[i].to, bytes.len)
-        let e = c.text.edit(cuts[i].at, bytes[std.num.min(cuts[i].from, to)..to])
-        c.move_gaps(e.change)
-        c.changed(e.change, cuts.len <= MANY)
-        out.push(move e)
-    }
-    out
 }
 
 pub fn Code.undo(mut c: Code, move u: monacula.text.Undo) -> monacula.text.Edited {
@@ -154,14 +131,14 @@ fn Code.start_over(mut c: Code) {
 }
 
 /// Changed lines are to be lexed again. A paused line goes on only if the change left it alone.
-priv fn Code.mark(mut c: Code, x: monacula.text.Change) {
+fn Code.mark(mut c: Code, x: monacula.text.Change) {
     c.gone += x.old_to - x.from
     c.todo.change(x.line, x.old_lines, x.new_lines)
     if c.paused_line >= x.line + x.old_lines { c.paused_line = c.paused_line + x.new_lines - x.old_lines } else if c.paused_line >= x.line { c.paused = .None }
 }
 
-/// With `move_tokens` the old tokens go with the bytes they belong to.
-priv fn Code.changed(mut c: Code, x: monacula.text.Change, move_tokens: bool) {
+/// With `move_tokens` the old tokens go with the bytes they belong to. The text is as it was right after the change.
+fn Code.changed(mut c: Code, x: monacula.text.Change, move_tokens: bool) {
     c.mark(x)
     c.follow(x, move_tokens)
     let line = c.text.line(x.line)

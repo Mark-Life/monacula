@@ -16,6 +16,8 @@ languages ──> colors                 (add-on: the lexers of 152 rarer langua
 diff ──> text                        (changes, rows, patches)
 find ──> text                        (hits of words or a pattern)
 
+editor ──> find, view                (add-on: changes the text at all carets, undo, indent, comments)
+
 diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
 ```
 
@@ -29,6 +31,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui`, `ui.doc`, `regex` for what a letter is | own C code, a clock, changing a text |
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
+| `editor` | `monacula.editor` | `text`, `colors`, `code`, `find`, `view`, `ui` for its events | own C code, a clock, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
@@ -53,6 +56,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
+| `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
 | `view.Act`, `Bind`, `Platform` | What a key does, and the tables of macOS and of Linux and Windows |
 | `view.Pane` | Scroll, size, selection, folds, marks, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
@@ -546,6 +550,95 @@ Single steps took up to 8 ms on the EPYC, which is shared, and up to 4 ms on the
 
 "A new search" is `Find.set`: it reads the pattern and frees the old hits. Four million hits take 33 MB, `return` 1.3 MB.
 
+## Editor
+
+```
+event ──> Editor.on ──> moves, clicks ──────────────────────> Pane.apply
+              └──────> Plan: a list of cuts, and the carets ──> Code.edit_all ──> Pane.moved_all, one step of undo
+others' changes ──> Editor.heard: the steps of undo move along
+```
+
+A command is a value, `view.Act`. A key, a menu and a test send the same one, `Editor.on` or `Editor.run` carries it out. All that it remembers is in the `Editor`, which the app owns. `Act.name` and `Act.named` are for files with key settings.
+
+### Many carets
+
+- `Pane.select` is the main caret: the screen, brackets, screen readers and input methods follow it. The others stand in order in the pane. Carets that meet become one. There are 100,000 at most (`MOST_CARETS`).
+- **One change.** All carets change the text in one go. Up to 256 places go one by one, so their old colors move along. Above that one pass goes over the text, the pages of tokens and the rows.
+- **Copy** joins the selections with line breaks, and the editor remembers where each ends. **Paste** of that text gives each of as many carets its piece. Other text gives each its line if there are as many lines as carets, else each gets all.
+- **Input methods:** the letters on their way show at the main caret only. All carets get the text when it is taken.
+- **Columns:** a drag stands for one selection in each row. Rows that end before the columns are left out, unless all do.
+
+### Undo
+
+- Letters of one word and the blanks behind it are one step, and so is deleting without a rest. A rest of a second, a move of the caret or 500 changes start a new one. A paste, a command and a replacement stand alone. All carets are one step, and they come back as they were, with their selections.
+- **Changes of others,** such as a stream or a formatter, are no steps. An undo goes past them: it takes back what the user did, at the place where it is now. What others have deleted since does not come back. All their changes since a step are one list, so an undo passes over them once, however many they are. After many changes in one go call `Editor.heard_all`, not `heard` for each.
+- **Memory:** 64 MB for the steps (`Options.memory`). When they are full, the oldest go, an eighth of them at once. The last one stays. Deleted text is not in this number: the `Text` keeps all bytes that were ever typed.
+- **Limit:** more than 10,000 changes of others at separate places between two steps end the history. A stream that goes on at one place counts as one.
+
+### Brackets, indent, comments
+
+| What | How |
+|---|---|
+| A bracket or a quote closes by itself | Not before a word, not in a string or a comment: the tokens tell. Where the colors are not ready the main caret decides for all, so that all do the same. Only closing signs that came by themselves are typed over, as long as the caret has not left the pair |
+| New line | Keeps the indent, one more behind an open bracket that the line does not close. A closing bracket goes one back, but not in a string or a comment |
+| Tabs or blanks | Counted in the first lines of the file, or `Options.indent` |
+| Comments | A table of signs for each language. In HTML, Vue, Svelte, Astro and Markdown the text above tells which language a line is in |
+| Line breaks of a paste | Become those of the first line of the file |
+
+- **Limit:** in the children of JSX a comment is `//`, which is wrong there.
+- **Limit:** a line that holds the closing sign of a comment stays as it is where a language has only comments with two ends. The other lines go on and off without it.
+
+### Replace
+
+`Find.replacing` turns the hits into a list of cuts, in steps like the search. With `1_048_576` a step takes about 1 ms, and the 100,000 hits below take 86 steps with groups and 14 with the case kept. Then `Editor.replace` makes one change of them. If the text changes meanwhile, it starts again; with a selection it ends without a change.
+
+### Measured without a window
+
+100,000 lines of TypeScript, 10,000 carets, ms, median of 11, Linux, AMD EPYC 9645, shared, `times editor`:
+
+| What | ms |
+|---|---:|
+| A letter, and the next | 1.7, 2.1 |
+| A step of colors, a frame | 0.9, 0.25 |
+| Backspace, Left | 4.3, 5.0 |
+| Undo, Redo | 8.8, 8.7 |
+| Paste, a line for each | 5.4 |
+| A bracket with the one that closes it | 6.8 |
+| Tab | 12 |
+| Down, Shift and a word | 17, 17 |
+| Comments | 22 |
+| Enter | 25 |
+| A drag over columns of 10,000 rows | 7.9 |
+| All same words | 3.7 |
+| Undo past 9,000 changes of others (10 runs) | 2.2 |
+| These changes, told at once with `heard_all` (5 runs) | 0.18 |
+| The same, told one by one, for all of them (5 runs) | 971 |
+
+Undo of five letters at 10,000 carets, each a step of its own, holds 4.4 MB. Enter, comments and moves by rows or words miss a frame of 16 ms at 10,000 carets.
+
+100,000 hits in 100,000 lines, ms, median of 9, steps of `1_048_576`:
+
+| Replace all | All steps before | Slowest step | The change | Undo |
+|---|---:|---:|---:|---:|
+| Words | 1.5 | 0.9 | 10.0 | 13.0 |
+| Words, upper and lower case kept | 11 | 2.1 | 10.0 | 15.2 |
+| A pattern with a group | 73 | 1.6 | 10.5 | 14.4 |
+
+Patterns made to be slow, such as `(a)(.*?x)?` on lines of 3,900 letters, one run each: a step took 0.5 to 2.3 ms in the middle, the slowest 7.8.
+
+One caret, 10,000 lines, us, this version and the one before taking turns, median of 40 runs:
+
+| What | Before | Now |
+|---|---:|---:|
+| A key, text and pane without colors | 4.60 | 4.62 |
+| The same through `Editor`, with undo | none | 4.96 |
+| One scroll event | 1.19 | 1.22 |
+| Describe a frame of one pane | 78.8 | 78.0 |
+
+So the pane is as fast as before. Undo, indent and brackets add about 0.3 us to a key.
+
+`Pane.wish` in `view` stays for a small field without this package. It is simpler: one caret, no undo, and Tab puts in a fixed number of blanks.
+
 ## Diff
 
 ```
@@ -793,7 +886,7 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 `view/acts.blood` has a table for macOS, with the Control keys of its text fields, and one for Linux and Windows. `Platform.here()` picks. `Pane.keys` goes before the table, so an app can change or free any key. `diff_view.Review.keys` is the same for diffs.
 
 - Shift with a move selects. Option or AltGr with a letter is never a shortcut: it is how many keyboards type a sign.
-- Tab puts in blanks in an editor. Control, Shift and M (on Linux and Windows also Control and M; `ui` gives Control there as `cmd`) lets it go to the next field instead, and back. In all other views Tab always moves on.
+- Tab goes to the next tab stop in an editor, or moves the selected lines; Shift and Tab moves lines back. Control, Shift and M (on Linux and Windows also Control and M; `ui` gives Control there as `cmd`) lets it go to the next field instead, and back. In all other views Tab always moves on.
 - Not in the table of macOS: Control and O, Control and L.
 - In a diff, text can be selected without a mouse only as a whole side.
 - A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`. The mark that ends an emoji such as U+26A0 U+FE0F is such a letter too, but no part of a word here.
@@ -1039,7 +1132,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 11 packages
+sh tools/test.sh    # blood test, all 12 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -1048,7 +1141,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 345 pass on Linux and on Windows. On the Mac those of `view`, `diff-view` and `demo`, before the last ones came: 150 |
+| `tools/test.sh` | 397 pass on Linux and on Windows. On the Mac those of `view`, `diff-view` and `demo`, before the last ones came: 150 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -1059,6 +1152,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
 | `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
 | `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 11,439 sessions, 795,679 steps in 120 s on Linux: nothing wrong. A version before found one mistake: a draft that went away at the end of a text could leave the scroll place too low. It does not check where text from right to left is drawn; unit tests do |
+| `tools/random` with the editor: many carets, each key and command, undo and redo among changes of others, pastes, replacements, folds in the way, against a list of bytes and one caret at a time | 9,387 sessions, 591,220 steps in 90 s on Linux: nothing wrong. Four mistakes put in on purpose were found: an undo that ignores changes of others, a wrong place for "in a comment", folds that follow an undo of many steps in the wrong order, and another main caret after "delete lines". Before that it found two real ones, now fixed: two deletions side by side came back with their letters mixed, and a new width after very many changes scrolled away |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |

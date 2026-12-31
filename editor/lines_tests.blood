@@ -1,0 +1,111 @@
+/// Indent, comments and whole lines.
+namespace monacula.editor.whole_lines
+
+test "a new line keeps the indent, goes further in behind a bracket, and splits a pair" {
+    for x in [
+        ("ts", "  a|", "  a\n  |"), ("ts", "f() {|", "f() {\n  |"), ("ts", "  if (a) {|}", "  if (a) {\n    |\n  }"), ("ts", "f( | )", "f(\n  |\n)"), ("ts", "  |a", "  \n  |a")
+        ("ts", "  a\n    |", "  a\n\n    |"), ("ts", "// a {|", "// a {\n|"), ("python", "def f():|", "def f():\n  |"), ("ts", "a:|", "a:\n|"), ("ts", "\tif {|\n", "\tif {\n\t\t|\n")
+        ("ts", "a {|\r\n}", "a {\r\n  |\r\n}"), ("ts", "f(a, [|])\n  g({|})", "f(a, [\n  |\n])\n  g({\n    |\n  })")
+    ] {
+        let b = monacula.editor.box.box(x.0, x.1)
+        b.e.options.indent = if x.1.starts_with("\t") { .None } else { .Some(monacula.editor.Indent.Spaces(2)) }
+        b.act(.Enter)
+        assert b.shows() == x.2
+    }
+}
+
+test "a closing bracket that is first in its line goes one indent back" {
+    let b = monacula.editor.box.box("ts", "if (a) |\n")
+    b.e.options.indent = .Some(.Spaces(2))
+    b.e.options.close_brackets = false
+    b.type_in("{")
+    b.act(.Enter)
+    b.type_in("x")
+    b.act(.Enter)
+    b.type_in("}")
+    assert b.shows() == "if (a) {\n  x\n}|\n"
+    // One that the user has put further back stays there.
+    assert monacula.editor.box.typed("ts", "a {\n    b\n  |", "}") == "a {\n    b\n  }|"
+}
+
+test "tabs or spaces, and how many, come from the file" {
+    for x in [
+        ("a\n  b\n    c\n  d", monacula.editor.Indent.Spaces(2)), ("a {\n\tb\n\t\tc\n}", .Tabs), ("a\n    b\nc\n    d\n      e", .Spaces(4)), ("/*\n * a\n * b\n */\na\n   b", .Spaces(3))
+    ] { assert monacula.editor.Indent.of(monacula.text.Text.of(std.bytes.of_str(x.0))) == .Some(x.1) }
+    assert monacula.editor.Indent.of(monacula.text.Text.of(b"a\nb")) is .None
+}
+
+test "Tab goes to the next stop, or moves whole lines; Shift and Tab bring them back" {
+    for x in [
+        ("a|\n  b", monacula.view.Act.Indent, "a |\n  b"), ("|a\n  b", .Indent, "  |a\n  b"), ("<<a\n\n  b>>\nc", .Indent, "<<  a\n\n    b>>\nc"), ("<<a\n>>  b\nc", .Indent, "<<  a\n>>  b\nc")
+        ("a\n  b|b", .OutdentLines, "a\nb|b"), ("<<  a\n   b\n c>>", .OutdentLines, "<<a\n b\nc>>"), ("a {\n\tb|\n}", .OutdentLines, "a {\nb|\n}"), ("a {\n\tb|\n}", .Indent, "a {\n\tb\t|\n}")
+        ("a\n  b|\n  c|", .IndentLines, "a\n    b|\n    c|"), ("a\n     |b", .DeleteLeft, "a\n    |b"), ("a\n  c\n    |b", .DeleteLeft, "a\n  c\n  |b")
+    ] {
+        let b = monacula.editor.box.box("ts", x.0)
+        if monacula.editor.Indent.of(b.c.text()) is .None { b.e.options.indent = .Some(.Spaces(2)) }
+        if x.0.starts_with("a\n     |b") { b.e.options.indent = .Some(.Spaces(4)) }
+        b.act(x.1)
+        assert b.shows() == x.2
+    }
+}
+
+test "comments come and go, with the signs of the language, at the smallest indent" {
+    for x in [
+        ("ts", "a|", "// a|"), ("ts", "<<  a\n\n    b>>", "<<  // a\n\n  //   b>>"), ("python", "  x|\n  y|", "  # x|\n  # y|"), ("css", "a {}|", "/* a {}| */"), ("html", " <b>|", " <!-- <b>| -->"), ("sql", "a|", "-- a|")
+        ("lua", "|", "|"), ("plain", "a|", "a|")
+    ] {
+        assert monacula.editor.box.after(x.0, x.1, .Comment) == x.2
+        let b = monacula.editor.box.box(x.0, x.1)
+        b.act(.Comment)
+        b.act(.Comment)
+        assert b.shows() == x.1
+    }
+    assert monacula.editor.box.after("ts", "<<// a\nb>>", .Comment) == "<<// // a\n// b>>"
+    assert monacula.editor.box.after("ts", "//a|", .Comment) == "a|"
+    assert monacula.editor.box.after("css", "a { /* b */ }|", .Comment) == "a { /* b */ }|"
+    assert monacula.editor.box.after("css", "/* a */ b {} /* c */|", .Comment) == "/* a */ b {} /* c */|"
+    // A line that cannot be a comment has no say.
+    let b = monacula.editor.box.box("css", "<<a {} /* x */\nd {}>>")
+    b.act(.Comment)
+    assert b.shows() == "<<a {} /* x */\n/* d {}>> */"
+    b.act(.Comment)
+    assert b.shows() == "<<a {} /* x */\nd {}>>"
+}
+
+test "a script, a style and a fence take the signs of their own language" {
+    let page = "<p>1</p>\n<script lang=\"ts\">\nlet a\n</script>\n<style>\nb {}\n</style>\n<p>2</p>"
+    assert monacula.editor.box.after("html", "<<$page>>", .Comment) == "<<<!-- <p>1</p> -->\n<!-- <script lang=\"ts\"> -->\n// let a\n<!-- </script> -->\n<!-- <style> -->\n/* b {} */\n<!-- </style> -->\n<!-- <p>2</p>>> -->"
+    assert monacula.editor.box.after("astro", "<<---\nlet a\n---\nb>>", .Comment) == "<<<!-- --- -->\n// let a\n<!-- --- -->\n<!-- b>> -->"
+    assert monacula.editor.box.after("astro", "<p>\n---\nb|", .Comment) == "<p>\n---\n<!-- b| -->"
+    assert monacula.editor.box.after("svelte", "<!-- <script> -->\nb|", .Comment) == "<!-- <script> -->\n<!-- b| -->"
+    assert monacula.editor.box.after("svelte", "<!--\n<script>\n--><style lang='scss'>\nb|", .Comment) == "<!--\n<script>\n--><style lang='scss'>\n// b|"
+    assert monacula.editor.box.after("html", "<script>a</script><p>\nb|", .Comment) == "<script>a</script><p>\n<!-- b| -->"
+    assert monacula.editor.box.after("vue", "<script>\nlet a|\n</script>", .Comment) == "<script>\n// let a|\n</script>"
+    assert monacula.editor.box.after("markdown", "a\n```py\nx|\n```\nb|", .Comment) == "a\n```py\n# x|\n```\n<!-- b| -->"
+}
+
+test "after lines are deleted the main caret is the one of its own lines" {
+    let b = monacula.editor.box.box("ts", "a|b|c\nd\ne|\nf")
+    b.p.set_carets(monacula.view.Carets { main: 1, list: b.p.carets().list })
+    b.act(.DeleteLines)
+    assert b.shows() == "|d\n|f" && b.p.carets().main == 0 && b.p.caret() == 0
+}
+
+test "lines move, are copied, joined and deleted, and the carets go with them" {
+    for x in [
+        ("a\nb|\nc", monacula.view.Act.LinesUp, "b|\na\nc"), ("a\nb|\nc", .LinesDown, "a\nc\nb|"), ("a|\nb", .LinesUp, "a|\nb"), ("a\nb|", .LinesDown, "a\nb|"), ("a\n<<b\nc>>\nd", .LinesUp, "<<b\nc>>\na\nd")
+        ("|a\nb\nc|\nd", .LinesDown, "b\n|a\nd\nc|"), ("a\r\nb|", .LinesUp, "b|\r\na"), ("a|\nb\nc|", .LinesUp, "a|\nc|\nb")
+        ("a|\nb", .CopyLinesDown, "a\na|\nb"), ("a|\nb", .CopyLinesUp, "a|\na\nb"), ("a\nb|", .CopyLinesDown, "a\nb\nb|"), ("|a\nb|", .CopyLinesDown, "a\nb\n|a\nb|")
+        ("a|\n  b", .JoinLines, "a| b"), ("a  |\n\nb", .JoinLines, "a|\nb"), ("<<a\nb\n c>>\nd", .JoinLines, "<<a b c>>\nd"), ("a|", .JoinLines, "a|"), ("a|\nb\nc|\nd", .JoinLines, "a| b\nc| d")
+        ("a\nb|\nc", .DeleteLines, "a\n|c"), ("a\nb|", .DeleteLines, "a|"), ("|a\nb\nc|\nd", .DeleteLines, "|b\n|d"), ("a|", .DeleteLines, "|")
+        ("a  \nb\t\n |\nc|", .TrimBlanks, "a\nb\n|\nc|"), ("a \r\nb  |", .TrimBlanks, "a\r\nb|"), ("a|", .EndWithBreak, "a|\n"), ("a|\n\n\n", .EndWithBreak, "a|\n"), ("a|\n", .EndWithBreak, "a|\n"), ("|", .EndWithBreak, "|")
+    ] {
+        let b = monacula.editor.box.box("ts", x.0)
+        b.act(x.1)
+        assert b.shows() == x.2
+        b.act(.Undo)
+        assert b.shows() == x.0 || b.changes == 0
+        b.act(.Redo)
+        assert b.shows() == x.2
+    }
+}

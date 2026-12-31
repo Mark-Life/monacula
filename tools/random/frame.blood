@@ -33,7 +33,10 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
     if painted[i] < least { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, at least $least are on screen") }
     let most = if shown[i].ends { std.u64.MAX } else { shown[i].slot.to - shown[i].slot.from.at }
     if painted[i] > most { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, there are only $most") }
-    if !caret_is_painted(d, fb, gutter, shown) { return .Some("no caret at byte ${d.pane.caret()}") }
+    if !caret_is_painted(d, fb, gutter, shown, d.pane.caret()) { return .Some("no caret at byte ${d.pane.caret()}") }
+    let one = seed % d.pane.count_carets()
+    let more = d.pane.carets().list[one].head()
+    if !caret_is_painted(d, fb, gutter, shown, more) { return .Some("no caret at byte $more, number $one") }
     .None
 }
 
@@ -56,17 +59,17 @@ priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, x: f64, pa
     // The first and the last character: its first byte gives the color.
     for i in [0u64, monacula.view.seek(t, l, 1, s.at + b.len() - 1, std.u64.MAX).at - s.at] {
         if b[i] == ' ' || color == rgb(theme.ink(kind_at(d, line, s.at + i)).color) { continue }
-        if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && l.from + s.at + i == marked(d) { continue }
+        if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && (std.slice.any(d.pane.carets().list.view_of()) { k => l.from + s.at + i == marked(d, k.head()) }) { continue }
         return .Some("the color of byte ${s.at + i} in \"$part\", column $column")
     }
     .None
 }
 
 /// The character that a block caret covers: after an edit by another view the caret can be inside it.
-priv fn marked(d: Doc) -> u64 {
+priv fn marked(d: Doc, caret: u64) -> u64 {
     let t = d.c.text()
-    let l = t.line(t.line_of(d.pane.caret()))
-    l.from + monacula.view.seek(t, l, 1, d.pane.caret() - l.from, std.u64.MAX).at
+    let l = t.line(t.line_of(caret))
+    l.from + monacula.view.seek(t, l, 1, caret - l.from, std.u64.MAX).at
 }
 
 priv fn kind_at(d: Doc, line: u64, at: u64) -> monacula.colors.Kind {
@@ -94,13 +97,13 @@ priv fn letters_on_screen(d: Doc, x: monacula.view.Shown) -> u64 {
 }
 
 /// Only a focused pane has a caret, and only what is on screen is looked for.
-priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown: Vec<monacula.view.Shown>) -> bool {
-    let line = d.c.text().line_of(d.pane.caret())
-    let byte = d.pane.caret() - d.c.text().line(line).from
+priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown: Vec<monacula.view.Shown>, caret: u64) -> bool {
+    let line = d.c.text().line_of(caret)
+    let byte = caret - d.c.text().line(line).from
     let .Some(i) = std.slice.find_index(shown.view_of()) { r => r.line == line && r.slot.from.at <= byte && (byte < r.slot.to || r.ends) } else { return true }
     if !d.pane.focused { return true }
     let bar = d.look.caret == .Bar
-    let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
+    let x = column(d, caret).to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
     if x < gutter.to_f64() || x + d.look.cell.to_f64() > d.size.w.to_f64() { return true }
     let y = shown[i].y.to_f64() + 1.0
     std.slice.any(fb.quads.view_of()) { q =>
