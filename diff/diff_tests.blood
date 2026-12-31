@@ -1,0 +1,168 @@
+namespace monacula.diff.tests
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+/// Lines of `d` as the package counts them.
+priv fn split(d: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..d.len { if d[i] == '\n' { out.push(d[from..i].to_vec()); from = i + 1 } }
+    out.push(d[from..].to_vec())
+    out
+}
+
+priv fn glue(lines: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..lines.len() {
+        if i > 0 { out.push('\n') }
+        out.push_bytes(lines[i])
+    }
+    out
+}
+
+/// Blocks are in order, apart, not empty; the lines between them are equal; and old lines with the blocks put in give the new text.
+priv fn check_right(old: [u8], new: [u8], found: Vec<monacula.diff.Block>) {
+    let a = split(old)
+    let b = split(new)
+    let made: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    let first = true
+    for x in found {
+        assert (first && x.old >= i) || x.old > i
+        assert x.old_len + x.new_len > 0
+        while i < x.old { made.push(a[i].clone()); i += 1 }
+        assert made.len() == x.new
+        for j in x.new..x.new_end() { made.push(b[j].clone()) }
+        i = x.old_end()
+        first = false
+    }
+    while i < a.len() { made.push(a[i].clone()); i += 1 }
+    assert made.len() == b.len() && std.bytes.eq(glue(made), new)
+}
+
+/// The fewest changed lines possible, by the plain table.
+priv fn least(old: [u8], new: [u8]) -> u64 {
+    let a = split(old)
+    let b = split(new)
+    let row: Vec<u64> = Vec.filled(b.len() + 1, 0)
+    for i in 0..a.len() {
+        let corner: u64 = 0
+        for j in 0..b.len() {
+            let up = row[j + 1]
+            row[j + 1] = if std.bytes.eq(a[i], b[j]) { corner + 1 } else { std.num.max(up, row[j]) }
+            corner = up
+        }
+    }
+    a.len() + b.len() - 2 * row[b.len()]
+}
+
+priv fn changed(found: Vec<monacula.diff.Block>) -> u64 {
+    let n: u64 = 0
+    for x in found { n += x.old_len + x.new_len }
+    n
+}
+
+const ATOMS: [str; 12] = ["a", "b", "}", "", "  x = 1", "  }", "\r", "return a", "é漢", "a ", "        deep()", "end"]
+
+priv fn some(mut seed: u64, lines: u64, kinds: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for _ in 0..lines {
+        let line = std.bytes.of_str(ATOMS[next(mut seed, 12)])
+        if kinds > 12 { line.push_u64(next(mut seed, kinds)) }
+        out.push(line)
+    }
+    out
+}
+
+/// `cuts` places where up to `size` lines go, come or both.
+priv fn edited(a: Vec<Vec<u8>>, mut seed: u64, cuts: u64, size: u64, kinds: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let step = a.len() / (cuts + 1) + 1
+    let i: u64 = 0
+    while i < a.len() {
+        let stop = std.num.min(a.len(), i + 1 + next(mut seed, 2 * step))
+        while i < stop { out.push(a[i].clone()); i += 1 }
+        i += next(mut seed, size + 1)
+        for x in some(mut seed, next(mut seed, size + 1), kinds) { out.push(x.clone()) }
+    }
+    out
+}
+
+test "random edits rebuild the new text and stay near the smallest answer" {
+    let total: u64 = 0
+    let best: u64 = 0
+    for k in 0..1500u64 {
+        let seed = k * 7919 + 3
+        let kinds = if k % 3 == 0 { 0u64 } else { 60 }
+        let size = next(mut seed, 60)
+        let a = some(mut seed, size, kinds)
+        let cuts = next(mut seed, 6)
+        let b = edited(a, mut seed, cuts, 5, kinds)
+        let old = glue(a)
+        let new = glue(b)
+        let found = monacula.diff.compare(old, new, .Exact)
+        check_right(old, new, found)
+        total += changed(found)
+        best += least(old, new)
+    }
+    assert total >= best && total * 100 <= best * 115
+}
+
+test "long texts with far changes, moved parts and a new end" {
+    for k in 0..60u64 {
+        let seed = k * 104729 + 11
+        let kinds = if k % 4 == 0 { 0u64 } else { 100_000 }
+        let a = some(mut seed, 3000, kinds)
+        let cuts = 1 + next(mut seed, 30)
+        let size = 1 + next(mut seed, 400)
+        let b = edited(a, mut seed, cuts, size, kinds)
+        let old = glue(a)
+        let new = glue(b)
+        check_right(old, new, monacula.diff.compare(old, new, .Exact))
+        check_right(new, old, monacula.diff.compare(new, old, .Exact))
+    }
+}
+
+test "small and odd texts" {
+    let all: [str; 10] = ["", "\n", "\n\n", "a", "a\n", "\na", "a\r\n", "a\nb", "b\na\n", "\0\n\0"]
+    for x in all { for y in all { check_right(x, y, monacula.diff.compare(x, y, .Exact)) } }
+}
+
+priv fn mark(found: Vec<monacula.diff.Block>) -> str {
+    let s = ""
+    for x in found { s.push("${x.old}+${x.old_len}>${x.new}+${x.new_len} ") }
+    s
+}
+
+test "a block does not start at the bracket that ends the part before it" {
+    let old = "f() {\n  a\n}\n\ng() {\n  a\n}\n"
+    let new = "f() {\n  a\n}\n\nh() {\n  b\n}\n\ng() {\n  a\n}\n"
+    assert mark(monacula.diff.compare(old, new, .Exact)) == "4+0>4+4 "
+    assert mark(monacula.diff.compare(new, old, .Exact)) == "4+4>4+0 "
+    let ruby = "x do\n  a do\n    p\n  end\nend\n"
+    let more = "x do\n  a do\n    p\n  end\n  b do\n    q\n  end\nend\n"
+    assert mark(monacula.diff.compare(ruby, more, .Exact)) == "4+0>4+3 "
+    let json = "[\n  {\n    \"a\": 1\n  },\n  {\n    \"a\": 3\n  }\n]"
+    let plus = "[\n  {\n    \"a\": 1\n  },\n  {\n    \"a\": 2\n  },\n  {\n    \"a\": 3\n  }\n]"
+    assert mark(monacula.diff.compare(json, plus, .Exact)) == "4+0>4+3 "
+    let keys = "t = {\n  start: {\n    x: 1\n  }\n  endpoint: {\n    x: 1\n  }\n}\n"
+    let extra = "t = {\n  start: {\n    x: 1\n  }\n  endpoint: {\n    x: 1\n  }\n  endpoint: {\n    y: 1\n  }\n  endDate: {\n    x: 1\n  }\n}\n"
+    assert mark(monacula.diff.compare(keys, extra, .Exact)) == "7+0>7+6 "
+    let tags = "<p>\n  <A\n    x\n  />\n    {tail}\n</p>\n"
+    let tagged = "<p>\n  <A\n    x\n  />\n  <C\n    z\n  />\n    {tail}\n</p>\n"
+    assert mark(monacula.diff.compare(tags, tagged, .Exact)) == "4+0>4+3 "
+}
+
+test "blanks count only as asked" {
+    let old = "a  b\n\tc\nd\r\n"
+    assert monacula.diff.compare(old, "a  b  \n\tc\t\nd\n", .Trailing).is_empty()
+    assert monacula.diff.compare(old, "a b\n c\nd\n", .Amount).is_empty()
+    assert mark(monacula.diff.compare(old, "a b\n c\nd\n", .Trailing)) == "0+2>0+2 "
+    assert monacula.diff.compare(old, "ab\nc\n d", .All).len() == 1
+    assert mark(monacula.diff.compare(old, "ab\nc\n d\n", .All)) == ""
+    assert mark(monacula.diff.compare("ab\n", "a b\n", .Amount)) == "0+1>0+1 "
+}

@@ -1,0 +1,267 @@
+/// The longest common part of two lists of line numbers, or a good one when that would take too long.
+/// Anchors: lines that occur once on both sides, longest rising chain (Bram Cohen's patience diff).
+/// Between them: the greedy search from both ends (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986).
+namespace monacula.diff
+
+@derive(Copy)
+struct Pair { a: u32, b: u32 }
+
+/// Equal lines, in order: `n` from `a` and `b` on.
+@derive(Copy)
+struct Run { a: u32, b: u32, n: u32 }
+
+priv const STEPS: u64 = 8_000_000
+/// The same inside a line, where a screen full of pairs must fit in a frame.
+priv const LINE_STEPS: u64 = 64_000
+priv const MIN_CAP: u64 = 24
+priv const MAX_CAP: u64 = 1_000
+priv const FAR: i32 = -0x4000_0000i32
+priv const LEVELS: u64 = 12
+
+struct Search {
+    a: Vec<u32>
+    b: Vec<u32>
+    runs: Vec<Run> = []
+    fore: Vec<i32> = []
+    back: Vec<i32> = []
+    cap: u64 = 0
+    anchors: bool = true
+    /// For each number: times seen in the range at hand, 2 for "more than once", and where.
+    seen: Vec<Seen> = []
+}
+
+@derive(Copy)
+struct Seen { a: u8 = 0, b: u8 = 0, at: u32 = 0 }
+
+@derive(Copy)
+struct Box { a0: u64, a1: u64, b0: u64, b1: u64 }
+
+/// Common runs of `a` and `b`. Numbers are below `names`.
+fn search(move a: Vec<u32>, move b: Vec<u32>, names: u64, anchors: bool) -> Vec<Run> {
+    let n = a.len()
+    let m = b.len()
+    let cap = std.num.clamp((if anchors { STEPS } else { LINE_STEPS }) / (n + m + 1), MIN_CAP, MAX_CAP)
+    let s = Search { a: move a, b: move b, cap, anchors }
+    if anchors { s.seen = Vec.filled(names, Seen {}) }
+    s.range(Box { a0: 0, a1: n, b0: 0, b1: m }, if anchors { LEVELS } else { 0 })
+    s.runs
+}
+
+@inline
+@overflow(wrap)
+fn Search.keep(mut s: Search, a: u64, b: u64, n: u64) {
+    if n == 0 { return }
+    let k = s.runs.len()
+    if k > 0 {
+        let r = s.runs[k - 1]
+        if r.a.to_u64() + r.n.to_u64() == a && r.b.to_u64() + r.n.to_u64() == b {
+            s.runs[k - 1].n += n.to_u32()
+            return
+        }
+    }
+    s.runs.push(Run { a: a.to_u32(), b: b.to_u32(), n: n.to_u32() })
+}
+
+@overflow(wrap)
+fn Search.range(mut s: Search, whole: Box, levels: u64) {
+    let r = whole
+    let level = levels
+    let tails: Vec<Run> = []
+    loop {
+        let head = s.same_head(r)
+        s.keep(r.a0, r.b0, head)
+        r.a0 += head
+        r.b0 += head
+        let tail = s.same_tail(r)
+        r.a1 -= tail
+        r.b1 -= tail
+        if tail > 0 { tails.push(Run { a: r.a1.to_u32(), b: r.b1.to_u32(), n: tail.to_u32() }) }
+        if r.a0 == r.a1 || r.b0 == r.b1 { break }
+        if level > 0 {
+            let chain = s.chain(r)
+            if !chain.is_empty() {
+                let a = r.a0
+                let b = r.b0
+                for p in chain {
+                    s.range(Box { a0: a, a1: p.a.to_u64(), b0: b, b1: p.b.to_u64() }, level - 1)
+                    s.keep(p.a.to_u64(), p.b.to_u64(), 1)
+                    a = p.a.to_u64() + 1
+                    b = p.b.to_u64() + 1
+                }
+                r.a0 = a
+                r.b0 = b
+                level -= 1
+                continue
+            }
+            level = 0
+        }
+        let mid = s.middle(r)
+        if (mid.a0 == r.a0 && mid.b0 == r.b0) || (mid.a0 == r.a1 && mid.b0 == r.b1) { break }
+        s.range(Box { a0: r.a0, a1: mid.a0, b0: r.b0, b1: mid.b0 }, 0)
+        r.a0 = mid.a0
+        r.b0 = mid.b0
+    }
+    let i = tails.len()
+    while i > 0 {
+        i -= 1
+        s.keep(tails[i].a.to_u64(), tails[i].b.to_u64(), tails[i].n.to_u64())
+    }
+}
+
+@overflow(wrap)
+fn Search.same_head(s: Search, r: Box) -> u64 {
+    let x = s.a.view_of()[r.a0..r.a1]
+    let y = s.b.view_of()[r.b0..r.b1]
+    let n: u64 = 0
+    while n < x.len && n < y.len && x[n] == y[n] { n += 1 }
+    n
+}
+
+@overflow(wrap)
+fn Search.same_tail(s: Search, r: Box) -> u64 {
+    let x = s.a.view_of()[r.a0..r.a1]
+    let y = s.b.view_of()[r.b0..r.b1]
+    let n: u64 = 0
+    while n < x.len && n < y.len && x[x.len - 1 - n] == y[y.len - 1 - n] { n += 1 }
+    n
+}
+
+/// The longest rising chain of lines that occur exactly once on each side of the range.
+@overflow(wrap)
+fn Search.chain(mut s: Search, r: Box) -> Vec<Pair> {
+    for i in r.a0..r.a1 {
+        let id = s.a[i].to_u64()
+        s.seen[id].a = if s.seen[id].a == 0 { 1 } else { 2 }
+    }
+    for i in r.b0..r.b1 {
+        let id = s.b[i].to_u64()
+        s.seen[id].b = if s.seen[id].b == 0 { 1 } else { 2 }
+        s.seen[id].at = i.to_u32()
+    }
+    let all: Vec<Pair> = []
+    for i in r.a0..r.a1 {
+        let x = s.seen[s.a[i].to_u64()]
+        if x.a == 1 && x.b == 1 { all.push(Pair { a: i.to_u32(), b: x.at }) }
+    }
+    for i in r.a0..r.a1 { s.seen[s.a[i].to_u64()] = Seen {} }
+    for i in r.b0..r.b1 { s.seen[s.b[i].to_u64()] = Seen {} }
+    rising(all)
+}
+
+/// The longest part of `all` (rising in `a`) that also rises in `b`.
+@overflow(wrap)
+fn rising(all: Vec<Pair>) -> Vec<Pair> {
+    let ends: Vec<u32> = []
+    let before: Vec<u32> = Vec.with_capacity(all.len())
+    for i in 0..all.len() {
+        let b = all[i].b
+        let lo: u64 = 0
+        let hi = ends.len()
+        if hi > 0 && all[ends[hi - 1].to_u64()].b < b { lo = hi }
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if all[ends[mid].to_u64()].b < b { lo = mid + 1 } else { hi = mid }
+        }
+        before.push(if lo > 0 { ends[lo - 1] } else { NONE })
+        if lo == ends.len() { ends.push(i.to_u32()) } else { ends[lo] = i.to_u32() }
+    }
+    let out: Vec<Pair> = Vec.with_capacity(ends.len())
+    if ends.is_empty() { return out }
+    let at = ends[ends.len() - 1]
+    while at != NONE {
+        out.push(all[at.to_u64()])
+        at = before[at.to_u64()]
+    }
+    out.reverse()
+    out
+}
+
+/// A point on a short way through the range, which is not empty and has other lines at both ends.
+/// After `cap` rounds: the farthest point reached from the start.
+@overflow(wrap)
+fn Search.middle(mut s: Search, r: Box) -> Box {
+    let n = (r.a1 - r.a0).to_i32()
+    let m = (r.b1 - r.b0).to_i32()
+    let cap = std.num.min(s.cap, (r.a1 - r.a0 + r.b1 - r.b0 + 1) / 2).to_i32()
+    let mid = cap + 1
+    let size = (2 * cap + 3).to_u64()
+    if s.fore.len() < size {
+        s.fore = Vec.filled(size, FAR)
+        s.back = Vec.filled(size, FAR)
+    }
+    let x = meet(s.a.view_of()[r.a0..r.a1], s.b.view_of()[r.b0..r.b1], mut s.fore, mut s.back, n, m, cap, mid)
+    Box { a0: r.a0 + x.0, a1: r.a1, b0: r.b0 + x.1, b1: r.b1 }
+}
+
+/// `f[mid + k]`: how far along `a` the search from the start got on diagonal `k = i - j`; `g`: the same from the end.
+@overflow(wrap)
+fn meet(a: [u32], b: [u32], mut f: [i32], mut g: [i32], n: i32, m: i32, cap: i32, mid: i32) -> (u64, u64) {
+    let delta = n - m
+    let odd = (delta & 1) != 0
+    for i in 0..(2 * cap + 3).to_u64() {
+        f[i] = FAR
+        g[i] = FAR
+    }
+    f[(mid + 1).to_u64()] = 0
+    g[(mid + 1).to_u64()] = 0
+    let d: i32 = 0
+    while d <= cap {
+        let k = low(d, m)
+        let top = high(d, n)
+        while k <= top {
+            let i = step(f, (mid + k).to_u64(), k, n, m)
+            if i >= 0 {
+                while i < n && i - k < m && a[i.to_u64()] == b[(i - k).to_u64()] { i += 1 }
+                let back = delta - k
+                if odd && back > -d && back < d && i + g[(mid + back).to_u64()] >= n { return (i.to_u64(), (i - k).to_u64()) }
+            }
+            f[(mid + k).to_u64()] = i
+            k += 2
+        }
+        k = low(d, m)
+        while k <= top {
+            let i = step(g, (mid + k).to_u64(), k, n, m)
+            if i >= 0 {
+                while i < n && i - k < m && a[(n - 1 - i).to_u64()] == b[(m - 1 - i + k).to_u64()] { i += 1 }
+                let fore = delta - k
+                if !odd && fore >= -d && fore <= d && i + f[(mid + fore).to_u64()] >= n { return ((n - i).to_u64(), (m - i + k).to_u64()) }
+            }
+            g[(mid + k).to_u64()] = i
+            k += 2
+        }
+        d += 1
+    }
+    let best: i32 = -1
+    let far: i32 = 0
+    let k = low(cap, m)
+    while k <= high(cap, n) {
+        let i = f[(mid + k).to_u64()]
+        if i >= 0 && i + i - k > best {
+            best = i + i - k
+            far = k
+        }
+        k += 2
+    }
+    if best < 0 { return (0, 0) }
+    let i = f[(mid + far).to_u64()]
+    (i.to_u64(), (i - far).to_u64())
+}
+
+/// The lowest and highest diagonal of round `d` inside the range.
+@inline
+@overflow(wrap)
+fn low(d: i32, m: i32) -> i32 { if d <= m { -d } else { d - 2 * m } }
+
+@inline
+@overflow(wrap)
+fn high(d: i32, n: i32) -> i32 { if d <= n { d } else { 2 * n - d } }
+
+@inline
+@overflow(wrap)
+fn step(v: [i32], at: u64, k: i32, n: i32, m: i32) -> i32 {
+    let right = v[at - 1] + 1
+    let down = v[at + 1]
+    let i = if right <= n && right > down { right } else { down }
+    if i < 0 || i - k > m { return if right >= 0 && right <= n && right - k <= m { right } else { FAR } }
+    i
+}

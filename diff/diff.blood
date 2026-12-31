@@ -1,0 +1,194 @@
+/// What changed between two texts, line by line.
+/// A line is what lies between two `\n`, so `"a\n"` has two lines and the last one is empty, as in `monacula.text`.
+namespace monacula.diff
+
+/// Lines `[old, old + old_len)` became lines `[new, new + new_len)`. All other lines are equal.
+@derive(Copy, Eq)
+pub struct Block { pub old: u64 = 0, pub old_len: u64 = 0, pub new: u64 = 0, pub new_len: u64 = 0 }
+
+pub fn Block.old_end(b: Block) -> u64 { b.old + b.old_len }
+pub fn Block.new_end(b: Block) -> u64 { b.new + b.new_len }
+
+/// Lines looked at first, on both sides, when the texts part. Eight times as many each time that is not enough.
+priv const LOOK: u64 = 128
+/// So many equal lines in a row end a look.
+priv const SURE: u64 = 32
+/// Lines before a change that it may slide over.
+priv const BACK: u64 = 32
+
+/// The blocks that turn `old` into `new`, in order, with at least one equal line between two of them.
+pub fn compare(old: [u8], new: [u8], space: Space) -> Vec<Block> { find(old, new, space, false).blocks }
+
+/// Blocks and, when asked for, the pairs of like lines in each: those of block `i` end at `ends[i]`.
+struct Found { blocks: Vec<Block> = [], mates: Vec<Mate> = [], ends: Vec<u32> = [] }
+
+fn find(old: [u8], new: [u8], space: Space, pairs: bool) -> Found {
+    if space is .Exact { return walk(old, new, pairs) }
+    walk(squash(old, space), squash(new, space), pairs)
+}
+
+fn Found.add(mut f: Found, a: [u8], la: Lines, b: [u8], lb: Lines, x: Block, by: Spot, pairs: bool) {
+    f.blocks.push(Block { old: x.old + by.old, old_len: x.old_len, new: x.new + by.new, new_len: x.new_len })
+    if pairs {
+        mates(a, la, b, lb, x, mut f.mates)
+        f.ends.push(f.mates.len().to_u32())
+    }
+}
+
+/// Runs along equal bytes; at each change it searches in a window that grows until both texts are in step again.
+@overflow(wrap)
+fn walk(old: [u8], new: [u8], pairs: bool) -> Found {
+    let out = Found {}
+    let a = old
+    let b = new
+    let at = Spot {}
+    let look = LOOK
+    let cut_end = false
+    loop {
+        let same = std.bytes.common_prefix_len(a[at.a..], b[at.b..])
+        if same == a.len - at.a && same == b.len - at.b { return out }
+        let here = at.forward(a, same)
+        let near = here.back(a, at)
+        loop {
+            let la = Lines.cut(a, near.a, look)
+            let lb = Lines.cut(b, near.b, look)
+            let whole = ends(la, a) && ends(lb, b)
+            let found = blocks(a, la, b, lb)
+            if whole {
+                for x in found { out.add(a, la, b, lb, x, near, pairs) }
+                return out
+            }
+            let cut = in_step(found, la.count(), lb.count())
+            if cut.found {
+                for x in found { if x.old < cut.old { out.add(a, la, b, lb, x, near, pairs) } }
+                at = Spot { a: la.from[cut.old], b: lb.from[cut.new], old: near.old + cut.old, new: near.new + cut.new }
+                look = LOOK
+                break
+            }
+            if !cut_end {
+                cut_end = true
+                let rest = same_end(old[near.a..], new[near.b..])
+                a = old[0..old.len - rest]
+                b = new[0..new.len - rest]
+            }
+            look *= 8
+        }
+    }
+}
+
+/// Bytes at the end that both texts share, cut to whole lines. `BACK` equal lines stay, so that a change can slide.
+@overflow(wrap)
+fn same_end(a: [u8], b: [u8]) -> u64 {
+    let at = a.len - same_tail(a, b)
+    for _ in 0..=BACK {
+        at = std.bytes.find_byte(a, at, a.len, '\n') + 1
+        if at >= a.len { return 0 }
+    }
+    a.len - at + 1
+}
+
+/// Equal bytes at the end of both.
+@overflow(wrap)
+fn same_tail(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len, b.len)
+    let k: u64 = 0
+    while n - k >= 32 && (std.simd.u8x32.load(a, a.len - k - 32) == std.simd.u8x32.load(b, b.len - k - 32)).all() { k += 32 }
+    while k < n && a[a.len - 1 - k] == b[b.len - 1 - k] { k += 1 }
+    k
+}
+
+/// The start of a line on each side, with everything before it settled.
+@derive(Copy)
+struct Spot { a: u64 = 0, b: u64 = 0, old: u64 = 0, new: u64 = 0 }
+
+@inline
+fn ends(l: Lines, d: [u8]) -> bool { l.from[l.count()] == d.len + 1 }
+
+/// The start of the line that holds the first byte after `same` equal ones.
+@overflow(wrap)
+fn Spot.forward(s: Spot, a: [u8], same: u64) -> Spot {
+    let d = a[s.a..s.a + same]
+    let n = match std.bytes.rfind_byte(d, '\n') { .Some(at) => at + 1, .None => 0 }
+    let lines = std.bytes.count_byte(d[0..n], '\n')
+    Spot { a: s.a + n, b: s.b + n, old: s.old + lines, new: s.new + lines }
+}
+
+/// Up to `BACK` lines before, but not before `floor`.
+@overflow(wrap)
+fn Spot.back(s: Spot, a: [u8], floor: Spot) -> Spot {
+    let p = s
+    for _ in 0..BACK {
+        if p.a == floor.a { break }
+        let n = match std.bytes.rfind_byte(a[floor.a..p.a - 1], '\n') { .Some(at) => p.a - (floor.a + at + 1), .None => p.a - floor.a }
+        p = Spot { a: p.a - n, b: p.b - n, old: p.old - 1, new: p.new - 1 }
+    }
+    p
+}
+
+@derive(Copy)
+struct Cut { found: bool = false, old: u64 = 0, new: u64 = 0 }
+
+/// The middle of the last long run of equal lines.
+@overflow(wrap)
+fn in_step(found: Vec<Block>, n: u64, m: u64) -> Cut {
+    let i = found.len()
+    let old = n
+    let new = m
+    loop {
+        let from = if i > 0 { found[i - 1].old_end() } else { 0 }
+        if i > 0 && old - from >= SURE {
+            let half = (old - from) / 2
+            return Cut { found: true, old: from + half, new: new - (old - from) + half }
+        }
+        if i == 0 { return Cut {} }
+        i -= 1
+        old = found[i].old
+        new = found[i].new
+    }
+}
+
+/// All blocks between two lists of lines.
+fn blocks(a: [u8], la: Lines, b: [u8], lb: Lines) -> Vec<Block> {
+    let names = name(a, la, b, lb)
+    let out = gaps(names, true)
+    tidy(a, la, b, lb, names, move out)
+}
+
+/// Lines without a partner on the other side are changed for sure, so the search does not see them.
+@overflow(wrap)
+fn gaps(names: Names, anchors: bool) -> Vec<Block> {
+    let n = names.old.len()
+    let m = names.new.len()
+    let used = Vec.filled(n, false)
+    for id in names.new { if id != NONE { used[id.to_u64()] = true } }
+    let a: Vec<u32> = []
+    let b: Vec<u32> = []
+    let ia: Vec<u32> = []
+    let ib: Vec<u32> = []
+    for i in 0..n {
+        if used[names.old[i].to_u64()] {
+            a.push(names.old[i])
+            ia.push(i.to_u32())
+        }
+    }
+    for i in 0..m {
+        if names.new[i] != NONE {
+            b.push(names.new[i])
+            ib.push(i.to_u32())
+        }
+    }
+    let out: Vec<Block> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    for r in search(move a, move b, n, anchors) {
+        for k in 0..r.n.to_u64() {
+            let i = ia[r.a.to_u64() + k].to_u64()
+            let j = ib[r.b.to_u64() + k].to_u64()
+            if i > old || j > new { out.push(Block { old, old_len: i - old, new, new_len: j - new }) }
+            old = i + 1
+            new = j + 1
+        }
+    }
+    if n > old || m > new { out.push(Block { old, old_len: n - old, new, new_len: m - new }) }
+    out
+}

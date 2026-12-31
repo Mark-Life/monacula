@@ -1,0 +1,113 @@
+/// Patches against the real git.
+/// gate make <folder> <file>...    writes folder/a, folder/b (the files after random edits) and folder/ours.patch
+/// gate read <folder> <patch>      each line of a patch from git is the line with that number in a or b, and none is missing
+namespace monacula.diff.gate
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+/// Some lines go, some come from elsewhere in the text, some get another word.
+fn edited(old: [u8], mut seed: u64) -> Vec<u8> {
+    let t = monacula.text.Text.of(old.to_vec())
+    for _ in 0..next(mut seed, 12) {
+        let from = t.line(next(mut seed, t.lines())).from
+        let to = from + if next(mut seed, 2) == 0 { next(mut seed, 200) } else { 0 }
+        let put: Vec<u8> = []
+        let k = next(mut seed, t.lines())
+        if next(mut seed, 3) > 0 { t.read(monacula.text.Range { from: t.line(k).from, to: t.line(k + next(mut seed, 6)).next }, mut put) } else { put.push_str("word") }
+        let _ = t.edit(monacula.text.Range { from, to }, put)
+    }
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut out)
+    out
+}
+
+fn with_cr(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in d {
+        if c == '\n' { out.push('\r') }
+        out.push(c)
+    }
+    out
+}
+
+fn cut_end(d: [u8]) -> Vec<u8> { d[0..if d.len > 0 && d[d.len - 1] == '\n' { d.len - 1 } else { d.len }].to_vec() }
+
+fn make(dir: str, files: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let patch: Vec<u8> = []
+    for side in ["a", "b"] { std.sys.Fs.make_dir_all("$dir/$side")? }
+    for i in 0..files.len {
+        let seed = i * 7919 + 3
+        let old = std.sys.Fs.read(files[i])?
+        if i % 7 == 1 { old = with_cr(old) }
+        let new = edited(old, mut seed)
+        if i % 5 == 1 { old = cut_end(old) }
+        if i % 5 == 2 || i % 10 == 1 { new = cut_end(new) }
+        if i % 29 == 3 { old = [] }
+        if i % 31 == 3 { new = [] }
+        let name = if i % 9 == 1 { "with blank $i" } else if i % 9 == 2 { "caf\u{e9} \"$i\"" } else { "f$i" }
+        let head = monacula.diff.Head { old_path: std.bytes.of_str(name), new_path: std.bytes.of_str(name) }
+        if i % 13 == 2 {
+            head.change = .Add
+            old = []
+        } else if i % 13 == 3 {
+            head.change = .Delete
+            new = []
+        }
+        monacula.diff.write_patch(mut patch, head, old, new, monacula.diff.compare(old, new, .Exact), i % 5)
+        if !(head.change is .Add) { std.sys.Fs.write("$dir/a/$name", old)? }
+        if !(head.change is .Delete) { std.sys.Fs.write("$dir/b/$name", new)? }
+    }
+    std.sys.Fs.write("$dir/ours.patch", patch)?
+}
+
+fn load(dir: str, side: str, name: [u8]) -> monacula.text.Text needs { std.sys.Fs } fails { std.sys.IoError } {
+    if name.len == 0 { return monacula.text.Text.new() }
+    let path = std.text.from_utf8_lossy(name)
+    monacula.text.Text.of(std.sys.Fs.read(if std.sys.Fs.exists("$dir/$path")? { "$dir/$path" } else { "$dir/$side/$path" })?)
+}
+
+fn line_of(t: monacula.text.Text, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: t.line(n).from, to: if n + 1 < t.lines() { t.line(n + 1).from - 1 } else { t.len() } }, mut out)
+    out
+}
+
+/// Lines between two hunks are equal, and nothing is left after the last.
+fn is_right(f: monacula.diff.File, old: monacula.text.Text, new: monacula.text.Text) -> bool {
+    if !(f.body is .Lines) { return false }
+    let ok = true
+    f.diff.each(0) { r =>
+        if r.kind is .Gap {
+            for k in 0..r.lines { ok = ok && line_of(old, r.old + k) == line_of(new, r.new + k) }
+        } else {
+            if r.old != monacula.diff.NO_LINE { ok = ok && line_of(old, r.old) == line_of(f.old, f.old_at(r.old) ?? 0) }
+            if r.new != monacula.diff.NO_LINE { ok = ok && line_of(new, r.new) == line_of(f.new, f.new_at(r.new) ?? 0) }
+        }
+        ok
+    }
+    let blocks = f.diff.blocks()
+    let last = if blocks.is_empty() { monacula.diff.Block {} } else { blocks[blocks.len() - 1] }
+    let left = old.lines() - last.old_end()
+    ok && (f.old_open == f.new_open || left <= 1) && (blocks.is_empty() || f.old_open != f.new_open || new.lines() - last.new_end() == left)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args[0] == "make" { make(args[1], args.view_of()[2..])?; return 0 }
+        let files = monacula.diff.read_patch(std.sys.Fs.read(args[2])?, monacula.diff.Options {})
+        let bad: u64 = 0
+        for f in files {
+            if !is_right(f, load(args[1], "a", f.head.old_path)?, load(args[1], "b", f.head.new_path)?) {
+                bad += 1
+                std.sys.Stdio.eprintln("wrong: ${std.text.from_utf8_lossy(f.head.new_path)}")
+            }
+        }
+        std.sys.Stdio.write_out("${files.len()} files read, $bad wrong\n")?
+        if bad > 0 || files.is_empty() { 1 } else { 0 }
+    }
+}

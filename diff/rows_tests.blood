@@ -1,0 +1,126 @@
+namespace monacula.diff.tests
+
+priv fn text(lines: Vec<Vec<u8>>) -> monacula.text.Text { monacula.text.Text.of(glue(lines)) }
+
+/// Line `n` without its `\n`.
+priv fn line_of(t: monacula.text.Text, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: t.line(n).from, to: if n + 1 < t.lines() { t.line(n + 1).from - 1 } else { t.len() } }, mut out)
+    out
+}
+
+const NO: u64 = monacula.diff.NO_LINE
+
+/// Rows count all lines of both sides once and in order, equal rows are equal lines, and lines are found again.
+priv fn check_rows(d: monacula.diff.Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    let a: u64 = 0
+    let b: u64 = 0
+    let n: u64 = 0
+    let rows: Vec<monacula.diff.Row> = []
+    d.each(0) { r => rows.push(r); true }
+    assert rows.len() == d.rows()
+    for r in rows {
+        assert d.row(n) == r
+        if r.kind is .Same { assert std.bytes.eq(line_of(old, r.old), line_of(new, r.new)) }
+        if r.kind is .Fold { for k in 0..std.num.min(r.lines, 5) { assert std.bytes.eq(line_of(old, r.old + k), line_of(new, r.new + k)) } }
+        if r.old != NO {
+            assert r.old == a
+            assert d.row_of_old(r.old) == n && d.row_of_old(r.old + r.lines - 1) == n
+            a += r.lines
+        }
+        if r.new != NO {
+            assert r.new == b && d.row_of_new(r.new) == n && d.row_of_new(r.new + r.lines - 1) == n
+            b += r.lines
+        }
+        n += 1
+    }
+    assert a == old.lines() && b == new.lines()
+    check_right(bytes(old), bytes(new), d.blocks())
+    let up: u64 = 0
+    let down: u64 = 0
+    for x in d.blocks() { up += x.new_len; down += x.old_len }
+    assert d.added() == up && d.removed() == down
+}
+
+priv fn bytes(t: monacula.text.Text) -> Vec<u8> {
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut out)
+    out
+}
+
+priv fn show(d: monacula.diff.Diff) -> str {
+    let s = ""
+    d.each(0) { r =>
+        s.push(match r.kind { .Same => "=", .Old => "-", .New => "+", .Both => "~", .Fold => "f${r.lines}", .Gap => "g${r.lines}", .Wait => "w${r.lines}" })
+        true
+    }
+    s
+}
+
+priv fn number(n: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..n { out.push(std.bytes.of_str("line number $i here")) }
+    out
+}
+
+test "folds open step by step, in both layouts" {
+    let a = number(40)
+    let b = number(40)
+    b[20] = std.bytes.of_str("line number twenty here")
+    b[21] = std.bytes.of_str("something else")
+    let old = text(a)
+    let new = text(b)
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    assert show(d) == "f17===--++===f15"
+    assert d.expand(0, 5, .Bottom) && show(d) == "f12========--++===f15"
+    assert d.expand(0, 2, .Top) && show(d) == "==f10========--++===f15"
+    assert d.expand(d.rows() - 1, 9, .All) && !d.expand(0, 1, .All)
+    check_rows(d, old, new)
+    d.restyle(.Two, 1)
+    assert show(d) == "f19=~~=f17"
+    check_rows(d, old, new)
+    assert d.row(2).mate == 20 && d.row(3).mate == NO
+    d.restyle(.One, 3)
+    assert show(d) == "f17===--++===f15" && d.row(4).mate == 20 && d.row(6).mate == 20
+}
+
+test "side by side: like lines stand next to each other" {
+    let a = text([b"let a = one(1)", b"let b = two(2)", b"let c = three(3)", b"end"])
+    let b = text([b"// a new note about it", b"let a = one(10)", b"let c = three(30)", b"end"])
+    let d = monacula.diff.Diff.of(a, b, monacula.diff.Options { layout: .Two })
+    check_rows(d, a, b)
+    assert show(d) == "+~-~="
+}
+
+test "random diffs: rows, folds and both layouts" {
+    for k in 0..400u64 {
+        let seed = k * 6007 + 1
+        let kinds = if k % 3 == 0 { 0u64 } else { 200 }
+        let size = 1 + next(mut seed, 200)
+        let a = some(mut seed, size, kinds)
+        let cuts = next(mut seed, 6)
+        let b = edited(a, mut seed, cuts, 9, kinds)
+        let old = text(a)
+        let new = text(b)
+        let context = next(mut seed, 5)
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { context, layout: if k % 2 == 0 { .One } else { .Two } })
+        for _ in 0..4u64 {
+            check_rows(d, old, new)
+            let row = next(mut seed, d.rows())
+            let _ = d.expand(row, 1 + next(mut seed, 8), if next(mut seed, 2) == 0 { .Top } else { .Bottom })
+        }
+        d.restyle(if k % 2 == 0 { .Two } else { .One }, context)
+        check_rows(d, old, new)
+    }
+}
+
+test "blanks that do not count: rows of both sides, and edits" {
+    let old = monacula.text.Text.of(std.bytes.of_str("a\n  b\nc\nd"))
+    let new = monacula.text.Text.of(std.bytes.of_str("a \nb\n c\nx"))
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { space: .All })
+    assert show(d) == "===-+"
+    let e = new.edit(monacula.text.Range { from: 3, to: 3 }, "  \t")
+    assert d.edited(old, new, e.change) && show(d) == "===-+"
+    e = new.edit(monacula.text.Range { from: 3, to: 3 }, "z")
+    assert d.edited(old, new, e.change) && show(d) == "=-+=-+"
+}
