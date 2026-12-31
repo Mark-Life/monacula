@@ -537,7 +537,8 @@ Taken from others, as ideas: fold bars that open from both ends and heads that s
 |---|---|
 | Editing in the new side | Later. `Diff.edited` and `Code.edit` are ready; remembered marks of the file must go with an edit |
 | Lines hidden between two parts of a patch | Cannot be opened: the patch does not have them |
-| Soft wrap, moved blocks, the layout chosen by the width | Not built |
+| Soft wrap | Not built. `Cuts` already cuts a line at any width, but a file here is a list of rows of one height: each sheet needs a second tree, screen rows for each row of the diff (side by side the higher of the two halves), kept right under `expand`, edits and streams, and `Review` needs heights and places from it |
+| Moved blocks, the layout chosen by the width | Not built |
 | Another layout | All files at once: 2 ms for 1,000 files on the M4, 6 ms on the EPYC |
 
 ### Measured without a window
