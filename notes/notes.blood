@@ -1,0 +1,184 @@
+/// Marks on ranges of one text: errors, warnings and hints of language tools, changes, test coverage. They move with each edit.
+/// Each source, such as a language server or git, has its own set and replaces it as a whole.
+namespace monacula.notes
+
+/// From the worst to the least. The last three are for lines of a text that is compared with another one, or for tests: covered, partly, not.
+@derive(Copy, Eq, Show)
+pub enum Level { Error, Warning, Info, Hint, Changed, Removed, Added }
+
+pub const LEVELS: [Level; 7] = [.Error, .Warning, .Info, .Hint, .Changed, .Removed, .Added]
+
+/// 7 for an error, 1 for the least.
+pub fn Level.rank(l: Level) -> u32 {
+    match l { .Error => 7, .Warning => 6, .Info => 5, .Hint => 4, .Changed => 3, .Removed => 2, .Added => 1 }
+}
+
+fn level_of(rank: u32) -> Option<Level> { if rank == 0 { .None } else { .Some(LEVELS[7 - rank.to_u64()]) } }
+
+/// `code`: the short name that a tool has for this kind of problem, if any.
+@derive(Eq)
+pub struct Note { pub at: monacula.text.Range, pub level: Level = .Error, pub message: str = "", pub code: str = "" }
+
+/// Beside which lines a note has its sign.
+@derive(Copy, Eq)
+pub enum Signs { None, First, All }
+
+/// What a view draws for the notes of a source.
+@derive(Copy, Eq)
+pub struct Style { pub lines: bool = true, pub signs: Signs = .First, pub bar: bool = true }
+
+/// A note and where it is now. The id stays the same as long as the note does, also when its source sends it again.
+@derive(Copy, Eq)
+pub struct Found { pub id: u64, pub at: monacula.text.Range, pub level: Level, priv layer: u64, priv k: u64 }
+
+pub struct Notes { priv layers: Vec<Layer> = [], priv next_id: u64 = 1, priv rev: u64 = 0 }
+
+pub fn Notes.new() -> Notes { Notes {} }
+
+pub fn Notes.is_empty(n: Notes) -> bool { n.layers.is_empty() }
+
+/// Another number when notes came or went. Moves alone do not count.
+pub fn Notes.rev(n: Notes) -> u64 { n.rev }
+
+/// Up to this many notes at the same place are compared to find an old id.
+priv const NEAR: u64 = 64
+
+/// All notes of one source, in any order, in place of those it had. None: the source is gone. Ranges that are turned around become empty.
+pub fn Notes.set(mut n: Notes, source: str, style: Style, move notes: Vec<Note>) {
+    let found = std.slice.find_index(n.layers.view_of(), { l => l.source == source })
+    if notes.is_empty() {
+        if found is .Some(_) { n.rev += 1; n.layers.retain() { l => l.source != source } }
+        return
+    }
+    n.rev += 1
+    for x in mut notes { if x.at.to < x.at.from { x.at.to = x.at.from } }
+    notes.sort_by_key() { x => x.at.from }
+    let ids = n.ids_for(found, notes)
+    let l = Layer.of(source, style, move notes, move ids)
+    if found is .Some(i) { n.layers[i] = move l } else { n.layers.push(move l) }
+}
+
+priv fn Notes.ids_for(mut n: Notes, old: Option<u64>, notes: [Note]) -> Vec<u64> {
+    let ids: Vec<u64> = Vec.filled(notes.len, 0)
+    if old is .Some(o) {
+        let l = n.layers[o]
+        let (starts, taken): (Vec<u64>, Vec<bool>) = (places(l.starts), Vec.filled(l.len(), false))
+        let k: u64 = 0
+        for i in 0..notes.len {
+            while k < starts.len() && starts[k] < notes[i].at.from { k += 1 }
+            let j = k
+            while j < starts.len() && j < k + NEAR && starts[j] == notes[i].at.from {
+                if !taken[j] && l.is_alive(j) && l.notes[j].level == notes[i].level && l.notes[j].message == notes[i].message && l.notes[j].code == notes[i].code && l.at(j) == notes[i].at { taken[j] = true; ids[i] = l.ids[j]; break }
+                j += 1
+            }
+        }
+    }
+    for id in mut ids { if id == 0 { id = n.next_id; n.next_id += 1 } }
+    ids
+}
+
+/// Call after each change of the text. `monacula.code` does it for its notes.
+pub fn Notes.moved(mut n: Notes, x: monacula.text.Change) {
+    for l in mut n.layers { if l.moved(x) { n.rev += 1 } }
+}
+
+/// More changes than this go in one pass.
+const MANY: u64 = 256
+
+/// The same for changes made in one go, in the order of `monacula.text.Edits`.
+pub fn Notes.moved_all(mut n: Notes, xs: [monacula.text.Change]) {
+    if xs.len <= MANY { for x in xs { n.moved(x) }; return }
+    for l in mut n.layers { if l.moved_all(xs) { n.rev += 1 } }
+}
+
+priv fn Notes.found(n: Notes, layer: u64, k: u64) -> Found {
+    let l = n.layers[layer]
+    Found { id: l.ids[k], at: l.at(k), level: l.notes[k].level, layer, k }
+}
+
+/// All notes that reach into `r`, source by source, each by its starts, until `f` gives false. A note without text belongs to the byte behind it.
+pub fn Notes.each(n: Notes, r: monacula.text.Range, f: |Found| -> bool) {
+    for i in 0..n.layers.len() { if !n.layers[i].each(r, { k => f(n.found(i, k)) }) { return } }
+}
+
+pub fn Notes.message(n: Notes, x: Found) -> str { n.layers[x.layer].notes[x.k].message.clone() }
+pub fn Notes.code(n: Notes, x: Found) -> str { n.layers[x.layer].notes[x.k].code.clone() }
+pub fn Notes.source(n: Notes, x: Found) -> str { n.layers[x.layer].source.clone() }
+pub fn Notes.style(n: Notes, x: Found) -> Style { n.layers[x.layer].style }
+
+/// Where a note is now. Looks at all ids.
+pub fn Notes.find(n: Notes, id: u64) -> Option<Found> {
+    for i in 0..n.layers.len() {
+        let l = n.layers[i]
+        if std.slice.find_index(l.ids.view_of(), { x => x == id }) is .Some(k) { return if l.is_alive(k) { .Some(n.found(i, k)) } else { .None } }
+    }
+    .None
+}
+
+/// The next note that starts behind `at`, or the one before it, at least as bad as `least`. None at the end: look again from 0 or `std.u64.MAX`.
+pub fn Notes.next(n: Notes, at: u64, back: bool, least: Level) -> Option<Found> {
+    let best: Option<Found> = .None
+    for i in 0..n.layers.len() {
+        let l = n.layers[i]
+        let .Some(k) = (if back { l.last(at, least.rank()) } else { l.next(at.saturating_add(1), least.rank()) }) else { continue }
+        let x = n.found(i, k)
+        if best is .Some(b) && (if back { b.at.from >= x.at.from } else { b.at.from <= x.at.from }) { continue }
+        best = .Some(x)
+    }
+    best
+}
+
+/// The same round and round: past the last one it goes on from the start. None if there is none at all.
+pub fn Notes.around(n: Notes, at: u64, back: bool, least: Level) -> Option<Found> {
+    if n.next(at, back, least) is .Some(x) { return .Some(x) }
+    if back { return n.next(std.u64.MAX, true, least) }
+    // `next` looks behind a place, and there is none before 0.
+    let first: Option<Found> = .None
+    n.each(monacula.text.Range { from: 0, to: 1 }) { x => if x.level.rank() >= least.rank() { first = .Some(x) }; first is .None }
+    if first is .Some(x) { .Some(x) } else { n.next(0, false, least) }
+}
+
+/// The first note at `at` or behind it that has a mark in the scroll bar.
+pub fn Notes.next_mark(n: Notes, at: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..n.layers.len() {
+        if !n.layers[i].style.bar { continue }
+        if n.layers[i].next(at, 1) is .Some(k) { let from = n.layers[i].at(k).from; if from < (best ?? std.u64.MAX) { best = .Some(from) } }
+    }
+    best
+}
+
+/// The worst note that starts in `r` and has a mark in the scroll bar.
+pub fn Notes.worst_mark(n: Notes, r: monacula.text.Range) -> Option<Level> {
+    let most: u32 = 0
+    for l in n.layers { if l.style.bar { most = std.num.max(most, l.worst_from(r)) } }
+    level_of(most)
+}
+
+/// The first four levels.
+pub fn Level.is_problem(l: Level) -> bool { l.rank() > 3 }
+
+/// What stands beside a line. Changes and coverage have a place of their own.
+@derive(Copy, Eq)
+pub struct Beside { pub problem: Option<Level> = .None, pub change: Option<Level> = .None }
+
+/// The worst notes with a sign beside a line that has the bytes `r`, one of each source.
+pub fn Notes.beside(n: Notes, r: monacula.text.Range) -> Beside {
+    let (problem, change): (u32, u32) = (0, 0)
+    for l in n.layers {
+        let most: u32 = if l.style.signs == .None { 0 } else { l.worst_from(r) }
+        // Those that started before.
+        if l.style.signs == .All && most < 7 { let left = NEAR; let _ = l.each(monacula.text.Range { from: r.from, to: r.from }) { k => most = std.num.max(most, l.notes[k].level.rank()); left -= 1; left > 0 } }
+        if most > 3 { problem = std.num.max(problem, most) } else { change = std.num.max(change, most) }
+    }
+    Beside { problem: level_of(problem), change: level_of(change) }
+}
+
+/// How many there are of this level.
+pub fn Notes.count(n: Notes, level: Level) -> u64 {
+    let sum: u64 = 0
+    for l in n.layers { for i in 0..l.len() { if l.notes[i].level == level && l.is_alive(i) { sum += 1 } } }
+    sum
+}
+
+pub fn Notes.memory(n: Notes) -> u64 { let sum: u64 = 0; for l in n.layers { sum += l.memory() }; sum }

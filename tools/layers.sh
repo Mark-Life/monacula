@@ -8,9 +8,9 @@ file=$PWD/docs/sample/queue.ts
 dir=.deps/build/layers.src
 rm -rf "$dir"
 mkdir -p "$dir/tools"
-cp -R text diff colors languages code find themes zed-theme vscode-theme "$dir"
+cp -R text notes diff colors languages code find themes zed-theme vscode-theme "$dir"
 cp -R tools/layers "$dir/tools"
-echo 'Workspace { members: ["text", "diff", "colors", "languages", "code", "find", "themes", "zed-theme", "vscode-theme", "tools/layers"] }' >"$dir/workspace.blood"
+echo 'Workspace { members: ["text", "notes", "diff", "colors", "languages", "code", "find", "themes", "zed-theme", "vscode-theme", "tools/layers"] }' >"$dir/workspace.blood"
 cd "$dir"
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}-layers"

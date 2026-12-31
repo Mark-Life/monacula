@@ -1,0 +1,91 @@
+/// The largest of each 16 numbers, then of each 16 of those, and so on: finds the next number that is large enough in log time.
+namespace monacula.notes
+
+priv const FAN: u64 = 16
+
+struct Peaks { priv levels: Vec<Vec<u32>> = [] }
+
+fn Peaks.of(move base: Vec<u32>) -> Peaks {
+    let p = Peaks { levels: [move base] }
+    loop {
+        let last = p.levels.len() - 1
+        let n = p.levels[last].len()
+        if n <= FAN { return p }
+        let up: Vec<u32> = Vec.with_capacity(n / FAN + 1)
+        let all = p.levels[last].view_of()
+        let at: u64 = 0
+        while at < n { let end = std.num.min(at + FAN, n); up.push(most_of(all[at..end])); at = end }
+        p.levels.push(move up)
+    }
+}
+
+priv fn most_of(xs: [u32]) -> u32 { let most: u32 = 0; for x in xs { if x > most { most = x } }; most }
+
+fn Peaks.get(p: Peaks, i: u64) -> u32 { let base = p.levels[0].view_of(); base[i] }
+
+fn Peaks.set(mut p: Peaks, i: u64, x: u32) {
+    let (at, value) = (i, x)
+    for l in 0..p.levels.len() {
+        p.levels[l][at] = value
+        at /= FAN
+        let all = p.levels[l].view_of()
+        value = most_of(all[at * FAN..std.num.min(at * FAN + FAN, all.len)])
+    }
+}
+
+/// The first of `[from, to)` that is `least` or more. `least` is above 0.
+fn Peaks.next(p: Peaks, from: u64, to: u64, least: u32) -> Option<u64> {
+    let (i, l) = (from, 0u64)
+    let end = std.num.min(to, p.levels[0].len())
+    let wide: u64 = 1
+    while i * wide < end {
+        if i % FAN == 0 && l + 1 < p.levels.len() { i /= FAN; l += 1; wide *= FAN; continue }
+        let row = p.levels[l].view_of()
+        if row[i] < least { i += 1; continue }
+        while l > 0 {
+            l -= 1
+            i *= FAN
+            let below = p.levels[l].view_of()
+            while below[i] < least { i += 1 }
+        }
+        return if i < end { .Some(i) } else { .None }
+    }
+    .None
+}
+
+/// The last of `[0, to)` that is `least` or more.
+fn Peaks.last(p: Peaks, to: u64, least: u32) -> Option<u64> {
+    let (i, l) = (std.num.min(to, p.levels[0].len()), 0u64)
+    while i > 0 {
+        if i % FAN == 0 && l + 1 < p.levels.len() { i /= FAN; l += 1; continue }
+        let row = p.levels[l].view_of()
+        if row[i - 1] < least { i -= 1; continue }
+        i -= 1
+        while l > 0 {
+            l -= 1
+            let below = p.levels[l].view_of()
+            i = std.num.min(i * FAN + FAN, below.len) - 1
+            while below[i] < least { i -= 1 }
+        }
+        return .Some(i)
+    }
+    .None
+}
+
+/// The largest of `[from, to)`.
+fn Peaks.most(p: Peaks, from: u64, to: u64) -> u32 {
+    let most: u32 = 0
+    let (a, b, l) = (from, std.num.min(to, p.levels[0].len()), 0u64)
+    while a < b {
+        let row = p.levels[l].view_of()
+        if l + 1 == p.levels.len() { return std.num.max(most, most_of(row[a..b])) }
+        while a < b && a % FAN != 0 { most = std.num.max(most, row[a]); a += 1 }
+        while a < b && b % FAN != 0 { b -= 1; most = std.num.max(most, row[b]) }
+        a /= FAN
+        b /= FAN
+        l += 1
+    }
+    most
+}
+
+fn Peaks.memory(p: Peaks) -> u64 { let n: u64 = 0; for l in p.levels { n += l.cap() * 4 }; n }

@@ -1,0 +1,68 @@
+/// Places as servers count them: a line, and units in it. Any number from a server gives a place in the text.
+namespace monacula.lsp
+
+/// Units of UTF-16 or of UTF-8: the server chooses.
+@derive(Copy, Eq, Show)
+pub enum Units { Utf16, Utf8 }
+
+@derive(Copy, Eq, Show)
+pub struct Place { pub line: u64 = 0, pub unit: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub from: Place = Place {}, pub to: Place = Place {} }
+
+@overflow(wrap)
+fn Units.between(u: Units, t: monacula.text.Text, from: u64, to: u64) -> u64 { if u == .Utf8 { to - from } else { t.units_before(to) - t.units_before(from) } }
+
+pub fn Units.place(u: Units, t: monacula.text.Text, at: u64) -> Place {
+    let here = std.num.min(at, t.len())
+    let line = t.line_of(here)
+    Place { line, unit: u.between(t, t.line(line).from, here) }
+}
+
+/// The byte of a place. Behind the end of a line it is that end, inside a character its start.
+pub fn Units.byte(u: Units, t: monacula.text.Text, p: Place) -> u64 {
+    if p.line >= t.lines() { return t.len() }
+    let l = t.line(p.line)
+    let at = if u == .Utf8 { start_of_char(t, l.from.saturating_add(p.unit)) } else { t.at_units(t.units_before(l.from).saturating_add(p.unit)) }
+    std.num.clamp(at, l.from, l.to)
+}
+
+pub fn Units.range(u: Units, t: monacula.text.Text, s: Span) -> monacula.text.Range {
+    let from = u.byte(t, s.from)
+    monacula.text.Range { from, to: std.num.max(u.byte(t, s.to), from) }
+}
+
+pub fn Units.span(u: Units, t: monacula.text.Text, r: monacula.text.Range) -> Span { Span { from: u.place(t, r.from), to: u.place(t, r.to) } }
+
+fn bytes_of(t: monacula.text.Text, from: u64, to: u64) -> Vec<u8> { let out: Vec<u8> = []; t.read(monacula.text.Range { from, to }, mut out); out }
+
+priv fn goes_on(b: u8) -> bool { (b & 0xC0u8) == 0x80u8 }
+
+/// Back to the first byte of the character that holds byte `at`.
+fn start_of_char(t: monacula.text.Text, at: u64) -> u64 {
+    if at >= t.len() { return t.len() }
+    let low = at.saturating_sub(3)
+    let b = bytes_of(t, low, at + 1)
+    let i = b.len() - 1
+    while i > 0 && goes_on(b[i]) { i -= 1 }
+    low + i
+}
+
+/// On to the next first byte of a character. None: this is no UTF-8.
+fn end_of_char(t: monacula.text.Text, at: u64) -> Option<u64> {
+    let b = bytes_of(t, at, std.num.min(at + 4, t.len()))
+    for i in 0..b.len() { if !goes_on(b[i]) { return .Some(at + i) } }
+    if b.len() < 4 { .Some(at + b.len()) } else { .None }
+}
+
+/// Servers get text as JSON, so it has to be UTF-8. And for them a lone CR ends a line, which it does not here: then all places would be wrong.
+fn is_plain(b: [u8]) -> bool {
+    let _ = std.bytes.validate_utf8(b) catch { _ => return false }
+    let at = std.bytes.find(b, 0, b.len, b"\r")
+    while at < b.len {
+        if at + 1 == b.len || b[at + 1] != '\n' { return false }
+        at = std.bytes.find(b, at + 1, b.len, b"\r")
+    }
+    true
+}

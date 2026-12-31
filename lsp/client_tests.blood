@@ -1,0 +1,189 @@
+/// The client against answers written by hand: late, wrong, never, too many.
+namespace monacula.lsp.client_tests
+
+const CAN: str = "{\"jsonrpc\":\"2.0\",\"id\":16,\"result\":{\"serverInfo\":{\"name\":\"fake\"},\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{}},\"completionProvider\":{\"triggerCharacters\":[\".\"],\"resolveProvider\":true},\"hoverProvider\":{},\"renameProvider\":true,\"codeActionProvider\":true}}}"
+
+struct Fake { c: monacula.lsp.Client, t: monacula.text.Text, doc: u64, now: u64 = 0 }
+
+fn Fake.of(text: str) -> Fake {
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { root: "file:///home/me/x" }, 0)
+    let first = c.sent()
+    assert first.len() == 1 && first[0].contains("\"method\":\"initialize\"") && first[0].contains("\"rootUri\":\"file:///home/me/x\"")
+    let doc = c.open("file:///home/me/x/a%20b.ts", "typescript")
+    let t = monacula.text.Text.of(std.bytes.of_str(text))
+    c.sync(doc, t, 0)
+    assert c.sent().is_empty() && c.ask(doc, t, .Hover { at: 0 }, 0) is .None
+    c.hears(CAN)
+    assert c.take_news().view_of()[0] is .Ready && c.can().name == "fake" && c.can().complete_signs == "."
+    let f = Fake { c: move c, t: move t, doc }
+    f.sync()
+    let two = f.c.sent()
+    assert two.len() == 2 && two[0].contains("\"initialized\"") && two[1].contains("didOpen") && two[1].contains("\"version\":1")
+    f
+}
+
+fn monacula.lsp.Client.hears(mut c: monacula.lsp.Client, s: str) { c.hear(monacula.lsp.read(std.bytes.of_str(s))) }
+
+/// The bodies of what goes to the server.
+fn monacula.lsp.Client.sent(mut c: monacula.lsp.Client) -> Vec<str> {
+    let f = monacula.lsp.Frames.new()
+    f.push(c.take_out())
+    let out: Vec<str> = []
+    while f.next() is .Some(x) { let .Body(b) = x else { assert false; return out }; out.push(std.text.from_utf8_slice(b) catch { _ => "" }) }
+    out
+}
+
+fn Fake.sync(mut f: Fake) { f.c.sync(f.doc, f.t, f.now) }
+fn Fake.type(mut f: Fake, at: u64, s: str) { let x = f.t.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(s)); f.now += 1; f.c.changed(f.doc, x.change, f.now) }
+
+fn Fake.problem(mut f: Fake, version: str, line: u64, from: u64, to: u64) {
+    f.c.hears("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///home/me/x/a b.ts\"$version,\"diagnostics\":[{\"range\":{\"start\":{\"line\":$line,\"character\":$from},\"end\":{\"line\":$line,\"character\":$to}},\"severity\":2,\"code\":2304,\"message\":\"no \\\"b\\\"\"}]}}")
+}
+
+fn Fake.notes(mut f: Fake) -> Option<Vec<monacula.notes.Note>> {
+    f.sync()
+    for n in f.c.take_news() { if n is .Notes { notes, .. } { return .Some(notes.clone()) } }
+    .None
+}
+
+test "changes wait for a rest, and problems of an old text are not shown" {
+    let f = Fake.of("let a = \u{1f600}b\n")
+    f.problem("", 0, 10, 11)
+    let .Some(all) = f.notes() else { assert false; return }
+    assert all.len() == 1 && all[0].at == (monacula.text.Range { from: 12, to: 13 }) && all[0].level == .Warning && all[0].code == "2304" && all[0].message == "no \"b\""
+    f.type(0, "x")
+    f.type(1, "y")
+    f.sync()
+    assert f.c.sent().is_empty() && f.c.is_busy()
+    f.problem("", 0, 10, 11)
+    f.problem(",\"version\":1", 0, 10, 11)
+    f.now += 100_000_000
+    assert f.notes() is .None
+    let sent = f.c.sent()
+    assert sent.len() == 1 && sent[0].contains("\"version\":2") && sent[0].contains("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"text\":\"xy\"}")
+    f.problem(",\"version\":1", 0, 10, 11)
+    assert f.notes() is .None
+    f.problem(",\"version\":2", 0, 12, 13)
+    let .Some(now) = f.notes() else { assert false; return }
+    assert now[0].at.from == 14 && !f.c.is_busy()
+    // A change between the message and the next turn.
+    f.problem(",\"version\":2", 0, 12, 13)
+    f.type(0, "z")
+    assert f.notes() is .None
+}
+
+fn Fake.ask(mut f: Fake, a: monacula.lsp.Ask) -> u64 { f.c.ask(f.doc, f.t, a, f.now) ?? 0 }
+
+const ITEMS: str = "{\"isIncomplete\":true,\"items\":[{\"label\":\"forEach\",\"kind\":2,\"textEdit\":{\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"forEach($1)\"},\"insertTextFormat\":2},{\"label\":\"\"},7,{\"label\":\"filter\"}]}"
+
+test "a list of words still fits when letters were typed behind the caret, other answers do not" {
+    let f = Fake.of("a.f;\n")
+    let one = f.ask(.Items { at: 3, sign: "." })
+    assert f.c.sent()[0].contains("\"position\":{\"line\":0,\"character\":3},\"context\":{\"triggerKind\":2,\"triggerCharacter\":\".\"}")
+    f.type(3, "i")
+    f.c.hears("{\"id\":$one,\"result\":$ITEMS}")
+    let news = f.c.take_news()
+    let .Answer { ticket, at, what, .. } = news[0] else { assert false; return }
+    let .Items { list, partial } = what else { assert false; return }
+    assert ticket == one && at == 3 && partial && list.len() == 2 && list[0].snippet && list[1].text == "filter"
+    assert list[0].range(.Utf8, f.t, at, 4) == (monacula.text.Range { from: 2, to: 4 }) && list[1].range(.Utf8, f.t, at, 4) == (monacula.text.Range { from: 2, to: 4 })
+    let two = f.ask(.Hover { at: 3 })
+    f.type(4, "l")
+    f.c.hears("{\"id\":$two,\"result\":{\"contents\":\"old\"}}")
+    assert f.c.take_news()[0] == .Failed { ticket: two, why: .Changed }
+    let three = f.ask(.Items { at: 5, sign: "" })
+    f.type(0, "b")
+    f.c.hears("{\"id\":$three,\"result\":$ITEMS}")
+    assert f.c.take_news()[0] == .Failed { ticket: three, why: .Changed }
+}
+
+test "a new question takes the place of the old one, and nothing waits for ever" {
+    let f = Fake.of("abc")
+    let one = f.ask(.Hover { at: 1 })
+    let two = f.ask(.Hover { at: 2 })
+    let sent = f.c.sent()
+    assert sent.len() == 3 && sent[1].contains("$$/cancelRequest") && sent[1].contains("$one")
+    f.c.hears("{\"id\":$one,\"result\":{\"contents\":\"old\"}}")
+    assert f.c.take_news().is_empty()
+    f.now += 11_000_000_000
+    assert f.c.tick(f.now) is .None && f.c.take_news()[0] == .Failed { ticket: two, why: .TooLate }
+    f.c.hears("{\"id\":$two,\"result\":{\"contents\":\"late\"}}")
+    assert f.c.take_news().is_empty() && f.c.ask(f.doc, f.t, .Definition { at: 0 }, 0) is .None
+    let three = f.ask(.Rename { at: 1, name: "\"q" })
+    assert f.c.sent()[1].contains("\"newName\":\"\\\"q\"")
+    f.c.hears("{\"id\":$three,\"error\":{\"code\":-1,\"message\":\"not here\"}}")
+    assert f.c.take_news()[0] == .Failed { ticket: three, why: .No("not here") }
+}
+
+test "a server that starts anew gets the text again, and old answers go nowhere" {
+    let f = Fake.of("abc")
+    let one = f.ask(.Hover { at: 1 })
+    f.type(0, "x")
+    f.c.ended()
+    assert f.c.state() == .Stopped && f.c.take_news()[0] == .Failed { ticket: one, why: .TooLate }
+    f.c.restart(f.now)
+    let id = f.c.asked[0].id
+    f.sync()
+    assert f.c.sent().len() == 1
+    f.c.hears(CAN.replace("16", "$id"))
+    f.sync()
+    let sent = f.c.sent()
+    assert sent.len() == 2 && sent[1].contains("didOpen") && sent[1].contains("\"text\":\"xabc\"")
+    f.c.hears("{\"id\":$one,\"result\":{\"contents\":\"old\"}}")
+    assert f.c.take_news() == [.Ready]
+    f.c.stop(0)
+    assert !f.c.is_over() && f.c.sent()[0].contains("shutdown")
+    f.c.hears("{\"id\":${f.c.asked[0].id},\"result\":null}")
+    assert f.c.is_over() && f.c.sent()[0].contains("\"exit\"")
+}
+
+test "a text that is no UTF-8 is not given, and comes back when it is repaired" {
+    let f = Fake.of("abc\r\n")
+    let bad = f.t.edit(monacula.text.Range { from: 1, to: 2 }, [0xFFu8])
+    f.c.changed(f.doc, bad.change, 1)
+    assert f.ask(.Hover { at: 0 }) == 0 && f.c.take_news()[0] == .Unfit { doc: f.doc } && f.c.sent()[0].contains("didClose")
+    let good = f.t.undo(move bad.undo)
+    f.c.changed(f.doc, good.change, 2)
+    assert f.ask(.Hover { at: 0 }) != 0 && f.c.sent()[0].contains("didOpen")
+    // Without its LF the CR would end a line for the server and not for us.
+    let half = f.t.edit(monacula.text.Range { from: 4, to: 5 }, [])
+    f.c.changed(f.doc, half.change, 3)
+    assert f.ask(.Hover { at: 0 }) == 0
+}
+
+test "questions of the server get an answer" {
+    let f = Fake.of("abc")
+    f.c.hears("{\"id\":\"q\\\"1\",\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}")
+    f.c.hears("{\"id\":5,\"method\":\"client/registerCapability\",\"params\":{}}")
+    f.c.hears("{\"id\":6,\"method\":\"what/ever\"}")
+    f.c.hears("{\"id\":7,\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"z\"}]},{\"kind\":\"delete\",\"uri\":\"file:///b\"}]}}}")
+    let news = f.c.take_news()
+    let .Apply { id, edits } = news[0] else { assert false; return }
+    assert edits.len() == 1 && edits[0].version == .Some(3) && edits[0].swaps[0].text == "z"
+    f.c.applied(id, true)
+    let sent = f.c.sent()
+    assert sent.len() == 4 && sent[0] == "{\"jsonrpc\":\"2.0\",\"id\":\"q\\\"1\",\"result\":[null,null]}" && sent[1].contains("\"result\":null") && sent[2].contains("-32601") && sent[3].contains("\"applied\":true")
+}
+
+fn swap(from: u64, to: u64, text: str) -> monacula.lsp.Swap { monacula.lsp.Swap { at: monacula.lsp.Span { from: monacula.lsp.Place { unit: from }, to: monacula.lsp.Place { unit: to } }, text: text.clone() } }
+
+fn made(swaps: Vec<monacula.lsp.Swap>) -> Option<str> {
+    let t = monacula.text.Text.of(std.bytes.of_str("abcdef"))
+    let .Some(x) = monacula.lsp.cuts_of(.Utf16, t, swaps) else { return .None }
+    let _ = t.edit_all(x.0, x.1)
+    let b = monacula.lsp.bytes_of(t, 0, t.len())
+    .Some(std.text.from_utf8_slice(b) catch { _ => "" })
+}
+
+test "edits become one change, or none when they overlap" {
+    assert made([swap(4, 5, "E"), swap(1, 2, "BB"), swap(2, 3, ""), swap(0, 0, "1"), swap(0, 0, "2")]) == .Some("12aBBdEf")
+    assert made([swap(2, 2, "x"), swap(2, 4, "Y")]) == .Some("abxYef")
+    assert made([swap(0, 3, "x"), swap(2, 4, "Y")]) is .None
+    assert made([swap(5, 1, "x"), swap(99, 200, "!")]) == .Some("abcdexf!")
+}
+
+test "paths and URIs" {
+    for p in ["/home/me/a b#1.ts", "/\u{e9}/%/x", "/"] { assert monacula.lsp.path_of(monacula.lsp.uri_of(p)) == .Some(p.clone()) }
+    assert monacula.lsp.uri_of("C:\\me\\a.ts") == "file:///c:/me/a.ts" && monacula.lsp.path_of("file:///c%3A/me/a.ts") == .Some("c:/me/a.ts")
+    assert monacula.lsp.path_of("http://x/y") is .None && monacula.lsp.path_of("file:///a%00") is .None && monacula.lsp.path_of("file:///a%4") is .None && monacula.lsp.path_of("file:///%ff") is .None
+}

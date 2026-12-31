@@ -1,0 +1,149 @@
+/// A list to choose from while typing. Plain data: an app can draw it itself.
+namespace monacula.hints
+
+/// `about`: a short word for the kind, such as `method`. `find`: what the letters are compared with, if not the label. `order` sorts those that fit alike.
+@derive(Eq)
+pub struct Choice { pub label: str, pub about: str = "", pub detail: str = "", pub find: str = "", pub order: str = "", pub old: bool = false }
+
+/// `at`: its number in `all`.
+@derive(Copy, Eq)
+struct Fit { at: u32, score: u32 }
+
+pub struct List {
+    all: Vec<Choice>
+    /// By `order`.
+    sorted: Vec<u32>
+    fits: Vec<Fit> = []
+    typed: str = ""
+    chosen: u64 = 0
+    top: u64 = 0
+}
+
+/// Rows of the list on screen.
+pub const ROWS: u64 = 10
+
+pub fn List.of(move all: Vec<Choice>) -> List {
+    let sorted: Vec<u32> = Vec.with_capacity(all.len())
+    for i in 0..all.len() { sorted.push(i.to_u32()) }
+    sorted.sort_by() { a, b => std.text.cmp(all[a.to_u64()].key(), all[b.to_u64()].key()) }
+    let l = List { all: move all, sorted: move sorted }
+    l.refit(false)
+    l
+}
+
+priv fn Choice.key(c: Choice) -> view str from { c } { if c.order.is_empty() { c.label } else { c.order } }
+priv fn Choice.words(c: Choice) -> view str from { c } { if c.find.is_empty() { c.label } else { c.find } }
+
+pub fn List.is_empty(l: List) -> bool { l.fits.is_empty() }
+pub fn List.len(l: List) -> u64 { l.fits.len() }
+
+/// The number in the list that the app gave. None: nothing fits.
+pub fn List.chosen(l: List) -> Option<u64> { if l.fits.is_empty() { .None } else { .Some(l.fits[l.chosen].at.to_u64()) } }
+
+/// The rows on screen: the number of each choice in the list that the app gave.
+pub fn List.rows(l: List) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in l.top..std.num.min(l.top + ROWS, l.fits.len()) { out.push(l.fits[i].at.to_u64()) }
+    out
+}
+
+/// The app knows more about a choice now. Its place stays.
+pub fn List.tell(mut l: List, i: u64, detail: str) { if i < l.all.len() { l.all[i].detail = detail.clone() } }
+
+/// The letters before the caret now. One more letter looks only at those that fitted before.
+pub fn List.filter(mut l: List, typed: str) {
+    if typed == l.typed { return }
+    let more = typed.starts_with(l.typed)
+    l.typed = typed.clone()
+    l.refit(more)
+}
+
+/// Higher is better, 0: does not fit. First the same letters, then the start of the word, then the starts of its parts, then any letters in their order.
+pub fn score(s: str, typed: str) -> u32 {
+    if typed.is_empty() { return 1 }
+    if typed.len() > s.len() { return 0 }
+    if s.starts_with(typed) { return if s.len() == typed.len() { 100_000 } else { 90_000 } }
+    if std.text.eq_ignore_ascii_case(s[0..std.text.floor_char_boundary(s, typed.len())], typed) { return if s.len() == typed.len() { 85_000 } else { 80_000 } }
+    let a: [u8] = s
+    let b: [u8] = typed
+    let (i, sum, run) = (0u64, 0u32, 0u32)
+    for c in b {
+        let from = i
+        // The start of a part before any other place: `gB` is `getByte`, not `getblob`.
+        let k = part(a, c, i)
+        if k == a.len || (i > 0 && low(a[i]) == low(c)) { while i < a.len && low(a[i]) != low(c) { i += 1 } } else { i = k }
+        if i == a.len { return 0 }
+        run = if i == from && i > 0 { run + 1 } else { 0 }
+        sum += (if starts_part(a, i) { 60 } else { 10 }) + 15 * std.num.min(run, 4) + (if a[i] == c { 5 } else { 0 })
+        i += 1
+    }
+    1000 + sum * 10 / b.len.to_u32() * 10 - std.num.min(s.len(), 200).to_u32()
+}
+
+@inline
+priv fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn starts_part(a: [u8], i: u64) -> bool {
+    if i == 0 { return true }
+    let (p, c) = (a[i - 1], a[i])
+    p == '_' || p == '-' || p == '.' || p == '$' || p == '/' || p == ' ' || (c >= 'A' && c <= 'Z' && !(p >= 'A' && p <= 'Z'))
+}
+
+/// The next start of a part with this letter, or the length.
+priv fn part(a: [u8], c: u8, from: u64) -> u64 {
+    let i = from
+    while i < a.len && !(low(a[i]) == low(c) && starts_part(a, i)) { i += 1 }
+    i
+}
+
+priv fn List.refit(mut l: List, more: bool) {
+    let fits: Vec<Fit> = []
+    if more {
+        // They are in the order of their old scores.
+        let old: Vec<bool> = Vec.filled(l.all.len(), false)
+        for f in l.fits { old[f.at.to_u64()] = true }
+        for at in l.sorted { if old[at.to_u64()] { let s = score(l.all[at.to_u64()].words(), l.typed); if s > 0 { fits.push(Fit { at, score: s }) } } }
+    } else { for at in l.sorted { let s = score(l.all[at.to_u64()].words(), l.typed); if s > 0 { fits.push(Fit { at, score: s }) } } }
+    fits.sort_by_key() { f => 1_000_000 - f.score }
+    l.fits = move fits
+    l.chosen = 0
+    l.top = 0
+}
+
+@derive(Copy, Eq)
+pub enum Pressed { Pass, Moved, Take, Close }
+
+/// `Pass`: the key is not for the list. Up and Down go round.
+pub fn List.press(mut l: List, a: monacula.view.Act) -> Pressed {
+    let n = l.fits.len()
+    if n == 0 { return .Pass }
+    match a {
+        .Up => l.go(if l.chosen == 0 { n - 1 } else { l.chosen - 1 })
+        .Down => l.go(if l.chosen + 1 == n { 0 } else { l.chosen + 1 })
+        .PageUp => l.go(l.chosen.saturating_sub(ROWS - 1))
+        .PageDown => l.go(std.num.min(l.chosen + ROWS - 1, n - 1))
+        .Enter | .Indent => return .Take
+        .OneCaret => return .Close
+        _ => return .Pass
+    }
+    .Moved
+}
+
+/// Chooses the one with number `i` of those that fit.
+pub fn List.go(mut l: List, i: u64) {
+    l.chosen = std.num.min(i, l.fits.len().saturating_sub(1))
+    l.top = std.num.clamp(l.top, (l.chosen + 1).saturating_sub(ROWS), l.chosen)
+}
+
+/// For the wheel. The choice stays.
+pub fn List.scroll(mut l: List, rows: f32) {
+    let to = l.top.to_f64() + rows.to_f64()
+    l.top = std.num.min(monacula.view.whole(to), l.fits.len().saturating_sub(ROWS))
+}
+
+/// For `ui.Window.a11y_announce` when the list opens and after each move: `trim, method, 3 of 40`.
+pub fn List.spoken(l: List) -> str {
+    let .Some(i) = l.chosen() else { return "nothing fits" }
+    let c = l.all[i]
+    "${c.label}${if c.about.is_empty() { "" } else { ", ${c.about}" }}${if c.old { ", deprecated" } else { "" }}, ${l.chosen + 1} of ${l.fits.len()}"
+}

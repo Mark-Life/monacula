@@ -1,0 +1,54 @@
+/// What a server knows of a text, and the one small change that brings it up to date.
+namespace monacula.lsp
+
+/// One change that does what `x` and then `y` do. What lies between them counts as changed too.
+@overflow(wrap)
+fn cover(x: monacula.text.Change, y: monacula.text.Change) -> monacula.text.Change {
+    let middle = std.num.max(x.new_to, y.old_to)
+    let line = std.num.min(x.line, y.line)
+    let end = std.num.max(x.line + x.new_lines, y.line + y.old_lines)
+    monacula.text.Change {
+        rev: y.rev
+        from: std.num.min(x.from, y.from), old_to: middle - (x.new_to - x.old_to), new_to: middle + (y.new_to - y.old_to)
+        line, old_lines: end - (x.new_lines - x.old_lines) - line, new_lines: end + (y.new_lines - y.old_lines) - line
+    }
+}
+
+/// The size of the text as the server has it: enough to say where a deleted part ended without keeping it.
+@derive(Copy, Eq)
+struct Known { units: u64 = 0, lines: u64 = 1, last: u64 = 0 }
+
+fn Known.of(t: monacula.text.Text, u: Units) -> Known {
+    let l = t.line(t.lines() - 1)
+    Known { units: u.between(t, 0, t.len()), lines: t.lines(), last: u.between(t, l.from, l.to) }
+}
+
+/// What to send: these bytes of the text go in place of a span of the old text.
+@derive(Copy, Eq)
+struct Send { span: Span, at: monacula.text.Range }
+
+/// `x`: all changes since `k`, as one. Characters and pairs of CR and LF stay whole. None: that part is no text for a server.
+@overflow(wrap)
+fn Known.change(k: Known, t: monacula.text.Text, u: Units, x: monacula.text.Change) -> Option<Send> {
+    let from = start_of_char(t, x.from)
+    if from > 0 && bytes_of(t, from - 1, from)[0] == '\r' { from -= 1 }
+    let to = x.new_to
+    if end_of_char(t, to) is .Some(end) { to = end } else { return .None }
+    let whole = (x.old_to > x.from || from < x.from) && to < t.len() && bytes_of(t, to, to + 1)[0] == '\n'
+    let start = u.place(t, from)
+    let end = if x.old_lines == 1 && !whole {
+        let now = u.between(t, 0, t.len())
+        Place { line: start.line, unit: start.unit + u.between(t, from, to) + k.units - now }
+    } else if x.line + x.old_lines == k.lines && !whole {
+        Place { line: k.lines - 1, unit: k.last - u.between(t, to, t.len()) }
+    } else {
+        to = t.line(t.line_of(to)).next
+        Place { line: x.line + x.old_lines, unit: 0 }
+    }
+    let edge = if from > 0 { start_of_char(t, from - 1) } else { 0 }
+    let .Some(after) = end_of_char(t, std.num.min(to + 1, t.len())) else { return .None }
+    // A CR at the edge is seen with what stands behind it.
+    if after < t.len() && bytes_of(t, after - 1, after)[0] == '\r' { after += 1 }
+    if !is_plain(bytes_of(t, edge, after)) { return .None }
+    .Some(Send { span: Span { from: start, to: end }, at: monacula.text.Range { from, to } })
+}

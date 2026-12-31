@@ -1,0 +1,115 @@
+namespace monacula.hints.tests
+
+fn some(names: [str]) -> monacula.hints.List {
+    let all: Vec<monacula.hints.Choice> = []
+    for n in names { all.push(monacula.hints.Choice { label: n.clone() }) }
+    monacula.hints.List.of(move all)
+}
+
+fn shown(l: monacula.hints.List, names: [str]) -> Vec<str> { let out: Vec<str> = []; for i in l.rows() { out.push(names[i].clone()) }; out }
+
+test "the best fit comes first" {
+    let names = ["blob", "getblob", "getByte", "GB", "gb", "gbar", "other"]
+    let l = some(names)
+    l.filter("gb")
+    assert shown(l, names) == ["gb", "gbar", "GB", "getByte", "getblob"]
+    l.filter("gbx")
+    assert l.is_empty() && l.chosen() is .None && l.press(.Down) == .Pass
+    l.filter("")
+    assert l.len() == 7
+}
+
+test "one letter more gives the same list as a new one" (seed: u64) {
+    let letters = "aAbB_c"
+    let s = seed
+    let names: Vec<str> = []
+    for _ in 0..60u64 { let w = ""; for _ in 0..1 + next(mut s, 7) { let k = next(mut s, 6); w.push(letters[k..k + 1]) }; names.push(move w) }
+    let l = some(names)
+    let typed = ""
+    for _ in 0..4u64 {
+        let k = next(mut s, 6)
+        typed.push(letters[k..k + 1])
+        l.filter(typed)
+        let fresh = some(names)
+        fresh.filter(typed)
+        assert l.len() == fresh.len() && l.rows() == fresh.rows()
+    }
+}
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed * 6364136223846793005 + 1442695040888963407; (seed >> 33) % n }
+
+test "keys go through the list and round, the choice stays on screen" {
+    let names: Vec<str> = []
+    for i in 0..25u64 { names.push("n${i + 100}") }
+    let l = some(names)
+    assert l.press(.Up) == .Moved && l.chosen() == .Some(24) && l.rows()[9] == 24
+    assert l.press(.Down) == .Moved && l.chosen() == .Some(0) && l.rows()[0] == 0
+    assert l.press(.PageDown) == .Moved && l.chosen() == .Some(9) && l.press(.Down) == .Moved && l.rows()[0] == 1
+    assert l.spoken() == "n110, 11 of 25"
+    assert l.press(.Enter) == .Take && l.press(.OneCaret) == .Close && l.press(.Left) == .Pass
+    l.scroll(1000.0)
+    assert l.rows()[0] == 15 && l.chosen() == .Some(10)
+    l.scroll(-1000.0)
+    assert l.rows()[0] == 0
+}
+
+test "markdown becomes plain rows" {
+    let said = monacula.hints.from_markdown("```ts\nfunction f(a: number): void\n```\n---\n# Title\nSome **bold** `code` and [a link](https://x.y). a\\_b\n")
+    assert said == [monacula.hints.Said { text: "function f(a: number): void", code: true }, monacula.hints.Said { text: "Title\nSome bold code and a link. a_b" }]
+    let rows = monacula.hints.rows(said, 20)
+    assert std.slice.all(rows.view_of(), { r => r.text.len() <= 20 }) && rows[0].text == "function f(a:" && rows[0].code && rows[2].text == "Title"
+}
+
+test "a long message has an end, and any text has rows" (seed: u64) {
+    let n = seed
+    let s = ""
+    for _ in 0..200u64 { s.push(["`", "*", "[", "](", ")", "\n", "\\", "#", " ", "\u{65e5}", "ab", "```"][next(mut n, 12)]) }
+    let _ = monacula.hints.from_markdown(s)
+    for n in [0u64, 1, 30] { let _ = monacula.hints.rows([monacula.hints.Said { text: s.clone() }], n) }
+    assert monacula.hints.head("ab\u{65e5}c\nd", 9) == ("ab\u{65e5}c", 5) && monacula.hints.head("ab\u{65e5}c", 3) == ("ab", 2)
+    assert monacula.hints.head("\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}", 200).1 == 6
+    assert monacula.hints.rows([monacula.hints.Said { text: std.text.repeat("x", 1_000_000) }], 10).len() == 400
+}
+
+fn change(from: u64, old_to: u64, new_to: u64) -> monacula.text.Change { monacula.text.Change { from, old_to, new_to, line: 0, old_lines: 1, new_lines: 1 } }
+fn range(from: u64, to: u64) -> monacula.text.Range { monacula.text.Range { from, to } }
+
+test "places of a snippet move with what is typed" {
+    // f(a, b)$0
+    let s = monacula.hints.Stops.of([range(2, 3), range(5, 6), range(7, 7)])
+    s.moved(change(2, 3, 5))
+    assert s.holds(2) && s.holds(5) && !s.holds(6) && !s.holds(0)
+    assert s.here() == .Some(range(2, 5)) && !s.is_over()
+    assert s.step(false) && s.here() == .Some(range(7, 8))
+    s.moved(change(7, 8, 7))
+    s.moved(change(7, 7, 9))
+    assert s.here() == .Some(range(7, 9)) && s.step(false) && s.here() == .Some(range(10, 10)) && s.is_over()
+    assert s.step(true) && s.here() == .Some(range(7, 9))
+    s.moved(change(0, 11, 0))
+    assert s.here() is .None
+}
+
+test "a card stays in the pane, below its line or above it" {
+    let (size, room) = (ui.Size { w: 100.0, h: 50.0 }, ui.Size { w: 300.0, h: 200.0 })
+    assert monacula.hints.beside(ui.Rect { x: 20.0, y: 10.0, w: 1.0, h: 18.0 }, size, room) == ui.Rect { x: 20.0, y: 30.0, w: 100.0, h: 50.0 }
+    assert monacula.hints.beside(ui.Rect { x: 290.0, y: 170.0, w: 1.0, h: 18.0 }, size, room) == ui.Rect { x: 200.0, y: 118.0, w: 100.0, h: 50.0 }
+    let r = monacula.hints.beside(ui.Rect { x: 9.0, y: 9.0, w: 1.0, h: 18.0 }, size, ui.Size { w: 30.0, h: 20.0 })
+    assert r.w == 30.0 && r.x == 0.0
+}
+
+enum Msg { List(monacula.hints.Event) }
+
+fn draw(l: monacula.hints.List, mut v: ui.View<Msg>) {
+    monacula.hints.list(mut v, "list", l, monacula.view.Look { cell: 8.0 }, monacula.colors.Theme.dark(), ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 18.0 }, ui.Size { w: 400.0, h: 300.0 }, { move e => .List(move e) })
+}
+
+test "a click picks a row, and a screen reader finds the rows" {
+    let l = some(["alpha", "beta", "gamma"])
+    let scene = ui.Scene.new<Msg>(400.0, 300.0)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(l, mut host, ui.OutlineText {}, { l, mut v => draw(l, mut v) })
+    let picked = l
+    scene.input_with(mut picked, .Down { x: 50.0, y: 20.0 + 6.0 + 18.0 + 5.0 }, { l, mut v => draw(l, mut v) }, { mut l, move m, move c => match move m { .List(.Pick(i)) => l.go(i), _ => () }; c })
+    assert picked.chosen() == .Some(1)
+}

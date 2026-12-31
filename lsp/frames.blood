@@ -1,0 +1,82 @@
+/// Cuts what a server writes into messages. It holds no more bytes than came, and never more than one message may have.
+namespace monacula.lsp
+
+/// A message longer than this is passed over, not stored.
+pub const LONGEST: u64 = 8_388_608
+priv const HEAD: u64 = 4096
+
+pub struct Frames {
+    pub longest: u64 = LONGEST
+    held: Vec<u8> = []
+    priv at: u64 = 0
+    /// Bytes of a message that is too long, still to come.
+    priv skip: u64 = 0
+    priv broken: bool = false
+}
+
+@derive(Eq)
+pub enum Frame {
+    Body(Vec<u8>)
+    /// It had so many bytes.
+    TooLong(u64)
+    /// These are no messages of a language server, and it is not known where the next one starts.
+    Broken
+}
+
+pub fn Frames.new() -> Frames { Frames {} }
+
+pub fn Frames.push(mut f: Frames, bytes: [u8]) {
+    if f.broken { return }
+    let gone = std.num.min(f.skip, bytes.len)
+    f.skip -= gone
+    if f.at > 0 && f.at * 2 >= f.held.len() { f.held = f.held.view_of()[f.at..f.held.len()].to_vec(); f.at = 0 }
+    f.held.push_bytes(bytes[gone..bytes.len])
+}
+
+/// The next message, if all of it is here.
+pub fn Frames.next(mut f: Frames) -> Option<Frame> {
+    if f.broken || f.skip > 0 { return .None }
+    let all = f.held.view_of()[f.at..f.held.len()]
+    let end = std.bytes.find(all, 0, std.num.min(all.len, HEAD), b"\r\n\r\n")
+    if end == std.num.min(all.len, HEAD) { return if all.len >= HEAD { f.stop() } else { .None } }
+    let .Some(size) = size_in(all[0..end]) else { return f.stop() }
+    let from = end + 4
+    let here = all.len - from
+    if size > f.longest {
+        let gone = std.num.min(here, size)
+        f.at += from + gone
+        f.skip = size - gone
+        return .Some(.TooLong(size))
+    }
+    if here < size { return .None }
+    let body = all[from..from + size].to_vec()
+    f.at += from + size
+    if f.at == f.held.len() { f.held = []; f.at = 0 }
+    .Some(.Body(move body))
+}
+
+priv fn Frames.stop(mut f: Frames) -> Option<Frame> { f.broken = true; f.held = []; f.at = 0; .Some(.Broken) }
+
+/// `Content-Length: 12`, among other lines.
+priv fn size_in(head: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    loop {
+        let end = std.bytes.find(head, at, head.len, b"\r\n")
+        if value(head[at..end], "content-length:") is .Some(n) { return .Some(n) }
+        if end == head.len { return .None }
+        at = end + 2
+    }
+}
+
+priv fn value(line: [u8], name: str) -> Option<u64> {
+    if line.len <= name.len() { return .None }
+    for i in 0..name.len() { if std.text.ascii_lower(line[i]) != name.byte(i) { return .None } }
+    let (n, digits) = (0u64, 0u64)
+    for b in line[name.len()..line.len] {
+        if b == ' ' || b == '\t' { continue }
+        if b < '0' || b > '9' || digits == 15 { return .None }
+        n = n * 10 + (b - '0').to_u64()
+        digits += 1
+    }
+    if digits > 0 { .Some(n) } else { .None }
+}

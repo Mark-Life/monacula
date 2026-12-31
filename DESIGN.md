@@ -8,6 +8,7 @@ How fast it is, and how that was measured: [docs/speed.md](docs/speed.md).
 
 ```
 demo ──> view ──> code ──> text      (tree, pieces, undo)
+ │        │         ├────> notes ──> text   (marks that move with edits)
  │        │         └────> colors    (lexers, states, tokens, the theme value and two themes)
  │        └──> ui            ▲
  └──> themes, zed-theme ─────┘       (add-ons: nothing in the core knows them)
@@ -21,6 +22,10 @@ find ──> text                        (hits of words or a pattern)
 
 editor ──> find, view                (add-on: changes the text at all carets, undo, indent, comments)
 
+hints ──> view                       (add-on: a list for completion, a box for messages)
+
+lsp-run ──> lsp ──> text, notes      (add-on: the process ──> the protocol of language servers)
+
 diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
 ```
 
@@ -31,10 +36,14 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `languages` | `monacula.languages`, `.languages.gen` | `std`, `colors` | being used by the core, caps, FFI |
 | `diff` | `monacula.diff` | `std`, `text` | caps, FFI, a clock, `ui`, changing a text |
 | `find` | `monacula.find` | `std`, `text`, Blood's own `regex` | caps, FFI, a clock, `ui`, being used by `code` or `view` |
-| `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
-| `view` | `monacula.view` | the three above, `ui`, `ui.doc`, `regex` for what a letter is | own C code, a clock, changing a text |
+| `notes` | `monacula.notes` | `std`, `text` | caps, FFI, a clock, `ui` |
+| `code` | `monacula.code` | `std`, `text`, `notes`, `colors` | caps, FFI, a clock, `ui` |
+| `view` | `monacula.view` | the four above, `ui`, `ui.doc`, `regex` for what a letter is | own C code, a clock, changing a text |
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
 | `editor` | `monacula.editor` | `text`, `colors`, `code`, `find`, `view`, `ui` for its events | own C code, a clock, being used by the core |
+| `hints` | `monacula.hints` | `text`, `notes`, `colors`, `view`, `ui` | own C code, a clock, `lsp`, being used by the core |
+| `lsp` | `monacula.lsp` | `std`, `text`, `notes` | caps, FFI, a clock, `ui`, being used by the core |
+| `lsp-run` | `monacula.lsp_run` | `std` with processes, threads, files and the environment, `lsp` | FFI, `ui`, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
@@ -52,7 +61,10 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `colors.Engine` | Lexer memory for one line at a time |
 | `colors.States`, `StateId` | The lexer states of one text, each stored once. Equal ids mean equal states |
 | `colors.Token` | 4 bytes: kind and length |
-| `code.Code` | A `Text` and its colors, its blocks and pairs of brackets |
+| `notes.Notes` | Marks on a text, in sets by their source. `code.Code` owns one |
+| `lsp.Client` | What one server was told and asked, and what of its answers still fits. The app owns it |
+| `lsp_run.Server` | One process, started again when it ends. The app has to close it |
+| `code.Code` | A `Text`, its colors and notes, its blocks and pairs of brackets |
 | `colors.Theme` | An ink for each kind and a color for each part of a view |
 | `diff.Block` | Old lines that became new lines. A list of them is a whole diff |
 | `diff.Diff` | The rows of a diff view, kept right under edits and streams |
@@ -437,6 +449,80 @@ Times with 10,000 carets and 100,000 hits: [docs/speed.md](docs/speed.md#many-ca
 
 `Pane.wish` in `view` stays for a small field without this package. It is simpler: one caret, no undo, and Tab puts in a fixed number of blanks.
 
+## Notes
+
+```
+set(source, notes) ──> Layer: places of the starts, places of the ends   (gap trees)
+                              worst level, reach                         (a pyramid of the greatest, 16 to one)
+edit ──> moves one gap in each tree
+```
+
+- **One set for each source.** A source sends all of its notes again and again, so the only way in is to replace them all. A note that comes again with the same place, level and words keeps its id.
+- **An edit costs a search, not a walk.** 100,000 notes: a key takes a few microseconds more. More than 256 changes at once go in one pass over all notes.
+- Text typed at the start or the end of a note stays outside of it. A note whose text is all deleted goes away. One that never had text stays.
+- `Code` moves its notes in each way that changes the text, so nobody can forget it. Without notes that is a test of an empty list.
+- `each` gives the notes of a range, `beside` the worst one of a line, `next_mark` and `worst_mark` serve the scroll bar. None looks at all notes. `find`, by an id, does.
+
+**In the view.** A level is told by its form: wave, dashes, dots under the text, disc, triangle, ring, dot beside it, three widths in the scroll bar. Changes have a place of their own at the edge, so an error does not hide them. A line of a folded block shows the worst note of the block.
+One row draws 32 lines at most, one screen 6,000 parts; past that a line is drawn in one piece. The scroll bar looks up one mark for each 3 points, at each frame.
+A screen reader hears the level behind the text of a line, and with F8 the message.
+
+## Hints
+
+- **The list** orders by how well the letters fit: the same word, the start of it, the starts of its parts (`gB` finds `getByte`), then any letters in their order. Alike ones keep the order of the app. A further letter looks only at what fitted before.
+- **The box** cuts any text to rows, 16 KB and 400 rows at most, 12 at a time. `from_markdown` takes the signs away and keeps code apart. It draws no bold text and no links.
+- Both keep the focus in the editor: the app hands them the keys first. For a reader there are `List.spoken` and `spoken`, to announce.
+- `Stops` holds the places of a snippet. They move with what is typed, Tab goes on. When the caret has left the place in use, the snippet is over and Tab is a Tab.
+
+## Language servers
+
+```
+        app                         lsp (pure)                    lsp-run (thread)
+text change ──> changed ──> one small change ──┐
+question ─────> ask ───────────────────────────┴─> take_out ──> stdin ┐
+                                                                      server
+news <──────── places in the text of now <── hear <── read <── stdout ┘
+```
+
+`lsp` has no process, no clock and no thread: bytes and times come from the app, so tests write both sides. `lsp-run` cuts the bytes into messages and reads the JSON on its thread. The app gets at most 32 finished messages a turn, and 1,000 problems get their places in one turn.
+
+**Places.** The protocol counts lines and UTF-16 units, some servers UTF-8. The client keeps one number for the old text, the units of its last line. With it, any row of edits becomes one change in the places that the server knows, and no copy of the text is needed. A text that is no UTF-8 or has a lone CR would have other lines at the server: it is not given out, and the app hears `Unfit`. The same goes for a text over 16 MB, which has to be written as JSON in one turn of the app.
+
+**Late answers.** Each question knows its byte and what was typed since.
+
+| Answer | Counts when |
+|---|---|
+| Problems | They are for the last version that was sent, and nothing was typed since |
+| Items for completion | Only text behind the caret changed since |
+| All others | Nothing changed since |
+
+`fits` says whether edits are for the text of now. A server may leave the version out, also for a text that it was not asked about. Then the client puts in the version that this text had when the question was sent. A place in another open text, such as a definition, has no version: it can be a little off when that text has changed meanwhile.
+
+**Fixes.** A server finds fixes only for the problems that come with the question. So the client keeps each problem as the server wrote it, and one change that stands for all edits since. `Actions` sends those that touch the range, with their places of now, 100 at most. Problems in the changed part are left out until the server sends them again.
+
+Problems without a version are taken for the last one. So a slow server that leaves the version out can show an old place until its next message, some milliseconds later.
+
+**What a bad server can do.**
+
+| It | Then |
+|---|---|
+| Sends a message over 8 MB | It is passed over without being stored |
+| Sends faster than the app reads | About 16 MB wait at most, then nothing more is read |
+| Sends a list with more than 20,000 elements | The rest is left out. A list for completion then counts as partial. Edits are never cut |
+| Does not read | At 64 MB that wait for it, it gets nothing new, and changes gather to one. If that lasts 10 s it is stopped |
+| Refuses the start | Stopped, with its reason, then as below |
+| Never answers | 10 s for a question, 60 s for the start |
+| Ends | Its marks go. Started again after 1, 2, 4, 8 s. After five ends in a row it stays ended |
+| Writes what is no message | Stopped, then as above |
+| Writes without end at the side | Read and thrown away but for the last 4 KB |
+| Sends wrong places, turned around or far behind the end | Cut to the text |
+| Sends edits that overlap | None is made |
+
+**Safety.** `Spec` names the program. A bare name is looked up in the folders of `PATH` outside of the project, a relative path never. A folder that holds the home of the user is not taken for a project, else no program of the user would be found. The demo takes the nearest folder with `.git` as the root, else the highest one below the home with a file such as `package.json`. The server gets a `PATH` without folders of the project too. Edits of other files and commands are handed to the app, which decides.
+
+- Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens, and 50 times a second when nothing has for three seconds.
+- Not built: semantic tokens. They would need a second set of tokens for each line that moves with edits, and our own colors do not wait for a server. Also not: work with several folders, files that the server wants to watch, progress.
+
 ## Diff
 
 ```
@@ -630,7 +716,7 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **A theme needs only two colors.** `Theme.plain` mixes all parts from the ground and the text color. The themes of the core and of both add-ons start there and set what they know.
 - **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
-- No view uses yet: errors and warnings. The theme has them, so themes need no second version later.
+- `error` and `warning` are for notes. Info and hint take the colors of the line numbers, changes those of the kinds `diff.plus` and `diff.minus`.
 - **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
@@ -689,7 +775,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 13 packages
+sh tools/test.sh    # blood test, all 17 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -698,7 +784,13 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 399 pass on Linux and on the Mac, 31 Dec 2026 |
+| `tools/test.sh` | 456 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
+| `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
+| `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
+| The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. Stopped by hand, it came back with its marks. The second has no list |
+| Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
+| `lsp-run`, 6 s of lists for completion without end, 7.6 MB each, by a program that is not in this repo | 43 MB of memory at most, slowest turn 1.6 ms. With lists of 20,000 items 36 MB and 10.6 ms |
 | VS Code theme files, the same | 8 in each run of the tests: a theme, nothing or an error, never a trap |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
