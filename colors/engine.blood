@@ -5,8 +5,6 @@ namespace monacula.colors
 
 /// The text always starts here: saved states hold addresses of the line, so the address must not move.
 const TEXT: u64 = monacula.colors.gen.INPUT + 17_424
-/// Largest state image: 312 bytes, five stacks, checkpoints.
-const IMAGE: u64 = 12_288
 const GAP: u16 = 0xffff
 /// A longer line stays plain: the lexers need 7 to 9 bytes of memory for each byte of a line, here about 150 MB.
 pub const WIDEST: u64 = 16_777_216
@@ -30,20 +28,17 @@ pub struct Engine {
     priv wide: u64 = 0
     /// The lexer stood still in this line: the line is plain and the next one starts anew.
     stuck: bool = false
-    /// For tests: a lower limit for the rounds.
     most: u64 = 4_294_967_295
-    priv hand: Hand = .No
     priv only_translated: bool = false
-    priv pen: Pen = Pen {}
-    priv json: Json = Json {}
-    priv js: Js = Js {}
+    priv own: Hands = Hands {}
+    guest: Guest = Guest {}
     /// The images of the states before and after the line.
     priv was: std.bytes.Bytes = std.bytes.Bytes.new()
     priv image: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 /// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
-priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 64 + 2 * IMAGE }
+priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 4_096 }
 priv fn records_at(n: u64) -> u64 { (TEXT + n + 63) / 16 * 16 }
 
 pub fn Engine.new() -> Engine {
@@ -52,14 +47,30 @@ pub fn Engine.new() -> Engine {
     Engine { m: move m }
 }
 /// For tools and tests: uses the translated lexer also where there is one written by hand.
-pub fn Engine.new_translated() -> Engine {
-    let e = Engine.new()
-    e.only_translated = true
-    e
+pub fn Engine.translated(e: Engine) -> Engine {
+    let r = e.fresh()
+    r.only_translated = true
+    r
 }
 /// A new one that lexes the same way.
-pub fn Engine.fresh(e: Engine) -> Engine { if e.only_translated { Engine.new_translated() } else { Engine.new() } }
+pub fn Engine.fresh(e: Engine) -> Engine {
+    let r = Engine.new()
+    r.only_translated = e.only_translated
+    r
+}
 pub fn Engine.memory(e: Engine) -> u64 { e.m.len() }
+
+/// An engine for `Code.work`: that of the core, or one of an add-on around it, which knows more languages.
+pub trait Lexer {
+    /// Lends the engine of the core.
+    fn lend(mut e: Self, f: (mut Engine) -> bool) -> bool;
+    fn more(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) from {};
+}
+
+impl Lexer for Engine {
+    fn lend(mut e: Engine, f: (mut Engine) -> bool) -> bool { f(mut e) }
+    fn more(mut m: [u8], mut g: monacula.colors.gen.G, _lang: u32) { monacula.colors.gen.hlPlain(mut m, mut g) }
+}
 
 fn Engine.ready(mut e: Engine, n: u64) {
     e.wide = if n > WIDEST { n } else { 0 }
@@ -87,7 +98,10 @@ priv fn Engine.limit(e: Engine) -> u64 { std.num.min(ROUNDS + ROUNDS_PER_BYTE * 
 fn Engine.refuel(mut e: Engine) { e.g.fuel = e.limit().to_u32() }
 
 /// For tools: the part of the allowed rounds that this line has taken, in thousandths.
-pub fn Engine.effort(e: Engine) -> u64 { (e.limit() - e.g.fuel.to_u64()) * 1000 / std.num.max(e.limit(), 1) }
+pub fn Engine.effort(e: Engine) -> u64 { e.limit().saturating_sub(e.g.fuel.to_u64()) * 1000 / std.num.max(e.limit(), 1) }
+
+/// For tests: a lower limit for the rounds of each line.
+pub fn Engine.at_most(mut e: Engine, rounds: u64) { e.most = std.num.min(rounds, 4_294_967_295) }
 
 /// For tools: the lexer stood still in this line.
 pub fn Engine.gave_up(e: Engine) -> bool { e.stuck }
@@ -98,7 +112,8 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
     e.ready(n)
     e.lang = lang
     e.before = before
-    e.hand = if e.only_translated { .No } else { Hand.of(lang) }
+    e.guest.lang = PLAIN
+    e.own.hand = if e.only_translated { .No } else { Hand.of(lang) }
     let was = std.mem.replace(mut e.was, std.bytes.Bytes.new())
     states.read(before, mut was)
     e.enter(was.view_of())
@@ -108,18 +123,13 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 /// Loads the state before the line.
 priv fn Engine.enter(mut e: Engine, saved: [u8]) {
     let before = e.before
-    if e.hand != .No {
-        e.load(saved, before == START)
+    if e.own.hand != .No {
+        e.own.load(e.lang, saved, before == START)
         return
     }
     e.g.lvLang = e.lang.id
-    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else {
-        let at = records_at(e.size)
-        let image = translated(saved)
-        std.slice.fill(mut e.m.slice_mut(at, at + IMAGE), 0)
-        let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + image.len), image)
-        monacula.colors.gen.lvRestoreBlob(mut e.m, mut e.g, at.to_u32(), image.len.to_u32())
-    }
+    if e.seat(saved) { return }
+    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else { e.restore(saved) }
 }
 
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
@@ -127,9 +137,9 @@ pub fn Engine.next(mut e: Engine, n: u64) {
     e.ready(n)
     if e.before != e.after { std.mem.swap(mut e.was, mut e.image) }
     e.before = e.after
-    if e.hand != .No {
-        e.rest()
-        e.js.first = e.before == START
+    if e.own.hand != .No {
+        e.own.rest()
+        e.own.js.first = if e.guest.is_on() { e.guest.first } else { e.before == START }
     }
 }
 
@@ -152,6 +162,7 @@ fn Engine.begin(mut e: Engine) {
     std.bytes.store_u32_le_slice(mut e.m, 2, e.size.to_u32())
     // Some lexers read a little past the end of the line.
     std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
+    e.guest.hosted = e.g.streamRegionKind != 0
     e.g.srcBase = TEXT.to_u32()
     e.g.ptr = TEXT.to_u32()
     e.g.eof = stop
@@ -172,19 +183,34 @@ fn Engine.rewind(mut e: Engine) {
 
 /// Lexes on for about `bytes` bytes and adds the tokens to `out`. True when the line is done.
 /// It stops between two tokens of the outer language. A script inside HTML or a fence in Markdown runs to its end.
-pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
+/// Languages that are not in the core are plain. The engine of an add-on knows them, see `Lexer`.
+pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool { e.run_as<Engine>(bytes, mut out) }
+
+pub fn Engine.run_as<L: Lexer>(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
     if e.wide > 0 {
         push(NONE, e.wide, mut out)
         e.wide = 0
         return true
     }
     if e.stuck { return true }
-    if e.hand != .No { return e.run_hand(bytes, mut out) }
+    let left = false
+    if e.own.hand != .No {
+        if !e.begun {
+            e.begin_hand()
+            if e.guest.is_on() {
+                if e.body_end() is .Some(at) {
+                    if e.leave(at, mut out) { return true }
+                    left = true
+                }
+            }
+        }
+        if !left { return e.run_hand(bytes, mut out) }
+    }
     let resumed = e.g.liveSuspended != 0
-    if !resumed { e.begin() }
+    if !resumed && !left { e.begin() }
     let whole = bytes >= e.size || !can_pause(e.lang)
     e.g.liveLimit = if whole { 0x7fff_ffffu32 } else { e.g.ptr + std.num.max(bytes, 1).to_u32() }
-    if e.size > 0 { monacula.colors.gen.streamChunk(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
+    if e.size > 0 { monacula.colors.gen.streamChunk<L>(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
     if e.g.fuel == 0 {
         e.give_up(mut out)
         return true
@@ -210,14 +236,12 @@ fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
 priv fn Engine.forget(mut e: Engine) {
     let lang = e.lang
     let most = e.most
-    let only_translated = e.only_translated
-    let hand = e.hand
-    e = Engine.new()
+    let hand = if e.only_translated { Hand.No } else { Hand.of(lang) }
+    e = e.fresh()
     e.lang = lang
     e.most = most
-    e.only_translated = only_translated
-    e.hand = hand
-    if hand != .No { e.load([], true) }
+    e.own.hand = hand
+    if hand != .No { e.own.load(lang, [], true) }
     e.stuck = true
     e.g.lvLang = lang.id
 }
@@ -290,22 +314,14 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
         e.after = START
         return START
     }
-    if e.hand != .No { return e.close_hand(mut states) }
+    if e.own.hand != .No { return e.close_hand(mut states) }
     if !e.begun { e.begin() }
     e.refuel()
     e.g.streaming = 0
     e.g.streamDepth = 0
     e.g.recCarryHl = std.u32.MAX
-    let at = records_at(e.size)
-    let n = monacula.colors.gen.lvCaptureBlob(mut e.m, mut e.g, at.to_u32())
-    n = monacula.colors.gen.lvTrimBlob(mut e.m, mut e.g, at.to_u32(), n)
-    if e.g.fuel == 0 {
-        e.forget()
-        e.after = START
-        return START
-    }
-    e.image.clear()
-    e.image.push_bytes(e.m.view_of()[at..at + n.to_u64()])
+    e.capture()
+    e.invite()
     e.keep_state(mut states)
 }
 

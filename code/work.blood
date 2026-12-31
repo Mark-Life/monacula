@@ -32,7 +32,12 @@ fn Window.reach(mut w: Window, t: monacula.text.Text, from: u64) -> Option<u64> 
 /// Lexes about `bytes` bytes: first in `lines`, the ones on screen, then from the top. True when nothing is left.
 /// Any order of calls and any sizes end in the same colors. The one exception: near the limit of the states,
 /// the order can decide whether the text is plain. See "What cannot stop the app" in DESIGN.md.
-pub fn Code.work(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.text.Range, bytes: u64) -> bool {
+/// `e` is the engine of `monacula.colors`, or that of `monacula.languages` for the rarer languages.
+pub fn Code.work<E: monacula.colors.Lexer>(mut c: Code, mut e: E, lines: monacula.text.Range, bytes: u64) -> bool {
+    monacula.colors.Lexer.lend<E>(mut e) { mut core => c.work_in<E>(mut core, lines, bytes) }
+}
+
+priv fn Code.work_in<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.text.Range, bytes: u64) -> bool {
     let left = bytes
     if c.fit == .Plain && c.gone > c.text.len() / 8 {
         c.fit = .Enough
@@ -40,7 +45,7 @@ pub fn Code.work(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.tex
     }
     while !c.todo.is_empty() && left > 0 {
         let pass = c.todo.take(lines)
-        left = c.lex(mut e, pass, left)
+        left = c.lex<E>(mut e, pass, left)
         if e.memory() > BIG_ENGINE { e = e.fresh() }
     }
     if c.todo.is_empty() && c.fit == .Tried { c.fit = .Enough }
@@ -50,7 +55,7 @@ pub fn Code.work(mut c: Code, mut e: monacula.colors.Engine, lines: monacula.tex
 fn Code.lexed_as(c: Code) -> monacula.colors.Lang { if c.fit == .Plain { monacula.colors.PLAIN } else { c.lang } }
 
 /// Works on one range. Gives the bytes of the budget that are left.
-priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget: u64) -> u64 {
+priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget: u64) -> u64 {
     let p = pass
     let left = budget
     let count = c.text.lines()
@@ -99,7 +104,7 @@ priv fn Code.lex(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget:
                 if follows { e.next(n) } else { e.open(c.states, c.lexed_as(), before, n) }
                 if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
             }
-            if !e.run(std.num.max(left, SHORT), mut rows.tokens) {
+            if !e.run_as<E>(std.num.max(left, SHORT), mut rows.tokens) {
                 let fresh = e.fresh()
                 let engine = std.mem.replace(mut e, move fresh)
                 let tokens = std.mem.replace(mut rows.tokens, [])

@@ -1,9 +1,14 @@
 /// Looks for lines whose time grows with the square of their length: one part, repeated to 64 and to 128 KB.
+/// Then the part up to 16 KB and 1 MB of one word: a look ahead from each part to the end of the line is slow there.
 namespace monacula.colors.checker
 
 priv const SMALL: u64 = 65_536
 /// Faster than this is no trouble, whatever the slope.
 priv const QUICK: u64 = 20_000_000
+priv const HEAD: u64 = 16_384
+priv const TAIL: u64 = 1_048_576
+/// The translated lexers with a look to the end of the line, as in Stylus after `{`, take up to this before they are given up.
+priv const LONG: u64 = 100_000_000
 
 priv fn repeated(part: str, n: u64) -> Vec<u8> {
     let b: Vec<u8> = Vec.with_capacity(n + part.len())
@@ -25,12 +30,12 @@ priv fn took(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u
 pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
     let e = monacula.colors.Engine.new()
-    let (steep, plain, slowest): (u64, u64, u64) = (0, 0, 0)
+    let (steep, plain, slowest, far, farthest): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
     for name in monacula.colors.gen.LANGS {
         let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
         for _ in 0..tries {
             let part = ""
-            for _ in 0..1 + below(mut r, 4) { part.push(PIECES[below(mut r, PIECES.len)]) }
+            for _ in 0..1 + below(mut r, 4) { part.push(piece(mut r)) }
             let one = took(mut e, lang, repeated(part, SMALL))
             let two = took(mut e, lang, repeated(part, 2 * SMALL))
             slowest = std.num.max(slowest, two)
@@ -38,7 +43,15 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
             if bad { steep += 1 }
             if e.gave_up() { plain += 1 }
             if bad || e.gave_up() { std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(part))} 64 KB ${one / 1000} us, 128 KB ${two / 1000} us, plain ${e.gave_up()}") }
+            let line = repeated(part, HEAD)
+            line.push_bytes(Vec.filled<u8>(TAIL, 'a'))
+            let long = took(mut e, lang, line)
+            farthest = std.num.max(farthest, long)
+            if long > LONG {
+                far += 1
+                std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(part))} and 1 MB behind it ${long / 1000} us, plain ${e.gave_up()}")
+            }
         }
     }
-    "${monacula.colors.gen.LANGS.len * tries} parts: $steep steep, $plain given up, slowest 128 KB ${slowest / 1000} us\n"
+    "${monacula.colors.gen.LANGS.len * tries} parts: $steep steep, $plain given up, slowest 128 KB ${slowest / 1000} us; with 1 MB behind them $far slow, slowest ${farthest / 1000} us\n"
 }

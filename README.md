@@ -17,6 +17,7 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 |---|---|---|
 | `text` | `monacula.text` | Text tree, edits, undo |
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
+| `languages` | `monacula.languages` | Add-on: 152 rarer languages |
 | `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
@@ -27,6 +28,18 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
 How it works and measured times: [DESIGN.md](DESIGN.md).
+
+## Languages
+
+The core has 40: TypeScript, JavaScript, TSX, JSX, JSON, JSON5, JSON lines, Markdown, MDX, HTML, CSS, SCSS, Less, Vue, Svelte, Python, Blood, Rust, Go, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, Lua, shell, SQL, YAML, TOML, XML, diff, Docker, regular expressions, CoffeeScript, HLSL, Sass and Stylus. All others show as plain text, also inside a Markdown fence.
+
+The add-on has the rest. Use its engine in place of `monacula.colors.Engine`:
+
+```blood
+let engine = monacula.languages.Engine.new()
+```
+
+The highlighter alone, core against all: a program of 0.96 MB, not 1.9, built in about 9 s, not 17: [DESIGN.md](DESIGN.md#core-and-add-on-for-languages).
 
 ## Themes
 
@@ -127,7 +140,7 @@ The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned 
 | `colors/tools/checker` | Colors with Pierre's own WebAssembly, and the lexers written by hand with the translated ones |
 | `diff/tools/gate` | Our patches with `git apply`, and git's patches with the real files |
 
-To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
+To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
 
 ## Demo
 
@@ -172,7 +185,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open; or: file python FILE
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
@@ -202,6 +215,6 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
-Those for JSON, TypeScript, JavaScript and JSX are written by hand after the same sources.
+Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS and Less are written by hand after the same sources.
 The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).

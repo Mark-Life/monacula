@@ -1,0 +1,171 @@
+/// Names and numbers of CSS, and what a statement is: a rule or a declaration.
+/// Follows `css.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// Past letters, digits, `_`, `-`, all that is not ASCII, and escapes such as `\:` and `\32 `.
+@inline(always)
+@overflow(wrap)
+fn css_name_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let letter = ((v | std.simd.u8x16.splat(32)) - std.simd.u8x16.splat(97)) <= std.simd.u8x16.splat(25)
+        let digit = (v - std.simd.u8x16.splat(48)) <= std.simd.u8x16.splat(9)
+        let other = (v == std.simd.u8x16.splat('_')) | (v == std.simd.u8x16.splat('-')) | (v >= std.simd.u8x16.splat(128))
+        let name = (letter | digit | other).bitmask()
+        if name == 0xffff {
+            at += 16
+            continue
+        }
+        at += (~name).trailing_zeros().to_u64()
+        if at + 1 >= n || b[at] != '\\' || (b[at + 1] >= '\n' && b[at + 1] <= '\r') { break }
+        at = css_escape_end(b, n, at)
+    }
+    std.num.min(at, n)
+}
+
+/// One character, or up to six hex digits and a blank.
+@inline(never)
+priv fn css_escape_end(b: [u8], n: u64, at: u64) -> u64 {
+    let to = hex_end(b, n, at + 1, 6)
+    if to == at + 1 { return past_tail(b, at + 2, n) }
+    if to < n && (b[to] == ' ' || b[to] == '\t') { to + 1 } else { to }
+}
+
+/// Past the digits, dots and exponent of a number, and its unit.
+@inline(always)
+fn css_number_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    let last: u8 = 0
+    while at < n {
+        let c = b[at]
+        if !(is_digit(c) || c == '.' || (c | 32) == 'e' || ((c == '+' || c == '-') && (last | 32) == 'e')) { break }
+        last = c
+        at += 1
+    }
+    if at >= n { return n }
+    if b[at] == '%' { return at + 1 }
+    if starts_css_name(b[at]) { css_name_end(b, n, at) } else { at }
+}
+
+/// Words between the conditions of `@media`, and in SCSS those of `@if`, `@for` and `@each`.
+@inline(always)
+fn is_query_word(w: [u8], sheet: Sheet) -> bool {
+    if w.len > 7 { return false }
+    if w == b"and" || w == b"or" || w == b"not" || w == b"only" { return true }
+    sheet == .Scss && (w == b"if" || w == b"in" || w == b"to" || w == b"from" || w == b"through")
+}
+
+/// Text behind the first `:` of a statement: none yet, a blank, another byte.
+@derive(Copy, Eq)
+priv enum Colon { No, Wide, Tight }
+
+/// True if the statement at `start` is a rule: it comes to `{` before `;` and `}`. If the line ends first, its shape decides.
+/// Each byte it passes takes a round: `#{` lets many statements look through the same rest of a line.
+fn is_selector(b: [u8], n: u64, start: u64, nested: bool, sheet: Sheet, mut fuel: u32) -> bool {
+    if nested && (starts_css_name(b[start]) || b[start] == '-') {
+        let to = plain_name_end(b, n, start)
+        if b[to] == ':' && b[to + 1] == ' ' && to + 1 < n { return false }
+    }
+    let at = start
+    let colon = Colon.No
+    let braces: u64 = 0
+    // Less, `.m(@a; @b)`: where to look for the `)`.
+    let list: u64 = 0
+    let paid = start
+    while fuel > 0 {
+        at = find_mark(b, n, at)
+        fuel = fuel.saturating_sub((at - paid).to_u32() + 1)
+        paid = at
+        if at >= n { return ends_selector(b, n, start, nested, colon) }
+        let c = b[at]
+        match c {
+            '\n' | '\r' => return ends_selector(b, at, start, nested, colon)
+            '{' => {
+                let inner = at > start && ((sheet == .Scss && b[at - 1] == '#') || (sheet == .Less && b[at - 1] == '@'))
+                if !inner { return true }
+                braces += 1
+                at += 1
+            }
+            '}' => {
+                if braces == 0 { return false }
+                braces -= 1
+                at += 1
+            }
+            ';' => {
+                if sheet != .Less || (b[start] != '.' && b[start] != '#') { return false }
+                let from = if list > 0 { list } else { find_byte(b, at, start, '(') }
+                if from >= at || find_byte(b, at, from, ')') < at { return false }
+                list = at
+                at += 1
+            }
+            ':' => {
+                at += 1
+                if colon == .No { colon = if at >= n || is_space(b[at]) { .Wide } else { .Tight } }
+            }
+            '/' => {
+                if b[at + 1] == '*' {
+                    at = find4(b, n, at + 2, '*', '\n', '\r', '\r')
+                    while at < n && b[at] == '*' && b[at + 1] != '/' { at = find4(b, n, at + 1, '*', '\n', '\r', '\r') }
+                    if at >= n || b[at] != '*' { return ends_selector(b, at, start, nested, colon) }
+                    at += 2
+                } else if b[at + 1] == '/' && sheet != .Css { at = line_end(b, n, at) } else { at += 1 }
+            }
+            _ => {
+                at = find4(b, n, at + 1, c, '\\', '\n', '\r')
+                while at < n && b[at] == '\\' {
+                    // The string goes on in the next line, which nobody knows here.
+                    if b[at + 1] == '\n' || b[at + 1] == '\r' { return ends_selector(b, at + 1, start, nested, colon) }
+                    at = find4(b, n, at + 2, c, '\\', '\n', '\r')
+                }
+                if at < n && b[at] == c { at += 1 }
+            }
+        }
+    }
+    true
+}
+
+/// The next byte that matters for `is_selector`.
+@inline(always)
+priv fn find_mark(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let breaks = (v == std.simd.u8x16.splat('\n')) | (v == std.simd.u8x16.splat('\r')) | (v == std.simd.u8x16.splat('{')) | (v == std.simd.u8x16.splat('}'))
+        let signs = (v == std.simd.u8x16.splat(';')) | (v == std.simd.u8x16.splat('/')) | (v == std.simd.u8x16.splat(':')) | (v == std.simd.u8x16.splat('"')) | (v == std.simd.u8x16.splat('\''))
+        let hit = (breaks | signs).bitmask()
+        if hit != 0 { return at + hit.trailing_zeros().to_u64() }
+        at += 16
+    }
+    n
+}
+
+/// Letters, digits, `_`, `-` and all that is not ASCII.
+@inline(always)
+priv fn plain_name_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && (starts_css_name(b[at]) || is_digit(b[at]) || b[at] == '-') { at += 1 }
+    at
+}
+
+priv const PSEUDO: [(str, u8, u8); 34] = [
+    ("hover", 1, 0), ("focus", 1, 0), ("focus-visible", 1, 0), ("focus-within", 1, 0), ("active", 1, 0), ("visited", 1, 0), ("link", 1, 0)
+    ("first-child", 1, 0), ("last-child", 1, 0), ("only-child", 1, 0), ("nth-child", 1, 0), ("nth-of-type", 1, 0), ("nth-last-child", 1, 0)
+    ("first-of-type", 1, 0), ("last-of-type", 1, 0), ("not", 1, 0), ("is", 1, 0), ("where", 1, 0), ("has", 1, 0), ("checked", 1, 0), ("disabled", 1, 0), ("enabled", 1, 0)
+    ("empty", 1, 0), ("root", 1, 0), ("target", 1, 0), ("before", 1, 0), ("after", 1, 0), ("placeholder", 1, 0), ("selection", 1, 0)
+    ("host", 1, 0), ("read-only", 1, 0), ("required", 1, 0), ("invalid", 1, 0), ("indeterminate", 1, 0)
+]
+
+/// The line ends at `stop` before the statement tells. In a block `name:x` is a rule only if `x` is a pseudo class or `:`.
+priv fn ends_selector(b: [u8], stop: u64, start: u64, nested: bool, colon: Colon) -> bool {
+    if colon != .Tight || !nested { return colon != .Wide }
+    let at = plain_name_end(b, stop, start)
+    while at < stop && is_space(b[at]) && b[at] != '\n' && b[at] != '\r' { at += 1 }
+    if b[at] != ':' || b[at + 1] == ':' { return true }
+    let from = at + 1
+    let to = from
+    while to < stop && ((b[to] >= 'a' && b[to] <= 'z') || b[to] == '-') { to += 1 }
+    let word = b[from..std.num.max(to, from)]
+    for w in PSEUDO { if std.bytes.of_str(w.0).view_of() == word { return true } }
+    false
+}

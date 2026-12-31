@@ -1,0 +1,358 @@
+/// Shell scripts, written by hand.
+/// Same tokens as `bash.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+/// Groups of words. A command follows `do`, `if` and `time`; arguments follow `done`, names follow `local`.
+priv const SH_THEN: u8 = 1
+priv const SH_LAST: u8 = 2
+priv const SH_ESAC: u8 = 3
+priv const SH_IN: u8 = 4
+priv const SH_FOR: u8 = 5
+priv const SH_CASE: u8 = 6
+priv const SH_NAMES: u8 = 7
+priv const SH_FUNCTION: u8 = 8
+priv const SH_TIME: u8 = 9
+
+priv const SHELL_WORDS: [(str, u8, u8); 25] = [
+    ("do", SH_THEN, 0), ("if", SH_THEN, 0), ("elif", SH_THEN, 0), ("else", SH_THEN, 0), ("then", SH_THEN, 0), ("until", SH_THEN, 0), ("while", SH_THEN, 0)
+    ("fi", SH_LAST, 0), ("done", SH_LAST, 0), ("break", SH_LAST, 0), ("return", SH_LAST, 0), ("continue", SH_LAST, 0)
+    ("esac", SH_ESAC, 0)
+    ("in", SH_IN, 0)
+    ("for", SH_FOR, 0), ("select", SH_FOR, 0)
+    ("case", SH_CASE, 0)
+    ("local", SH_NAMES, 0), ("export", SH_NAMES, 0), ("declare", SH_NAMES, 0), ("readonly", SH_NAMES, 0), ("typeset", SH_NAMES, 0)
+    ("function", SH_FUNCTION, 0)
+    ("time", SH_TIME, 0), ("coproc", SH_TIME, 0)
+]
+priv const SHELL_MIX: u64 = 0x91b7_584a_2265_b1f5
+priv const SHELL_KEYS: [u64; 256] = word_keys(SHELL_WORDS, SHELL_MIX)
+priv const SHELL_ROWS: [Word; 256] = word_rows(SHELL_WORDS, SHELL_MIX)
+
+/// Bits of `flow`. The lowest two: 1 behind `case`, 2 in a pattern, 3 in the commands of an arm. From `OUTER` up: the arms around it.
+priv const ARM: u32 = 3
+priv const PATTERN: u32 = 2
+/// `in` is still to come.
+priv const WANTS_IN: u32 = 4
+/// Behind `NAME=x`: the command comes behind the next blank.
+priv const PREFIX: u32 = 8
+/// In `[[ ]]`.
+priv const TEST: u32 = 16
+priv const OUTER: u32 = 32
+
+struct Shell {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// The whole line was text of a `<<`: the state after it is that before it, and its words may be long.
+    unchanged: bool = false
+    // From here on: the state between two lines.
+    /// A command may start here.
+    command: bool = true
+    /// The next name is that of a function.
+    names: bool = false
+    /// This line goes on from one with `\` at its end.
+    joined: bool = false
+    flow: u32 = 0
+    /// Open parentheses of `NAME=(`.
+    list: u32 = 0
+    /// Open `$((` and `((`: there `<<` is a shift.
+    sums: u32 = 0
+    text: ShellText = ShellText {}
+    here: Here = Here {}
+}
+
+fn Shell.start(mut s: Shell) {
+    s.command = true
+    s.names = false
+    s.joined = false
+    s.flow = 0
+    s.list = 0
+    s.sums = 0
+    s.text = ShellText {}
+    s.here.clear()
+}
+
+fn Shell.rest(mut s: Shell) {
+    s.at = 0
+    s.begun = false
+    s.unchanged = false
+}
+
+priv const SHELL_IMAGE: u32 = 0xf100_0005
+priv const SHELL_HEAD: u64 = 32
+
+/// Head | the words of `<<`.
+fn Shell.save(s: Shell, mut image: std.bytes.Bytes) {
+    let bits = bit(s.command, 0) | bit(s.names, 1) | bit(s.joined, 2) | bit(s.text.brace, 3) | bit(s.here.first_tabs, 4) | bit(s.here.second_tabs, 5)
+    let modes = quote_number(s.text.quote) | (stage_number(s.here.stage) << 4)
+    image.push_u64_le(pair(SHELL_IMAGE, bits.to_u32() | (modes.to_u32() << 8)))
+    image.push_u64_le(pair(s.flow, s.list))
+    image.push_u64_le(pair(s.sums, s.text.parens))
+    image.push_u64_le(s.here.first)
+    if s.here.words.len() > 0 { image.push_bytes(s.here.words) }
+}
+
+priv const QUOTES: [Quote; 8] = [Quote.No, Quote.Raw, Quote.Double, Quote.Escaped, Quote.Ticks, Quote.No, Quote.No, Quote.No]
+priv const STAGES: [Stage; 4] = [Stage.No, Stage.Waits, Stage.Inside, Stage.No]
+priv fn quote_number(q: Quote) -> u8 { match q { .No => 0, .Raw => 1, .Double => 2, .Escaped => 3, .Ticks => 4 } }
+priv fn stage_number(q: Stage) -> u8 { match q { .No => 0, .Waits => 1, .Inside => 2 } }
+
+/// An image of another lexer gives the state of a new text.
+fn Shell.load(mut s: Shell, image: [u8]) {
+    s.start()
+    if image.len < SHELL_HEAD || std.bytes.load_u32_le(image, 0) != SHELL_IMAGE { return }
+    let bits = image[4]
+    let first = std.bytes.load_u64_le(image, 24)
+    if first > image.len - SHELL_HEAD { return }
+    s.command = bits & 1 != 0
+    s.names = bits & 2 != 0
+    s.joined = bits & 4 != 0
+    s.flow = std.bytes.load_u32_le(image, 8)
+    s.list = std.bytes.load_u32_le(image, 12)
+    s.sums = std.bytes.load_u32_le(image, 16)
+    s.text = ShellText { quote: QUOTES[(image[5] & 7).to_u64()], parens: std.bytes.load_u32_le(image, 20), brace: bits & 8 != 0 }
+    s.here.stage = STAGES[(image[5] >> 4 & 3).to_u64()]
+    s.here.first = first
+    s.here.first_tabs = bits & 16 != 0
+    s.here.second_tabs = bits & 32 != 0
+    s.here.words.push_bytes(image[SHELL_HEAD..image.len])
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Shell.run(mut s: Shell, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    if s.here.stage == .Waits { s.here.drop_second() }
+    true
+}
+
+/// Past the blanks in front of a token. The text of `<<` starts behind the line break: then this gives `None`.
+@inline(always)
+priv fn Shell.blanks(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let gap = s.at
+    if s.here.stage == .Waits && s.enter_here(b, n, mut pen, mut out) { return false }
+    let c = b[gap]
+    if !is_space(c) { return true }
+    let at = if c == ' ' && !is_space(b[gap + 1]) { gap + 1 } else { space_end(b, n, gap) }
+    s.at = at
+    pen.to = at
+    if at > gap + 1 || c != ' ' {
+        if line_end(b, at, gap) < at {
+            s.command = s.list == 0
+            s.joined = false
+            s.flow &= ~(PREFIX | TEST)
+            s.here.clear()
+            return at < n
+        }
+    }
+    if s.flow & PREFIX != 0 {
+        s.command = true
+        s.flow &= ~PREFIX
+    }
+    at < n
+}
+
+@inline(always)
+priv fn Shell.token(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    if !s.blanks(b, n, mut pen, mut out) { return }
+    let from = s.at
+    let c = b[from]
+    if c == '#' && (s.command || s.joined || gap < from) {
+        s.at = line_end(b, n, from + 1)
+        return pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+    }
+    let joined = s.joined
+    s.joined = false
+    if is_letter(c) || c == '_' || c >= 128 { return s.word(b, n, c, mut pen, mut out) }
+    match c {
+        '\'' => s.open_text(b, n, from, .Raw, mut pen, mut out)
+        '"' => s.open_text(b, n, from, .Double, mut pen, mut out)
+        '`' => s.open_text(b, n, from, .Ticks, mut pen, mut out)
+        '$' => {
+            if b[from + 1] != '\'' { return s.dollar(b, n, mut pen, mut out) }
+            s.sign(b, 1, monacula.colors.kind.STRING, mut pen, mut out)
+            s.open_text(b, n, from + 1, .Escaped, mut pen, mut out)
+        }
+        '\\' => {
+            let c2 = b[from + 1]
+            if is_letter(c2) || c2 == '_' || c2 >= 128 { return s.word(b, n, c, mut pen, mut out) }
+            if from + 1 >= n || c2 == '\n' || c2 == '\r' {
+                s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+                if s.here.stage == .No {
+                    s.at = past_break(b, n, from)
+                    pen.to = s.at
+                    s.joined = joined || s.command || gap < from
+                } else { s.joined = joined }
+                return
+            }
+            s.at = past_break(b, n, from)
+            pen.emit(b, monacula.colors.kind.STRING_ESCAPE, s.at, mut out)
+        }
+        '(' | ')' => return s.paren(b, c, mut pen, mut out)
+        '[' | ']' | '{' | '}' => {
+            let two = c <= ']' && b[from + 1] == c
+            if two { s.flow = (s.flow & ~TEST) | if c == '[' && s.command { TEST } else { 0 } }
+            s.sign(b, if two { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+            s.command = c == '{' && (s.at >= n || is_space(b[s.at]))
+            return
+        }
+        '<' if b[from + 1] == '<' && b[from + 2] != '<' && s.sums == 0 => return s.open_here(b, n, mut pen, mut out)
+        '!' | '&' | ';' | '<' | '=' | '>' | '|' => return s.operator(b, c, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '-' | '.' | '/' | '~' => {
+            let c2 = b[from + 1]
+            if c == '.' && is_digit(c2) { s.number(b, n, mut pen, mut out) } else {
+                if is_letter(c2) || c2 == '_' || c2 >= 128 || (if c == '-' { c2 == '-' } else { c2 == '.' || c2 == '/' }) { return s.word(b, n, c, mut pen, mut out) }
+                if c == '~' { return s.operator(b, c, mut pen, mut out) }
+                s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+            }
+        }
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.command = false
+}
+
+@inline(always)
+fn Shell.sign(mut s: Shell, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Shell.number(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = number_run(b, n, s.at, b[s.at] == '0' && (b[s.at + 1] | 32) == 'x')
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+/// Past a name, a flag or a path.
+@inline(always)
+@overflow(wrap)
+priv fn shell_word_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let letter = ((v | std.simd.u8x16.splat(32)) - std.simd.u8x16.splat(97)) <= std.simd.u8x16.splat(25)
+        // `-`, `.`, `/` and the digits stand side by side.
+        let digit = (v - std.simd.u8x16.splat('-')) <= std.simd.u8x16.splat('9' - '-')
+        let other = (v == std.simd.u8x16.splat('_')) | (v >= std.simd.u8x16.splat(128))
+        let name = (letter | digit | other).bitmask()
+        if name != 0xffff { return std.num.min(at + (~name).trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+@inline(always)
+priv fn Shell.word(mut s: Shell, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = shell_word_end(b, n, from + 1)
+    s.at = to
+    let group = if s.command || s.flow & WANTS_IN != 0 { s.group_of(b, from, to) } else { 0 }
+    let kind = if s.names { monacula.colors.kind.FUNCTION_DEFINITION } else if group == 0 { s.word_kind(b, n, c, to) } else if group <= SH_CASE { monacula.colors.kind.KEYWORD_CONTROL } else if group <= SH_FUNCTION { monacula.colors.kind.KEYWORD_DECLARATION } else { monacula.colors.kind.KEYWORD }
+    pen.emit(b, kind, to, mut out)
+    s.command = group == SH_THEN || group == SH_TIME
+    if group >= SH_ESAC { s.step(group) }
+    s.names = group == SH_FUNCTION && !s.names
+}
+
+/// Words mean something only where a command may start; `in` only where it is due, and in patterns there is only `esac`.
+priv fn Shell.group_of(s: Shell, b: [u8], from: u64, to: u64) -> u8 {
+    let group = word_in(b, from, to, SHELL_KEYS, SHELL_ROWS, SHELL_MIX).token
+    if (group == SH_IN) != (s.flow & WANTS_IN != 0) || (s.flow & ARM == PATTERN && group != SH_ESAC) { 0 } else { group }
+}
+
+@inline(always)
+priv fn Shell.word_kind(mut s: Shell, b: [u8], n: u64, c: u8, to: u64) -> u8 {
+    let at = to
+    while b[at] == ' ' || b[at] == '\t' { at += 1 }
+    if b[at] == '(' && b[at + 1] == ')' && at + 1 < n { return monacula.colors.kind.FUNCTION_DEFINITION }
+    if !s.command { return monacula.colors.kind.VARIABLE }
+    let next = if b[to] == '+' { b[to + 1] } else { b[to] }
+    if next == '=' && c != '\\' {
+        s.flow |= PREFIX
+        return monacula.colors.kind.VARIABLE
+    }
+    if s.flow & ARM == PATTERN { monacula.colors.kind.VARIABLE } else { monacula.colors.kind.FUNCTION }
+}
+
+/// What a word of a group from `SH_ESAC` on changes in `case` and `for`.
+priv fn Shell.step(mut s: Shell, group: u8) {
+    if group == SH_ESAC {
+        s.flow &= ~ARM
+        if s.flow >= OUTER { s.flow = s.flow - OUTER + ARM }
+        return
+    }
+    s.flow &= ~WANTS_IN
+    if group == SH_IN && s.flow & ARM == 1 { s.flow += 1 }
+    if group == SH_FOR || group == SH_CASE { s.flow |= WANTS_IN }
+    if group == SH_CASE {
+        if s.flow & ARM == ARM { s.flow += OUTER }
+        s.flow = (s.flow & ~ARM) | 1
+    }
+}
+
+priv fn Shell.paren(mut s: Shell, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let twice = b[from + 1] == c
+    let command = s.command
+    let len: u64 = 1
+    s.command = false
+    if c == ')' {
+        if twice { s.sums = s.sums.saturating_sub(1) }
+        s.list = s.list.saturating_sub(1)
+        if s.flow & ARM == PATTERN {
+            s.flow += 1
+            s.command = true
+        }
+    } else {
+        s.flow &= ~PREFIX
+        if twice && (command || s.flow & WANTS_IN != 0) {
+            len = 2
+            s.sums += 1
+            s.flow &= ~WANTS_IN
+            command = false
+        }
+        if s.sums == 0 && opens_list(b, from) { s.list = 1 } else {
+            if s.list != 0 { s.list += len.to_u32() }
+            // `<(` and `>(` hold a command too.
+            s.command = command || (from > 0 && b[from - 1] | 2 == '>')
+        }
+    }
+    s.sign(b, len, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+}
+
+/// `NAME=(`, `NAME+=(` or `a[i]=(`
+priv fn opens_list(b: [u8], at: u64) -> bool {
+    if at < 2 || b[at - 1] != '=' { return false }
+    let c = b[at - 2]
+    starts_tag(c) || is_digit(c) || c >= 128 || c == '+' || c == ']'
+}
+
+@inline(always)
+priv fn Shell.operator(mut s: Shell, b: [u8], first: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (c, c2) = (first, b[s.at + 1])
+    // `&>`, `>&` and `>|` are no separators.
+    if (c == '&' && c2 == '>') || (c == '>' && (c2 == '&' || c2 == '|')) {
+        c = '>'
+        c2 = '>'
+    }
+    let len: u64 = if c2 != '=' && c2 != c { 1 } else if b[s.at + 2] == c { 3 } else { 2 }
+    s.sign(b, len, monacula.colors.kind.OPERATOR, mut pen, mut out)
+    if (c != ';' && c != '&' && c != '|') || s.sums != 0 || s.flow & TEST != 0 { return }
+    s.command = true
+    s.flow &= ~(WANTS_IN | PREFIX | TEST)
+    if s.flow & ARM == ARM && c == ';' && (c2 == ';' || c2 == '&') { s.flow -= 1 }
+}
