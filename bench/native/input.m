@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/event.h>
 #include <sys/resource.h>
 #include <dlfcn.h>
 
@@ -11,7 +12,7 @@ enum { MAX_POSTS = 16384 };
 static double posted[MAX_POSTS], want[MAX_POSTS];
 static int posts;
 static NSWindow *win;
-static double tick_at, tick_len;
+static double tick_at, tick_len, stray;
 static _Atomic bool live;
 
 @interface ProbeTick : NSObject @end
@@ -21,10 +22,13 @@ static _Atomic bool live;
 
 static void on_main(void (^f)(void)) { dispatch_sync(dispatch_get_main_queue(), f); }
 static void nap(double s) { [NSThread sleepForTimeInterval:s]; }
+// `mach_wait_until` comes back up to 7 ms late here, to save power. A critical timer is on time.
 static void until(double t) {
-    static mach_timebase_info_data_t b; if (!b.denom) mach_timebase_info(&b);
-    double left = t - CACurrentMediaTime();
-    if (left > 0) mach_wait_until(mach_absolute_time() + (uint64_t)(left * 1e9 * b.denom / b.numer));
+    static mach_timebase_info_data_t b; static int queue;
+    if (!b.denom) { mach_timebase_info(&b); queue = kqueue(); }
+    struct kevent64_s timer, done;
+    EV_SET64(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_CRITICAL, (int64_t)(t * 1e9 * b.denom / b.numer), 0, 0, 0);
+    if (t > CACurrentMediaTime()) kevent64(queue, &timer, 1, &done, 1, 0, NULL);
 }
 static double cpu_ms(void) {
     struct rusage u; getrusage(RUSAGE_SELF, &u);
@@ -81,7 +85,7 @@ static void scroll(const char *mode, double secs) {
     double x = places.file + 100, y = 300;
     int turn = 0;
     for (; at < start + secs; at = start + every * ++turn) {
-        until(at);
+        until(at + stray * drand48());
         double in = fmod(at - start, 1.0);
         int d = page ? 780 : fling ? (int)(500 * exp(-in / 0.25)) : 12;
         if (d < 1) continue;
@@ -156,7 +160,8 @@ static void expect_left(const char *what, double left, bool sane) {
     printf("C\t%s\t%s\tleft %.1f, wanted %.1f\n", ok ? "ok" : "BAD", what, seen.left, left);
 }
 static double column(int n) { return places.editor + n * places.cell + 1; }
-static double line(int n) { return 34 + (n + 0.5) * places.row; }
+// The title is 34 points high, and the look of the demo has 8 free points above and below the text.
+static double line(int n) { return 42 + (n + 0.5) * places.row; }
 static void press(double x, double y, int clicks) { mouse(NSEventTypeLeftMouseDown, x, y, clicks); mouse(NSEventTypeLeftMouseUp, x, y, clicks); }
 
 // The editor holds "alpha beta\ngamma delta\nepsilon\n".
@@ -198,8 +203,8 @@ static void check(void) {
     wheel(x, 200, -30, 2, 0, false); expect_top("trackpad up", 70);
     wheel(x, 200, 200, 0, 2, false); expect_top("trackpad after the fingers are up", 270);
     wheel(x, 200, -1000, 0, 2, false); expect_top("stops at the start", 0);
-    wheel(x, 200, 1000000, 0, 2, false); expect_top("stops at the end", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 34);
-    wheel(x, 200, -30, 0, 2, false); expect_top("and turns back at once", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 4);
+    wheel(x, 200, 1000000, 0, 2, false); expect_top("stops at the end", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 50);
+    wheel(x, 200, -30, 0, 2, false); expect_top("and turns back at once", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 20);
     wheel(x, 200, -1000000, 0, 2, false); expect_top("back to the start", 0);
     swipe(x, 200, 100000, 0, 0, 2, false); nap(0.12); double end = seen.left;
     swipe(x, 200, 100000, 0, 0, 2, false); expect_left("sideways stops at the end of the widest line", end, end > 0 && end < 1000);
@@ -239,7 +244,7 @@ void *drive(void *unused) {
     @autoreleasepool {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         srand48(7);
-        busy_cpu = atof(getenv("PROBE_CPU_MS") ?: "0") / 1e3; busy_gpu = atof(getenv("PROBE_GPU_MS") ?: "0") / 1e3;
+        busy_cpu = atof(getenv("PROBE_CPU_MS") ?: "0") / 1e3; busy_gpu = atof(getenv("PROBE_GPU_MS") ?: "0") / 1e3; stray = atof(getenv("PROBE_STRAY_MS") ?: "0") / 1e3;
         double opened = CACurrentMediaTime();
         id act = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"timing"];
         nap(0.5);

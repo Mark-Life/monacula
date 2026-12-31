@@ -1,0 +1,56 @@
+/// The screen takes one frame at each refresh. Here a refresh is 100 long and frame `i` leaves the GPU `gpu[i]` after the refresh it starts at.
+namespace monacula.demo
+
+struct Ride { starts: Vec<u64>, shown: Vec<u64> }
+
+priv fn ride(gpu: Vec<u64>) -> Ride {
+    let p = Pace.new()
+    p.paused = 0
+    let r = Ride { starts: [], shown: [] }
+    let ends: Vec<u64> = []
+    let told: u64 = 0
+    let at = 20 * SECOND
+    for took in gpu {
+        r.starts.push(at)
+        ends.push(at + took)
+        loop {
+            at += 100
+            let done: u64 = 0
+            while told < ends.len() && ends[told] <= at { told += 1; done += 1 }
+            if p.may_start(at, 100, done) { break }
+        }
+    }
+    let last: u64 = 0
+    for e in ends {
+        last = std.num.max((e + 99) / 100 * 100, last + 100)
+        r.shown.push(last)
+    }
+    move r
+}
+
+priv fn waits(r: Ride, i: u64) -> u64 { (r.shown[i] - r.starts[i]) / 100 }
+
+test "a frame starts at each refresh while the GPU is in time" {
+    let r = ride(Vec.filled<u64>(20, 70))
+    for i in 0..20 {
+        assert r.starts[i] == r.starts[0] + i * 100
+        assert waits(r, i) == 1
+    }
+}
+
+test "after one late frame one refresh is left out, and no frame waits" {
+    let gpu = Vec.filled<u64>(20, 70)
+    gpu[5] = 130
+    let r = ride(gpu)
+    assert waits(r, 5) == 2
+    for i in 8..20 { assert waits(r, i) == 1 }
+    assert r.starts[19] == r.starts[0] + 20 * 100
+}
+
+test "many late frames cost one pause a second" {
+    let gpu: Vec<u64> = []
+    for i in 0..200 { gpu.push(if i % 3 == 0 { 130 } else { 70 }) }
+    let r = ride(gpu)
+    assert r.starts[199] == r.starts[0] + 200 * 100
+    for i in 0..200 { assert waits(r, i) <= 2 }
+}

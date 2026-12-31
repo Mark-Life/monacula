@@ -1,0 +1,143 @@
+/// At most one new frame for each refresh of the screen, with all input that came until then.
+/// `ui` 0.0.28 draws after each batch of input. When input is faster than the screen, up to three finished frames wait for it.
+/// `Pace.next` is `ui.app.Runner.next` with one more step: after a frame, `rest` sleeps until the refresh that takes it. Only then is the input read.
+/// So a frame after a pause starts at once. Where the refreshes of the screen are not known it draws as `ui` does.
+namespace monacula.demo
+
+pub shareable extern service Refresh {
+    fn after(ns: u64) -> u64 = "refresh_after";
+    fn every() -> u64 = "refresh_every";
+    fn sleep(until: u64) = "refresh_sleep";
+}
+
+/// The frames on their way to the screen. Times are nanoseconds of the host clock.
+pub struct Pace {
+    priv off: bool
+    /// A frame the GPU still works on, 0 for none.
+    priv busy: u64 = 0
+    /// The refresh that takes the last finished frame. The screen takes one frame at each.
+    priv taken: u64 = 0
+    /// The last time a refresh went without a new frame, so that no frame waits.
+    priv paused: u64 = 0
+}
+
+/// With `off` it draws as `ui` does.
+pub fn Pace.new(off: bool = false) -> Pace { Pace { off } }
+
+const SECOND: u64 = 1_000_000_000
+const MOST_REFRESHES: u64 = 6
+
+/// At the refresh `at` the GPU is done with `done` frames more. May the next one start?
+/// A frame that waits delays all after it, so once a second a refresh without a new frame lets it go. More often would cost more frames than it saves time.
+fn Pace.may_start(mut p: Pace, at: u64, every: u64, done: u64) -> bool {
+    for _ in 0..done { p.taken = std.num.max(at, p.taken + every) }
+    let waiting = (p.taken + every / 2 - std.num.min(at, p.taken)) / every
+    if waiting == 0 || waiting == 1 && at < p.paused + SECOND { return true }
+    p.paused = at
+    false
+}
+
+/// Sleeps until the next frame may start: at most one more waits for the screen, and the GPU has at most the last one to do.
+fn Pace.rest<Id: std.Copy + std.Eq, Msg>(mut p: Pace, r: ui.app.Runner<Id, Msg>, id: Id) needs { ui.WindowHost, Refresh } {
+    let h = r.window_handle(id)
+    let sent = if h == 0 { 0 } else { ui.WindowHost.gpu_fence(h, 0) }
+    let next = Refresh.after(ui.WindowHost.now_ns())
+    if p.off || sent == 0 || sent == p.busy || next == 0 { return }
+    let every = Refresh.every()
+    for i in 0..MOST_REFRESHES {
+        Refresh.sleep(next + i * every)
+        let done: u64 = 0
+        if p.busy != 0 && ui.WindowHost.gpu_fence(h, p.busy) == 0 { done += 1; p.busy = 0 }
+        if sent != 0 && ui.WindowHost.gpu_fence(h, sent) == 0 { done += 1; sent = 0 }
+        if p.may_start(next + i * every, every, done) && p.busy == 0 { break }
+    }
+    p.busy = sent
+}
+
+/// See `ui.app.Runner.next`.
+@inline
+pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut p: Pace,
+    mut r: ui.app.Runner<Id, Msg>,
+    id: Id,
+    mut state: S,
+    shell: |S, mut ui.app.Shell<Id, Msg>| -> (),
+    draw: |Id, S, mut ui.View<Msg>| -> (),
+    update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool from {} needs { ui.WindowHost, Refresh } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let tries: u8 = 0
+    let ask: u8 = 1
+    let probe: u64 = 0
+    let seen = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<Msg>.Done
+    loop {
+        if ask != 0 {
+            let how = ask
+            ask = 0
+            if how == 3 { r.sh.begin_change_probe(r.slot_id(probe), seen) } else { r.sh.clear() }
+            shell(state, mut r.sh)
+            if how == 1 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else { pump = r.finish_shell_change(probe, seen) }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if tries < 4 {
+                        tries += 1
+                        ask = 1
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let step = r.begin_step()
+                    if !(step is .Done) {
+                        pump = move step
+                        continue
+                    }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let quit = r.maybe_queue_quit()
+                if !(quit is .Done) {
+                    pump = move quit
+                    continue
+                }
+                p.rest(r, id)
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let name = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(w) {
+                    defer r.restore_slot(slot, move w)
+                    draw(name, state, mut w.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                update(mut state, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => {
+                probe = slot
+                seen = info
+                ask = 3
+                pump = .Done
+            }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}
