@@ -406,6 +406,7 @@ After opening, microseconds, median and slowest 1% (3,000 edits, highest of thre
 - The largest real patch we made, Blood 0.0.20 to 0.0.28: 149 MB, 6,556 files, 2.9 million lines. Read whole or in pieces of 64 KB in 0.27 to 0.40 s, in pieces of 100 bytes in 0.62 to 0.79 s. Peak memory 373 MB whole, with the patch itself in it, and 403 MB in pieces. Added and removed lines equal git's own count.
 
 Not measured: Mac. Memory of the rows and times on the Mac: see "Diff view".
+
 ## Diff view
 
 ```
