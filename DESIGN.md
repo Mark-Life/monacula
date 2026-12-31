@@ -179,11 +179,12 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested. Blood is left out: see below. One known exception, older than these lexers for Markdown, Rust and Go: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
+- They give the same tokens as the translated ones on every text tested. Blood is left out: see below.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts, styles and fences** are guests: `guest.blood`. A `<script>` or `<style>` in HTML, Vue or Svelte, and a fence in Markdown or MDX, is a text of its own for Pierre too: its state starts clean and is dropped at the end. So from the line after the opening one a lexer by hand takes the whole lines. The state of the host waits in the image beside that of the guest.
+- **Broken letters at the end of a guest.** A guest sees zeros behind its body, but Pierre's lexers read on into `</script>` when the last letter lacks bytes. So `leave` keeps as many bytes there as that letter needs (`cut_letter`).
 - **Not guests,** so lexed as before: a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
 - **A guest can make the states of a host finer** in rare cases: 149 states in 2,471,969 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed. MDX and HTML themselves are translated.
@@ -193,6 +194,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 
 - **The call around each line counts too.** A line of code is about 50 bytes long, so 5 ns more a line is 4% of the time for TypeScript. So `put` copies short pieces itself (`copy_piece`), the state is compared 16 bytes at a time (`same_bytes`), and only the lexer in use is set back. Before this, PR 9 had made TypeScript 5% and JSON 10% slower: more lexers in the program, and the compiler no longer put the copy and the compare into the loop.
 - **Helpers of a hot loop stand at most two calls below it.** Blood 0.0.28 cuts a program into parts and hands LLVM only bodies that are a few calls away. A helper further down stays a call, also with `@inline(always)`, unless both land in the same part by luck. So each new lexer could slow down the others: Python and shell lost 2 to 4%, until `Pen.flush` built its token itself and `is_called` moved up. What is rare is `@inline(never)`, so that `close` and `keep_state` stay small. After a change compare all lexers with the build before, in turns: `check time FILE LANGUAGE`.
+- **The place of a function in the program file counts too, on some processors.** Not ours to fix: [docs/speed.md](docs/speed.md#limits).
 
 ### Blood
 
@@ -219,7 +221,7 @@ The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 wor
 
 For the 34 words the official Tree-sitter grammar of Blood is a second judge, by a program that is not in this repo: of 1,004,448 of them 3 differ, all `defer std.sys.close_quiet(...)`, where the grammar is wrong.
 
-The translated lexer does not judge Blood any more. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
+The translated lexer does not judge Blood any more, but it is still in use: a Blood fence behind `>` in Markdown is no guest and gets Pierre's colors. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
 
 ## Long lines
 
@@ -716,7 +718,7 @@ Code, parts, theme ──> rich.each ──┬─> html ──┐
 - **Windows:** the owner is the active window of the thread, as with `ui`. `HTML Format` holds places in bytes, made in `windows_html`.
 - **Linux:** the program that owns the selection has to answer for it, and that is `ui`. It stays plain text.
 - **Web:** the page fills the `copy` event with both forms.
-- **Diff view:** `Sheet.code` gives the text of a side. The selection of a review is not public yet.
+- **Diff view:** `Sheet.code` gives the text of a side. `Review.selection` says what is selected, `Review.color_selection` colors it also where nobody has looked.
 
 All three forms, median of 400 runs, of 40 for the last line. TypeScript, colored before:
 
@@ -771,6 +773,7 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 - Shift with a move selects. Option or AltGr with a letter is never a shortcut: it is how many keyboards type a sign.
 - Tab goes to the next tab stop in an editor, or moves the selected lines; Shift and Tab moves lines back. Control, Shift and M (on Linux and Windows also Control and M; `ui` gives Control there as `cmd`) lets it go to the next field instead, and back. In all other views Tab always moves on.
 - Not in the table of macOS: Control and O, Control and L.
+- **Russian, Greek and other keyboards without Latin letters, on macOS.** `ui` 0.0.28 names the key of Command and F by its letter in the layout, so no key with Command was found. The demo replaces one method of `NSEvent`, so that `ui` gets the letter that macOS itself uses with Command. An app of your own has to do the same (`demo/native/user.m`).
 - In a diff, text can be selected without a mouse only as a whole side.
 - A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`. The mark that ends an emoji such as U+26A0 U+FE0F is such a letter too, but no part of a word here.
 
@@ -883,7 +886,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 544 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 548 pass on Linux and on the Mac, 31 Dec 2026 |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |

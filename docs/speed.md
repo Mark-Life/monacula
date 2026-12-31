@@ -13,24 +13,31 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still. Blood since then follows its compiler and is slower than in these tables: 1.6 MB of real files take 6.2 ms in place of 5.9 in the fastest pass and 7.9 in place of 7.4 in the middle one, 2.8 MB of `std` and `pkg` 11.6 in place of 11.3 and 13.8 in place of 12.8 (EPYC, 31 and 21 runs each in turns, middle of the runs; from one round to the next the loss was 2 to 4% and 4 to 8%).
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still. Blood since `fad9e64` follows its compiler, and that costs a few percent. The fastest pass, middle of the runs, old and new in turns:
+
+| Blood files | Before | Now |
+|---|---:|---:|
+| 1.6 MB, M4 | 4.32 ms | 4.43 ms |
+| 1.6 MB, EPYC | 6.39 ms | 6.61 ms |
+| `std`, part of it, M4 | 0.52 ms | 0.54 ms |
+| The same, EPYC | 0.76 ms | 0.83 ms |
 
 ## Without a window
 
 Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More is better:
 
-| Lexer | M4, line by line, older | M4, whole text, older | EPYC, line by line | EPYC, whole text |
+| Lexer | M4, line by line | M4, whole text | EPYC, line by line | EPYC, whole text |
 |---|---:|---:|---:|---:|
-| TypeScript | 380 | 504 | 192 | 290 |
-| JSON with comments | 795 | 1,731 | 404 | 1,144 |
-| CSS | 342 | 583 | 201 | 416 |
-| Python | 589 | 1,042 | 334 | 642 |
-| Shell | 512 | 883 | 270 | 499 |
-| Rust | not run | not run | 266 | 463 |
-| Go | not run | not run | 275 | 489 |
-| Blood | not run | not run | 184 | 262 |
-| Markdown chat with code | not run | not run | 150 | 202 |
-| HTML, translated | 442 | 1,174 | 262 | 774 |
+| TypeScript | 379 | 510 | 192 | 290 |
+| JSON with comments | 802 | 1,790 | 404 | 1,144 |
+| CSS | 352 | 605 | 201 | 416 |
+| Python | 597 | 1,108 | 334 | 642 |
+| Shell | 517 | 910 | 270 | 499 |
+| Rust | 489 | 786 | 266 | 463 |
+| Go | 502 | 867 | 275 | 489 |
+| Blood | 394 | 514 | 184 | 262 |
+| Markdown chat with code | 323 | 334 | 150 | 202 |
+| HTML, translated | 437 | 1,216 | 262 | 774 |
 
 "Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
 
@@ -48,30 +55,30 @@ A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60.
 
 All else, median / slowest 1%. Less is better:
 
-| What | M4, older | EPYC |
+| What | M4 | EPYC |
 |---|---:|---:|
 | 1,000,000 lines: open, ready to draw | 1.5 ms / 1.5 ms | 1.9 ms / 2.4 ms |
-| The same: first colors of a far screen | 8.58 µs / 12.4 µs | 298 µs / 384 µs |
-| The same: all colors | 150 ms / 150 ms | 323 ms / 323 ms |
-| 100,000 lines: open and all colors | 15.8 ms / 16.2 ms | 32.5 ms / 38.0 ms |
-| A key at a random place, text and colors | 1.95 µs / 4.29 µs | 4.00 µs / 13.9 µs |
-| Typing at one place, text and colors | 0.66 µs / 1.50 µs | 1.21 µs / 2.55 µs |
-| A backtick in line 3: colors of the screen | 127 µs / 138 µs | 224 µs / 427 µs |
-| The same: colors of all lines below | 16.0 ms / 16.1 ms | 32.7 ms / 44.3 ms |
-| A piece of 20 bytes from a stream, text and colors | 0.62 µs / 1.33 µs | 1.23 µs / 3.25 µs |
-| 1 MB in one line: a key in the middle, text and colors | 34.0 µs / 37.6 µs | 79.2 µs / 141 µs |
-| 16 MB in one line: caret left at its end | 1.41 µs | 2.25 µs |
-| The same: describe and lay out a frame | 7.04 µs | 28.9 µs |
-| 1,000,000 lines: describe and lay out a frame | 52.8 µs / 66.5 µs | 93.3 µs / 183 µs |
-| The same, long lines wrapped | 62.0 µs / 84.6 µs | 129 µs / 247 µs |
-| A chat with 500 blocks of code: all heights and places after a piece | 91.5 µs / 101 µs | 191 µs / 478 µs |
-| Find `return` in 1,000,000 lines, 116,161 hits | 7.4 ms / 8.0 ms | 15.9 ms / 16.9 ms |
-| The same with the pattern `\w+\(`, 415,548 hits | 89.5 ms / 90.5 ms | 178 ms / 186 ms |
-| One step of that | 188 µs / 213 µs | 349 µs / 497 µs |
-| Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.1 ms / 1.2 ms | 2.2 ms / 2.6 ms |
-| Diff of 1,000,000 lines, one of 20 changed: compare | 103 ms / 107 ms | 248 ms / 293 ms |
-| A frame at a far place in it | 113 µs / 148 µs | 252 µs / 405 µs |
-| Patch of 1,000 files, 15 MB: first picture | 490 µs / 490 µs | 911 µs / 911 µs |
+| The same: first colors of a far screen | 7.91 µs / 11.1 µs | 298 µs / 384 µs |
+| The same: all colors | 149 ms / 149 ms | 323 ms / 323 ms |
+| 100,000 lines: open and all colors | 15.5 ms / 15.9 ms | 32.5 ms / 38.0 ms |
+| A key at a random place, text and colors | 1.95 µs / 4.04 µs | 4.00 µs / 13.9 µs |
+| Typing at one place, text and colors | 0.66 µs / 1.45 µs | 1.21 µs / 2.55 µs |
+| A backtick in line 3: colors of the screen | 130 µs / 139 µs | 224 µs / 427 µs |
+| The same: colors of all lines below | 15.8 ms / 16.1 ms | 32.7 ms / 44.3 ms |
+| A piece of 20 bytes from a stream, text and colors | 0.58 µs / 1.29 µs | 1.23 µs / 3.25 µs |
+| 1 MB in one line: a key in the middle, text and colors | 37.9 µs / 43.3 µs | 79.2 µs / 141 µs |
+| 16 MB in one line: caret left at its end | 1.33 µs | 2.25 µs |
+| The same: describe and lay out a frame | 7.00 µs | 28.9 µs |
+| 1,000,000 lines: describe and lay out a frame | 55.1 µs / 71.1 µs | 93.3 µs / 183 µs |
+| The same, long lines wrapped | 64.9 µs / 86.8 µs | 129 µs / 247 µs |
+| A chat with 500 blocks of code: all heights and places after a piece | 90.9 µs / 97.1 µs | 191 µs / 478 µs |
+| Find `return` in 1,000,000 lines, 116,161 hits | 7.5 ms / 8.0 ms | 15.9 ms / 16.9 ms |
+| The same with the pattern `\w+\(`, 415,548 hits | 93.1 ms / 93.5 ms | 178 ms / 186 ms |
+| One step of that | 199 µs / 214 µs | 349 µs / 497 µs |
+| Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.0 ms / 1.1 ms | 2.2 ms / 2.6 ms |
+| Diff of 1,000,000 lines, one of 20 changed: compare | 97.9 ms / 101 ms | 248 ms / 293 ms |
+| A frame at a far place in it | 117 µs / 151 µs | 252 µs / 405 µs |
+| Patch of 1,000 files, 15 MB: first picture | 487 µs / 487 µs | 911 µs / 911 µs |
 
 Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
 
@@ -155,26 +162,26 @@ A piece of 20 bytes of a patch that arrives, without its frame, takes longer: 0.
 
 ### Notes, and the list for completion
 
-`times notes`: 100,000 lines of TypeScript with a note on each line, 50 lines on screen. EPYC, middle one of three runs, median / slowest 1%. Not run on the M4.
+`times notes`: 100,000 lines of TypeScript with a note on each line, 50 lines on screen. Middle one of three runs, median / slowest 1%:
 
-| What | 100,000 notes | None |
+| What | M4, 100,000 notes | M4, none | EPYC, 100,000 notes | EPYC, none |
+|---|---:|---:|---:|---:|
+| A key at a random place, text and pane | 4.7 µs / 6.1 µs | 3.1 µs / 4.3 µs | 11.9 µs / 34.8 µs | 7.9 µs / 21.2 µs |
+| Describe a frame | 325 µs / 366 µs | 66 µs / 96 µs | 829 µs / 1.2 ms | 177 µs / 339 µs |
+| Next problem, with the scroll to it | 3.3 µs / 5.1 µs | | 10.9 µs / 27.6 µs | |
+| Replace all notes of the source, slowest of 11 | 11.8 ms / 12.4 ms | | 26.8 ms / 33.8 ms | |
+
+Replacing 100,000 notes takes longer than a refresh on the EPYC, and most of one on the M4. `monacula.lsp` takes 20,000 for a text at most. The notes take 19.1 MB, 191 bytes each.
+
+| A list of 10,000 items | M4 | EPYC |
 |---|---:|---:|
-| A key at a random place, text and pane | 11.9 µs / 34.8 µs | 7.9 µs / 21.2 µs |
-| Describe a frame | 829 µs / 1.2 ms | 177 µs / 339 µs |
-| Next problem, with the scroll to it | 10.9 µs / 27.6 µs | |
-| Replace all notes of the source, slowest of 11 | 26.8 ms / 33.8 ms | |
+| Open it | 1.6 ms / 1.7 ms | 3.2 ms / 3.8 ms |
+| The first letter | 0.27 ms / 0.28 ms | 0.67 ms / 0.84 ms |
+| Each letter after it | 0.27 ms / 0.37 ms | 0.72 ms / 1.2 ms |
+| A letter taken back | 0.45 ms / 0.48 ms | 1.9 ms / 2.4 ms |
+| Describe the list | 7.2 µs / 8.4 µs | 65 µs / 185 µs |
 
-Replacing 100,000 notes takes longer than a refresh. `monacula.lsp` takes 20,000 for a text at most. The notes take 19.1 MB, 191 bytes each.
-
-| A list of 10,000 items | EPYC |
-|---|---:|
-| Open it | 3.2 ms / 3.8 ms |
-| The first letter | 0.67 ms / 0.84 ms |
-| Each letter after it | 0.72 ms / 1.2 ms |
-| A letter taken back | 1.9 ms / 2.4 ms |
-| Describe the list | 65 µs / 185 µs |
-
-What a text without notes pays, against the version before, 40 turns, medians: a key 7.06 µs, before 7.07 µs. A frame 104 µs, before 102 µs; in the median turn it was 0.8% faster than before. Single runs differ by up to 40% here, so this shows no cost, but cannot prove less than 2%.
+What a text without notes pays on the EPYC, against the version before, 40 turns, medians: a key 7.06 µs, before 7.07 µs. A frame 104 µs, before 102 µs; in the median turn it was 0.8% faster than before. Single runs differ by up to 40% here, so this shows no cost, but cannot prove less than 2%.
 
 ## In a real window
 
@@ -252,16 +259,16 @@ M4, one line of TypeScript, caret at its end, one run, medians. The first look i
 
 ## Against others
 
-**[Pierre](https://github.com/pierrecomputer/pierre) 0.7.0,** the source of our lexers, as WebAssembly in Bun 1.5.0. M4, 30 Dec 2026, one run, another program than ours. So read a gap under 10% as none:
+**[Pierre](https://github.com/pierrecomputer/pierre) 0.7.0,** the source of our lexers, as WebAssembly in Bun 1.5.0. M4, one run on 30 Dec 2026, another program than ours, which ran on 31 Dec. So read a gap under 10% as none:
 
 | | Pierre | Monacula |
 |---|---:|---:|
-| TypeScript, whole text | 370 MB/s | 504 MB/s |
-| JSON | 1,205 MB/s | 1,731 MB/s |
-| CSS | 415 MB/s | 583 MB/s |
-| HTML | **1,373 MB/s** | 1,174 MB/s |
-| 100,000 lines: open and color | 31 ms | 15.8 ms |
-| A backtick in line 3: color all below | 23 ms | 16.0 ms |
+| TypeScript, whole text | 370 MB/s | 510 MB/s |
+| JSON | 1,205 MB/s | 1,790 MB/s |
+| CSS | 415 MB/s | 605 MB/s |
+| HTML | **1,373 MB/s** | 1,216 MB/s |
+| 100,000 lines: open and color | 31 ms | 15.5 ms |
+| A backtick in line 3: color all below | 23 ms | 15.8 ms |
 | Edit again and again at one place | 0.61 µs | 0.66 µs |
 
 **Diffs,** EPYC, milliseconds. Git 2.47.3 reads the files too, less the 2.7 ms it needs for two empty ones. imara-diff 0.2.0 is in Rust, histogram and its clean-up:
@@ -297,7 +304,7 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 - One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
 - **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` a fix is tried on the EPYC: Python 5% faster, shell 4% slower, the others the same. So it is not in.
 - **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
-- **HTML can lose 14% without a change to its lexer.** Two programs with the same lexers, only their other code differs: one took 1.37 ms for a file of 11,328 lines, as before the lexers by hand for Markdown, Rust, Go and Blood, the other 1.56 ms. All its functions for HTML have the same size in both. The cause is not known; a fix we tried did not help.
+- **On the EPYC, HTML can lose 14% without a change to its lexer.** The cause is the place of its functions in the program file. We took one program and let the linker put the same functions in 8 other orders: a file of 11,328 lines took 1.38 to 1.54 ms, the machine code the same each time. The loss is spread over all functions of the lexer. On the M4 there is none: 0.93 to 0.94 ms before and after. Blood 0.0.28 gives no say in the order, so we left it.
 - **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
