@@ -380,16 +380,17 @@ ui event ──> Event ──┬─> Pane.finish  text of an input method that t
 ### Rows
 
 ```
-line ──> cuts: where its rows start ──> how many rows ──┐
-folds: lines that are hidden ───────────────────────────┴──> tree of runs: lines, rows ──> row of a line, line of a row
+line ──> cuts: where its rows start ──> how high it is ──┐
+folds: lines that are hidden: 0 points ──────────────────┴──> tree of runs: lines, points ──> line at a point, points above a line
 ```
 
-`Look.wrap` cuts lines at the width of the view. Without wrap and folds there is no tree: each line is one row.
+`Look.wrap` cuts lines at the width of the view. Without wrap and folds there is no tree: each line is one row, and all rows are equally high.
 
 - **Where a row ends** (`cuts.blood`): after a blank or before a Chinese or Japanese letter, else beside a sign, else anywhere between two characters. Rows after the first stand two cells right of the indent of their line, at most at half the width. One cell on the right stays free: for a blank, the second half of a wide letter, or the caret.
 - **A line of 16 KB or more** is cut at fixed columns, not at words. Then its ruler gives any row of it at once, and a key moves no list of rows.
-- **The tree** has one item for each run of lines with equal numbers of rows. So the n-th row and the row of a line take log time, also with a million lines.
-- **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
+- **The tree** (`text.tree.Runs`) has one item for each run of lines of equal height. So a point and a line find each other in log time, also with a million lines. The diff view keeps its rows in the same kind of tree.
+- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. In the product all have the one of `Look`; tests also take a height from the length of the line. Points are whole 64-bit numbers, so no place in a huge file is rounded.
+- **Another width** makes the height of all lines a guess: one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. A frame of three panes with 108,251 lines each then costs as much as without wrap.
 - The caret has one place at a border of two rows: the start of the lower one. In a long line a tab can be wider than a row: Up goes past the rows that have no character. A click behind the end of a row takes the last place before it, a drag the end.
@@ -714,7 +715,7 @@ event ──> Review.on ──> Editor + Pane of the file ──> changes ──
 
 ### Heights: wrap and blocks
 
-Without wrap and blocks all rows have one height and `Heights` is empty. Else each file has one more tree: runs of rows of the same height, with rows, points and rows not measured yet as sums. So a row and a point find each other in log time.
+Without wrap and blocks all rows have one height and `Heights` is empty. Else each file has one more tree of runs, as for the rows of `view`.
 
 - A pair is as high as its taller side. Both halves are cut at the same width, that of the narrower one.
 - A row that is not measured counts as one line. What is on screen, and a screen above and below, is measured before it is drawn; the rest in `work`, in steps. The byte at the top edge stays where it is meanwhile, also when the layout, the width or the font changes.
@@ -723,7 +724,7 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 
 ### Find in a diff
 
-`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more tree of runs (`Runs`, the same as for heights), so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
+`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more `Runs`, so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
 ## Copy with colors
 
