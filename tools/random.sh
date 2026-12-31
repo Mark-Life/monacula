@@ -13,6 +13,6 @@ echo 'Workspace { members: ["text", "notes", "diff", "colors", "languages", "cod
 cd "$dir"
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
-# The lock of the repo also has packages that only the app may use.
+# The lock of the repo names packages that only the app uses.
 blood pkg lock >/dev/null
 blood build monacula.random.main -o "$out"

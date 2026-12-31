@@ -24,7 +24,6 @@ pub struct Changes {
     /// The patch, and how much of it was read.
     pub patch: Vec<u8> = []
     pub sent: u64 = 0
-    /// Clipboard work for the window loop.
     pub needs: Vec<Need> = []
     /// What is looked for.
     pub find: Option<str> = .None
@@ -34,8 +33,6 @@ pub struct Changes {
     pub clicked: Option<monacula.diff_view.Wish> = .None
     /// The numbers of the blocks under lines, also of closed ones.
     comments: Vec<u64> = []
-    /// With colors, for the clipboard.
-    copied: Option<monacula.rich.Rich> = .None
     priv working: bool = false
     priv pulling: bool = false
     priv blinking: bool = false
@@ -83,10 +80,10 @@ pub fn Changes.work(mut s: Changes) -> bool {
     }
 }
 
-fn on_diff(mut s: Changes, move m: DiffMsg, mut cmds: ui.Cmds<DiffMsg>) {
+fn on_diff(mut s: Changes, move m: DiffMsg, mut cmds: ui.Cmds<DiffMsg>, board: |Need| -> Option<str>) {
     match move m {
         .Window(w) => s.resize(ui.Size { w: w.w, h: w.h })
-        .Is(e) => s.event(e)
+        .Is(e) => { s.event(e); s.settle(board) }
         .Work => s.working = false
         .Pull => { s.pulling = false; s.review.pull(0.016) }
         .Blink => s.blinking = false
@@ -146,26 +143,26 @@ priv fn diff_loop(mut s: Changes, plain: bool, jobs: std.sync.Channel<monacula.d
     let fonts = ui.app.FontSet.new()
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
+    let size = s.size
+    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("changes").child("review")), .Blink) { return 2 }
     let ready = false
-    let pace = monacula.host.Pace.new(plain)
+    let (pace, board) = (monacula.host.Pace.new(plain), monacula.host.Board.of(r.window_handle(WINDOW)))
     while pace.next(mut r, WINDOW, mut s, { s, mut sh =>
         sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
         sh.on_change() { w => .Window(w) }
-    }, { _, s, mut v => draw_diff(s, mut v) }, { mut s, move m, mut c => on_diff(mut s, move m, mut c) }) {
+    }, { _, s, mut v => draw_diff(s, mut v) }, { mut s, move m, mut c => on_diff(mut s, move m, mut c) { x => clipboard(mut board, x) } }) {
+        board = monacula.host.Board.of(r.window_handle(WINDOW))
         if !ready {
             ready = true
             let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
-            r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => c.focus(monacula.view.focus_id(ui.key("changes").child("review"))); on_diff(mut s, move m, mut c) })
+            r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => on_diff(mut s, move m, mut c) { _ => .None } })
             r.invalidate(WINDOW)
         }
         let now = monacula.host.Wants.now()
         if now != s.wants { dress(now, s.wants, mut s.theme, s.chosen); s.wants = now; s.review.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
-        let again = false
-        let _ = r.with_window(WINDOW) { mut sh => again = s.serve(mut sh) }
-        if std.mem.take(mut s.copied) is .Some(rich) { let _ = r.with_window(WINDOW) { mut sh => write_colors(sh, rich) } }
-        if results.try_recv() is .Ok(j) { s.comparing = false; s.review.took_job(j); again = true }
+        let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
+        if results.try_recv() is .Ok(j) { s.comparing = false; s.review.took_job(j); r.invalidate(WINDOW) }
         if !s.comparing && s.review.take_job() is .Some(j) { s.comparing = jobs.try_send(move j) is .Ok(_) }
-        if again { r.invalidate(WINDOW) }
     }
     if ready { 0 } else { 2 }
 }

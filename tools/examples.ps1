@@ -1,0 +1,71 @@
+# tools/examples.ps1 FOLDER: each built example in a window on Windows. What needs no window: tools/examples.sh.
+# It types into the window in front and writes to the clipboard: do not touch anything.
+param([string]$Out)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);' -Name Top -Namespace Win
+$script:steps = 0; $script:bad = 0
+
+function Want([string]$name, [string]$expected, [string]$found) {
+  $script:steps++
+  if ($expected -ceq $found) { "ok    $name" } else { $script:bad++; "WRONG ${name}: wanted '$expected', found '$found'" }
+}
+# One string goes in without a pause.
+function Keys([string[]]$all) { foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 300 } }
+function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; (Get-Clipboard -Raw) -replace "`r", '' }
+function Text([string]$path) { [IO.File]::ReadAllText((Resolve-Path $path)) -replace "`r", '' }
+function Open([string]$name, [string[]]$with) {
+  $script:name = $name
+  $script:app = Start-Process (Join-Path $Out $name) -ArgumentList $with -PassThru
+  $null = $app.Handle
+  for ($i = 0; $i -lt 100 -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 200; $app.Refresh() }
+  [void][Win.Top]::SetForegroundWindow($app.MainWindowHandle); Start-Sleep 1
+}
+function Title([string]$wanted) {
+  for ($i = 0; $i -lt 25; $i++) { $app.Refresh(); if ($app.MainWindowTitle -ceq $wanted) { break }; Start-Sleep -Milliseconds 200 }
+  $app.MainWindowTitle
+}
+function Shut {
+  [void]$app.CloseMainWindow()
+  $end = if ($app.WaitForExit(10000)) { "ended with $($app.ExitCode)" } else { $app.Kill(); 'still running' }
+  Want "${name}: ends with its window" 'ended with 0' $end
+}
+
+$new = 'docs/sample/queue.ts'; $old = 'docs/sample/before/queue.ts'
+Open show $new
+Want 'show: the file is its title' $new (Title $new)
+Want 'show: all of the text can be copied' (Text $new) (Copied)
+Shut
+
+Open chat 'docs/sample/answer.md'
+$answer = Text 'docs/sample/answer.md'
+for ($i = 0; $i -lt 20 -and (Copied) -cne $answer; $i++) { }
+Want 'chat: all of the answer has come' $answer (Copied)
+Shut
+
+$file = Join-Path ([IO.Path]::GetTempPath()) "monacula-$PID.ts"
+[IO.File]::WriteAllText($file, "let a = 1`n")
+Open edit "`"$file`""
+Keys '//'
+Want 'edit: hears each letter' "${file}: 12 bytes, 2 changes" (Title "${file}: 12 bytes, 2 changes")
+Set-Clipboard -Value 'OLD'; Keys '^(axv)xy'
+Want 'edit: cut, paste and letters at once' "//let a = 1`nxy" (Copied)
+Shut
+Remove-Item $file
+
+Open theme $new
+Keys ' '
+Want 'theme: the space bar gives another' 'Dracula' (Title 'Dracula')
+Shut
+
+Open changes $old, $new
+Keys '{F7}', '^{ENTER}'
+Want 'changes: one is accepted' 'accepted' (Title 'accepted')
+Keys 'e', 'zz'
+Want 'changes: e starts to write' 'True' ([string](Copied).Contains('zz'))
+Set-Clipboard -Value 'OLD'; Keys '^(axv)xy'
+Want 'changes: cut, paste and letters at once' 'True' ([string](Copied).EndsWith("`nxy"))
+Shut
+
+"$($script:steps - $script:bad) of $($script:steps) right"
+exit [int]($script:bad -gt 0)

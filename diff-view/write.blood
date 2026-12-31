@@ -48,6 +48,8 @@ pub fn Review.on(mut r: Review, e: monacula.view.Event, now: u64) -> Reply {
             r.typed(f, e, pane.0, pane.1, now, mut out)
         }
         .Do { act, extend } => if r.writes is .Some(f) { r.typed(f, e, act, extend, now, mut out) }
+        // A letter comes as text on all systems, also one that is a command while nobody writes.
+        .Type(t) if r.is_command(t) => return r.on(.Key { key: .Char { ch: std.text.decode_char(t, 0).c }, mods: ui.Mods {} }, now)
         .Type(_) | .Compose { .. } => if r.writes is .Some(f) { r.typed(f, e, .Space, false, now, mut out) } else {
             let f = r.current_file()
             out.refused = e is .Type(_) && f < r.sheets.len() && !r.sheets[f].can_edit()
@@ -61,6 +63,12 @@ pub fn Review.on(mut r: Review, e: monacula.view.Event, now: u64) -> Reply {
         .Size(_) | .Scroll { .. } | .Hover(_) => r.apply(e)
     }
     out
+}
+
+priv fn Review.is_command(r: Review, t: str) -> bool {
+    if r.writes is .Some(_) || t.is_empty() { return false }
+    let first = std.text.decode_char(t, 0)
+    first.len == t.len() && r.act(.Char { ch: first.c }, ui.Mods {}) != .Nothing
 }
 
 priv fn Review.read_only(mut r: Review, e: monacula.view.Event, mut out: Reply) {

@@ -407,6 +407,8 @@ A project outside of this repository that shows a file in a window, as in the [R
 | The same, with all 71 themes to choose from | 22 | 3,377,344 bytes |
 | [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,293,992 bytes |
 
+On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 4,617,770, 3,659,415 and 1,294,118 bytes.
+
 ## How it is measured
 
 - Each number in the first tables is the middle one of three runs. A run gives the median and the slowest 1% of 20 to 4,000 single times, but fewer for work on whole files: 9 for 100,000 lines, 5 for a search, 3 for the compare of a million lines, 1 for all colors of a million lines and for the patch.

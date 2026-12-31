@@ -51,6 +51,8 @@ Want 'its window closes, and it ends' 'ended with 0' (Ended)
 Open "`"${file}:2:3`"" 'a.txt'
 Keys 'X', '^s'; Start-Sleep 1
 Want 'a file with a line and a column' ("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") (OnDisk)
+Set-Clipboard -Value 'OLD'; Keys '^(axv)xy^(s)'; Start-Sleep 1
+Want 'cut, paste, letters and save at once' (("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") + 'xy') (OnDisk)
 [void]$app.CloseMainWindow(); Want 'and it ends' 'ended with 0' (Ended)
 $before = OnDisk
 Open "--wait `"$file`"" 'a.txt'

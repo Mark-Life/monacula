@@ -1,5 +1,5 @@
 #!/bin/sh
-# bench/build.sh OUT [FOLDER WITH A CHANGED COPY OF BLOOD'S pkg]: builds the timing app. macOS only.
+# bench/build.sh OUT [FOLDER WITH A CHANGED COPY OF BLOOD'S pkg]: builds the timing app on macOS, only checks it elsewhere.
 set -eu
 mkdir -p "$(dirname "$1")"
 out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -22,6 +22,7 @@ echo "Workspace { members: [$members] }" >"$dir/workspace.blood"
 cd "$dir"
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
-# The lock of the repo also has packages that only the app may use.
+# The lock of the repo names packages that only the app uses.
 blood pkg lock >/dev/null
+if [ "$(uname)" != Darwin ]; then exec blood check monacula.bench; fi
 blood build monacula.bench.main -o "$out"

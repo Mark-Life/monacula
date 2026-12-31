@@ -30,18 +30,8 @@ want 'print: more than one color' yes "$([ "$("$out/print" docs/sample/queue.ts 
 want 'print: a page' yes "$(grep -q '<span' "$work/page.html" && echo yes)"
 
 if ! command -v Xvfb >/dev/null; then echo 'the windows: not run, there is no Xvfb'; exit $bad; fi
-unset WAYLAND_DISPLAY XAUTHORITY
-app= manager=
-Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
-server=$!
-trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
-until grep -q . "$work/screen"; do kill -0 $server; sleep 0.1; done
-export DISPLAY=:$(cat "$work/screen")
-printf '<openbox_config xmlns="http://openbox.org/3.4/rc"><keyboard><keybind key="A-F4"><action name="Close"/></keybind></keyboard><mouse/></openbox_config>' >"$work/openbox.xml"
-openbox --config-file "$work/openbox.xml" --startup "touch $work/ready" >/dev/null 2>&1 &
-manager=$!
-# A window that comes before openbox is ready is never shown.
-until [ -e "$work/ready" ]; do kill -0 $manager; sleep 0.1; done
+rules='<keyboard><keybind key="A-F4"><action name="Close"/></keybind></keyboard><mouse/>'
+. tools/screen.sh
 
 # open EXAMPLE FILE...: leaves the number of its window in $window.
 open() {
@@ -58,7 +48,7 @@ open() {
     sleep 1
 }
 shut() {
-    if [ -n "${PICTURES:-}" ]; then mkdir -p "$PICTURES"; ffmpeg -loglevel error -y -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 "$PICTURES/$name.png"; fi
+    if [ -n "${PICTURES:-}" ]; then mkdir -p "$PICTURES"; ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$PICTURES/$name.png"; fi
     keys alt+F4
     tries=0; while kill -0 $app 2>/dev/null && [ $((tries += 1)) -lt 50 ]; do sleep 0.1; done; kill $app 2>/dev/null || true
     code=0; wait $app || code=$?
@@ -114,6 +104,8 @@ shut
 open changes docs/sample/before/queue.ts docs/sample/queue.ts
 keys F7; keys ctrl+Return
 want 'changes: one is accepted' accepted "$(titled accepted)"
+keys e; xdotool type --delay 40 zz; sleep 0.3
+want 'changes: e starts to write' yes "$(copied | grep -q zz && echo yes)"
 printf OLD | xclip -selection clipboard -i >/dev/null 2>&1
 xdotool mousemove --window "$window" 900 100 click 1; sleep 0.3; burst ctrl+a ctrl+x ctrl+v x y
 want 'changes: cut, paste and letters at once' "$(tail -n 2 docs/sample/queue.ts; echo xy)" "$(copied | tail -n 3)"

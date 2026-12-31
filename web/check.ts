@@ -103,6 +103,8 @@ try {
   const cell = 7.2246, left = 2 * 480 + 47, line = (n: number) => 34 + 8 + 9 + 18 * n
   await fresh(); await type('one two one'); await key('f', ALT); await type('two'); await wait(50); await key('Escape')
   want('Alt and F finds a word, Escape ends it', 'two', await copied())
+  await fresh(); await type('one two'); await put('two'); await key('f', ALT); await key('v', CTRL); await wait(50); await key('Escape'); await type('x')
+  want('paste into the words of find', 'one x', await all())
   await fresh(); await type('ab ab'); await key('Enter'); await type('ab ab')
   await click(left, line(0)); await click(left, line(1), 1, ALT); await type('x'); want('Alt and a click: one more cursor', 'xab ab\nxab ab', await all())
   await key('z', CTRL); await click(left + cell, line(0)); for (let i = 0; i < 3; i++) await key('d', ALT)
