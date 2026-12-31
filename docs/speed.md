@@ -13,51 +13,65 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28, commit `3b98e8a`. After it only texts changed. The table of diffs against others is older.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table of diffs against others is older still.
 
 ## Without a window
 
-Lexers, millions of bytes a second, files of 0.1 to 0.5 MB. More is better:
+Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More is better:
 
-| Lexer | M4, line by line | M4, whole text | EPYC, line by line | EPYC, whole text |
+| Lexer | M4, line by line, older | M4, whole text, older | EPYC, line by line | EPYC, whole text |
 |---|---:|---:|---:|---:|
-| TypeScript | 380 | 504 | 183 | 261 |
-| JSON with comments | 795 | 1,731 | 428 | 1,127 |
-| CSS | 342 | 583 | 195 | 383 |
-| Python | 589 | 1,042 | 298 | 512 |
-| Shell | 512 | 883 | 257 | 482 |
-| HTML, translated | 442 | 1,174 | 233 | 681 |
-| Rust, translated | 216 | 398 | 106 | 213 |
-| Markdown chat with code, translated | 221 | 333 | 124 | 224 |
+| TypeScript | 380 | 504 | 192 | 290 |
+| JSON with comments | 795 | 1,731 | 404 | 1,144 |
+| CSS | 342 | 583 | 201 | 416 |
+| Python | 589 | 1,042 | 334 | 642 |
+| Shell | 512 | 883 | 270 | 499 |
+| Rust | not run | not run | 266 | 463 |
+| Go | not run | not run | 275 | 489 |
+| Blood | not run | not run | 184 | 262 |
+| Markdown chat with code | not run | not run | 150 | 202 |
+| HTML, translated | 442 | 1,174 | 262 | 774 |
 
 "Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
 
+Lexers by hand against the translated ones they replace, EPYC, line by line, old and new in turns, nine rounds, the fastest pass:
+
+| Real files | Times as fast |
+|---|---:|
+| Rust: 4 files | 1.9 to 2.2 |
+| Go: 3 files | 1.9 to 2.1 |
+| Blood: 2 files | 2.7 |
+| Markdown: 5 documents | 1.9 to 2.5 |
+| Markdown: an answer of a chat with fences of code | 1.4 |
+
+A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
+
 All else, median / slowest 1%. Less is better:
 
-| What | M4 | EPYC |
+| What | M4, older | EPYC |
 |---|---:|---:|
-| 1,000,000 lines: open, ready to draw | 1.5 ms / 1.5 ms | 1.8 ms / 2.3 ms |
-| The same: first colors of a far screen | 8.58 µs / 12.4 µs | 309 µs / 403 µs |
-| The same: all colors | 150 ms / 150 ms | 303 ms / 303 ms |
-| 100,000 lines: open and all colors | 15.8 ms / 16.2 ms | 34.2 ms / 36.2 ms |
-| A key at a random place, text and colors | 1.95 µs / 4.29 µs | 4.76 µs / 19.7 µs |
-| Typing at one place, text and colors | 0.66 µs / 1.50 µs | 1.32 µs / 3.02 µs |
-| A backtick in line 3: colors of the screen | 127 µs / 138 µs | 218 µs / 340 µs |
-| The same: colors of all lines below | 16.0 ms / 16.1 ms | 30.5 ms / 38.6 ms |
-| A piece of 20 bytes from a stream, text and colors | 0.62 µs / 1.33 µs | 1.46 µs / 3.58 µs |
-| 1 MB in one line: a key in the middle, text and colors | 34.0 µs / 37.6 µs | 71.2 µs / 102 µs |
-| 16 MB in one line: caret left at its end | 1.41 µs | 1.95 µs |
-| The same: describe and lay out a frame | 7.04 µs | 22.5 µs |
-| 1,000,000 lines: describe and lay out a frame | 52.8 µs / 66.5 µs | 90.8 µs / 179 µs |
-| The same, long lines wrapped | 62.0 µs / 84.6 µs | 126 µs / 261 µs |
-| A chat with 500 blocks of code: all heights and places after a piece | 91.5 µs / 101 µs | 203 µs / 430 µs |
-| Find `return` in 1,000,000 lines, 116,161 hits | 7.4 ms / 8.0 ms | 14.9 ms / 16.7 ms |
-| The same with the pattern `\w+\(`, 415,548 hits | 89.5 ms / 90.5 ms | 176 ms / 208 ms |
-| One step of that | 188 µs / 213 µs | 350 µs / 523 µs |
-| Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.1 ms / 1.2 ms | 2.3 ms / 3.0 ms |
-| Diff of 1,000,000 lines, one of 20 changed: compare | 103 ms / 107 ms | 246 ms / 310 ms |
-| A frame at a far place in it | 113 µs / 148 µs | 261 µs / 466 µs |
-| Patch of 1,000 files, 15 MB: first picture | 490 µs / 490 µs | 897 µs / 897 µs |
+| 1,000,000 lines: open, ready to draw | 1.5 ms / 1.5 ms | 1.9 ms / 2.4 ms |
+| The same: first colors of a far screen | 8.58 µs / 12.4 µs | 298 µs / 384 µs |
+| The same: all colors | 150 ms / 150 ms | 323 ms / 323 ms |
+| 100,000 lines: open and all colors | 15.8 ms / 16.2 ms | 32.5 ms / 38.0 ms |
+| A key at a random place, text and colors | 1.95 µs / 4.29 µs | 4.00 µs / 13.9 µs |
+| Typing at one place, text and colors | 0.66 µs / 1.50 µs | 1.21 µs / 2.55 µs |
+| A backtick in line 3: colors of the screen | 127 µs / 138 µs | 224 µs / 427 µs |
+| The same: colors of all lines below | 16.0 ms / 16.1 ms | 32.7 ms / 44.3 ms |
+| A piece of 20 bytes from a stream, text and colors | 0.62 µs / 1.33 µs | 1.23 µs / 3.25 µs |
+| 1 MB in one line: a key in the middle, text and colors | 34.0 µs / 37.6 µs | 79.2 µs / 141 µs |
+| 16 MB in one line: caret left at its end | 1.41 µs | 2.25 µs |
+| The same: describe and lay out a frame | 7.04 µs | 28.9 µs |
+| 1,000,000 lines: describe and lay out a frame | 52.8 µs / 66.5 µs | 93.3 µs / 183 µs |
+| The same, long lines wrapped | 62.0 µs / 84.6 µs | 129 µs / 247 µs |
+| A chat with 500 blocks of code: all heights and places after a piece | 91.5 µs / 101 µs | 191 µs / 478 µs |
+| Find `return` in 1,000,000 lines, 116,161 hits | 7.4 ms / 8.0 ms | 15.9 ms / 16.9 ms |
+| The same with the pattern `\w+\(`, 415,548 hits | 89.5 ms / 90.5 ms | 178 ms / 186 ms |
+| One step of that | 188 µs / 213 µs | 349 µs / 497 µs |
+| Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.1 ms / 1.2 ms | 2.2 ms / 2.6 ms |
+| Diff of 1,000,000 lines, one of 20 changed: compare | 103 ms / 107 ms | 248 ms / 293 ms |
+| A frame at a far place in it | 113 µs / 148 µs | 252 µs / 405 µs |
+| Patch of 1,000 files, 15 MB: first picture | 490 µs / 490 µs | 911 µs / 911 µs |
 
 Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
 
@@ -235,7 +249,7 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 ## How it is measured
 
 - Each number in the first tables is the middle one of three runs. A run gives the median and the slowest 1% of 20 to 4,000 single times, but fewer for work on whole files: 9 for 100,000 lines, 5 for a search, 3 for the compare of a million lines, 1 for all colors of a million lines and for the patch.
-- The texts are the test files of Pierre, for the lexers also one file each of [click](https://github.com/pallets/click), [nvm](https://github.com/nvm-sh/nvm) and [serde_json](https://github.com/serde-rs/json). For the larger texts they are repeated until they have the length. So a million lines hold few different states, and the caches of the processor know the text well.
+- The texts are the test files of Pierre, for the lexers also one file each of [click](https://github.com/pallets/click), [nvm](https://github.com/nvm-sh/nvm), [serde_json](https://github.com/serde-rs/json) and [Go](https://github.com/golang/go), and four of Monacula. For the larger texts they are repeated until they have the length. So a million lines hold few different states, and the caches of the processor know the text well.
 - "Describe and lay out a frame" ends where the graphics system begins.
 - In a window the program sends keys and scrolling to itself. The end is the time that macOS gives for the frame. So the keyboard, the way through the system and the light of the screen are not in it.
 - Builds that are compared run in turns, never one after the other. Without that, a difference of a few percent says nothing.
@@ -243,9 +257,11 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 ## Limits
 
 - One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
-- **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. The cause is known, the fix not in yet.
+- **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` a fix is tried on the EPYC: Python 5% faster, shell 4% slower, the others the same. So it is not in.
+- **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
+- **HTML can lose 14% without a change to its lexer.** Two programs with the same lexers, only their other code differs: one took 1.37 ms for a file of 11,328 lines, as before the lexers by hand for Markdown, Rust, Go and Blood, the other 1.56 ms. All its functions for HTML have the same size in both. The cause is not known; a fix we tried did not help.
 - **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
 - **Delays in a window differ by up to one refresh from one set of runs to the next.** One old build gave 41, 50 and 58 ms for steady scroll on the same day. We do not know why.
-- **Languages without a lexer by hand** use translated ones: HTML, Markdown, Rust and all others that are not JSON, TypeScript, JavaScript, Python, shell or CSS. Line by line Rust has 57% of the speed of TypeScript on the M4 and 58% on the EPYC, Markdown 58% and 68%.
+- **Languages without a lexer by hand** use translated ones: HTML, MDX and all others that are not in the table of lexers, JavaScript, SCSS or Less. In Markdown the tags of HTML, front matter and fences in a quote use them too.

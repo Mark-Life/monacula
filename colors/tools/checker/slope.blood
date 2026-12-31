@@ -26,16 +26,52 @@ priv fn took(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u
     std.perf.now_ns() - started
 }
 
-/// Prints each part that is slow and takes over three times as long at twice the length, and each that is given up.
+/// Lines that once took a lexer written by hand many times as long as the translated one.
+priv const HARD: [(str, str); 14] = [("markdown", "[![a](b "), ("markdown", "[![a](b)](c "), ("markdown", "\\``"), ("markdown", "\\` ``` "), ("markdown", "*a \\` "), ("markdown", "*a \\`` "), ("markdown", "*a [b](`) "), ("markdown", "*a <a:`> "), ("markdown", "~~a \\`~ "), ("markdown", "***a `b"), ("markdown", "_a `*"), ("markdown", "<a <!-- "), ("go", "S{a /* b */ /* c */ "), ("go", "/* a */ b ")]
+/// A little time says nothing.
+priv const SHORT: u64 = 3_000_000
+
+/// The lexer by hand takes over three times as long as the translated one, also when asked again.
+priv fn is_behind(mut e: monacula.colors.Engine, mut old: monacula.colors.Engine, lang: monacula.colors.Lang, line: [u8]) -> bool {
+    for _ in 0..4 {
+        let hand = took(mut e, lang, line)
+        if hand < SHORT || hand < 3 * took(mut old, lang, line) { return false }
+    }
+    true
+}
+
+/// `HARD` at three lengths. False: one of them is slow again.
+pub fn hard() -> (str, bool) needs { std.sys.Stdio } {
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new().translated()
+    let bad: u64 = 0
+    for (name, part) in HARD {
+        let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+        for n in [4_096u64, SMALL, TAIL] {
+            let line = repeated(part, n)
+            if is_behind(mut e, mut old, lang, line) {
+                bad += 1
+                std.sys.Stdio.eprintln("$name $part $n bytes: ${took(mut e, lang, line) / 1000} us, translated ${took(mut old, lang, line) / 1000} us")
+            }
+        }
+    }
+    ("${HARD.len} known hard parts at 3 lengths: $bad over 3 times the time of the translated lexer\n", bad == 0)
+}
+
+/// Prints each part that is slow and takes over three times as long at twice the length, each that is given up,
+/// and each that takes a lexer written by hand far longer than the translated one.
 pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
     let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new().translated()
+    let behind: u64 = 0
     let (steep, plain, slowest, far, farthest): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
     for name in monacula.colors.gen.LANGS {
         let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+        let by_hand = name == "markdown" || is_one_of(HAND, name)
         for _ in 0..tries {
             let part = ""
-            for _ in 0..1 + below(mut r, 4) { part.push(piece(mut r)) }
+            for _ in 0..1 + below(mut r, 4) { part.push(if name == "markdown" { MARKS[below(mut r, MARKS.len)] } else { piece(mut r) }) }
             let one = took(mut e, lang, repeated(part, SMALL))
             let two = took(mut e, lang, repeated(part, 2 * SMALL))
             slowest = std.num.max(slowest, two)
@@ -43,6 +79,10 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
             if bad { steep += 1 }
             if e.gave_up() { plain += 1 }
             if bad || e.gave_up() { std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(part))} 64 KB ${one / 1000} us, 128 KB ${two / 1000} us, plain ${e.gave_up()}") }
+            if by_hand && is_behind(mut e, mut old, lang, repeated(part, SMALL)) {
+                behind += 1
+                std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(part))} takes over 3 times as long as translated")
+            }
             let line = repeated(part, HEAD)
             line.push_bytes(Vec.filled<u8>(TAIL, 'a'))
             let long = took(mut e, lang, line)
@@ -53,5 +93,5 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
             }
         }
     }
-    "${monacula.colors.gen.LANGS.len * tries} parts: $steep steep, $plain given up, slowest 128 KB ${slowest / 1000} us; with 1 MB behind them $far slow, slowest ${farthest / 1000} us\n"
+    "${monacula.colors.gen.LANGS.len * tries} parts: $steep steep, $plain given up, $behind slower than translated, slowest 128 KB ${slowest / 1000} us; with 1 MB behind them $far slow, slowest ${farthest / 1000} us\n"
 }

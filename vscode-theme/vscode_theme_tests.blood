@@ -1,0 +1,157 @@
+/// Real files of VS Code themes, then the same files damaged. Origin and licenses: samples/NOTICE.md
+namespace monacula.vscode_theme.tests
+
+/// Tests run in the folder of the workspace.
+fn load(name: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("vscode-theme/samples/$name.json") catch { _ => [] } }
+
+fn read(json: [u8]) -> Option<monacula.colors.Theme> { monacula.vscode_theme.read(json) catch { _ => .None } }
+
+fn one(json: str) -> monacula.colors.Theme { read(std.bytes.of_str(json)) ?? monacula.colors.Theme.plain("none", true, hex(0), hex(1)) }
+
+fn ink(t: monacula.colors.Theme, kind: str) -> monacula.colors.Ink { t.ink(monacula.colors.Kind.named(kind) ?? monacula.colors.NONE) }
+
+fn hex(x: u32) -> monacula.colors.Rgb { .hex(x) }
+
+fn plain(x: u32) -> monacula.colors.Ink { monacula.colors.Ink { color: hex(x) } }
+
+test "the themes of VS Code, Nord and One Dark Pro come out as their files say" {
+    provide { std.sys.Host } {
+        let t = read(load("dark-vs")) ?? monacula.colors.Theme.light()
+        assert t.name == "Dark (Visual Studio)" && t.dark && t.ground == hex(0x1e1e1e) && t.text() == hex(0xd4d4d4) && t.select_idle == hex(0x3a3d41)
+        assert ink(t, "comment") == plain(0x6a9955) && ink(t, "string") == plain(0xce9178) && ink(t, "number") == plain(0xb5cea8)
+        assert ink(t, "keyword.declaration") == plain(0x569cd6) && ink(t, "string.regex") == plain(0xd16969) && ink(t, "property.json_key") == plain(0x9cdcfe)
+        assert ink(t, "title") == monacula.colors.Ink { color: hex(0x569cd6), bold: true } && ink(t, "variable") == plain(0xd4d4d4)
+        let l = read(load("light-vs")) ?? monacula.colors.Theme.dark()
+        assert !l.dark && l.ground == hex(0xffffff) && l.text() == hex(0) && ink(l, "string") == plain(0xa31515) && ink(l, "comment.doc") == plain(0x008000)
+        let n = read(load("nord")) ?? monacula.colors.Theme.light()
+        assert n.name == "Nord" && n.dark && n.ground == hex(0x2e3440) && n.text() == hex(0xd8dee9) && n.caret == hex(0xd8dee9)
+        assert ink(n, "keyword.control") == plain(0x81a1c1) && ink(n, "function") == plain(0x88c0d0) && ink(n, "type.class") == plain(0x8fbcbb) && ink(n, "string.escape") == plain(0xebcb8b)
+        let o = read(load("one-dark-pro")) ?? monacula.colors.Theme.light()
+        assert o.name == "One Dark Pro" && o.dark && o.ground == hex(0x282c34) && o.text() == hex(0xabb2bf) && ink(o, "operator") == plain(0x56b6c2) && ink(o, "keyword.operator") == plain(0xc678dd)
+        assert ink(o, "text.literal") == plain(0x98c379) && ink(o, "title") == plain(0xe06c75) && ink(o, "link_text") == plain(0x61afef) && ink(o, "link_uri") == monacula.colors.Ink { color: hex(0xc678dd), underline: true }
+        assert ink(o, "diff.plus") == plain(0x98c379) && ink(o, "diff.minus") == plain(0xe06c75) && ink(o, "punctuation.list_marker") == plain(0xe5c07b)
+        for x in [t, l, n, o] {
+            for k in 0..monacula.colors.Kind.count() { assert x.ink(monacula.colors.Kind.at(k)).color != x.ground }
+            for c in [x.text(), x.select, x.caret, x.number, x.number_here, x.find, x.find_here, x.bracket, x.added, x.removed, x.error, x.warning] { assert c != x.ground }
+        }
+    }
+}
+
+/// The file that the theme asks for, or what else came of it.
+fn asked(json: [u8]) -> str {
+    try { if monacula.vscode_theme.read(json)? is .Some(_) { "a theme" } else { "none" } } catch {
+        std.json.Bad => "bad"
+        monacula.vscode_theme.Elsewhere { file } => file
+    }
+}
+
+test "a theme that needs another file names it" {
+    provide { std.sys.Host } { assert asked(load("dark-plus")) == "./dark_vs.json" }
+    assert asked(std.bytes.of_str("{\"tokenColors\": \"./a.tmTheme\"}")) == "./a.tmTheme"
+    assert asked(std.bytes.of_str("{\"include\": 3, \"colors\": {}}")) == "a theme"
+    for x in ["{}", "[]", "3", "{\"name\": \"a\"}"] { assert asked(std.bytes.of_str(x)) == "none" }
+    for x in ["", "\"", "{", "/*", "{\"colors\": oops}"] { assert asked(std.bytes.of_str(x)) == "bad" }
+}
+
+test "the longest scope counts, of equal ones the last, color and font apart" {
+    let t = one("""
+        { // one
+        "type": "dark", "colors": {"editor.background": "#102030", "editor.foreground": "#ffffff",}, "tokenColors": [
+        {"scope": "string.quoted, comment", "settings": {"foreground": "#010000", "fontStyle": "italic"}},
+        {"scope": ["string", " keyword.control "], "settings": {"foreground": "#020000"}},
+        {"scope": "string.quoted", "settings": {"foreground": "#030000"}},
+        {"scope": "strin", "settings": {"foreground": "#040000"}},
+        {"scope": "string.quoted.double.js", "settings": {"foreground": "#040000"}},
+        {"scope": "source.js string.quoted", "settings": {"foreground": "#040000"}},
+        {"scope": "string.quoted - string.quoted.double", "settings": {"foreground": "#040000"}},
+        {"scope": "keyword", "settings": {"foreground": "#05000080", "fontStyle": "bold underline"}},
+        {"scope": "keyword.control", "settings": {"fontStyle": ""}},
+        {"scope": "variable", "settings": {"foreground": "#102030"}},
+        {"scope": "support.function", "settings": {"foreground": "#060000"}},
+        ]}
+        """)
+    assert ink(t, "string") == monacula.colors.Ink { color: hex(0x030000), italic: true } && ink(t, "comment").italic
+    assert ink(t, "string.special") == plain(0x020000) && ink(t, "string.special.symbol") == plain(0x020000)
+    assert ink(t, "keyword.control") == plain(0x020000)
+    assert ink(t, "keyword") == monacula.colors.Ink { color: hex(0x102030).mix(hex(0x050000), 0x80), bold: true, underline: true }
+    assert ink(t, "variable") == plain(0xffffff) && ink(t, "function") == plain(0x060000) && ink(t, "function.method") == plain(0x060000)
+}
+
+test "rules that name the one language of a kind count" {
+    let t = one("""
+        {"colors": {"editor.background": "#000000", "editor.foreground": "#ffffff"}, "tokenColors": [
+        {"settings": {"foreground": "#990000"}},
+        {"scope": "markup.inline.raw.string.markdown", "settings": {"foreground": "#010000"}},
+        {"scope": "markup.inserted.diff", "settings": {"foreground": "#020000"}},
+        {"scope": "markup.deleted", "settings": {"foreground": "#030000"}},
+        {"scope": "heading.1.markdown", "settings": {"foreground": "#040000"}},
+        {"scope": "markup.heading", "settings": {"foreground": "#050000", "fontStyle": "bold"}},
+        {"scope": "markup.underline.link.markdown", "settings": {"foreground": "#060000"}},
+        {"scope": "keyword.operator.logical", "settings": {"foreground": "#070000"}},
+        {"scope": "string.quoted.double.ts", "settings": {"foreground": "#080000"}}
+        ]}
+        """)
+    assert ink(t, "text.literal") == plain(0x010000) && ink(t, "diff.plus") == plain(0x020000) && ink(t, "diff.minus") == plain(0x030000)
+    assert ink(t, "title") == plain(0x040000) && ink(t, "link_uri") == plain(0x060000) && ink(t, "operator") == plain(0x070000)
+    // A rule without a scope is only for a file with no `editor.foreground`.
+    assert ink(t, "string") == plain(0xffffff) && one("{\"tokenColors\": [{\"settings\": {\"foreground\": \"#990000\"}}]}").text() == hex(0x990000)
+}
+
+test "semantic colors go over the others if the theme turns them on" {
+    let colors = """
+        "colors": {"editor.background": "#000000", "editor.foreground": "#ffffff"},
+        "tokenColors": [{"scope": ["variable", "entity.name"], "settings": {"foreground": "#010000", "fontStyle": "italic"}}],
+        "semanticTokenColors": {"parameter": "#020000", "variable.readonly": {"foreground": "#030000", "bold": true}, "*.declaration": {"foreground": "#040000", "fontStyle": "underline"},
+        "function": "#050000", "variable:python": "#060000", "class.abstract": "#060000", "keyword": "#060000", "type": 7, "enum": {"foreground": []}}
+        """
+    let off = one("{$colors}")
+    assert ink(off, "variable.parameter") == monacula.colors.Ink { color: hex(0x010000), italic: true }
+    let t = one("{\"semanticHighlighting\": true, $colors}")
+    assert ink(t, "variable.parameter") == monacula.colors.Ink { color: hex(0x020000), italic: true }
+    assert ink(t, "constant") == monacula.colors.Ink { color: hex(0x030000), bold: true }
+    assert ink(t, "function.definition") == monacula.colors.Ink { color: hex(0x050000), underline: true }
+    assert ink(t, "variable") == ink(off, "variable") && ink(t, "type.class") == ink(off, "type.class") && ink(t, "keyword") == plain(0xffffff) && ink(t, "enum") == ink(off, "enum")
+}
+
+test "wrong types, wrong colors and missing parts fall back, the rest counts" {
+    let t = one("{\"type\": 3, \"colors\": {\"editor.background\": \"#fafafa\", \"editor.foreground\": \"#fafafa\", \"editorCursor.foreground\": [], \"editorError.foreground\": \"red\", \"editorWarning.foreground\": \"#123\"}, \"tokenColors\": [1, {}, {\"settings\": 2}, {\"scope\": {}, \"settings\": {}}, {\"scope\": [1, \"comment\"], \"settings\": {\"foreground\": \"#456\"}}]}")
+    let base = monacula.colors.Theme.plain("", false, hex(0xfafafa), monacula.colors.Theme.light().text())
+    assert !t.dark && t.text() == base.text() && t.caret == base.caret && t.error == base.error && t.warning == hex(0x112233) && ink(t, "comment") == plain(0x445566)
+    // The older form: rules in `settings`, the first one without a scope.
+    let old = one("{\"settings\": [{\"settings\": {\"background\": \"#eeeeee\", \"foreground\": \"#111111\"}}, {\"scope\": \"source\", \"settings\": {\"foreground\": \"#222222\"}}, {\"scope\": \"string\", \"settings\": {\"foreground\": \"#333333\"}}]}")
+    assert !old.dark && old.ground == hex(0xeeeeee) && old.text() == hex(0x222222) && ink(old, "string") == plain(0x333333)
+}
+
+/// Each damaged file must give a theme, nothing or an error, never a trap.
+test "files cut, garbled and repeated at random never trap" (seed: u64) {
+    provide { std.sys.Host } {
+        let x = seed | 1
+        let b = load(["dark-vs", "nord", "light-vs", "dark-plus", "one-dark-pro"][seed % 5])
+        assert b.len() > 4_000
+        for _ in 0..1 + seed % 30 {
+            x = next(x)
+            let at = x % b.len()
+            let c = "\"\\{}[]:,/*#0fnull\n .".byte((x >> 40) % 20)
+            match (x >> 32) % 4 {
+                0 => b[at] = c
+                1 => b[at] = ((x >> 48) & 255).to_u8()
+                2 => b.truncate(std.num.max(at, 100))
+                _ => { let n = std.num.min(b.len() - at, 40); for k in 0..n { b[at + k] = b[(at / 2 + k) % b.len()] } }
+            }
+        }
+        let _ = asked(b)
+        // Closed again, so that more than the first broken byte is read.
+        for end in ["\"}}]}", "\"]}]}", "}}]}", "}]}", "]}", "}}", "}"] { let c = b.clone(); c.append_copy(std.bytes.of_str(end)); let _ = asked(c) }
+    }
+}
+
+@overflow(wrap)
+fn next(x: u64) -> u64 { let y = x ^ (x << 13); let z = y ^ (y >> 7); z ^ (z << 17) }
+
+test "very many rules: only the first 10,000 are read" {
+    let s = "{\"tokenColors\": [{\"scope\": \"string"
+    for _ in 0..20_000u64 { s.push(",string") }
+    s.push("\", \"settings\": {\"foreground\": \"#010000\"}}, {\"scope\": \"comment\", \"settings\": {\"foreground\": \"#010000\"}}]}")
+    let t = one(s)
+    assert ink(t, "string") == plain(0x010000) && ink(t, "comment").color == t.text()
+}

@@ -1,0 +1,344 @@
+/// The text of Markdown, written by hand: headings, lists, quotes, tables, links, emphasis and code between backticks.
+/// Such a line needs nothing from the line before it and leaves nothing behind, so there is no state of its own.
+/// Front matter and HTML tags go to the translated lexer: see `Engine.hand_over` and `Engine.fill_tag`.
+/// The body of a fence belongs to a guest, see `guest.blood`.
+/// Same tokens as `$hlMarkdown` in `markdown.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+priv const DASHES: u32 = 0x2d_2d2d
+/// Where the translated lexer keeps `hasList` between two lines.
+priv const LISTED: u64 = 88
+/// Bits of the words in an image that a fence sets, see `image.blood`.
+priv const IN_FENCE: u32 = 0x300
+priv const FENCE_LANG: u32 = 0x400
+
+struct Markdown {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// The first line of the text: front matter may open.
+    first: bool = false
+    /// Nothing but blanks, quote marks and list marks so far.
+    head: bool = true
+    listed: bool = false
+    quotes: u32 = 0
+    /// The indent of a fence counts from here.
+    margin: u64 = 0
+    fence: Fence = Fence {}
+    /// Where the line at hand ends, once something asked for it. Good while `at` is in front of it.
+    line: u64 = 0
+    // Searches that found nothing are not made again.
+    /// No tag closes in front of this place, and no link that starts in front of it is one.
+    tagless: u64 = 0
+    linkless: u64 = 0
+    /// The next `]`.
+    label: u64 = 0
+    /// The next `)`.
+    paren: u64 = 0
+    /// For runs of 1 to 4 backticks: none of that length starts at or after this place.
+    unpaired: [u64; 4] = [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX]
+    miss: Miss = Miss {}
+    /// A tag was lexed, so the state after the line is that of the translated lexer.
+    tagged: bool = false
+}
+
+/// The widths of `*`, `_` and `~` with no closing run in this line, for searches that start at `from` to `tick`.
+/// A backtick between two starts can hide or show a closing run.
+@derive(Copy)
+priv struct Miss { line: u64 = 0, widths: u32 = 0, from: u64 = 0, tick: u64 = 0 }
+
+/// A fence that this line opens: its byte, or 0, its length and indent as the translated lexer keeps them, and the name of its language.
+@derive(Copy)
+struct Fence { mark: u8 = 0, len: u32 = 0, indent: u32 = 0, from: u64 = 0, to: u64 = 0 }
+
+fn Markdown.rest(mut s: Markdown) { s = Markdown {} }
+
+/// Lexes to the first token at or after `until`. `Hole`: a `<` at `s.at` that may start a tag.
+/// `Leave`: from the line at `s.at` on the translated lexer has to go on.
+@inline(never)
+fn Markdown.run(mut s: Markdown, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> Stop {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.margin = s.at
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+        s.head = s.at == s.margin
+        if s.head && (s.is_not_ours(b, n) || (s.first && std.bytes.load_u32_le(b, 0) & 0xff_ffff == DASHES)) {
+            pen.flush(b, mut out)
+            return .Leave
+        }
+    }
+    let stop = Stop.End
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            stop = .Pause
+            break
+        }
+        fuel -= 1
+        let c = b[s.at]
+        if c == '\n' || c == '\r' {
+            s.at = after_break(b, n, s.at)
+            pen.to = s.at
+            s.head = true
+            s.listed = false
+            s.quotes = 0
+            s.margin = s.at
+            if s.is_not_ours(b, n) {
+                stop = .Leave
+                break
+            }
+            continue
+        }
+        if s.head {
+            if s.mark(b, n, c, mut pen, mut out) { continue }
+            s.head = false
+            if (c == '`' || c == '~') && s.open_fence(b, n, c) {
+                s.at = n
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_DELIMITER, n, mut out)
+                break
+            }
+        }
+        let to = s.at + 1
+        match c {
+            '|' => {
+                s.at = to
+                pen.emit(b, monacula.colors.kind.PUNCTUATION_MARKUP, to, mut out)
+                continue
+            }
+            '`' | '[' | '*' | '_' | '~' | '\\' | '<' => {
+                if s.at >= s.line {
+                    s.line = line_end(b, n, s.at)
+                    s.unpaired = [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX]
+                }
+                if s.inline(b, n, c, mut fuel, mut pen, mut out) { continue }
+                if c == '<' && s.at >= s.tagless && opens_tag(b[to]) {
+                    stop = .Hole
+                    break
+                }
+            }
+            _ => ()
+        }
+        s.at = plain_end(b, n, to)
+        pen.emit(b, monacula.colors.kind.NONE, s.at, mut out)
+    }
+    pen.flush(b, mut out)
+    stop
+}
+
+/// Blanks, a quote mark, a heading or a list mark. False: the text begins.
+@inline(always)
+priv fn Markdown.mark(mut s: Markdown, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    match c {
+        ' ' => {
+            s.at += if b[s.at + 1] != ' ' || s.at + 1 >= n { 1 } else if b[s.at + 2] != ' ' || s.at + 2 >= n { 2 } else { 3 }
+            pen.to = s.at
+        }
+        '>' => {
+            s.at += 1
+            s.listed = false
+            s.quotes += 1
+            s.margin = if b[s.at] == ' ' && s.at < n { s.at + 1 } else { s.at }
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_MARKUP, s.at, mut out)
+        }
+        '#' => {
+            let to = s.at + 1
+            while b[to] == '#' && to < n { to += 1 }
+            if to - s.at > 6 || to >= n || !is_space(b[to]) { return false }
+            s.at = line_end(b, n, to)
+            pen.emit(b, monacula.colors.kind.TITLE, s.at, mut out)
+        }
+        _ => {
+            let to = list_mark_end(b, n, s.at)
+            if to == s.at || to >= n || !is_space(b[to]) { return false }
+            s.at = to
+            s.listed = true
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_LIST_MARKER, to, mut out)
+        }
+    }
+    true
+}
+
+/// Past `-`, `+`, `*`, `1.` or `1)`, or `from`.
+@inline(always)
+priv fn list_mark_end(b: [u8], n: u64, from: u64) -> u64 {
+    let c = b[from]
+    if c == '-' || c == '+' || c == '*' { return from + 1 }
+    let at = from
+    while is_digit(b[at]) && at < n { at += 1 }
+    if at > from && at < n && (b[at] == '.' || b[at] == ')') { at + 1 } else { from }
+}
+
+/// A fence opens in the line at `s.at`, with its body in the same piece of text or behind a tag: both are for the translated lexer.
+@inline(always)
+priv fn Markdown.is_not_ours(s: Markdown, b: [u8], n: u64) -> bool {
+    let at = s.at
+    if is_letter(b[at]) { return false }
+    while at < n {
+        let c = b[at]
+        if c == ' ' || c == '>' { at += 1 } else if c == '`' || c == '~' { return b[at + 1] == c && b[at + 2] == c && (s.tagged || after_break(b, n, line_end(b, n, at)) < n) } else {
+            let to = list_mark_end(b, n, at)
+            if to == at || b[to] != ' ' { return false }
+            at = to
+        }
+    }
+    false
+}
+
+/// Three or more backticks or tildes at `s.at`, and with backticks none behind them. The text ends with this line.
+priv fn Markdown.open_fence(mut s: Markdown, b: [u8], n: u64, c: u8) -> bool {
+    let at = run_end(b, n, s.at)
+    let len = at - s.at
+    if len < 3 { return false }
+    let line = line_end(b, n, at)
+    if c == '`' && find_byte(b, line, at, '`') < line { return false }
+    while at < line && is_space(b[at]) { at += 1 }
+    // `{python}` and `{.rust}`
+    if b[at] == '{' && at < line { at += if b[at + 1] == '.' { 2 } else { 1 } }
+    let from = at
+    while at < line && !is_space(b[at]) && b[at] != ',' && b[at] != ':' && b[at] != '{' && b[at] != '}' { at += 1 }
+    let indent = std.num.min(s.at - s.margin, 0x7fff).to_u32()
+    if !s.listed { indent = if indent >= 4 { indent | 0x8000 } else { 0 } }
+    s.fence = Fence { mark: c, len: std.num.min(len, 0xffff).to_u32() | std.num.min(s.quotes, 0x7fff) << 16, indent, from, to: at }
+    true
+}
+
+/// For `plain_end`: a bit for each high half that its bytes have, and for each low half the bits of the high halves it goes with.
+priv const PLAIN_HIGH: [u8; 16] = [1, 0, 2, 4, 0, 8, 16, 32, 0, 0, 0, 0, 0, 0, 0, 0]
+priv const PLAIN_LOW: [u8; 16] = [16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 8, 44, 1, 32, 8]
+
+/// The next byte that means something inside a line, or its end: a line break and ``*<[\_`|~``.
+@inline(always)
+priv fn plain_end(b: [u8], n: u64, from: u64) -> u64 {
+    let high = std.simd.u8x16.from_array(PLAIN_HIGH)
+    let low = std.simd.u8x16.from_array(PLAIN_LOW)
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let hit = ((std.simd.u8x16.swizzle(low, v & 15u8) & std.simd.u8x16.swizzle(high, v >> 4u8)) != 0u8).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+/// True for the state of a translated lexer that remembers nothing: all its words are zero.
+fn is_blank(image: [u8]) -> bool { image.len == IMAGE_HEAD }
+
+/// The translated lexer has kept nothing of the text so far: it starts clean.
+priv fn Engine.clean(mut e: Engine) {
+    if !e.own.markdown.tagged {
+        monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g)
+        monacula.colors.gen.sigReset(mut e.m, mut e.g)
+    }
+    e.begin()
+}
+
+/// The translated lexer goes on from the line at hand.
+@inline(never)
+fn Engine.hand_over(mut e: Engine) {
+    e.clean()
+    e.own.hand = .No
+    e.g.ptr += e.own.markdown.at.to_u32()
+    if e.own.pen.done == 0 { return }
+    e.done = e.own.pen.done
+    e.last = Kind { id: e.own.pen.last }
+    e.fresh = false
+}
+
+/// A tag, or a script or style up to its end, through the translated lexer of HTML.
+@inline(never)
+fn Engine.fill_tag(mut e: Engine, mut out: Vec<Token>) {
+    let (from, line) = ((TEXT + e.own.markdown.at).to_u32(), (TEXT + e.own.markdown.line).to_u32())
+    e.clean()
+    let to = monacula.colors.gen.markdownHtmlEnd(mut e.m, mut e.g, from, line)
+    if to <= from + 1 {
+        e.own.markdown.tagless = if to == 0 { e.own.markdown.line } else { e.own.markdown.at + 1 }
+        return
+    }
+    e.g.streamDepth = 1
+    e.g.liveEntering = 0
+    e.g.liveLimit = 0x7fff_ffff
+    monacula.colors.gen.markdownHtmlRange(mut e.m, mut e.g, from, to)
+    if to != e.g.eof { monacula.colors.gen.markdownClearEmbeddedStream(mut e.m, mut e.g) }
+    e.g.streamDepth = 0
+    e.own.markdown.tagged = true
+    e.take_part(mut out)
+    e.own.markdown.at = to.to_u64() - TEXT
+}
+
+/// The state after the line: none, a fence, or what a tag left.
+@inline(never)
+fn Engine.close_markdown(mut e: Engine, mut states: States) -> StateId {
+    if e.own.markdown.tagged { e.capture_tag() } else if e.own.markdown.fence.mark != 0 { e.enter_fence() } else {
+        if e.before != START && is_blank(e.was) {
+            e.after = e.before
+            return e.after
+        }
+        e.fence_image(0, 0, 0)
+    }
+    e.keep_state(mut states)
+}
+
+priv fn Engine.capture_tag(mut e: Engine) {
+    // The variable of the translated lexer that outlives a line: a tag open to the end of the line kept it.
+    if e.own.markdown.listed {
+        std.bytes.store_u32_le_slice(mut e.m, monacula.colors.gen.LOCALS + LISTED, 1)
+        e.g.streamStateLo = std.num.min(e.g.streamStateLo, LISTED.to_u32())
+        e.g.streamStateHi = std.num.max(e.g.streamStateHi, LISTED.to_u32() + 4)
+    }
+    e.g.streaming = 0
+    e.capture()
+    if is_blank(e.image) { return }
+    e.own.hand = .No
+    e.invite()
+}
+
+/// The next line is the first one of the body.
+priv fn Engine.enter_fence(mut e: Engine) {
+    let f = e.own.markdown.fence
+    e.refuel()
+    let lang = monacula.colors.gen.embedLanguageByName(mut e.m, mut e.g, (TEXT + f.from).to_u32(), (TEXT + f.to).to_u32())
+    e.g.markdownStreamFence = f.mark.to_u32()
+    e.g.markdownStreamFenceLen = f.len
+    e.g.markdownStreamLang = lang | f.indent << 16
+    e.fence_image(f.mark.to_u32(), f.len, lang | f.indent << 16)
+    e.own.hand = .No
+    e.invite()
+    if e.guest.is_on() { return }
+    let image = std.mem.replace(mut e.image, std.bytes.Bytes.new())
+    e.restore(image)
+    e.image = move image
+}
+
+/// What `capture` gives for a text in which nothing but a fence is open, or nothing at all.
+priv fn Engine.fence_image(mut e: Engine, fence: u32, len: u32, lang: u32) {
+    e.image.clear()
+    e.image.push_u32_le(e.lang.id << 16)
+    e.image.push_u32_le(if fence == 0 { 0 } else if lang == 0 { IN_FENCE } else { IN_FENCE | FENCE_LANG })
+    e.image.push_u64_le(0)
+    if fence != 0 { e.image.push_u64_le(pair(fence, len)) }
+    if lang != 0 { e.image.push_u32_le(lang) }
+}
+
+/// Behind the body of a fence the text starts clean, if nothing but the fence was open around it.
+fn is_only_fence(image: [u8]) -> bool {
+    let n: u64 = if std.bytes.load_u32_le(image, 4) == IN_FENCE { 8 } else { 12 }
+    std.bytes.load_u32_le(image, 4) & ~FENCE_LANG == IN_FENCE && image.len == IMAGE_HEAD + n
+}
+
+/// The text goes on by hand at `at`, behind the line of the closing fence if that stands there.
+@inline(never)
+fn Engine.leave_fence(mut e: Engine, at: u64, closed: bool, mut out: Vec<Token>) {
+    let ink = e.ink_end()
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    e.guest.on = false
+    e.own.hand = .Markdown
+    e.own.markdown.rest()
+    e.own.pen.ink = ink
+    e.own.markdown.at = at
+    if !closed { return }
+    let to = after_break(b, e.size, line_end(b, e.size, at))
+    e.own.markdown.at = to
+    e.own.pen.emit(b, monacula.colors.kind.PUNCTUATION_DELIMITER, to, mut out)
+}
