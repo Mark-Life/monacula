@@ -187,12 +187,12 @@ Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`
 ![Code pasted into a page, from a dark and from a light theme](docs/rich.png)
 
 ```blood
-let _ = code.work(mut engine, lines, 1_048_576)                                      // colors what nobody has seen yet
+let _ = code.color(mut engine, parts, 1_048_576)                                     // true when they have their final colors
 let r = monacula.rich.of(code, parts, theme, monacula.rich.Options { face: "Menlo", size_pt: 13.0 })     // r.text, r.html, r.rtf
 if !monacula.rich_copy.put(r) { let _ = window.clipboard_write(r.text) }             // on Linux always the plain text
 ```
 
-`parts` are ranges of the text, such as the selections of all carets. An app that knows no colors still gets the plain text. `ground: false` leaves out the ground of the theme. HTML or RTF over 4 MB (`most`) is left out. `monacula.rich.page` makes a file of it. For a diff: `review.sheet(i).code(.New)` is the text of one side.
+`parts` are ranges of the text, such as the selections of all carets. An app that knows no colors still gets the plain text. `ground: false` leaves out the ground of the theme. HTML or RTF over 4 MB (`most`) is left out. `monacula.rich.page` makes a file of it. For a diff: `review.selection()` has the file, the side and the parts, `review.color_selection(mut engine, selection, 1_048_576)` does the same as `code.color`, `review.sheet(file).code(side)` is the text.
 
 | System | Plain text | HTML | RTF |
 |---|---|---|---|
@@ -253,7 +253,7 @@ pane.keys = [monacula.view.Bind { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: t
 theme.sharpen(7.0)                                                  // more contrast
 ```
 
-`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `host/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [host/user.blood](host/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
+`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `host/native/user.m` does: `ui` 0.0.28 would type "e" and "é". Take its `CommandLetters` too: without it no key with Command works on a Russian or Greek keyboard. The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [host/user.blood](host/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
 
 ## Find
 
@@ -327,7 +327,7 @@ Only the program that you name is started: a full path, or a name from `PATH`. `
 
 ## Diffs
 
-![The same changes in one column and side by side](docs/diff.png)
+![The same changes in one column, and side by side with a comment under a line](docs/diff.png)
 
 `monacula.diff_view` draws them. The app owns the `Review` and gives it events, as with a `Pane`.
 
@@ -487,6 +487,7 @@ git diff > .deps/a.patch && .deps/demo --diff .deps/a.patch
 | Enter, with Shift | 20 more lines around the change, all of them |
 | Option and Left or Right | Close or open the file |
 | Command and A, Command and C | Select one side of a file, copy |
+| Command, Shift and C | Copy with colors |
 | E, or a click into the new text; Escape | Write there; read again |
 | Command and Enter; Command, Shift and Backspace | Accept or reject the change, or the selected lines. With Option: the whole file |
 | Command and Z, with Shift | Undo, redo, also of accept and reject |
@@ -494,7 +495,7 @@ git diff > .deps/a.patch && .deps/demo --diff .deps/a.patch
 | Command and R | Wrap long lines or not |
 | Command and F | Find in all files. Enter: next, with Shift the one before |
 
-Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file. The demo never writes to your files.
+Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file. A click on a line number opens a comment under the line, one more closes it. The demo never writes to your files.
 
 ### Linux
 
