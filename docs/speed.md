@@ -232,7 +232,7 @@ Refreshes for which no new frame was ready, and the CPU time of the main thread 
 
 A frame without a window, with the time of the graphics system, three panes of 1440 x 900 in all at double resolution: 2.2 ms when nothing changes, 2.2 for typing, 2.5 for a new page, 2.4 for another theme, slowest 1% up to 3.1 (the middle one of three runs). Our own part of it is 0.08 to 0.13 ms.
 
-How to run it: [README](../README.md#times-in-a-real-window).
+How to run it: [checks.md](checks.md#times-in-a-real-window).
 
 ## Start of the app
 
@@ -368,6 +368,16 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | No highlighter | 0.19 MB | 0.3 s | 0.5 s |
 | Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
+
+A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
+
+| Project | Packages fetched, with those of `ui` | Program |
+|---|---:|---:|
+| [show](../examples/show/README.md) | 21 | 3,336,384 bytes |
+| The same; `languages`, `themes`, `lsp` and `diff` are in `package.blood` and not used | 25 | the same file, byte for byte |
+| The same, with all 192 languages | 22 | 4,385,600 bytes |
+| The same, with all 71 themes to choose from | 22 | 3,377,344 bytes |
+| [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,293,992 bytes |
 
 ## How it is measured
 

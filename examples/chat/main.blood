@@ -1,0 +1,41 @@
+/// An answer in Markdown that arrives in pieces, with colors in its blocks of code. The view stays at the end until you scroll up.     chat ANSWER.md
+namespace chat
+
+enum Msg { Placed(ui.Rect), At(monacula.view.Event), Piece }
+
+struct State { page: monacula.window.Page, engine: monacula.colors.Engine, answer: Vec<u8>, sent: u64 }
+
+/// The next 24 bytes. A piece may end anywhere, also inside a letter. False when all has come.
+fn State.receive(mut s: State) -> bool {
+    let to = std.num.min(s.sent + 24, s.answer.len())
+    s.page.push(mut s.engine, s.answer.view_of()[s.sent..to])
+    s.sent = to
+    if to == s.answer.len() { s.page.code.finish() }
+    to < s.answer.len()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real } {
+        let .Some(path) = std.os.args().get_cloned(0) else { std.sys.Stdio.eprintln("chat ANSWER.md"); return 2 }
+        let .Ok(bytes) = try std.sys.Fs.read(path) else { std.sys.Stdio.eprintln("cannot read ${path}"); return 2 }
+        let page = monacula.window.Page.to_read(monacula.code.Code.stream(monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN))
+        page.pane.follow = true
+        page.look.wrap = true
+        page.look.numbers = false
+        let state = State { page, engine: monacula.colors.Engine.new(), answer: bytes, sent: 0 }
+
+        monacula.window.run(move state,
+            { s => monacula.window.Spec { focus: s.page.focus("answer"), ..monacula.window.Spec.of("An answer", s.page.theme) } },
+            { place => Msg.Placed(place) },
+            { s, mut v => s.page.draw(mut v, "answer") { move e => .At(move e) } },
+            { mut s, move m, mut cmds => match move m {
+                .Placed(place) => {
+                    s.page.put(mut s.engine, place)
+                    if s.sent == 0 { cmds.send(.Piece) }
+                }
+                .Piece => if s.receive() { cmds.after(std.time.millis(16), .Piece) }
+                .At(e) => { let _ = s.page.on(mut s.engine, e) }
+            } },
+            { mut s, mut w, wants => s.page.turn(mut s.engine, mut w, wants).0 })
+    }
+}

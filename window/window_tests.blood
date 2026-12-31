@@ -1,0 +1,85 @@
+namespace monacula.window
+
+fn lang() -> monacula.colors.Lang { monacula.colors.Lang.of_path("a.ts") ?? monacula.colors.PLAIN }
+
+fn page(s: str, mut e: monacula.colors.Engine) -> Page {
+    let p = Page.new(monacula.code.Code.of(lang(), std.bytes.of_str(s)))
+    p.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 })
+    p
+}
+
+fn whole(p: Page) -> str {
+    let out: Vec<u8> = []
+    p.code.text().read(monacula.text.Range { from: 0, to: p.code.text().len() }, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+test "two wishes in one: draw if one wants it, wait as long as both allow" {
+    assert Next { draw: true, after: 9 }.with(Next { after: 5 }) == Next { draw: true, after: 5 }
+    assert Next {}.with(Next {}) == Next {}
+}
+
+test "a caret is drawn anew when its time has come, not before" {
+    let at = std.u64.MAX
+    let a = Next.blink(mut at, .Some(0))
+    assert !a.draw && a.after == 0
+    let b = Next.blink(mut at, .None)
+    assert b.draw && b.after == std.u64.MAX && at == std.u64.MAX
+    assert !Next.blink(mut at, .None).draw
+}
+
+test "a page says what was typed, a page to read does not change" {
+    let e = monacula.colors.Engine.new()
+    let p = page("let a = 1\n", mut e)
+    assert p.on(mut e, .Type("x")).len() == 1 && whole(p) == "xlet a = 1\n"
+    let r = Page.to_read(monacula.code.Code.of(lang(), std.bytes.of_str("a")))
+    r.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 })
+    assert r.on(mut e, .Type("x")).is_empty() && whole(r) == "a"
+}
+
+test "a stream arrives in pieces" {
+    let e = monacula.colors.Engine.new()
+    let p = Page.to_read(monacula.code.Code.stream(lang()))
+    for s in ["let ", "a\nlet", " b"] { p.push(mut e, std.bytes.of_str(s)) }
+    assert whole(p) == "let a\nlet b"
+}
+
+test "the first turn measures the letters and draws, the next one rests until the caret blinks" {
+    provide { ui.WindowHost } {
+        let (e, w) = (monacula.colors.Engine.new(), ui.Window.headless(ui.tokens.Theme.Dark))
+        let p = page("let a = 1\n", mut e)
+        let wants = monacula.host.Wants {}
+        let (first, none) = p.turn(mut e, mut w, wants)
+        assert first.draw && none.is_empty()
+        let (next, _) = p.turn(mut e, mut w, wants)
+        assert !next.draw && next.after > 0
+        p.look.size_pt += 2.0
+        let (other, _) = p.turn(mut e, mut w, wants)
+        assert other.draw
+    }
+}
+
+test "copy, paste and letters of one moment keep their order" {
+    let e = monacula.colors.Engine.new()
+    let p = page("let a = 1\n", mut e)
+    let board = "OLD"
+    let all = monacula.view.Event.Do { act: .SelectAll, extend: false }
+    let keys = [all.clone(), .Do { act: .Cut, extend: false }, .Do { act: .Paste, extend: false }, .Type("x"), all.clone(), .Do { act: .Copy, extend: false }, .Do { act: .Bottom, extend: false }, .Type("y"), .Do { act: .Paste, extend: false }, .Type("z")]
+    let changes: u64 = 0
+    for k in keys { changes += p.on(mut e, k).len() }
+    changes += p.settle() { need => match need { .Copy(s) => { board = s.clone(); .None }, .Paste => .Some(board.clone()), .Nothing => .None } }.len()
+    assert whole(p) == "let a = 1\nxylet a = 1\nxz" && board == "let a = 1\nx"
+    assert changes == 6
+    assert p.on(mut e, .Type("!")).len() == 1
+}
+
+test "a drag past the edge goes by time" {
+    let at: u64 = 0
+    assert held(mut at, false) == 0.0 && at == 0
+    assert held(mut at, true) == 0.0 && at > 0
+    at = std.perf.now_ns() - 50_000_000
+    let s = held(mut at, true)
+    assert s >= 0.05 && s <= 0.1
+    let _ = held(mut at, false)
+    assert at == 0
+}
