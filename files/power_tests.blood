@@ -1,0 +1,133 @@
+/// A disk that loses its power, or has no more room, at each step of a save. `SimFs` forgets what was not flushed,
+/// in 16 ways for each step: names that landed or not, files that are whole, old or torn.
+namespace monacula.files
+
+const FILE: str = "/home/file.txt"
+const SAFE: str = "/safe"
+
+const BEFORE: str = "one\ntwo\nthree\nfour\nfive\n"
+const LONGER: str = "ONE\nTWO\nTHREE\nFOUR\nFIVE\nSIX\nSEVEN\n"
+const SHORTER: str = "ONE\n"
+
+fn set_up() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home")?
+    std.sys.Fs.write(FILE, std.bytes.of_str(BEFORE))?
+    let _ = folder(SAFE)
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+}
+
+/// A cut disk shows as a failed save.
+fn save_as(text: str) needs { std.sys.Fs, std.sys.Clock, Extras } fails { std.sys.IoError } {
+    match save(std.bytes.of_str(text), Order { path: FILE, over: true }, SAFE) { .Ok(s) => if !s.sure { fail std.sys.io(.TimedOut, FILE) }, .Err(_) => fail std.sys.io(.TimedOut, FILE) }
+}
+
+/// As at the next start.
+fn is_whole(text: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for m in mend(SAFE) { if m is .Left { .. } { return false } }
+    let now = text_of(FILE)
+    names_in(SAFE).is_empty() && (now == BEFORE || now == text)
+}
+
+layer Longer: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Extras } {
+    fn setup() fails { std.sys.IoError } { set_up()? }
+    fn run() fails { std.sys.IoError } { save_as(LONGER)? }
+    fn verify() -> bool fails { std.sys.IoError } { is_whole(LONGER) }
+}
+
+layer Shorter: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Extras } {
+    fn setup() fails { std.sys.IoError } { set_up()? }
+    fn run() fails { std.sys.IoError } { save_as(SHORTER)? }
+    fn verify() -> bool fails { std.sys.IoError } { is_whole(SHORTER) }
+}
+
+const NEWS: str = "/home/news.txt"
+
+layer FirstSave: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock, Extras } {
+    fn setup() fails { std.sys.IoError } { set_up()? }
+    fn run() fails { std.sys.IoError } {
+        match save(std.bytes.of_str(LONGER), Order { path: NEWS }, SAFE) { .Ok(s) => if !s.sure { fail std.sys.io(.TimedOut, NEWS) }, .Err(_) => fail std.sys.io(.TimedOut, NEWS) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { !std.sys.Fs.exists(NEWS)? || text_of(NEWS) == LONGER }
+}
+
+fn is_good(s: std.sim.CutSweep, edges: u64) -> bool needs { std.test.Asserts } {
+    std.test.assert_eq("first bad step", s.first_bad(), (0u64, false))
+    s.baseline() && s.passed() && s.edges() >= edges && s.checks() >= edges * 32
+}
+
+test "power cut at each step of a save beside the file" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Longer } { assert is_good(std.sim.sim_fs_cut_sweep()?, 5) }
+}
+
+test "power cut at each step of the first save of a file" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, FirstSave } { assert is_good(std.sim.sim_fs_cut_sweep()?, 5) }
+}
+
+test "power cut at each step of a save in place: longer" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras, Longer } { assert is_good(std.sim.sim_fs_cut_sweep()?, 9) }
+}
+
+test "power cut at each step of a save in place: shorter" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras, Shorter } { assert is_good(std.sim.sim_fs_cut_sweep()?, 9) }
+}
+
+fn on_small_disk(space: u64, text: str, way: Way) -> bool needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, Extras, std.test.Asserts } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    set_up()?
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space })
+    let r = save(std.bytes.of_str(text), Order { path: FILE, over: true }, SAFE)
+    match r {
+        .Ok(s) => { std.test.assert_eq("way", s.way, way); std.test.assert_eq_str("saved", text_of(FILE), text); true }
+        .Err(t) => { std.test.assert_msg(t == .Full, "full"); std.test.assert_eq_str("as it was", text_of(FILE), BEFORE); std.test.assert_msg(names_in("/home").len() == 1 && names_in(SAFE).is_empty(), "nothing left"); false }
+    }
+}
+
+test "a full disk: the old file stays whole, whatever room there is" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+        let saved: u64 = 0
+        for space in 1..80 { if on_small_disk(space, LONGER, .Renamed)? { saved += 1 } }
+        assert saved > 0 && saved < 79
+    }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } {
+        let saved: u64 = 0
+        for space in 1..300 { if on_small_disk(space, LONGER, .InPlace)? { saved += 1 } }
+        assert saved > 0 && saved < 299
+    }
+}
+
+/// A file that broke, with the last byte of its copy flipped: the old text in the copy is still good.
+test "a damaged copy of a broken file stays, and the app is told" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } {
+        set_up()?
+        let .Ok(copy) = move keep_both(FILE, std.bytes.of_str(BEFORE), std.bytes.of_str(LONGER), SAFE) else { assert false; return }
+        let Fresh { fd, path } = move copy
+        std.sys.Fs.close(move fd)?
+        let b = std.sys.Fs.read(path)?
+        b[b.len() - 1] = b[b.len() - 1] ^ 1
+        std.sys.Fs.write(path, b.clone())?
+        std.sys.Fs.write(FILE, b"ONE\ntwo\n".to_vec())?
+        assert mend(SAFE) == [Mended.Left { path: FILE, copy: path.clone() }] && std.sys.Fs.exists(path)?
+        // Nothing to save here: the file has the old text.
+        std.sys.Fs.write(FILE, std.bytes.of_str(BEFORE))?
+        assert mend(SAFE).is_empty() && names_in(SAFE).is_empty()
+    }
+}
+
+/// `sure` is a promise.
+fn is_there_after_a_cut(way: Way) -> bool needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, Extras } fails { std.sys.IoError } {
+    for seed in 0..32 {
+        let _ = std.sim.Disk.run(.Reset)?
+        set_up()?
+        let r = save(std.bytes.of_str(LONGER), Order { path: FILE, over: true }, SAFE)
+        if !(r is .Ok(s) && s.sure && s.way == way) { return false }
+        std.sim.Disk.crash(seed)
+        if !mend(SAFE).is_empty() || text_of(FILE) != LONGER { return false }
+    }
+    true
+}
+
+test "power cut after a save: the new text is there" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } { assert is_there_after_a_cut(.Renamed)? }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, NoExtras } { assert is_there_after_a_cut(.InPlace)? }
+}
