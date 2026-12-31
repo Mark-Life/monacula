@@ -11,6 +11,7 @@ static const int parents[MENUS] = { -1, -1, FILE_, -1, -1, -1, VIEW, -1, -1 };
 
 static NSMenu *bar, *menus[MENUS];
 static NSMutableArray<NSNumber *> *picked;
+static NSMutableArray<NSEvent *> *later;
 static NSArray<NSString *> *recent;
 static uint64_t able = ~0ull, on;
 static bool trying, refused;
@@ -37,6 +38,8 @@ static void wake(void) { [NSApp postEvent:[NSEvent otherEventWithType:NSEventTyp
 - (void)pick:(NSMenuItem *)item {
     if (trying) { refused = true; return; }
     [picked addObject:@(item.tag)];
+    // `ui` reads all events at once, and the command is done after that. What was typed behind it has to wait.
+    for (NSEvent *e; (e = [NSApp nextEventMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES]);) [later addObject:e];
     wake();
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -94,7 +97,7 @@ void menu_add(uint64_t n, const uint8_t *label, size_t len, uint64_t key, uint64
     @autoreleasepool {
         if (n >= MENUS) return;
         if (!bar) {
-            bar = [NSMenu new], picker = [MonaculaPicker new], picked = [NSMutableArray new];
+            bar = [NSMenu new], picker = [MonaculaPicker new], picked = [NSMutableArray new], later = [NSMutableArray new];
             stock(APP, [@"About " stringByAppendingString:app_name()], @selector(orderFrontStandardAboutPanel:), @"", 0);
             gap(APP);
         }
@@ -164,7 +167,11 @@ void menu_recent(const uint8_t *paths, size_t n) {
 
 // The number of the command that was picked, 1000 and more for a recent file. 0: none.
 uint64_t menu_next(void) {
-    if (!picked.count) return 0;
+    if (!picked.count) {
+        for (NSEvent *e in later.reverseObjectEnumerator) [NSApp postEvent:e atStart:YES];
+        [later removeAllObjects];
+        return 0;
+    }
     uint64_t n = picked[0].unsignedLongLongValue;
     [picked removeObjectAtIndex:0];
     return n;
