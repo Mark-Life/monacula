@@ -58,9 +58,8 @@ fn Html.rest(mut s: Html) {
 }
 
 /// Text that goes on at `at` in the line at hand.
-fn Html.go_on(mut s: Html, at: u64) {
-    s = Html {}
-    s.at = at
+fn Html.go_on(mut s: Html, at: u64, unclosed: u64) {
+    s = Html { at, unclosed }
     s.begun = true
 }
 
@@ -184,6 +183,7 @@ priv fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<
     }
     if c == '<' {
         s.mode = IN_TEXT
+        s.body = 0
         s.value = false
         s.resumed = false
         return
@@ -358,15 +358,13 @@ priv fn Html.close(mut s: Html, b: [u8], n: u64, to: u64, kind: u8, mut pen: Pen
 
 /// `<?php ... ?>`: to the first `?>` of the line, else to its first `>`, else to its end.
 priv fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
-    let line = line_end(b, n, s.at)
-    let to = find_byte(b, line, s.at + 2, '>') + 1
-    let at = to
-    while at <= line && s.unclosed <= s.at {
-        if b[at - 2] == '?' { break }
-        at = find_byte(b, line, at, '>') + 1
+    let to = find4(b, n, s.at + 2, '>', '\n', '\r', '>')
+    if s.unclosed <= s.at {
+        let at = to
+        while at < n && b[at] == '>' && b[at - 1] != '?' { at = find4(b, n, at + 1, '>', '\n', '\r', '>') }
+        if at < n && b[at] == '>' { to = at } else { s.unclosed = at }
     }
-    if at > line { s.unclosed = line } else { to = at }
-    s.at = std.num.min(to, line)
+    s.at = if to < n && b[to] == '>' { to + 1 } else { to }
     pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
 }
 
