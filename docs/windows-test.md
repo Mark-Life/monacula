@@ -21,6 +21,8 @@ Windows may say "Windows protected your PC", because the program is not signed. 
 
 It should look like [this picture from a Mac](demo.png), with another font. Left: a file to read. Middle: an answer that is being written. Right: an editor, here you can type.
 
+If it says that a DLL is missing, tell us its name: the program should need nothing but Windows.
+
 The program changes no files. What you type is gone when you close it.
 
 ## Try these

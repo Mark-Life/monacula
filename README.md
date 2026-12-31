@@ -12,9 +12,9 @@ Early. Typing, selection, mouse and clipboard work on four systems:
 | System | State | Missing |
 |---|---|---|
 | macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
-| Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Colored emoji, scrolling sideways, screen readers, input methods under Wayland: `ui` 0.0.28 has none. Speed on a real screen: not known |
+| Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
 | Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
-| Web, Wasm | Check in Chrome 24 of 24, first picture after 0.1 s, a key in 2.2 ms | Screen readers, touch, find in the page. Other browsers: not run |
+| Web, Wasm | Check in Chrome 33 of 33, first picture after 0.1 s. A key takes 2.6 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
 | Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
 
 ![The demo under Linux, in Chrome and under Windows](docs/platforms.png)

@@ -473,18 +473,22 @@ Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens not
 - **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows. `pc_key` turns the other habits of these systems into those of the Mac, so the pane knows one set of keys.
 - **Double click.** Windows tells of a mouse move after each press, so a word just selected must stay when the mouse has not moved: `view.Drag` does that.
 - **Fonts.** `ui` on Linux knows one font for letters that the first one lacks, without Chinese. `Look.wide_face` names a font for wide letters; the demo sets it on Linux only.
-- **Web.** `web.blood` runs the demo as it is and gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps.
+- **Web.** `web.blood` runs the demo as it is and gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps. `ui` draws again only after an event that reaches the demo; text, size and letters come from the page past `ui`, so each ends with a message. Moves and wheel wait for the next picture, and any other event first sends what waits.
 
-What `ui` 0.0.28 does not have on Linux: colored emoji, scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
+- **Windows.** Blood links with VCRUNTIME140.dll, which not every Windows has. The job puts static libraries under the names the linker looks for, so the demo needs only what Windows brings, and stops if that DLL is back.
+
+What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
 
 The page in Chrome without a window and without a graphics card, AMD EPYC 9645, shared, 1440 x 900, 200 frames, one run, not under the rules of the other times:
 
 | What | Program | Drawing | Together | 99% |
 |---|---:|---:|---:|---:|
-| A typed letter | 0.6 ms | 1.5 ms | 2.2 ms | 3.1 ms |
-| Wheel, 3 lines | 0.7 ms | 1.8 ms | 2.5 ms | 3.7 ms |
+| A typed letter | 1.0 ms | 1.7 ms | 2.6 ms | 3.6 ms |
+| Wheel, 3 lines | 0.8 ms | 1.9 ms | 2.7 ms | 4.4 ms |
 
-From the first byte of the page: program loaded after 30 ms, first picture after 77 ms, with the server on the same machine (30 to 60 and 77 to 148 ms over all runs). `demo.wasm` is 3.5 MB, 1.32 MB with gzip, with all 192 languages and 71 themes; `page.js` 11 KB.
+"Drawing" is the time of the calls to the canvas. What Chrome does after them, until the picture is on screen, is not measured.
+
+From the first byte of the page: program loaded after 39 ms, first picture after 107 ms, with the server on the same machine (30 to 60 and 77 to 148 ms over all runs). `demo.wasm` is 3.5 MB, 1.32 MB with gzip, with all 192 languages and 71 themes; `page.js` 12 KB.
 
 Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 
