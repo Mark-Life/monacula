@@ -731,6 +731,8 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 - Between the last look and the rename are two calls to the system. A change by somebody else just then is lost. No system has a rename that looks first.
 - A kill does not prove a power cut: after a kill the system still writes what it holds. For that there is a disk in memory which forgets what was not flushed. It knows the rules of flush and rename, not the faults of real drives. No machine lost its power for a test.
 - macOS writes its own time and an empty name into the mark of a downloaded file (`com.apple.quarantine`) when Monacula saves it. The flags and the id stay. A small C program with the same steps keeps all of it. The cause is not known.
+- A disk without locks, as some on a network: a save works, but what a killed one leaves there stays. A folder for drafts there is refused, and the app is told. No test has such a disk.
+- On Windows only the unit tests ran: no kills, no times.
 - Names of files must be UTF-8.
 - The first draft of a text, and each save, copy the whole text on the window's thread: [docs/speed.md](docs/speed.md#files).
 
@@ -887,7 +889,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 528 pass on Linux, 31 Dec 2026, before `files` came in (23 more, also on the Mac). On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 528 pass on Linux, 31 Dec 2026, before `files` came in (23 more, also on the Mac and in the Windows job). On the Mac 399 passed before notes, hints and language servers came in |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |

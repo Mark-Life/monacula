@@ -141,7 +141,7 @@ fn fresh(dir: str, leaf: str, private: bool) -> Result<Fresh, Trouble> needs { s
         for _ in 0..2 {
             // Until it has the rights of the old one, nobody else may read it.
             match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, if private { 0o600 } else { 0o666 }) {
-                .Ok(fd) => if holds(fd, path) { return .Ok(Fresh { fd: move fd, path }) } else { std.sys.Fs.close_quiet(move fd); break }
+                .Ok(fd) => if holds(fd, path) || !has_locks(fd) { return .Ok(Fresh { fd: move fd, path }) } else { std.sys.Fs.close_quiet(move fd); break }
                 .Err(e) => if e.kind != .Exists { return .Err(Trouble.of(e)) }
             }
             if !sweep(path) { break }
@@ -159,6 +159,11 @@ fn holds(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
         std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
         std.sys.Fs.stat_fd(fd)?.file_id() == std.sys.Fs.stat(path)?.file_id()
     } catch { _ => false }
+}
+
+/// Some disks on a network have no locks.
+fn has_locks(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) { .Ok(_) => true, .Err(e) => e.kind == .WouldBlock }
 }
 
 /// Removes a file of ours that no process holds any more.

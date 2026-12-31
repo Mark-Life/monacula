@@ -28,6 +28,12 @@ fn Draft.start(dir: str, key: str, gen: u64, header: Header, text: [u8]) -> Resu
         let path = name_of_draft(dir, key, n)
         match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) {
             .Ok(fd) => {
+                // Without a lock the next start could not know that it is free.
+                if !has_locks(fd) {
+                    std.sys.Fs.close_quiet(move fd)
+                    let _ = try std.sys.Fs.remove(path)
+                    return .Err(.Disk { code: std.os.ENOTSUP })
+                }
                 if !holds(fd, path) { std.sys.Fs.close_quiet(move fd); continue }
                 let d = Draft { fd: move fd, path, key: key.clone(), gen: n, count: 0, size: 0, whole: text.len }
                 let ok = try d.begin(dir, header, text)
