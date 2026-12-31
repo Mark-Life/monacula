@@ -59,11 +59,18 @@ priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, slot: mona
     for i in 0..b.len() { if b[i] != shown[i] && !(shown[i] == '?' && b[i] >= 0x80u8) { return .Some("\"$part\" in column $column") } }
     // The first and the last character: its first byte gives the color.
     for i in [0u64, monacula.view.seek(t, l, 1, s.at + b.len() - 1, std.u64.MAX).at - s.at] {
-        if b[i] == ' ' || color == rgb(theme.ink_in(d.c.lang_at(line), kind_at(d, line, s.at + i)).color) { continue }
+        let chosen = chosen_ink(d, theme, line, l.from + s.at + i)
+        if b[i] == ' ' || color == rgb(chosen ?? theme.ink_in(d.c.lang_at(line), kind_at(d, line, s.at + i)).color) { continue }
         if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && (std.slice.any(d.pane.carets().list.view_of()) { k => l.from + s.at + i == marked(d, k.head()) }) { continue }
         return .Some("the color of byte ${s.at + i} in \"$part\", column $column")
     }
     .None
+}
+
+/// The ink of a selected character, if the selection gives one. An edit by another view can leave an end of it inside of one.
+priv fn chosen_ink(d: Doc, theme: monacula.colors.Theme, line: u64, at: u64) -> Option<monacula.colors.Rgb> {
+    if !(std.slice.any(d.pane.carets().list.view_of()) { k => marked(d, k.at.from) <= at && at < marked(d, k.at.to) }) { return .None }
+    theme.selection(d.c.lang_at(line), d.pane.focused).1
 }
 
 /// The column of the first letter of what is painted from column `at` on: in a stretch from right to left it stands at the other end.
@@ -77,7 +84,7 @@ fn unmirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
     at
 }
 
-/// The character that a block caret covers: after an edit by another view the caret can be inside it.
+/// The character that holds a caret or an end of a selection: after an edit by another view it can be inside of one.
 priv fn marked(d: Doc, caret: u64) -> u64 {
     let t = d.c.text()
     let l = t.line(t.line_of(caret))

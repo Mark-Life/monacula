@@ -3,7 +3,8 @@ namespace monacula.demo
 
 const TITLE: f32 = 30.0
 
-priv struct Gallery { code: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, tile: ui.Size, across: u64, themes: Vec<monacula.colors.Theme> }
+/// `first`: the pane of the first tile.
+priv struct Gallery { code: monacula.code.Code, first: monacula.view.Pane, pane: monacula.view.Pane, look: monacula.view.Look, tile: ui.Size, across: u64, themes: Vec<monacula.colors.Theme> }
 
 priv fn tile(g: Gallery, i: u64, mut v: ui.View<Msg>) {
     let t = g.themes[i]
@@ -11,7 +12,7 @@ priv fn tile(g: Gallery, i: u64, mut v: ui.View<Msg>) {
     let title = v.style(ui.Style { color: .Some(monacula.view.color(t.ground.mix(t.text(), 200))), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
     v.col_ix(i, ui.Box { w: .Fixed(g.tile.w), h: .Fixed(g.tile.h) }) { mut v =>
         v.row("bar", ui.Box { h: .Fixed(TITLE), w: .Fill, style: bar }) { mut v => v.text("title", t.name, title) }
-        monacula.view.edit(mut v, "pane", g.code, g.pane, g.look, t) { move e => .At(i, move e) }
+        monacula.view.edit(mut v, "pane", g.code, if i == 0 { g.first } else { g.pane }, g.look, t) { move e => .At(i, move e) }
     }
 }
 
@@ -25,7 +26,9 @@ priv fn draw_gallery(g: Gallery, mut v: ui.View<Msg>) {
     }
 }
 
-/// Saves the picture, with line 6 selected.
+priv fn place(t: monacula.text.Text, line: u64, k: u64) -> u64 { let l = t.line(std.num.min(line, t.lines() - 1)); std.num.min(l.from + k, l.to) }
+
+/// Saves the picture, with line 6 selected. Of four tiles only the first has a selection, from inside a word to inside a comment of the sample.
 pub fn gallery(png: str, path: str, file: Vec<u8>, themes: Vec<monacula.colors.Theme>) -> u8 needs { ui.WindowHost } {
     // Four are two pairs that show the whole file.
     let across: u64 = if themes.len() == 4 { 2 } else { 3 }
@@ -36,11 +39,15 @@ pub fn gallery(png: str, path: str, file: Vec<u8>, themes: Vec<monacula.colors.T
     for f in monacula.host.faces() { let _ = window.font(f.0, f.1, 0u8) }
     let s = State.new(path, file, path, [])
     s.measure(window)
-    let g = Gallery { code: monacula.code.Code.of(lang_of(path), file.clone()), pane: monacula.view.Pane.new(), look: s.look, tile, across, themes: themes.clone() }
+    let g = Gallery { code: monacula.code.Code.of(lang_of(path), file.clone()), first: monacula.view.Pane.new(), pane: monacula.view.Pane.new(), look: s.look, tile, across, themes: themes.clone() }
     g.pane.apply(g.code, g.look, .Size(ui.Size { w: g.tile.w, h: g.tile.h - TITLE }))
     g.pane.focused = true
     let l = g.code.text().line(std.num.min(5, g.code.text().lines() - 1))
     g.pane.go(if across == 2 { l.to } else { l.from }, l.to)
+    g.first = g.pane.clone()
+    if across == 2 {
+        g.first.go(place(g.code.text(), 20, 19), place(g.code.text(), 21, 17))
+    }
     let e = monacula.languages.Engine.new()
     while !g.code.work(mut e, g.pane.lines(g.code, g.look), STEP) {}
     let scene = ui.Scene.open<Msg>(256, w, h)
