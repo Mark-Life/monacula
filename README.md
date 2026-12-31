@@ -308,12 +308,11 @@ sh bench/all.sh my-numbers.md
 One part alone:
 
 ```sh
-sh tools/pierre.sh    # the texts come with Pierre
+sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-T=.deps/pierre/packages/highlights/benchmark/fixtures
-.deps/times $T lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, all
-.deps/times $T file python FILE     # a file of your own
-.deps/times $T changes              # diffs; patches of your own may follow
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, all
+.deps/times .deps/texts file python FILE     # a file of your own
+.deps/times .deps/texts changes              # diffs; patches of your own may follow
 ```
 
 ## Times in a real window

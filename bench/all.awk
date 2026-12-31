@@ -1,7 +1,7 @@
 # Three outputs of bench/times to Markdown. `row` and `plain` name the lines that matter; a name that is not there stops with an error.
 function middle(a, b, c) { return a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b)) }
-function of(name, col) {
-    if (!((3, name, col) in v)) { print "bench/all.awk: no line \"" name "\"" > "/dev/stderr"; bad = 1; return 0 }
+function of(name, col,    i) {
+    for (i = 1; i <= 3; i++) if (!((i, name, col) in v)) { print "bench/all.awk: run " i " has no \"" name "\"" > "/dev/stderr"; bad = 1; return 0 }
     return middle(v[1, name, col], v[2, name, col], v[3, name, col])
 }
 function time(us) { return us >= 100000 ? sprintf("%.0f ms", us / 1000) : us >= 1000 ? sprintf("%.1f ms", us / 1000) : us >= 100 ? sprintf("%.0f us", us) : us >= 10 ? sprintf("%.1f us", us) : sprintf("%.2f us", us) }
@@ -12,7 +12,8 @@ FNR == 1 { run++ }
 { for (i = 2; i <= NF; i++) { x = $i; sub(/^[^0-9]*/, "", x); v[run, $1, i] = x + 0 } }
 END {
     print "| Lexer, MB/s | Line by line, with the state after each line | The whole text at once |\n|---|---:|---:|"
-    lexer("TypeScript", "typescript"); lexer("JSON with comments", "json"); lexer("CSS", "css"); lexer("HTML (translated, not by hand)", "html")
+    lexer("TypeScript", "typescript"); lexer("JSON with comments", "json"); lexer("CSS", "css"); lexer("Python", "python"); lexer("Shell", "shellscript")
+    lexer("HTML, translated", "html"); lexer("Rust, translated", "rust"); lexer("Markdown chat with code, translated", "markdown")
     print "\n| What | Median | Slowest 1% |\n|---|---:|---:|"
     row("1,000,000 lines: open, ready to draw", "1M lines: open only")
     row("The same: first colors of a far screen", "1M lines: first colors of a far screen")

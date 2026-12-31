@@ -1,6 +1,6 @@
 #!/bin/sh
-# bench/times.sh OUT: builds the program for the times without a window. Then: OUT .deps/pierre/packages/highlights/benchmark/fixtures
-# The texts come with Pierre: sh tools/pierre.sh. See bench/times/main.blood.
+# bench/times.sh OUT: builds the program for the times without a window. Then: OUT .deps/texts
+# The texts: sh bench/texts.sh. See bench/times/main.blood.
 set -eu
 mkdir -p "$(dirname "$1")"
 out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
