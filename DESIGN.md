@@ -174,11 +174,12 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     ├───> python.blood   with python_text: strings, f-strings
                     ├───> shell.blood    with shell_text: words, quotes, here documents
                     ├───> css.blood      with css_scan: is this a selector or a property?
-                    ├───> rust.blood, go.blood, blood.blood    with brackets: comments, raw strings, parameters
+                    ├───> rust.blood, go.blood    with brackets: comments, raw strings, parameters
+                    ├───> blood.blood    with blood_words: keyword or name; blood_text: strings
                     └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested, with one known exception, older than these lexers for Markdown, Rust, Go and Blood: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
+- They give the same tokens as the translated ones on every text tested. Blood is left out: see below. One known exception, older than these lexers for Markdown, Rust and Go: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
@@ -192,6 +193,31 @@ Engine ──> hand.blood ──> json.blood     JSON family
 
 - **The call around each line counts too.** A line of code is about 50 bytes long, so 5 ns more a line is 4% of the time for TypeScript. So `put` copies short pieces itself (`copy_piece`), the state is compared 16 bytes at a time (`same_bytes`), and only the lexer in use is set back. Before this, PR 9 had made TypeScript 5% and JSON 10% slower: more lexers in the program, and the compiler no longer put the copy and the compare into the loop.
 - **Helpers of a hot loop stand at most two calls below it.** Blood 0.0.28 cuts a program into parts and hands LLVM only bodies that are a few calls away. A helper further down stays a call, also with `@inline(always)`, unless both land in the same part by luck. So each new lexer could slow down the others: Python and shell lost 2 to 4%, until `Pen.flush` built its token itself and `is_called` moved up. What is rare is `@inline(never)`, so that `close` and `keep_state` stay small. After a change compare all lexers with the build before, in turns: `check time FILE LANGUAGE`.
+
+### Blood
+
+The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 words are keywords in one place and names in another. `blood_words.blood` gives each a rule, taken from the parser: what stands before the word and what follows it. A rule looks no further than the next word.
+
+- **Kinds** that Pierre does not have: `keyword.effect` (`needs`, `fails`, `fail`), `keyword.control.effect` (`try`, `catch`, `provide`), `keyword.declaration.effect` (`service`, `layer`, `bundle`) and `keyword.wildcard` (`_`). A theme that does not know them uses the parent.
+- **A capital behind a dot:** `.Some` and `Option.Some` are enum cases, `std.sys.Fs` a type, `std.u64.MAX` a constant, `Kind.U64` a case because it ends in a digit. In the body of an `enum` the names are cases, their contents types.
+- **`std.sys` in front of a type is a module path.** In front of a function, as in `std.bytes.find`, it stays a variable: the text does not tell a module from a value.
+
+`colors/tools/roles.sh` builds a program with the compiler's own highlighter inside the Blood sources and compares each word and sign of 6,416 files: 4.6 million lines, 62.9 million words and signs. A difference that is not in `roles/accepted.blood` fails the gate. What differs, on purpose:
+
+| Compiler | Here | Why |
+|---|---|---|
+| Keyword or effect, 16,418 times | A name | `let from = 1`: the compiler paints each word of its list |
+| Type, 459,132 | Enum case | `Option.Some`: the compiler knows cases only behind `(`, a blank or a sign |
+| Type, 187,313 | Constant | `MAX_LEN`. A type in capitals such as `U256` is a constant here: wrong, and rare |
+| Type, 11,647 | Variable | A variable with the name `buf` |
+| Path, 1,054,323 | Sign | The dots of a path |
+| Text, 12,920 | Function, module, case | `fn default`, `test.X`, `enum A { String }` |
+| Keyword, 3,371 | Type | `Self` |
+| Function, 4,590 | Module | `std` in `fn std.Vec.push` |
+
+For the 34 words the official Tree-sitter grammar of Blood is a second judge, by a program that is not in this repo: of 1,004,448 of them 3 differ, all `defer std.sys.close_quiet(...)`, where the grammar is wrong.
+
+The translated lexer does not judge Blood any more. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
 
 ## Long lines
 
@@ -754,7 +780,9 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
 - `error` and `warning` are for notes. Info and hint take the colors of the line numbers, changes those of the kinds `diff.plus` and `diff.minus`.
 - **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
-- **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
+- **A style** (`style.blood`) is a list of inks for the kinds of one language. `Theme.wear` works it out once for that theme; a frame asks for the ink of a language and a kind (`ink_in`). So one theme paints a diff with files of many languages. `Code.lang_at` gives the language of a line, also in a fence.
+- **Blood wears a style in every theme,** as `Theme.plain` puts it on. On its own ground a style has its exact colors. On another one an ink keeps the contrast it had at home, at most 4.5, and 0.7 of that on the line of the caret and on the lines of a diff. The grey signs of the website have 3.55 at home, on purpose lower than our own themes.
+- **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 95 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
 - **`vscode-theme`** gives each kind up to three scopes that VS Code has for such text (`scopes.blood`), as long as they are there: many themes have rules such as `markup.inserted.diff`. The rule with the longest scope counts, of equal ones the last, for color and font apart. Rules for text inside other text (`source.js string`, `a - b`) are left out: a kind does not know what it is in. The color of the text is that of a rule for `source`, then `editor.foreground`; one from a rule without a scope only if both are missing. Colors of semantic tokens go on top if the theme turns them on, for names only. A theme that takes colors from another file is refused, and the error names that file.
 
