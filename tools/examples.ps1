@@ -48,7 +48,7 @@ $file = Join-Path ([IO.Path]::GetTempPath()) "monacula-$PID.ts"
 Open edit "`"$file`""
 Keys '//'
 Want 'edit: hears each letter' "${file}: 12 bytes, 2 changes" (Title "${file}: 12 bytes, 2 changes")
-Set-Clipboard -Value 'OLD'; Keys '^a^x^vxy'
+Set-Clipboard -Value 'OLD'; Keys '^(axv)xy'
 Want 'edit: cut, paste and letters at once' "//let a = 1`nxy" (Copied)
 Shut
 Remove-Item $file
@@ -63,7 +63,7 @@ Keys '{F7}', '^{ENTER}'
 Want 'changes: one is accepted' 'accepted' (Title 'accepted')
 Keys 'e', 'zz'
 Want 'changes: e starts to write' 'True' ([string](Copied).Contains('zz'))
-Set-Clipboard -Value 'OLD'; Keys '^a^x^vxy'
+Set-Clipboard -Value 'OLD'; Keys '^(axv)xy'
 Want 'changes: cut, paste and letters at once' 'True' ([string](Copied).EndsWith("`nxy"))
 Shut
 

@@ -95,7 +95,7 @@ try {
   Want 'Ctrl and X copies' "日本 한국 👩‍💻${nl}next" (Copied '^x')
   Keys 'z'; Want 'Ctrl and X deletes' 'z' (All)
 
-  Fresh; Keys 'one'; Put 'OLD'; Keys '^a^x^vxy'; Want 'cut, paste and letters at once' 'onexy' (All)
+  Fresh; Keys 'one'; Put 'OLD'; Keys '^(axv)xy'; Want 'cut, paste and letters at once' 'onexy' (All)
 
   Fresh; Put "const a = '<b>&' // 日本 👩‍💻`r`nnext"; Keys '^v', '^a'
   Want 'Ctrl, Shift and C copies the text' "const a = '<b>&' // 日本 👩‍💻${nl}next" (Copied '^+c')
