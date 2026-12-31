@@ -8,13 +8,26 @@ const url = new TextDecoder().decode((await server.stdout.getReader().read()).va
 const c = await chrome(process.env.CHROME ?? 'google-chrome', resolve('.deps/chrome'), 1440, 900).catch(e => { server.kill(); throw e })
 const wait = (ms: number) => Bun.sleep(ms)
 const until = async (test: string) => { for (let i = 0; i < 400; i++) { if (await c.run(test)) return; await wait(100) } throw new Error(`never: ${test}`) }
-const CTRL = 2, SHIFT = 8, ALT = 1
+const CTRL = 2, SHIFT = 8, ALT = 1, META = 4
+const mac = process.platform === 'darwin'
 
-const key = async (name: string, modifiers = 0) => {
+// The keys below are those of Linux and Windows. A Mac has others for the same: web/keys.ts.
+const local = (name: string, modifiers: number): [string, number] => {
+  if (!mac) return [name, modifiers]
+  const shift = modifiers & SHIFT
+  const letter = name.length === 1
+  if (modifiers & CTRL) return name === 'y' ? ['z', META | SHIFT] : name === 'Home' ? ['ArrowUp', META | shift] : [name, (letter ? META : ALT) | shift]
+  if (modifiers & ALT && letter) return [name, CTRL | shift]
+  if (name === 'Home' || name === 'End') return [name === 'Home' ? 'ArrowLeft' : 'ArrowRight', META | shift]
+  return [name, modifiers]
+}
+
+const key = async (usual: string, held = 0) => {
+  const [name, modifiers] = local(usual, held)
   const letter = name.length === 1
   const code = letter ? `Key${name.toUpperCase()}` : name
   const vk = ({ Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Equal: 187, Minus: 189 } as Record<string, number>)[name] ?? name.toUpperCase().charCodeAt(0)
-  const commands = modifiers === CTRL ? { c: ['copy'], x: ['cut'], v: ['paste'] }[name] : undefined
+  const commands = modifiers === (mac ? META : CTRL) ? { c: ['copy'], x: ['cut'], v: ['paste'] }[name] : undefined
   const event = { key: ({ Equal: '=', Minus: '-' } as Record<string, string>)[name] ?? name, code, modifiers, windowsVirtualKeyCode: vk }
   await c.send('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown', commands })
   await c.send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' })
@@ -63,12 +76,14 @@ try {
   await put('nothing was cut'); await key('x', CTRL); await wait(30)
   want('Ctrl and X copies', '日本 한국 👩‍💻\nnext', await c.run('navigator.clipboard.readText()'))
   await type('z'); want('Ctrl and X deletes', 'z', await all())
-  await key('a', CTRL); await put('old'); await key('Insert', CTRL); await wait(30)
-  want('Ctrl and Insert copies', 'z', await c.run('navigator.clipboard.readText()'))
-  await put('pasted'); await key('Insert', SHIFT); await wait(50); want('Shift and Insert pastes', 'pasted', await all())
-  await put('old'); await key('Delete', SHIFT); await wait(30)
-  want('Shift and Delete copies', 'pasted', await c.run('navigator.clipboard.readText()'))
-  await type('y'); want('Shift and Delete deletes', 'y', await all())
+  if (!mac) {
+    await key('a', CTRL); await put('old'); await key('Insert', CTRL); await wait(30)
+    want('Ctrl and Insert copies', 'z', await c.run('navigator.clipboard.readText()'))
+    await put('pasted'); await key('Insert', SHIFT); await wait(50); want('Shift and Insert pastes', 'pasted', await all())
+    await put('old'); await key('Delete', SHIFT); await wait(30)
+    want('Shift and Delete copies', 'pasted', await c.run('navigator.clipboard.readText()'))
+    await type('y'); want('Shift and Delete deletes', 'y', await all())
+  }
   await fresh(); await c.run(`navigator.clipboard.writeText('const wide = 1\\n'.repeat(140000))`); await key('v', CTRL); await wait(300)
   await key('a', CTRL); await key('c', CTRL); await wait(300)
   want('paste 2 MB', 2100000, await c.run('navigator.clipboard.readText().then(s => s.length)'))
