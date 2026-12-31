@@ -168,3 +168,42 @@ test "others write: the view stays, and the user's undo takes back only his own"
     assert std.text.starts_with(new_text(r, 0), "ia\nb\nmport a")
     right(r)
 }
+
+test "wrap goes on or off while writing: the caret is found at every width" {
+    let long = std.text.repeat("some words ", 60)
+    for w in 800..816u64 { for on in [true, false] {
+        let r = monacula.diff_view.Review.new(monacula.view.Look { cell: 8.0, wrap: !on }, monacula.diff.Options { layout: .Two })
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet("a\n$long\n$long\nb\n", "a\n$long\n$long\nc\n", .Two))
+        r.apply(.Size(ui.Size { w: w.to_f32(), h: 120.0 }))
+        assert r.edit_at(0, 0, 0)
+        r.set_wrap(on)
+        let l = r.sheet(0).code(.New).text().line(2)
+        assert r.edit_at(0, l.from + 500, l.from + 500)
+        let (line, k, _) = r.sheets[0].pane.caret_place(r.sheets[0].new, r.pane_look())
+        assert line == 2 && k == r.sheet(0).row_in_line(.New, 2, l.from + 500)
+        let y = r.caret_spot(0).1.to_f64()
+        assert y >= r.head() && y + 18.0 <= 120.0
+        // The end of a long line can be far below its start.
+        let _ = act(mut r, .LineEnd)
+        let end = r.caret_spot(0).1.to_f64()
+        assert end >= r.head() && end + 18.0 <= 120.0
+    } }
+}
+
+test "a letter leaves what is known of other lines: marks inside pairs, and the columns of a very long line" {
+    let long = std.text.repeat("some words ", 3000)
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.edits = true
+    r.add(monacula.diff_view.tests.sheet("one word\nb\n$long\n", "a\none more word\nb\n$long\n", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+    monacula.diff_view.tests.finish(mut r)
+    let was = r.known.len()
+    assert was > 0 && r.sheets[0].new_rulers.len() == 1
+    let _ = r.edit_at(0, 1, 1)
+    let _ = r.on(.Do { act: .Enter, extend: false }, 1)
+    assert r.known.len() == was
+    for k in r.known.keys_view() { assert k.old == 0 && k.new == 2 }
+    let t = r.sheet(0).code(.New).text()
+    assert r.sheets[0].new_rulers[0].line == 4 && r.sheets[0].new_rulers[0].rev == t.rev()
+}

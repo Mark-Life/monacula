@@ -20,6 +20,7 @@ pub struct Sheet {
     heights: Heights = Heights {}
     /// Blocks of the app, those under old lines first, in the order of their lines.
     notes: Vec<Note> = []
+    lost: Vec<Lost> = []
     editor: monacula.editor.Editor = monacula.editor.Editor.new()
     /// Carets, drag and draft in the new text. It draws nothing itself.
     pane: monacula.view.Pane = monacula.view.Pane.new()
@@ -29,8 +30,8 @@ pub struct Sheet {
     taken: Vec<monacula.text.Undos> = []
     /// The search in the old and in the new text, once it has begun.
     finds: Vec<monacula.find.Find> = []
-    /// Hits in removed lines, when both texts are searched.
-    gone_hits: u64 = 0
+    /// Hits in the removed line of each row, once the old text is searched.
+    gone: Runs = Runs { guess: 0 }
     /// The line of the new text with a draft of an input method, and its rows with it.
     draft: Option<(u64, u64)> = .None
 }
@@ -41,18 +42,26 @@ pub fn path_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 
 priv fn lang_of(name: [u8]) -> monacula.colors.Lang { monacula.colors.Lang.of_path(path_of(name)) ?? monacula.colors.PLAIN }
 
+/// A side without a file can get lines of the other one, which want their colors.
+priv fn langs_of(head: monacula.diff.Head) -> (monacula.colors.Lang, monacula.colors.Lang) {
+    let (old, new) = (lang_of(head.old_path), lang_of(head.new_path))
+    (if head.old_path.is_empty() { new } else { old }, if head.new_path.is_empty() { old } else { new })
+}
+
 /// Two whole texts. An empty name in `head` says that this side does not exist.
 pub fn Sheet.of(move head: monacula.diff.Head, move old: Vec<u8>, move new: Vec<u8>, options: monacula.diff.Options) -> Sheet {
-    let a = monacula.code.Code.of(lang_of(head.old_path), move old)
-    let b = monacula.code.Code.of(lang_of(head.new_path), move new)
+    let langs = langs_of(head)
+    let a = monacula.code.Code.of(langs.0, move old)
+    let b = monacula.code.Code.of(langs.1, move new)
     let diff = monacula.diff.Diff.of(a.text(), b.text(), options)
     Sheet { file: monacula.diff.File.of(move head, move diff), old: move a, new: move b, whole: true }
 }
 
 /// The new text arrives in pieces, through `Review.grow`.
 pub fn Sheet.stream(move head: monacula.diff.Head, move old: Vec<u8>, options: monacula.diff.Options) -> Sheet {
-    let a = monacula.code.Code.of(lang_of(head.old_path), move old)
-    let b = monacula.code.Code.stream(lang_of(head.new_path))
+    let langs = langs_of(head)
+    let a = monacula.code.Code.of(langs.0, move old)
+    let b = monacula.code.Code.stream(langs.1)
     let diff = monacula.diff.Diff.stream(a.text(), options)
     Sheet { file: monacula.diff.File.of(move head, move diff), old: move a, new: move b, grows: true, whole: true }
 }
@@ -108,8 +117,10 @@ fn Sheet.settle(mut s: Sheet) {
 pub fn Sheet.head(s: Sheet) -> view monacula.diff.Head from { s } { s.file.head }
 pub fn Sheet.diff(s: Sheet) -> view monacula.diff.Diff from { s } { s.file.diff }
 pub fn Sheet.is_open(s: Sheet) -> bool { s.open }
-/// Can the new text be edited? Not while it arrives, not when only a patch is there, and not when the file is gone.
-pub fn Sheet.can_edit(s: Sheet) -> bool { s.whole && !s.grows && s.file.body is .Lines && !s.file.head.new_path.is_empty() }
+/// Are both texts there, so that a change can go over to the other side?
+fn Sheet.can_decide(s: Sheet) -> bool { s.whole && !s.grows && s.file.body is .Lines }
+/// Can the new text be edited? Not while it arrives, not when only a patch is there, and not when the file is gone. A reject can bring it back.
+pub fn Sheet.can_edit(s: Sheet) -> bool { s.can_decide() && (!s.file.head.new_path.is_empty() || s.new.text().len() > 0) }
 /// The text of a side. That of a patch has only the lines the patch shows.
 pub fn Sheet.code(s: Sheet, side: Side) -> view monacula.code.Code from { s } { if side is .Old { s.old } else { s.new } }
 

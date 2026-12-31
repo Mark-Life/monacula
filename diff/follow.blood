@@ -81,6 +81,12 @@ pub fn Diff.changes_in(d: Diff, rows: monacula.text.Range) -> Vec<Block> {
     out
 }
 
+/// The rows of each change from the one at row `from` on, until `f` gives false.
+pub fn Diff.each_change(d: Diff, from: u64, f: |monacula.text.Range| -> bool) {
+    if from >= d.rows() { return }
+    d.tree.each(.C, from) { h => kind(h.item) != CHANGE || f(monacula.text.Range { from: h.before.c, to: h.before.c + h.item.c }) }
+}
+
 /// The rows of the change that holds this row.
 pub fn Diff.change_at(d: Diff, row: u64) -> Option<monacula.text.Range> {
     if row >= d.rows() { return .None }
@@ -100,16 +106,23 @@ pub fn Diff.even_out(mut d: Diff, like_old: bool) {
 }
 
 /// The edit of `to` that puts `n` lines of `from` in the place of `m` of its own: the bytes that go, and those that come.
-/// All lines are copied as they are, with the CR of their break.
+/// All lines are copied as they are, with the CR of their break. The last line of a text has no break, so it gets one or loses it, CR and LF.
+/// A CR at the end of `from` is a letter there, and stays one.
 pub fn swap_lines(from: monacula.text.Text, at: u64, n: u64, to: monacula.text.Text, place: u64, m: u64) -> (monacula.text.Range, Vec<u8>) {
     let b: Vec<u8> = []
     let all = to.lines()
     if n == 0 {
         if m == 0 { return (monacula.text.Range {}, move b) }
         let r = lines_range(to, place, m)
-        return (if place + m < all { monacula.text.Range { from: r.from, to: r.to + 1 } } else { monacula.text.Range { from: r.from.saturating_sub(1), to: r.to } }, move b)
+        if place + m < all { return (monacula.text.Range { from: r.from, to: r.to + 1 }, move b) }
+        if place == 0 { return (monacula.text.Range { from: 0, to: r.to }, move b) }
+        let l = to.line(place - 1)
+        return (monacula.text.Range { from: if at >= from.lines() && ends_with_cr(from) { l.next - 1 } else { l.to }, to: r.to }, move b)
     }
-    if m == 0 && place >= all { b.push('\n') }
+    if m == 0 && place >= all {
+        if at > 0 && breaks_with_cr(from, at - 1) && !ends_with_cr(to) { b.push('\r') }
+        b.push('\n')
+    }
     from.read(lines_range(from, at, n), mut b)
     if m > 0 { return (lines_range(to, place, m), move b) }
     if place >= all { return (monacula.text.Range { from: to.len(), to: to.len() }, move b) }
@@ -117,6 +130,9 @@ pub fn swap_lines(from: monacula.text.Text, at: u64, n: u64, to: monacula.text.T
     let start = to.line(place).from
     (monacula.text.Range { from: start, to: start }, move b)
 }
+
+priv fn breaks_with_cr(t: monacula.text.Text, line: u64) -> bool { let l = t.line(line); l.next - l.to == 2 }
+priv fn ends_with_cr(t: monacula.text.Text) -> bool { let is = false; t.parts(monacula.text.Range { from: t.len().saturating_sub(1), to: t.len() }) { b => is = b[0] == '\r'; false }; is }
 
 /// More changes at once are looked at with the whole diff.
 priv const EACH: u64 = 64

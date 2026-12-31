@@ -188,7 +188,9 @@ priv fn move_one(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64, w
 
 /// The line right below the head, if it has a number of its own.
 priv fn first_shown(r: monacula.diff_view.Review) -> Option<monacula.diff_view.Shown> {
-    for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && (x.y + x.high).to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) { return .Some(x) } }
+    // Less than a rounding error above an edge between two rows it is the upper one that stays.
+    let m = r.first_line()
+    for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && (x.y + x.high).to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) && !(near(x.y, r.head()) && (m.old != x.row.old || m.new != x.row.new)) { return .Some(x) } }
     .None
 }
 
@@ -273,7 +275,7 @@ priv fn lines_are_wrong(p: Pile) -> Option<str> {
                     while k < shown.len() && (shown[k].file < f || shown[k].n < n) { k += 1 }
                     if k == shown.len() || shown[k].file != f || shown[k].n != n || !near(shown[k].y, at) || shown[k].row != x { wrong = .Some("row $n of file $f"); return false }
                     let lines = lines_high(p, f, x)
-                    if shown[k].rows != lines || !near(shown[k].high, high) || high != lines.to_f64() * row + s.notes_high(x).to_f64() { wrong = .Some("row $n of file $f is $high high, not $lines lines (step ${p.what}, stream ${p.stream}, sent ${p.sent}, ${shown[k].rows} rows, ${x.old} ${x.new}, one column ${r.layout() is .One}, ${r.wrap.cols} cells, guess ${s.heights.next_guess(n, n + 1).is_some()})"); return false }
+                    if shown[k].rows != lines || !near(shown[k].high, high) || high != lines.to_f64() * row + s.notes_high(x).to_f64() { wrong = .Some("row $n of file $f is $high high, not $lines lines (step ${p.what}, stream ${p.stream}, sent ${p.sent}, ${shown[k].rows} rows, ${x.old} ${x.new}, one column ${r.layout() is .One}, ${r.wrap.cols} cells, guess ${s.heights.rows.next_guess(n, n + 1).is_some()})"); return false }
                     k += 1
                     for old in [true, false] {
                         let line = if old { x.old } else { x.new }
@@ -308,6 +310,7 @@ fn lines_high(p: Pile, f: u64, x: monacula.diff.Row) -> u64 {
         let .Some(n) = s.line_in(side.0, side.1) else { continue }
         // Where blanks do not count, one column shows the new one of two equal lines.
         if side.0 is .Old && x.kind is .Same && p.r.layout() is .One { continue }
+        if side.0 is .New && s.draft is .Some(d) && d.0 == n { k = std.num.max(k, d.1); continue }
         k = std.num.max(k, monacula.view.Cuts.line(s.code(side.0).text(), n, [], p.r.wrap).rows)
     }
     k
@@ -351,6 +354,8 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
             let .Some(n) = r.sheet(y.file).line_in(c.side, c.line) else { return .Some("text in a row without a line") }
             let t = r.sheet(y.file).code(c.side).text()
             let l = t.line(n)
+            // What an input method has so far stands in the line, but not in the text. When scrolled it can start in the other half, where it is cut off.
+            if r.sheet(y.file).pane.draft is .Some(_) && r.sheet(y.file).line_in(.New, y.row.new) == .Some(new_line_of(r.sheet(y.file))) { seen += 1; continue }
             if is_note(r, y, part) || (r.buttons && (part == "Accept" || part == "Reject")) { continue }
             let cuts = r.sheet(y.file).cuts(c.side, n)
             let piece = cuts.show(t, n, [], ((at[1] + 0.6 - y.y) / p.look.row()).to_u64())
@@ -368,6 +373,8 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
     if seen == 0 && has_letters(r, shown) { return .Some("no text painted") }
     .None
 }
+
+priv fn new_line_of(s: monacula.diff_view.Sheet) -> u64 { let t = s.code(.New).text(); t.line_of(s.pane.caret_byte(t)) }
 
 /// Words about the line break stand behind the line. In a half that is scrolled they can start left of it.
 priv fn is_note(r: monacula.diff_view.Review, y: monacula.diff_view.Shown, part: str) -> bool {

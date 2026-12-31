@@ -1,0 +1,122 @@
+/// Blocks of the app and the lines they belong to.
+namespace monacula.diff_view.blocks
+
+fn put(mut r: monacula.diff_view.Review, id: u64, side: monacula.diff_view.Side, line: u64) { r.put_block(id, monacula.diff_view.Anchor { file: 0, side, line }, 50.0) }
+fn line_of(r: monacula.diff_view.Review, id: u64) -> u64 { match r.block_at(id) { .Some(at) => at.line, .None => 999 } }
+fn select(mut r: monacula.diff_view.Review, from: u64, to: u64) { let t = r.sheet(0).code(.New).text(); assert r.edit_at(0, t.line(from).from, t.line(to).from) }
+fn act(mut r: monacula.diff_view.Review, act: monacula.view.Act) { let _ = monacula.diff_view.writes.act(mut r, act) }
+
+/// Each block is under its line, as high as it says, and nothing else is higher than a line.
+fn right(r: monacula.diff_view.Review) {
+    let s = r.sheet(0)
+    let sum: u64 = 0
+    for n in 0..s.diff().rows() { assert s.heights.above(n) == sum; sum += 18 + s.notes_high(s.diff().row(n)) }
+}
+
+test "a line that was deleted comes back with its blocks, by one undo or by many, and goes again with a redo" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = monacula.diff_view.writes.editing(l)
+        for i in 0..8u64 { put(mut r, i, .New, i) }
+        select(mut r, 2, 5)
+        act(mut r, .DeleteLeft)
+        let gone = [0u64, 1, 2, 2, 2, 2, 3, 4]
+        for i in 0..8u64 { assert line_of(r, i) == gone[i] }
+        right(r)
+        // Again, so that some are pulled up twice.
+        select(mut r, 1, 3)
+        act(mut r, .DeleteLeft)
+        for i in 0..8u64 { assert line_of(r, i) == [0u64, 1, 1, 1, 1, 1, 1, 2][i] }
+        act(mut r, .Undo)
+        for i in 0..8u64 { assert line_of(r, i) == gone[i] }
+        act(mut r, .Undo)
+        for i in 0..8u64 { assert line_of(r, i) == i }
+        right(r)
+        act(mut r, .Redo)
+        for i in 0..8u64 { assert line_of(r, i) == gone[i] }
+        act(mut r, .Undo)
+        for i in 0..8u64 { assert line_of(r, i) == i && r.sheet(0).notes[i].id == i }
+        right(r)
+    }
+}
+
+test "blocks come back after a whole file or one change was rejected or accepted, and after a line was joined with the one before" {
+    let r = monacula.diff_view.writes.editing(.One)
+    for i in 0..21u64 { put(mut r, i, .New, i) }
+    for i in 0..20u64 { put(mut r, 100 + i, .Old, i) }
+    for what in [monacula.diff_view.Act.RejectFile, .AcceptFile, .Reject, .Accept] {
+        assert r.edit_at(0, r.sheet(0).code(.New).text().line(4).from, r.sheet(0).code(.New).text().line(4).from)
+        let x = r.command(what, 1)
+        assert x.decisions.len() > 0 && x.decisions[0].applied
+        right(r)
+        act(mut r, .Undo)
+        for i in 0..21u64 { assert line_of(r, i) == i }
+        for i in 0..20u64 { assert line_of(r, 100 + i) == i }
+        right(r)
+    }
+    act(mut r, .JoinLines)
+    assert line_of(r, 5) == 4 && line_of(r, 6) == 5
+    act(mut r, .Undo)
+    assert line_of(r, 5) == 5 && line_of(r, 6) == 6
+}
+
+test "lines that begin with the same letter, typed at many carets, are not taken for each other" {
+    let r = monacula.diff_view.writes.editing(.Two)
+    select(mut r, 2, 2)
+    for _ in 0..3u64 { act(mut r, .AddBelow) }
+    monacula.diff_view.writes.letters(mut r, "x")
+    act(mut r, .OneCaret)
+    for i in 2..6u64 { put(mut r, i, .New, i) }
+    select(mut r, 3, 5)
+    act(mut r, .DeleteLeft)
+    // Another line with this letter changes: nothing comes back.
+    let t = r.sheet(0).code(.New).text().line(2)
+    assert r.edit_at(0, t.to, t.to)
+    monacula.diff_view.writes.letters(mut r, "y")
+    assert line_of(r, 2) == 2 && line_of(r, 3) == 3 && line_of(r, 4) == 3 && line_of(r, 5) == 3
+    act(mut r, .Undo)
+    act(mut r, .Undo)
+    for i in 2..6u64 { assert line_of(r, i) == i }
+}
+
+test "another height leaves a block where it is among those of its line, and one that moves comes last" {
+    let r = monacula.diff_view.writes.editing(.Two)
+    for i in 1..4u64 { put(mut r, i, .New, 4) }
+    r.put_block(1, monacula.diff_view.Anchor { file: 0, side: .New, line: 4 }, 60.0)
+    let b = r.blocks_shown()
+    assert b.len() == 3 && b[0].id == 1 && b[0].at.h == 60.0 && b[1].id == 2 && b[1].at.y == b[0].at.y + 60.0 && b[2].id == 3
+    right(r)
+    put(mut r, 1, .New, 5)
+    put(mut r, 1, .New, 4)
+    let b = r.blocks_shown()
+    assert b[0].id == 2 && b[1].id == 3 && b[2].id == 1 && r.blocks == 3
+}
+
+test "an empty last line keeps its block" {
+    let r = monacula.diff_view.writes.editing(.One)
+    let last = r.sheet(0).code(.New).text().lines() - 1
+    put(mut r, 1, .New, last)
+    select(mut r, last - 2, last)
+    act(mut r, .DeleteLeft)
+    assert line_of(r, 1) == last - 2
+    act(mut r, .Undo)
+    assert line_of(r, 1) == last
+}
+
+test "a copy of its line further down does not take a block along" {
+    let r = monacula.diff_view.writes.editing(.One)
+    select(mut r, 1, 5)
+    act(mut r, .CopyLinesDown)
+    act(mut r, .Undo)
+    act(mut r, .Redo)
+    put(mut r, 1, .New, 1)
+    select(mut r, 1, 2)
+    act(mut r, .DeleteLeft)
+    act(mut r, .Undo)
+    assert line_of(r, 1) == 1
+    for n in 4..8u64 {
+        let at = r.sheet(0).code(.New).text().line(n).from
+        assert r.edit_at(0, at, at)
+        let _ = r.on(.Type("x"), n * 3_000_000_000)
+        assert line_of(r, 1) == 1
+    }
+}

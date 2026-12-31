@@ -106,3 +106,38 @@ test "a button at a change rejects it, also under a head and without a click on 
     assert x.decisions.len() == 1 && x.decisions[0].applied && r.writes_in() is .None
     assert std.text.contains(new_text(r), "let x = 1\n}")
 }
+
+test "a file that was deleted comes back with its text and its colors, and an undo deletes it again" {
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.edits = true
+    r.add(monacula.diff_view.Sheet.of(monacula.diff.Head { change: .Delete, old_path: std.bytes.of_str("a.ts") }, std.bytes.of_str(OLD), [], monacula.diff.Options {}))
+    r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    assert !r.sheet(0).can_edit() && !r.edit_at(0, 0, 0) && r.word(0) == "deleted, read only"
+    let x = r.command(.RejectFile, 1)
+    assert x.decisions.len() == 1 && x.decisions[0].applied && x.changes.len() == 1
+    assert new_text(r) == OLD && r.sheet(0).diff().blocks().is_empty() && r.word(0) == "put back"
+    assert r.sheet(0).code(.New).lang() == r.sheet(0).code(.Old).lang() && r.edit_at(0, 0, 0)
+    let _ = r.command(.Undo, 1)
+    assert new_text(r) == "" && !r.sheet(0).can_edit()
+    let _ = r.command(.AcceptFile, 1)
+    assert old_text(r) == "" && new_text(r) == ""
+}
+
+test "the last lines of a file with CR LF go with the break before them, and come with one" {
+    for wrap in [false, true] { for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = monacula.diff_view.Review.new(monacula.view.Look { cell: 8.0, wrap }, monacula.diff.Options { layout: l })
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet("a\r\nb", "a\r\nc", l))
+        r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+        r.select = monacula.diff_view.Select { file: 0, side: .Old, anchor: 3, caret: 4 }
+        let _ = r.command(.Accept, 1)
+        assert old_text(r) == (if l is .One { "a" } else { "a\r\nc" })
+        let _ = r.command(.AcceptFile, 1)
+        assert old_text(r) == "a\r\nc"
+    } }
+    let cut = monacula.diff.swap_lines(monacula.text.Text.of(std.bytes.of_str("a\r\nb")), 1, 1, monacula.text.Text.of(std.bytes.of_str("a")), 1, 0)
+    assert cut.1 == std.bytes.of_str("\r\nb")
+    // The other text ends with a CR that is a letter.
+    let end = monacula.diff.swap_lines(monacula.text.Text.of(std.bytes.of_str("a\r")), 1, 0, monacula.text.Text.of(std.bytes.of_str("a\r\nb")), 1, 1)
+    assert end.0.from == 2 && end.0.to == 4 && end.1.is_empty()
+}

@@ -3,7 +3,7 @@
 namespace monacula.diff_view
 
 /// Lines `[old, old + old_len)` against `[new, new + new_len)`, as numbers in the file before it happened.
-/// `applied`: the texts have changed. Accept: the old text has the new lines now. Reject: the new text has the old ones.
+/// `applied`: the texts have changed, not so with a patch, which has only parts of them. Accept: the old text has the new lines now. Reject: the new text has the old ones.
 @derive(Copy, Eq)
 pub struct Decision { pub file: u64, pub accept: bool, pub change: monacula.diff.Block, pub applied: bool }
 
@@ -63,7 +63,7 @@ fn Review.decide_at(mut r: Review, c: Chip, mut out: Reply) {
     r.carry_out(c.file, d.changes_in(rows), c.accept, false, mut out)
 }
 
-/// For a button of the app: all changes of a file, or those in some lines of its new text.
+/// For a button of the app: all changes of a file, as one step of undo.
 pub fn Review.decide_file(mut r: Review, file: u64, accept: bool) -> Reply {
     let out = Reply { file }
     if file < r.sheets.len() { r.carry_out(file, r.sheets[file].file.diff.blocks(), accept, true, mut out) }
@@ -71,8 +71,8 @@ pub fn Review.decide_file(mut r: Review, file: u64, accept: bool) -> Reply {
 }
 
 priv fn Review.carry_out(mut r: Review, f: u64, move list: Vec<monacula.diff.Block>, accept: bool, whole: bool, mut out: Reply) {
-    out.file = f
-    let applied = r.edits && r.sheets[f].can_edit()
+    out.turn_to(f)
+    let applied = r.edits && r.sheets[f].can_decide()
     for x in list { out.decisions.push(Decision { file: f, accept, change: x, applied }) }
     if !applied || list.is_empty() { return }
     let s = r.sheets[f]
@@ -94,7 +94,7 @@ priv fn Review.carry_out(mut r: Review, f: u64, move list: Vec<monacula.diff.Blo
     } else {
         let x = r.sheets[f].put_back(look, move cuts, move bytes)
         let _ = r.follow_text(f, .New, x.changes, m, if whole { .Some(.Old) } else { .None })
-        out.changes = move x.changes
+        out.changes.append_copy(x.changes)
     }
     if r.read_aloud { r.words = "${if accept { "accepted" } else { "rejected" }}${if list.len() == 1 { "" } else { ", ${list.len()} changes" }}" }
     if r.writes is .Some(_) { return }

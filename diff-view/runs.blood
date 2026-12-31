@@ -1,0 +1,89 @@
+/// A number for each row of a file, such as its height, kept by runs of rows with the same one.
+///
+/// A tree has one item for each run: `a` = rows, `b` = their numbers added up, `c` = rows whose number is not known yet,
+/// `d` = the number of each row. So a row and a sum are found in log time.
+namespace monacula.diff_view
+
+priv const GUESS: u64 = std.u64.MAX
+
+/// `guess`: what counts for a row that is not known yet, or lies behind the last one.
+struct Runs { guess: u64, priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new() }
+
+@inline
+priv fn Runs.of_each(h: Runs, d: u64) -> u64 { if d == GUESS { h.guess } else { d } }
+
+@inline
+priv fn Runs.part(h: Runs, d: u64, rows: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: rows, b: rows * h.of_each(d), c: if d == GUESS { rows } else { 0 }, d } }
+
+@inline
+fn Runs.is_empty(h: Runs) -> bool { h.tree.sum.a == 0 }
+
+fn Runs.rows(h: Runs) -> u64 { h.tree.sum.a }
+fn Runs.sum(h: Runs) -> u64 { h.tree.sum.b }
+
+/// Rows not known yet.
+fn Runs.left(h: Runs) -> u64 { h.tree.sum.c }
+
+/// The numbers above a row, added up; `n` may be past the last one.
+fn Runs.above(h: Runs, n: u64) -> u64 {
+    let all = h.tree.sum.a
+    if n >= all { return h.tree.sum.b + (n - all) * h.guess }
+    let x = h.tree.seek(.A, n)
+    x.before.b + (n - x.before.a) * h.of_each(x.item.d)
+}
+
+/// The row that holds place `p` of the sum, and the sum above it. Past the end `guess` must not be 0.
+fn Runs.at(h: Runs, p: u64) -> (u64, u64) {
+    let (rows, sum) = (h.tree.sum.a, h.tree.sum.b)
+    if p >= sum { let n = (p - sum) / h.guess; return (rows + n, sum + n * h.guess) }
+    let x = h.tree.seek(.B, p)
+    let n = (p - x.before.b) / h.of_each(x.item.d)
+    (x.before.a + n, x.before.b + n * h.of_each(x.item.d))
+}
+
+/// The first rows from `from` on that are not known, before row `to`.
+fn Runs.next_guess(h: Runs, from: u64, to: u64) -> Option<monacula.text.Range> {
+    if h.tree.sum.c == 0 || from >= std.num.min(to, h.tree.sum.a) { return .None }
+    let x = h.tree.seek(.A, from)
+    if x.item.d != GUESS { x = h.tree.seek(.C, x.before.c) }
+    let at = std.num.max(x.before.a, from)
+    if x.item.d != GUESS || at >= to || x.before.a + x.item.a <= from { return .None }
+    .Some(monacula.text.Range { from: at, to: std.num.min(x.before.a + x.item.a, to) })
+}
+
+/// `rows` more rows with the number `each` at the end of a list for `put`.
+fn Runs.add(h: Runs, mut list: Vec<monacula.text.tree.Item>, rows: u64, each: u64) {
+    if rows == 0 { return }
+    let n = list.len()
+    if n > 0 && list[n - 1].d == each { list[n - 1] = h.part(each, list[n - 1].a + rows) } else { list.push(h.part(each, rows)) }
+}
+
+/// Puts `items` in place of rows `[from, to)`.
+fn Runs.put(mut h: Runs, from: u64, to: u64, items: [monacula.text.tree.Item]) {
+    let (lo, hi) = (from, to)
+    let list: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len + 2)
+    if from > 0 {
+        let x = h.tree.seek(.A, from - 1)
+        lo = x.before.a
+        h.add(mut list, from - lo, x.item.d)
+    }
+    for x in items { h.add(mut list, x.a, x.d) }
+    if to < h.tree.sum.a {
+        let x = h.tree.seek(.A, to)
+        hi = x.before.a + x.item.a
+        h.add(mut list, hi - to, x.item.d)
+    }
+    h.tree.splice(.A, lo, hi, list)
+}
+
+fn Runs.set(mut h: Runs, row: u64, each: u64) { h.put(row, row + 1, [h.part(each, 1)]) }
+fn Runs.unknown(mut h: Runs, from: u64, to: u64) { h.put(from, to, [h.part(GUESS, to - from)]) }
+fn Runs.forget(mut h: Runs) { h.tree = monacula.text.tree.Tree.new() }
+
+/// Goes along with the rows: `log` is what `Diff.take_log` gives, `rows` how many there are now, `each` the number of new ones, none if it is not known.
+fn Runs.follow(mut h: Runs, log: Option<Vec<monacula.diff.Splice>>, rows: u64, each: Option<u64>) {
+    let d = each ?? GUESS
+    if log is .Some(list) && !h.is_empty() { for x in list { h.put(x.at, x.at + x.old, [h.part(d, x.new)]) }; return }
+    h.forget()
+    if rows > 0 { h.put(0, 0, [h.part(d, rows)]) }
+}

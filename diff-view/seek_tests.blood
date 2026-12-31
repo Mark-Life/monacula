@@ -75,3 +75,46 @@ test "a patch that still arrives is searched as it comes" {
     finish(mut r)
     assert r.found() == (10, true)
 }
+
+/// Hits in removed lines, counted line by line.
+fn counted(r: monacula.diff_view.Review, word: str) -> u64 {
+    let s = r.sheet(0)
+    let n: u64 = 0
+    s.diff().each(0) { x =>
+        if x.kind is .Old | .Both { let l = s.code(.Old).text().line(x.old); let b: Vec<u8> = []; s.code(.Old).text().read(monacula.text.Range { from: l.from, to: l.to }, mut b); n += std.text.from_utf8_lossy(b).split(word).len() - 1 }
+        true
+    }
+    n
+}
+
+test "hits in removed lines are right after each edit, decision, undo and layout, and only rows near an edit are counted again" {
+    let (a, b) = ("", "")
+    for i in 0..3000u64 { a.push("hit $i hit\n"); if i % 10 != 4 { b.push("hit $i hit\n") } else if i % 20 == 4 { b.push("other $i\n") } }
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options { layout: l })
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet(a, b, l))
+        r.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+        let _ = r.look_for(monacula.find.Query { text: "hit" })
+        finish(mut r)
+        assert counted(r, "hit") == 600 && r.found() == (6000, true)
+        let t = r.sheet(0).code(.New).text()
+        assert r.edit_at(0, t.line(1500).from, t.line(1501).from)
+        let _ = r.on(.Do { act: .DeleteLeft, extend: false }, 1)
+        assert r.sheet(0).gone.left() < 50
+        for act in [monacula.diff_view.Act.Undo, .Redo, .Reject, .Undo, .Accept, .Undo, .Redo] {
+            finish(mut r)
+            assert r.found() == (r.sheet(0).finds[1].count() + counted(r, "hit"), true)
+            let _ = r.command(act, 1)
+        }
+        r.set_layout(if l is .One { .Two } else { .One })
+        finish(mut r)
+        assert r.sheet(0).gone.sum() == counted(r, "hit")
+        r.leave()
+        r.find_next(true)
+        for i in 0..40u64 { finish(mut r); let n = r.hit_number() ?? 0; r.find_next(i % 3 == 0); finish(mut r); let m = r.hit_number() ?? 0; assert m == (if i % 3 == 0 { (n + r.found().0 - 1) % r.found().0 } else { (n + 1) % r.found().0 }) }
+        let _ = r.command(.AcceptFile, 1)
+        finish(mut r)
+        assert r.sheet(0).gone.sum() == 0
+    }
+}

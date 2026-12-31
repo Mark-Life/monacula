@@ -1,115 +1,44 @@
 /// How high the rows of a file are when not all are one line high: lines that wrap, and blocks of the app under a line.
-///
-/// A tree has one item for each run of rows of the same height: `a` = rows, `b` = points, `c` = rows not measured yet,
-/// `d` = points of each row. So a row and a place on screen are found in log time. A row not measured counts as one line.
-/// Without wrap and blocks the tree is empty and costs nothing.
+/// A row not measured counts as one line. Without wrap and blocks nothing is kept.
 namespace monacula.diff_view
 
-priv const GUESS: u64 = std.u64.MAX
-
-struct Heights {
-    /// Points of a line on screen.
-    line: u64 = 18
-    wrap: monacula.view.Wrap = monacula.view.Wrap {}
-    priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
-}
+/// `rows`: points of each row; its `guess` is a line on screen.
+struct Heights { wrap: monacula.view.Wrap = monacula.view.Wrap {}, rows: Runs = Runs { guess: 18 } }
 
 @inline
-priv fn run_of(rows: u64, each: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: rows, b: rows * each, d: each } }
-
-@inline
-priv fn Heights.each(h: Heights, x: monacula.text.tree.Item) -> u64 { if x.d == GUESS { h.line } else { x.d } }
-
-priv fn Heights.part(h: Heights, x: monacula.text.tree.Item, rows: u64) -> monacula.text.tree.Item {
-    if x.d == GUESS { monacula.text.tree.Item { a: rows, b: rows * h.line, c: rows, d: GUESS } } else { run_of(rows, x.d) }
-}
-
-/// Rows that are new: with wrap they have to be measured.
-priv fn Heights.fresh(h: Heights, rows: u64) -> monacula.text.tree.Item { h.part(monacula.text.tree.Item { d: if h.wrap.is_on() { GUESS } else { h.line } }, rows) }
-
-@inline
-fn Heights.is_plain(h: Heights) -> bool { h.tree.sum.a == 0 }
+fn Heights.is_plain(h: Heights) -> bool { h.rows.is_empty() }
 
 /// Rows not measured yet.
-fn Heights.left(h: Heights) -> u64 { h.tree.sum.c }
+fn Heights.left(h: Heights) -> u64 { h.rows.left() }
 
 /// Points above a row; `n` may be past the last one.
-fn Heights.above(h: Heights, n: u64) -> u64 {
-    let all = h.tree.sum.a
-    if n >= all { return h.tree.sum.b + (n - all) * h.line }
-    let x = h.tree.seek(.A, n)
-    x.before.b + (n - x.before.a) * h.each(x.item)
-}
+fn Heights.above(h: Heights, n: u64) -> u64 { h.rows.above(n) }
 
 /// The row at a point, and how far below its top edge the point is.
-fn Heights.at(h: Heights, y: f64) -> (u64, f64) {
-    let p = monacula.view.whole(y)
-    let (rows, sum) = (h.tree.sum.a, h.tree.sum.b)
-    if p >= sum { let n = (p - sum) / h.line; return (rows + n, y - (sum + n * h.line).to_f64()) }
-    let x = h.tree.seek(.B, p)
-    let n = (p - x.before.b) / h.each(x.item)
-    (x.before.a + n, y - (x.before.b + n * h.each(x.item)).to_f64())
-}
-
-/// The first rows from `from` on that are not measured, before row `to`.
-fn Heights.next_guess(h: Heights, from: u64, to: u64) -> Option<monacula.text.Range> {
-    if h.tree.sum.c == 0 || from >= std.num.min(to, h.tree.sum.a) { return .None }
-    let x = h.tree.seek(.A, from)
-    if x.item.d != GUESS { x = h.tree.seek(.C, x.before.c) }
-    let at = std.num.max(x.before.a, from)
-    if x.item.d != GUESS || at >= to || x.before.a + x.item.a <= from { return .None }
-    .Some(monacula.text.Range { from: at, to: std.num.min(x.before.a + x.item.a, to) })
-}
-
-priv fn Heights.add(h: Heights, mut list: Vec<monacula.text.tree.Item>, x: monacula.text.tree.Item) {
-    if x.a == 0 { return }
-    let n = list.len()
-    if n > 0 && list[n - 1].d == x.d { list[n - 1] = h.part(x, list[n - 1].a + x.a) } else { list.push(x) }
-}
-
-/// Puts `items` in place of rows `[from, to)`.
-priv fn Heights.put(mut h: Heights, from: u64, to: u64, items: [monacula.text.tree.Item]) {
-    let (lo, hi) = (from, to)
-    let list: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len + 2)
-    if from > 0 {
-        let x = h.tree.seek(.A, from - 1)
-        lo = x.before.a
-        list.push(h.part(x.item, from - lo))
-    }
-    for x in items { h.add(mut list, x) }
-    if to < h.tree.sum.a {
-        let x = h.tree.seek(.A, to)
-        hi = x.before.a + x.item.a
-        h.add(mut list, h.part(x.item, hi - to))
-    }
-    h.tree.splice(.A, lo, hi, list)
-}
-
-fn Heights.forget(mut h: Heights) { h.tree = monacula.text.tree.Tree.new() }
+fn Heights.at(h: Heights, y: f64) -> (u64, f64) { let (n, top) = h.rows.at(monacula.view.whole(y)); (n, y - top.to_f64()) }
 
 /// Call when the rows have changed, or what decides their height.
 fn Sheet.fit(mut s: Sheet, line: u64, wrap: monacula.view.Wrap) {
-    if s.heights.line != line || s.heights.wrap != wrap { s.heights.forget() }
-    s.heights.line = line
+    if s.heights.rows.guess != line || s.heights.wrap != wrap { s.heights.rows.forget() }
+    s.heights.rows.guess = line
     s.heights.wrap = wrap
-    if !wrap.is_on() && s.notes.is_empty() { s.heights.forget(); return }
+    let plain = !wrap.is_on() && s.notes.is_empty()
+    if plain { s.heights.rows.forget() }
+    if plain && s.finds.is_empty() { return }
     let rows = s.file.diff.rows()
     let log = s.file.diff.take_log()
+    if s.finds.len() > 0 { s.gone.follow(log.clone(), rows, .None) }
+    if plain { return }
     let known = !s.heights.is_plain()
+    s.heights.rows.follow(log.clone(), rows, if wrap.is_on() { .None } else { .Some(line) })
+    if wrap.is_on() { return }
     let hit: Vec<monacula.text.Range> = []
     if log is .Some(list) && known {
         for x in list {
-            s.heights.put(x.at, x.at + x.old, [s.heights.fresh(x.new)])
             for h in mut hit { if h.from >= x.at + x.old { h = monacula.text.Range { from: h.from - x.old + x.new, to: h.to - x.old + x.new } } else if h.to > x.at { h = monacula.text.Range { from: std.num.min(h.from, x.at), to: std.num.max(h.to, x.at + x.old) - x.old + x.new } } }
             hit.push(monacula.text.Range { from: x.at, to: x.at + x.new })
         }
-    } else {
-        s.heights.forget()
-        if rows == 0 { return }
-        s.heights.put(0, 0, [s.heights.fresh(rows)])
-        hit.push(monacula.text.Range { from: 0, to: rows })
-    }
-    if wrap.is_on() { return }
+    } else { hit.push(monacula.text.Range { from: 0, to: rows }) }
     for n in s.notes.clone() {
         let row = s.row_of(n.side, n.line)
         if std.slice.any(hit.view_of(), { h => row >= h.from && row < h.to }) { s.remeasure(row) }
@@ -123,7 +52,7 @@ fn Sheet.row_of(s: Sheet, side: Side, line: u64) -> u64 { if side is .Old { s.fi
 fn Sheet.remeasure(mut s: Sheet, row: u64) {
     if s.heights.is_plain() || row >= s.file.diff.rows() { return }
     let (_, high) = s.measured(s.file.diff.row(row))
-    s.heights.put(row, row + 1, [run_of(1, high)])
+    s.heights.rows.set(row, high)
 }
 
 /// Measures rows `[from, to)`, about `bytes` bytes of them. Gives the bytes that are left.
@@ -131,18 +60,18 @@ fn Sheet.measure(mut s: Sheet, from: u64, to: u64, bytes: u64) -> u64 {
     let left = bytes
     let at = from
     loop {
-        let .Some(r) = s.heights.next_guess(at, to) else { return left }
+        let .Some(r) = s.heights.rows.next_guess(at, to) else { return left }
         let list: Vec<monacula.text.tree.Item> = []
         let n = r.from
         s.file.diff.each(n) { row =>
             if n == r.to || left == 0 { return false }
             let (cost, high) = s.measured(row)
-            s.heights.add(mut list, run_of(1, high))
+            s.heights.rows.add(mut list, 1, high)
             left = left.saturating_sub(cost)
             n += 1
             true
         }
-        s.heights.put(r.from, n, list)
+        s.heights.rows.put(r.from, n, list)
         if left == 0 { return 0 }
         at = n
     }
@@ -150,9 +79,9 @@ fn Sheet.measure(mut s: Sheet, from: u64, to: u64, bytes: u64) -> u64 {
 
 /// About the bytes that were read, and the height.
 priv fn Sheet.measured(s: Sheet, row: monacula.diff.Row) -> (u64, u64) {
-    if row.kind is .Fold | .Gap | .Wait { return (32, s.heights.line) }
+    if row.kind is .Fold | .Gap | .Wait { return (32, s.heights.rows.guess) }
     let (cost, rows) = s.lines_high(row)
-    (cost, rows * s.heights.line + s.notes_high(row))
+    (cost, rows * s.heights.rows.guess + s.notes_high(row))
 }
 
 /// The lines on screen that a row takes: those of its taller side.
@@ -162,8 +91,8 @@ priv fn Sheet.lines_high(s: Sheet, row: monacula.diff.Row) -> (u64, u64) {
     let (cost, rows): (u64, u64) = (32, 1)
     if !s.heights.wrap.is_on() { return (cost, rows) }
     let options = s.file.diff.options()
-    // Equal lines have the same rows, unless blanks do not count or the new one is not all there yet.
-    let both = !(row.kind is .Same) || (options.layout is .Two && (s.grows || !(options.space is .Exact)))
+    // Equal lines have the same rows, unless blanks do not count, the new one is not all there yet or has a draft. Without LF behind it a CR is a letter.
+    let both = !(row.kind is .Same) || (options.layout is .Two && (s.grows || s.draft.is_some() || !(options.space is .Exact) || row.old + 1 == s.file.diff.old_lines() || row.new + 1 == s.file.diff.new_lines()))
     for x in [(Side.Old, row.old), (Side.New, row.new)] {
         if x.1 == NO_LINE || (x.0 is .Old && !both) { continue }
         let .Some(n) = s.line_in(x.0, x.1) else { continue }
@@ -212,7 +141,7 @@ fn Review.ready(mut r: Review, m: Mark, old_first: bool) {
             if s.open && s.heights.left() > 0 {
                 let lo = s.heights.at(from - start).0
                 let hi = s.heights.at(to - start).0 + 1
-                if to > start && s.heights.next_guess(lo, hi).is_some() { near.push((x.item.d, lo, hi)) }
+                if to > start && s.heights.rows.next_guess(lo, hi).is_some() { near.push((x.item.d, lo, hi)) }
             }
             x.before.c.to_f64() + x.item.c.to_f64() < to
         }

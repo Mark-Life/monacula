@@ -1,22 +1,21 @@
 /// Editing, accepting and searching in changes of files, against a list of all texts so far and lines counted one by one.
 namespace monacula.random
 
-/// Both texts of a file at one time.
-@derive(Eq)
-priv struct Both { old: Vec<u8>, new: Vec<u8> }
+/// Both texts of a file at one time, and the blocks that were there.
+priv struct Both { old: Vec<u8>, new: Vec<u8>, cards: Vec<Card> = [] }
 
-/// A block of the app, and where it must be.
+/// A block of the app, and where it must be. `put`: when it came there.
 @derive(Copy)
-priv struct Card { id: u64, at: monacula.diff_view.Anchor, high: u64 }
+priv struct Card { id: u64, at: monacula.diff_view.Anchor, high: u64, put: u64 }
 
-priv struct Table { p: Pile, states: Vec<Vec<Both>> = [], at: Vec<u64> = [], alone: Vec<bool> = [], cards: Vec<Card> = [], query: str = "", now: u64 = 0, job: Vec<monacula.diff_view.Job> = [], theme: monacula.colors.Theme }
+priv struct Table { puts: u64 = 0, p: Pile, states: Vec<Vec<Both>> = [], at: Vec<u64> = [], alone: Vec<bool> = [], cards: Vec<Card> = [], query: str = "", now: u64 = 0, job: Vec<monacula.diff_view.Job> = [], theme: monacula.colors.Theme }
 
 const FIND: [str; 7] = ["let", "a", "x = 1", "(", " ", "end", "const"]
 
 /// Files whose whole texts are there.
 priv fn table(mut seed: u64) -> Table {
     let look = look_of(mut seed)
-    let options = monacula.diff.Options { layout: if one_in(mut seed, 2) { .One } else { .Two }, context: next(mut seed, 6) }
+    let options = monacula.diff.Options { layout: if one_in(mut seed, 2) { .One } else { .Two }, context: next(mut seed, 6), space: if one_in(mut seed, 3) { [monacula.diff.Space.Trailing, .Amount, .All][next(mut seed, 3)] } else { .Exact } }
     let k = Table { p: Pile { r: monacula.diff_view.Review.new(look, options), look }, theme: monacula.colors.Theme.dark() }
     k.p.r.edits = true
     k.p.r.buttons = one_in(mut seed, 2)
@@ -24,7 +23,10 @@ priv fn table(mut seed: u64) -> Table {
         let (a, b) = pair(mut seed)
         // Large enough for the slow way.
         if one_in(mut seed, 12) { let c = a.clone(); for _ in 0..next(mut seed, 200) { if a.len() < 400_000 { a.push_bytes(c); b.push_bytes(c) } }; b = changed_text(b, mut seed) }
-        k.p.r.add(monacula.diff_view.Sheet.of(head_of(i, mut seed), a.clone(), b.clone(), options))
+        let head = head_of(i, mut seed)
+        // A file that was deleted.
+        if one_in(mut seed, 12) { head.new_path = []; head.change = .Delete; b = [] }
+        k.p.r.add(monacula.diff_view.Sheet.of(move head, a.clone(), b.clone(), options))
         k.p.old.push(a.clone())
         k.p.new.push(b.clone())
         k.states.push([Both { old: move a, new: move b }])
@@ -46,9 +48,11 @@ fn review_edit_session(start: u64, mut e: monacula.languages.Engine, mut steps: 
         steps += 1
         k.now += if one_in(mut seed, 4) { 3_000_000_000 } else { 1000 }
         let at = std.perf.now_ns()
-        let what = next(mut seed, 24)
+        let what = next(mut seed, 26)
+        // Each of ten thousands of carets can be in the middle of a long wrapped line.
+        let most = SLOWEST + if k.p.r.writes_in() is .Some(f) { k.p.r.sheet(f).pane.count_carets() * 200_000 } else { 0 }
         let wrong = k.step(what, mut e, mut seed)
-        if wrong is .None && std.perf.now_ns() - at > SLOWEST { return .Some("edit in changes, step $step, kind $what, took ${(std.perf.now_ns() - at) / 1_000_000} ms") }
+        if wrong is .None && std.perf.now_ns() - at > most { return .Some("edit in changes, step $step, kind $what, took ${(std.perf.now_ns() - at) / 1_000_000} ms") }
         if wrong is .None { wrong = k.is_wrong(one_in(mut seed, 8)) }
         if wrong is .Some(w) { return .Some("edit in changes, step $step of $count, kind $what: $w") }
     }
@@ -61,21 +65,28 @@ priv fn Table.step(mut k: Table, what: u64, mut e: monacula.languages.Engine, mu
     let f = next(mut seed, k.p.r.files())
     let place = place_in(k.p.r.sheet(f).code(.New).text(), next(mut seed, k.p.new[f].len() + 1))
     match what {
-        0 | 1 => if !k.p.r.edit_at(f, if one_in(mut seed, 3) { place_in(k.p.r.sheet(f).code(.New).text(), next(mut seed, k.p.new[f].len() + 1)) } else { place }, place) { return .Some("file $f cannot be edited") }
+        0 | 1 => if k.p.r.sheet(f).can_edit() && !k.p.r.edit_at(f, if one_in(mut seed, 3) { place_in(k.p.r.sheet(f).code(.New).text(), next(mut seed, k.p.new[f].len() + 1)) } else { place }, place) { return .Some("file $f cannot be edited") }
         2 | 3 | 4 | 5 => return k.told(k.p.r.on(.Type(TYPED[next(mut seed, 22)].clone()), k.now), true)
         6 | 7 | 8 => {
             let act = monacula.view.ACTS[next(mut seed, monacula.view.ACTS.len)]
             if act is .Undo | .Redo { return k.back(act == .Redo) }
+            // The text of an input method goes in as a step of its own.
+            if k.drafts() is .Some(g) {
+                if one_in(mut seed, 2) { if k.told(k.p.r.on(.Focus(false), k.now), false) is .Some(w) { return .Some(w) }; let _ = k.p.r.on(.Focus(true), k.now) } else { k.alone[g] = false }
+            }
             let x = k.p.r.on(.Do { act, extend: one_in(mut seed, 4) }, k.now)
-            if x.need == .Paste { x = k.p.r.paste(PASTED[next(mut seed, 6)]) }
+            if x.need == .Paste { if k.told(move x, false) is .Some(w) { return .Some(w) }; x = k.p.r.paste(PASTED[next(mut seed, 6)]) }
             return k.told(move x, false)
         }
         9 => return k.back(one_in(mut seed, 3))
         10 => {
             let x = event(mut seed)
             let act = if x is .Key { key, mods } { k.p.r.act(key, mods) } else { monacula.diff_view.Act.Nothing }
+            let draft = k.drafts()
             let y = k.p.r.on(x, k.now)
-            return if act is .Undo | .Redo { k.turned(move y, act == .Redo) } else if y.decisions.is_empty() { k.told(move y, false) } else { k.decided(move y) }
+            // The text of a draft goes in before it is taken back: nobody has seen that.
+            if act is .Undo | .Redo && draft is .Some(f) { k.alone[f] = false }
+            return if act is .Undo | .Redo { k.turned(move y, act == .Redo) } else { k.pressed(move y, draft) }
         }
         11 | 12 => return k.decide(f, mut seed)
         13 | 14 => return k.others(f, place, mut seed)
@@ -101,9 +112,33 @@ priv fn Table.step(mut k: Table, what: u64, mut e: monacula.languages.Engine, mu
         }
         21 => { k.p.r.find_next(one_in(mut seed, 2)); if one_in(mut seed, 3) { return k.found_is_wrong(mut e) } }
         22 => if k.job.try_pop() is .Some(j) { let j = move j; if one_in(mut seed, 2) { j.run(); k.p.r.took_job(j) } } else if k.p.r.take_job() is .Some(j) { k.job.push(move j) }
+        23 => { let text: str = DRAFTS[next(mut seed, 9)]; return k.told(k.p.r.on(if one_in(mut seed, 4) { .Compose { text: "", caret: 0 } } else { .Compose { text: text.clone(), caret: next(mut seed, text.len() + 2) } }, k.now), false) }
+        24 => { let (x, y) = (next(mut seed, k.p.r.size.w.to_u64()).to_f32(), next(mut seed, k.p.r.size.h.to_u64()).to_f32()); let draft = k.drafts(); let y = k.p.r.on(if one_in(mut seed, 2) { .Add { x, y, clicks: 1 + next(mut seed, 3).to_u32() } } else { .Column { x, y } }, k.now); return k.pressed(move y, draft) }
         _ => { let was = first_shown(k.p.r); k.p.wrap = k.p.r.wrap; let asked = k.p.r.goal.is_some(); let _ = k.p.r.work(mut e, 1 + next(mut seed, 30_000)); return if asked { .None } else { stays(k.p, was, false) } }
     }
     .None
+}
+
+priv fn Table.drafts(k: Table) -> Option<u64> { let .Some(f) = k.p.r.writes_in() else { return .None }; if k.p.r.sheet(f).pane.draft is .Some(_) { .Some(f) } else { .None } }
+
+/// After a click or a key, which can end a draft first.
+priv fn Table.pressed(mut k: Table, move x: monacula.diff_view.Reply, draft: Option<u64>) -> Option<str> {
+    if std.mem.take(mut x.settled) is .Some(s) {
+        let (file, changes) = move s
+        if draft != .Some(file) || file == x.file { return .Some("text of a draft that was not there") }
+        if k.told(monacula.diff_view.Reply { file, changes: move changes }, false) is .Some(w) { return .Some(w) }
+    } else if x.decisions.len() > 0 && draft == .Some(x.file) {
+        // The text between the draft and the decision was never seen.
+        let f = x.file
+        let .Some(all) = with_holes(k.p.new[f], x.changes) else { return .Some("a change outside of the text") }
+        k.p.old[f] = all_of(k.p.r.sheet(f).code(.Old).text())
+        k.p.new[f] = all_of(k.p.r.sheet(f).code(.New).text())
+        k.alone[f] = false
+        k.move_cards(f, .New, x.changes, false)
+        k.move_cards(f, .Old, [], false)
+        return if all.len() == k.p.new[f].len() { .None } else { .Some("the length after a draft and a decision") }
+    }
+    if x.decisions.is_empty() { k.told(move x, false) } else { k.decided(move x) }
 }
 
 /// The bytes that no change names are those from before, and the blocks went along.
@@ -120,8 +155,8 @@ priv fn Table.told(mut k: Table, move x: monacula.diff_view.Reply, seen: bool) -
         for i in 0..now.len() { if (i < y.from || i >= y.new_to) && now[i] != all[i] { return .Some("byte $i changed and nobody said so") } }
     }
     k.p.new[f] = move now
+    k.move_cards(f, .New, x.changes, false)
     k.keep(f)
-    k.move_cards(f, .New, x.changes)
     if seen && r.size.h.to_f64() > r.head() + 2.0 * r.look.row().to_f64() && r.writes_in() == .Some(f) {
         let y = r.caret_spot(f).1.to_f64()
         if y < r.head() - 0.5 || y + r.look.row().to_f64() > r.size.h.to_f64() + 0.5 { return .Some("the caret at $y, of ${r.size.h}") }
@@ -153,17 +188,22 @@ priv fn with_holes(b: Vec<u8>, xs: Vec<monacula.text.Change>) -> Option<Vec<u8>>
 /// These texts are what undo leads back from.
 priv fn Table.keep(mut k: Table, f: u64) {
     k.states[f].truncate(k.at[f] + 1)
-    k.states[f].push(Both { old: k.p.old[f].clone(), new: k.p.new[f].clone() })
+    k.states[f].push(Both { old: k.p.old[f].clone(), new: k.p.new[f].clone(), cards: k.cards_of(f) })
     k.at[f] += 1
 }
 
-/// Blocks outside of one change have one right place; for others the review is believed.
-priv fn Table.move_cards(mut k: Table, f: u64, side: monacula.diff_view.Side, xs: Vec<monacula.text.Change>) {
+priv fn Table.cards_of(k: Table, f: u64) -> Vec<Card> { let out: Vec<Card> = []; for c in k.cards { if c.at.file == f { out.push(c) } }; out }
+
+/// Blocks outside of one change have one right place; for others the review is believed, but an undo must bring them back to it.
+/// `back`: a step of undo, so a line that comes back can have its block again.
+priv fn Table.move_cards(mut k: Table, f: u64, side: monacula.diff_view.Side, xs: Vec<monacula.text.Change>, back: bool) {
     for c in mut k.cards {
         if c.at.file != f { continue }
         if c.at.side != side { continue }
-        let sure = xs.len() == 1 && (c.at.line < xs[0].line || c.at.line >= xs[0].line + xs[0].old_lines)
-        if sure { if c.at.line >= xs[0].line + xs[0].old_lines { c.at.line = c.at.line + xs[0].new_lines - xs[0].old_lines } } else if k.p.r.block_at(c.id) is .Some(at) { c.at.line = at.line }
+        let now = k.p.r.block_at(c.id)
+        let again = back && now is .Some(at) && xs.len() == 1 && at.line >= xs[0].line && at.line < xs[0].line + xs[0].new_lines
+        let sure = !again && xs.len() == 1 && (c.at.line < xs[0].line || c.at.line >= xs[0].line + xs[0].old_lines)
+        if sure { if c.at.line >= xs[0].line + xs[0].old_lines { c.at.line = c.at.line + xs[0].new_lines - xs[0].old_lines } } else if now is .Some(at) { c.at.line = at.line }
     }
 }
 
@@ -175,25 +215,32 @@ priv fn Table.put(mut k: Table, f: u64, mut seed: u64) {
     let high = next(mut seed, 120)
     k.p.r.put_block(id, at, high.to_f32())
     k.cards.retain() { c => c.id != id }
-    k.cards.push(Card { id, at, high })
+    k.puts += 1
+    k.cards.push(Card { id, at, high, put: k.puts })
 }
 
+/// An input method lets go of its text. Else a step of undo puts it in first, and nobody has seen that text.
+priv fn Table.calm(mut k: Table) -> Option<str> { if k.p.r.writes_in() is .None { return .None }; k.told(k.p.r.on(.Compose { text: "", caret: 0 }, k.now), false) }
+
 /// Undo leads to texts from before, redo to later ones. After a change of others only that nothing breaks.
-priv fn Table.back(mut k: Table, again: bool) -> Option<str> { let x = k.p.r.command(if again { .Redo } else { .Undo }, k.now); k.turned(move x, again) }
+priv fn Table.back(mut k: Table, again: bool) -> Option<str> { if k.calm() is .Some(w) { return .Some(w) }; let x = k.p.r.command(if again { .Redo } else { .Undo }, k.now); k.turned(move x, again) }
 
 priv fn Table.turned(mut k: Table, move x: monacula.diff_view.Reply, again: bool) -> Option<str> {
     let f = x.file
-    let now = Both { old: all_of(k.p.r.sheet(f).code(.Old).text()), new: all_of(k.p.r.sheet(f).code(.New).text()) }
-    let same = now.old == k.p.old[f] && now.new == k.p.new[f]
-    let changed_old = now.old != k.p.old[f]
-    k.p.old[f] = now.old.clone()
-    k.p.new[f] = now.new.clone()
-    k.move_cards(f, .New, if changed_old { [] } else { x.changes })
-    if changed_old { k.move_cards(f, .Old, []) }
+    let (old, new) = (all_of(k.p.r.sheet(f).code(.Old).text()), all_of(k.p.r.sheet(f).code(.New).text()))
+    let same = old == k.p.old[f] && new == k.p.new[f]
+    let changed_old = old != k.p.old[f]
+    k.p.old[f] = move old
+    k.p.new[f] = move new
+    k.move_cards(f, .New, if changed_old { [] } else { x.changes }, true)
+    if changed_old { k.move_cards(f, .Old, [], true) }
     if same || !k.alone[f] { return .None }
     loop {
         if again { k.at[f] += 1; if k.at[f] >= k.states[f].len() { return .Some("a redo to texts that never were") } } else { if k.at[f] == 0 { return .Some("an undo to texts that never were") }; k.at[f] -= 1 }
-        if k.states[f][k.at[f]] == now { return .None }
+        let was = k.states[f][k.at[f]]
+        if was.old != k.p.old[f] || was.new != k.p.new[f] { continue }
+        for c in k.cards { for x in was.cards { if x.put == c.put && x.at.line != c.at.line { return .Some("block ${c.id} is at line ${c.at.line} of file $f after an undo, not ${x.at.line}") } } }
+        return .None
     }
 }
 
@@ -217,6 +264,7 @@ priv fn first_other(a: Vec<Vec<u8>>, b: Vec<Vec<u8>>) -> str {
 priv fn told_of(list: Vec<monacula.diff_view.Decision>) -> str { let s = ""; for x in list { s.push("${x.change.old} ${x.change.old_len} ${x.change.new} ${x.change.new_len}; ") }; s }
 
 priv fn Table.decide(mut k: Table, f: u64, mut seed: u64) -> Option<str> {
+    if k.calm() is .Some(w) { return .Some(w) }
     let accept = one_in(mut seed, 2)
     let x = if one_in(mut seed, 4) { k.p.r.decide_file(f, accept) } else {
         if one_in(mut seed, 3) { let _ = k.p.r.go(one_in(mut seed, 2)) }
@@ -225,6 +273,9 @@ priv fn Table.decide(mut k: Table, f: u64, mut seed: u64) -> Option<str> {
     if x.decisions.is_empty() { return if x.changes.is_empty() { .None } else { .Some("changes without a decision") } }
     k.decided(move x)
 }
+
+priv fn ends_with_cr(b: Vec<u8>) -> bool { b.len() > 0 && b[b.len() - 1] == '\r' }
+priv fn cut_cr(mut b: Vec<u8>) { if ends_with_cr(b) { b.truncate(b.len() - 1) } }
 
 /// The lines of one side are those of the other in the places that the decision names, and only there.
 priv fn Table.decided(mut k: Table, move x: monacula.diff_view.Reply) -> Option<str> {
@@ -242,6 +293,10 @@ priv fn Table.decided(mut k: Table, move x: monacula.diff_view.Reply) -> Option<
         let next: Vec<Vec<u8>> = to.slice(0, b)
         for y in from.slice(a, a + n) { next.push(y.clone()) }
         for y in to.slice(b + m, to.len()) { next.push(y.clone()) }
+        // The last line has no break, so no CR of one. A CR that ends the other text is a letter.
+        let k = next.len()
+        if b + m == to.len() && n == 0 && k > 0 && !(a == from.len() && a > 0 && ends_with_cr(from[a - 1])) { cut_cr(mut next[k - 1]) }
+        if m == 0 && b == to.len() && n > 0 && a > 0 && b > 0 && ends_with_cr(from[a - 1]) && !ends_with_cr(next[b - 1]) { next[b - 1].push('\r') }
         to = move next
     }
     // Without lines a text still has one, which is empty.
@@ -249,11 +304,13 @@ priv fn Table.decided(mut k: Table, move x: monacula.diff_view.Reply) -> Option<
     let (a, b) = (all_of(k.p.r.sheet(g).code(.Old).text()), all_of(k.p.r.sheet(g).code(.New).text()))
     let (still, moved) = if accept { (b == k.p.new[g], lines_of(a)) } else { (a == k.p.old[g], lines_of(b)) }
     if !still { return .Some("the other side changed too") }
+    // Lines picked from several places go to the end of a text: which of the breaks between them has a CR is open.
+    if x.decisions.len() > 1 && moved != to { for y in mut moved { cut_cr(mut y) }; for y in mut to { cut_cr(mut y) } }
     if moved != to { return .Some("the text after a decision, accept $accept, of ${x.decisions.len()} changes, the first ${x.decisions[0].change.old} ${x.decisions[0].change.old_len} ${x.decisions[0].change.new} ${x.decisions[0].change.new_len}: ${moved.len()} lines, not ${to.len()}${first_other(moved, to)}") }
     k.p.old[g] = move a
     k.p.new[g] = move b
+    k.move_cards(g, if accept { .Old } else { .New }, if accept { [] } else { x.changes }, false)
     k.keep(g)
-    k.move_cards(g, if accept { .Old } else { .New }, if accept { [] } else { x.changes })
     .None
 }
 
@@ -261,6 +318,7 @@ priv fn Table.decided(mut k: Table, move x: monacula.diff_view.Reply) -> Option<
 priv fn Table.others(mut k: Table, f: u64, from: u64, mut seed: u64) -> Option<str> {
     let to = std.num.min(from + [0u64, 3, 60][next(mut seed, 3)], k.p.new[f].len())
     let b = bits(mut seed, next(mut seed, 8), false)
+    if !k.p.r.sheet(f).can_edit() { return .None }
     let was = first_shown(k.p.r)
     k.p.wrap = k.p.r.wrap
     let x = k.p.r.change(f, [monacula.text.Cut { at: monacula.text.Range { from, to }, from: 0, to: b.len() }], b)
@@ -268,7 +326,7 @@ priv fn Table.others(mut k: Table, f: u64, from: u64, mut seed: u64) -> Option<s
     k.alone[f] = false
     k.p.new[f] = replaced(k.p.new[f], from, to, b)
     if x.changes.is_empty() { return if from == to && b.is_empty() || to > from { .None } else { .Some("no change") } }
-    k.move_cards(f, .New, x.changes)
+    k.move_cards(f, .New, x.changes, false)
     let .Some(s) = was else { return .None }
     let c = x.changes[0]
     if s.file == f {
@@ -301,11 +359,14 @@ priv fn Table.is_wrong(k: Table, painted: bool) -> Option<str> needs { ui.Window
     .None
 }
 
+priv fn squashed(move b: Vec<u8>, space: monacula.diff.Space) -> Vec<u8> { if space is .Exact { move b } else { monacula.diff.squash(b, space) } }
+
 /// All lines of both texts come once and in order; those called equal are; the counts are right.
 priv fn sides_are_wrong(s: monacula.diff_view.Sheet) -> Option<str> {
     let (a, b, d) = (s.code(.Old).text(), s.code(.New).text(), s.diff())
     let (i, j, added, removed): (u64, u64, u64, u64) = (0, 0, 0, 0)
-    let (left, right) = (lines_of(all_of(a)), lines_of(all_of(b)))
+    let space = d.options().space
+    let (left, right) = (lines_of(squashed(all_of(a), space)), lines_of(squashed(all_of(b), space)))
     let wrong: Option<str> = .None
     d.each(0) { x =>
         match x.kind {
@@ -353,8 +414,6 @@ priv fn hits_in(b: Vec<u8>, q: str) -> u64 {
 priv fn Table.both_ends(mut k: Table) -> Option<str> {
     for f in 0..k.p.r.files() {
         if !k.alone[f] || !k.p.r.edit_at(f, 0, 0) { continue }
-        let last = Both { old: k.p.old[f].clone(), new: k.p.new[f].clone() }
-        let end = k.at[f]
         for again in [false, true] {
             for _ in 0..500u64 { if k.back(again) is .Some(w) { return .Some(w) } }
             let want = if again { k.states[f][k.states[f].len() - 1] } else { k.states[f][0] }
