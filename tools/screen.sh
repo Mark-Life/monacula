@@ -10,8 +10,8 @@ trap 'kill -CONT ${run:-${app:-}} 2>/dev/null || true; kill ${run:-${app:-}} $ma
 until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
 export DISPLAY=:$(cat "$work/screen")
 rm -f "$work/ready"
-if [ -n "$rules" ]; then printf '<openbox_config xmlns="http://openbox.org/3.4/rc">%s</openbox_config>' "$rules" >"$work/openbox.xml"; set -- --config-file "$work/openbox.xml"; else set --; fi
-openbox "$@" --startup "touch $work/ready" >/dev/null 2>&1 &
+if [ -n "$rules" ]; then printf '<openbox_config xmlns="http://openbox.org/3.4/rc">%s</openbox_config>' "$rules" >"$work/openbox.xml"; fi
+openbox ${rules:+--config-file "$work/openbox.xml"} --startup "touch $work/ready" >/dev/null 2>&1 &
 manager=$!
 # A window that comes before openbox is ready is never shown.
 until [ -e "$work/ready" ]; do kill -0 $manager; sleep 0.1; done
