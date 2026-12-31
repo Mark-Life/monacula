@@ -1,0 +1,48 @@
+/// The command for the terminal: where it goes, and what waits for a window.
+namespace monacula.app
+
+test "the command: made once, moved with the app, never over a file of somebody else" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let bin = t.join("bin")?
+        let link = join(bin, COMMAND)
+        assert !put_command("", bin, "/h").0
+        assert put_command("/A.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/A.app$HELPER"
+        assert put_command("/B.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/B.app$HELPER"
+        std.sys.Fs.remove(link)?
+        put_file(link, "mine")
+        assert !put_command("/A.app", bin, "/h").0 && file_of(link) == "mine"
+        std.sys.Fs.remove(link)?
+        std.sys.Fs.symlink("/somewhere/monacula", link)?
+        assert !put_command("/A.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/somewhere/monacula"
+    }
+}
+
+test "a command that waits hears of the end of each of its files" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, b, none) = (t.join("a.ts")?, t.join("b.ts")?, t.join("none")?)
+        put_file(a, TEXT)
+        put_file(b, "b")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        for (path, visit) in [("$a:2", 1u64), (b, 1), (none, 2)] { s.visits.push((path.clone(), visit)); s.ask_open(path) }
+        assert until(mut s, mut x, { s => s.awaited.is_empty() })
+        assert s.docs.len() == 2 && s.docs[0].visits == [1] && s.docs[1].visits == [1] && s.left == [(2, false)] && s.visits.is_empty()
+        s.left = []
+        does(mut s, .Act(FIRST, .Close))
+        assert s.left == [(1, true)]
+        assert quit(mut s, move x)
+    }
+}
+
+test "a text from a pipe is not saved anywhere" {
+    let s = with([])
+    let id = s.put(Doc.of_pipe(b"one\r\ntwo\r\n".to_vec()))
+    assert s.docs[0].changed && s.docs[0].form.ending == .CrLf && text_of(s.docs[0]) == "one\ntwo\n"
+    does(mut s, .Act(id, .Close))
+    assert !s.docs[0].box.is_empty()
+    assert !Doc.of_pipe([]).changed
+}

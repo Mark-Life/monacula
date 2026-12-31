@@ -1,8 +1,11 @@
 /// monacula [--theme THEME] [FILE[:LINE[:COLUMN]]]...   a window for each file; none: an empty text
+/// monacula --wait FILE...                              the same: for `git commit`. It ends with its last window
+/// monacula -                                           what comes through a pipe
 /// monacula --shot PNG FILE                             a picture, no window
 /// monacula --defaults [ENDING]...                      which app opens .md, .txt and so on
 /// monacula --default-for ENDING...                     this app from now on, only if you say so here
 /// monacula --default-back [ENDING]...                  the app of before again
+/// monacula --install-command [FOLDER]                  macOS: the command for the terminal, see mac/monacula.c
 /// monacula --version | --help
 /// MONACULA_TIMES=FILE: when each step of the start was done. See native/times.m and mac/times.ts.
 namespace monacula.app
@@ -20,6 +23,8 @@ pub extern service Panels {
 
 pub extern service Times { fn mark(point: u64) = "times_mark"; }
 
+/// No pipe gives more.
+const PIPED: u64 = 268_435_456
 const MAIN: u64 = 1
 const FILE: u64 = 2
 const FONTS: u64 = 3
@@ -28,7 +33,7 @@ const FONTS: u64 = 3
 const PROMPT: u64 = 200_000_000
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times, Menus, Dress, Door } {
         Times.mark(MAIN)
         let args = std.os.args()
         let (theme, fixed) = (monacula.colors.Theme.dark(), false)
@@ -45,10 +50,16 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if code == 0 { std.sys.Stdio.write_out(words)? } else { std.sys.Stdio.eprintln(words) }
             return code
         }
+        if args.len() > 0 && args[0] == "--install-command" {
+            let (ok, words) = put_command(bundle(), args.get(1) ?? "", std.sys.Env.var("HOME") ?? "")
+            std.sys.Stdio.eprintln(words)
+            return if ok { 0 } else { 1 }
+        }
+        if args.len() > 1 && args[0] == "--wait" { args = args.slice(1, args.len()) }
         let s = State.new(theme)
         s.home = std.sys.Env.var("HOME") ?? ""
         let picture = args.len() == 3 && args[0] == "--shot"
-        if !picture && args.len() > 0 && args[0].starts_with("-") { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
+        if !picture && args.len() > 0 && args[0].starts_with("-") && args[0] != "-" { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
         let x = Store.new()
         if !picture {
             s.fixed = fixed
@@ -59,15 +70,16 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if !own.is_empty() { s.recent = join(own, "recent.json") }
             s.ask_own()
         }
-        let wrong = s.open_all(mut x, if picture { args.slice(2, 3) } else { args.slice(0, args.len()) }, if picture { std.u64.MAX } else { PROMPT })
+        let wrong = s.open_all(mut x, if picture { args.slice(2, 3) } else { args.filter({ a => a != "-" }) }, if picture { std.u64.MAX } else { PROMPT })
         if wrong { Rights.leave_within(0); s.shut(move x); return 1 }
+        if args.contains("-") && !picture { let _ = s.put(Doc.of_pipe(std.sys.Stdio.read_all_bytes(PIPED)?.view_of().to_vec())) }
         if picture { s.shut(move x); return shot(mut s, args[1]) }
         if !s.docs.is_empty() { Times.mark(FILE) }
         window(mut s, move x, own)
     }
 }
 
-const HELP: str = "usage: $COMMAND [--theme THEME] [FILE[:LINE[:COLUMN]]]...\n       $COMMAND --defaults [ENDING]... | --default-for ENDING... | --default-back [ENDING]..."
+const HELP: str = "usage: $COMMAND [--theme THEME] [--wait] [FILE[:LINE[:COLUMN]]]... | -\n       $COMMAND --defaults [ENDING]... | --default-for ENDING... | --default-back [ENDING]...\n       $COMMAND --install-command [FOLDER]"
 
 /// The files of the command line, in their order. A file that takes long gets its window without the text. True when one cannot be opened: the reason is on the error output.
 fn State.open_all(mut s: State, mut x: Store, paths: Vec<str>, patience: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Rights } {

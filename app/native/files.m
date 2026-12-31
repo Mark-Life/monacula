@@ -12,8 +12,9 @@ static IMP fronted;
 
 void times_mark(uint64_t point);
 
-static void ask(const char *path) {
-    [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
+// NULL only wakes the loop, also from another thread.
+void files_ask(const char *path) {
+    if (path) [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
     // The loop waits for events, so it gets one.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
@@ -22,12 +23,12 @@ static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *ur
     (void)self, (void)cmd, (void)app;
     times_mark(0);
     // An address of a website is no file: then as if nothing was named.
-    for (NSURL *u in urls) ask(u.isFileURL ? u.fileSystemRepresentation : "");
+    for (NSURL *u in urls) files_ask(u.isFileURL ? u.fileSystemRepresentation : "");
 }
 
 static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
     (void)self, (void)cmd, (void)app;
-    ask("");
+    files_ask("");
     return YES;
 }
 
