@@ -1,0 +1,184 @@
+/// A selection with an ink of its own: each letter, what it stands on, and what lies below it.
+namespace monacula.view.paint
+
+const RED: monacula.colors.Rgb = monacula.colors.Rgb { r: 0xdc, g: 0x1f, b: 0x3a }
+const WHITE: monacula.colors.Rgb = monacula.colors.Rgb { r: 255, g: 255, b: 255 }
+
+/// One character in the frame, and the color of its cell.
+@derive(Eq)
+struct Letter { row: f32, column: f32, text: str, ink: monacula.colors.Rgb, ground: monacula.colors.Rgb }
+
+fn blood(s: str, lang: str = "blood") -> Frame {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named(lang) ?? monacula.colors.PLAIN, std.bytes.of_str(s))
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 65_536) {}
+    let f = frame(move c, true)
+    f.pane.focused = true
+    f
+}
+
+/// 8 bits of what the frame holds as linear light.
+priv fn bits(x: f16) -> u8 {
+    let c = x.to_f64()
+    std.f64.round((if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055 }) * 255.0).to_u8()
+}
+
+priv fn fill(q: ui.engine.QuadInst) -> monacula.colors.Rgb {
+    let c = std.simd.f16x4.to_array(q.fill)
+    monacula.colors.Rgb { r: bits(c[0]), g: bits(c[1]), b: bits(c[2]) }
+}
+
+/// Without carets and lines below the text: only what is as high as a row.
+fn letters(f: Frame) -> Vec<Letter> {
+    let (fb, _) = painted(f)
+    let gutter = f.pane.gutter(f.c, f.look)
+    let out: Vec<Letter> = []
+    for x in inks(f, false) {
+        monacula.view.cells(x.text, monacula.view.Spot {}, 4) { c =>
+            let column = x.column + c.column.to_f32()
+            let ground = f.theme.ground
+            for q in fb.quads {
+                let at = std.simd.f32x4.to_array(q.rect)
+                let (left, mid) = (at[0] - gutter, column * 8.0 + 4.0)
+                if at[3] >= 16.0 && left < mid && mid < left + at[2] && at[1] <= x.row * 18.0 + 9.0 && at[1] + at[3] > x.row * 18.0 + 9.0 { ground = fill(q) }
+            }
+            let s = x.text[c.at..c.at + c.len]
+            if s != " " { out.push(Letter { row: x.row, column, text: s.clone(), ink: .hex(x.color[0].to_u32() * 65536 + x.color[1].to_u32() * 256 + x.color[2].to_u32()), ground }) }
+            true
+        }
+    }
+    out.sort_by_key() { x => monacula.view.whole((x.row * 1000.0 + x.column).to_f64()) }
+    out
+}
+
+fn text_of(all: Vec<Letter>) -> str { let s = ""; for x in all { s.push(x.text) }; s }
+
+const HARD: str = "fn\tf(日é: u8) \u{5d0}\u{5d1}1 // e\u{301}\n  \"$$x\" 🙂 a"
+
+test "the ink changes exactly at the edges of the selection, and no letter moves" {
+    for wrap in [false, true] {
+        let f = blood(HARD)
+        f.look.wrap = wrap
+        f.pane.apply(f.c, f.look, .Size(ui.Size { w: if wrap { 160.0 } else { W }, h: H }))
+        f.pane.go(0, 0)
+        let bare = letters(f)
+        assert !std.slice.any(bare.view_of()) { x => x.ground == RED }
+        let t = f.c.text()
+        let stops: Vec<u64> = [0]
+        while stops[stops.len() - 1] < t.len() { stops.push(monacula.view.right_of(t, stops[stops.len() - 1])) }
+        for i in 0..stops.len() { for k in i + 1..stops.len() {
+            f.pane.go(stops[i], stops[k])
+            let now = letters(f)
+            assert now.len() == bare.len()
+            let chosen = ""
+            for n in 0..now.len() {
+                assert now[n].row == bare[n].row && now[n].column == bare[n].column && now[n].text == bare[n].text
+                assert (now[n].ink == WHITE && now[n].ground == RED) || (now[n].ink == bare[n].ink && now[n].ground != RED)
+                if now[n].ground == RED { chosen.push(now[n].text) }
+            }
+            // Letters of the stretch from right to left stand in another order than in the text.
+            let want: Vec<u8> = []
+            t.read(monacula.text.Range { from: stops[i], to: stops[k] }, mut want)
+            want.retain() { b => b > ' ' }
+            let got = std.bytes.of_str(chosen)
+            want.sort()
+            got.sort()
+            assert want == got
+        } }
+    }
+}
+
+test "many selections in one line, a block caret at the start of one, and the main one between others" {
+    let f = blood("let a = b + c")
+    let all = [monacula.view.Caret.of(0, 2), monacula.view.Caret.of(9, 4), monacula.view.Caret.of(10, 13)]
+    f.look.caret = .Block
+    for main in 0..3u64 {
+        f.pane.set_carets(monacula.view.Carets { list: all.to_vec(), main })
+        let now = letters(f)
+        assert text_of(now) == "leta=b+c"
+        for x in now {
+            // The caret of the second one stands on `a`.
+            if x.text == "a" { assert x.ink == f.theme.ground && x.ground == f.theme.caret; continue }
+            assert (x.ground == RED) == (x.text != "t") && (x.ink == WHITE) == (x.text != "t")
+        }
+    }
+}
+
+test "a caret below a selected character is white, one behind the selection has its own color" {
+    let f = blood("abcd")
+    f.look.caret = .Underline
+    for back in [true, false] {
+        if back { f.pane.go(3, 1) } else { f.pane.go(1, 3) }
+        let (fb, _) = painted(f)
+        assert fill(fb.quads[fb.quads.len() - 1]) == if back { WHITE } else { f.theme.caret }
+    }
+}
+
+test "a selection with an ink lies over matches and brackets; without one it is as before" {
+    let f = blood("(ab) ab")
+    f.pane.set_marks([monacula.view.Mark { at: monacula.text.Range { from: 1, to: 3 }, here: true }, monacula.view.Mark { at: monacula.text.Range { from: 5, to: 7 } }])
+    f.pane.go(4, 0)
+    let (e, look) = (monacula.colors.Engine.new(), f.look)
+    while !f.pane.work(mut f.c, look, mut e, 65_536) {}
+    let now = letters(f)
+    for i in 0..4u64 { assert now[i].ground == RED && now[i].ink == WHITE }
+    assert now[4].ground == f.theme.find && now[4].ink != WHITE
+    f.theme.wear(monacula.colors.BLOOD, monacula.colors.Style {})
+    let old = letters(f)
+    assert old[0].ground == f.theme.bracket && old[1].ground == f.theme.find_here && old[4].ground == f.theme.find
+    f.pane.set_marks([])
+    f.pane.go(1, 4)
+    for x in letters(f) { assert x.ground != RED && x.ink != WHITE }
+}
+
+test "a pane without focus has a calmer selection, and each letter on it can be read in every style of day and night" {
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
+        let f = blood("let x = \"a\" // b")
+        f.theme = t.clone()
+        f.pane.go(0, f.c.text().len())
+        f.pane.focused = false
+        for x in letters(f) { assert x.ground != RED && x.ground != t.ground && x.ink.contrast(x.ground) >= 4.5 && x.ground.contrast(t.ground) < RED.contrast(t.ground) }
+    }
+}
+
+test "in Markdown each line follows its own language" {
+    let f = blood("a\n```blood\nlet b\n```\nc", "markdown")
+    f.pane.go(0, f.c.text().len())
+    for x in letters(f) { assert (x.ground == RED && x.ink == WHITE) == (x.row == 2.0) && (x.row == 2.0 || x.ground == f.theme.select) }
+}
+
+test "a line below an error is white on the selection, and red beside it" {
+    let f = blood("abcdef")
+    f.c.set_notes("test", ONLY_LINES, [on(0, 6, .Error)])
+    f.pane.go(2, 4)
+    let (fb, _) = painted(f)
+    let gutter = f.pane.gutter(f.c, f.look)
+    let white: u64 = 0
+    for q in fb.quads {
+        let at = std.simd.f32x4.to_array(q.rect)
+        if at[3] != 1.25 { continue }
+        let inside = at[0] - gutter >= 16.0 && at[0] - gutter < 32.0
+        assert fill(q) == if inside { WHITE } else { f.theme.error }
+        if inside { white += 1 }
+    }
+    assert white == 8
+}
+
+test "a theme alone can give the ink, for all languages, and a style goes before it" {
+    let ink = monacula.colors.Rgb.hex(0x00ff00)
+    for lang in ["typescript", "blood"] {
+        let f = blood("let a", lang)
+        f.theme.select_ink = .Some(ink)
+        f.pane.go(0, 5)
+        for x in letters(f) { assert if lang == "blood" { x.ink == WHITE && x.ground == RED } else { x.ink == ink && x.ground == f.theme.select } }
+    }
+}
+
+test "a draft of an input method beside a selection keeps the inks" {
+    let f = blood("let abc")
+    f.pane.set_carets(monacula.view.Carets { list: [monacula.view.Caret.of(0, 3), monacula.view.Caret.of(5, 5)], main: 1 })
+    f.pane.apply(f.c, f.look, .Compose { text: "ni", caret: 2 })
+    let now = letters(f)
+    assert text_of(now) == "letanibc"
+    for i in 0..8u64 { assert (now[i].ground == RED && now[i].ink == WHITE) == (i < 3) }
+}

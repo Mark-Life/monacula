@@ -1,4 +1,4 @@
-/// Inks for the code of one language, over any theme: ground, caret, selection and the like stay those of the theme.
+/// Inks for the code of one language, over any theme: ground, caret and the like stay those of the theme.
 namespace monacula.colors
 
 /// The inks of a kind and of all kinds below it. `none` is text without a kind.
@@ -6,6 +6,10 @@ namespace monacula.colors
 pub struct Row { pub kind: str = "", pub dark: Ink = Ink {}, pub light: Ink = Ink {} }
 
 fn Row.ink(r: Row, dark: bool) -> Ink { if dark { r.dark } else { r.light } }
+
+/// What lies under selected code, and the one ink of all letters on it.
+@derive(Copy, Eq)
+pub struct Select { pub ground: Rgb = Rgb {}, pub ink: Rgb = Rgb {} }
 
 /// Later rows go over earlier ones. What no row names keeps the ink of the theme.
 @derive(Eq)
@@ -15,10 +19,12 @@ pub struct Style {
     pub dark: Rgb = Rgb {}
     pub light: Rgb = Rgb { r: 255, g: 255, b: 255 }
     pub rows: Vec<Row> = []
+    /// The same on each ground, as it brings its own. `None`: the selection of the theme.
+    pub select: Option<Select> = .None
 }
 
 @derive(Eq)
-struct Worn { lang: Lang, style: Style, inks: Vec<Ink> }
+struct Worn { lang: Lang, style: Style, inks: Vec<Ink>, select: Option<Select> }
 
 /// More contrast than this no text needs.
 priv const ENOUGH: f64 = 4.5
@@ -26,11 +32,15 @@ priv const ENOUGH: f64 = 4.5
 priv const ON_LINE: f64 = 0.7
 /// And this part on a selection, a match and a bracket.
 priv const ON_MARK: f64 = 0.6
+/// How much of the selection of a style is left while the view has no focus.
+priv const IDLE: u8 = 160
 
-/// Paints the code of `lang` in `style`. A style without rows is the look of the theme itself.
+/// Paints the code of `lang` in `style`. An empty style is the look of the theme itself.
 pub fn Theme.wear(mut t: Theme, lang: Lang, style: Style) {
     t.worn.retain() { w => w.lang != lang }
-    if !style.rows.is_empty() { t.worn.push(Worn { lang, style: style.clone(), inks: t.inks_of(style) }) }
+    if style.rows.is_empty() && style.select is .None { return }
+    let select = style.select.map { move x => Select { ground: x.ground, ink: if t.least > 0.0 { x.ink.on(x.ground) } else { x.ink } } }
+    t.worn.push(Worn { lang, style: style.clone(), inks: t.inks_of(style), select })
 }
 
 /// What `wear` gave this language.
@@ -40,9 +50,19 @@ pub fn Theme.style(t: Theme, lang: Lang) -> Style {
 }
 
 /// The ink of a kind in the code of one language.
-pub fn Theme.ink_in(t: Theme, lang: Lang, k: Kind) -> Ink {
-    for w in t.worn { if w.lang == lang { return w.inks[k.id.to_u64()] } }
-    t.ink(k)
+pub fn Theme.ink_in(t: Theme, lang: Lang, k: Kind) -> Ink { t.inks_in(lang)[k.number()] }
+
+/// The inks of all kinds in the code of one language, by their number.
+pub fn Theme.inks_in(t: Theme, lang: Lang) -> [Ink] from { t } {
+    for i in 0..t.worn.len() { if t.worn[i].lang == lang { return t.worn[i].inks.view_of() } }
+    t.inks.view_of()
+}
+
+/// The ground of a selection in the code of one language, and the ink of the letters on it if they do not keep their own.
+pub fn Theme.selection(t: Theme, lang: Lang, focused: bool) -> (Rgb, Option<Rgb>) {
+    let (ground, idle, ink) = (t.select, t.select_idle, t.select_ink)
+    for w in t.worn { if w.lang == lang { if w.select is .Some(x) { ground = x.ground; idle = t.ground.mix(x.ground, IDLE); ink = .Some(x.ink) } } }
+    if focused { (ground, ink) } else { (idle, ink.map { move x => x.on(idle) }) }
 }
 
 /// Call it after a change of an ink or of a ground: that of the text, a line, a selection or a match.
@@ -61,18 +81,21 @@ pub fn Style.theme(s: Style, dark: bool) -> Theme {
     for r in s.rows { if r.kind == "none" { text = r.ink(dark).color } }
     let t = colored(Theme.plain(s.name, dark, ground, text))
     t.worn = []
+    if s.select is .Some(x) { t.select = x.ground; t.select_idle = ground.mix(x.ground, IDLE); t.select_ink = .Some(x.ink) }
     for r in s.rows { set_below(mut t.inks, r.kind, r.ink(dark)) }
     t
 }
 
 priv fn Theme.inks_of(t: Theme, s: Style) -> Vec<Ink> {
     let inks = t.inks.clone()
+    // No ink of a kind lies on a selection that has its own.
+    let select = if s.select is .None { t.under_select() } else { t.ground }
     let home = if t.dark { s.dark } else { s.light }
     for r in s.rows {
         let ink = r.ink(t.dark)
         let least = std.num.min(ink.color.contrast(home), ENOUGH)
         let (line, mark) = (least * ON_LINE, least * ON_MARK)
-        ink.color = away(ink.color, t.dark, [(t.ground, least), (t.line, line), (t.added, line), (t.removed, line), (t.select, mark), (t.find, mark), (t.find_here, mark), (t.bracket, mark)])
+        ink.color = away(ink.color, t.dark, [(t.ground, least), (t.line, line), (t.added, line), (t.removed, line), (select, mark), (t.find, mark), (t.find_here, mark), (t.bracket, mark)])
         if t.least > 0.0 { ink.color = t.sharp(ink.color) }
         set_below(mut inks, r.kind, ink)
     }

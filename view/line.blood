@@ -65,20 +65,64 @@ pub fn Part.seen(p: Part) -> monacula.text.Range {
 
 /// A mark behind bytes `r` of the text, with `round` corners and a little lower than the line. It covers one cell more when it goes on in the next line.
 pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, r: monacula.text.Range, fill: ui.Color, round: bool = false) {
-    let (ends, seen) = (p.to == p.at.to, p.seen())
-    if r.from >= r.to || r.from >= seen.to || r.to <= seen.from { return }
+    if !p.shows(r) { return }
+    let (a, b) = p.ends(r, look)
+    p.fill(mut v, y, look, slot, (a.column, b.column), fill, round)
+}
+
+priv fn Part.fill<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, columns: (u64, u64), fill: ui.Color, round: bool) {
     let least = if p.turns.is_empty() { slot.first(look).saturating_sub(1) } else { 0 }
-    let a = std.num.max(p.column(r.from, look), least)
-    let b = std.num.max(p.column(r.to, look) + (if ends && r.to > p.at.to { 1 } else { 0 }), a)
+    let a = std.num.max(columns.0, least)
+    let b = std.num.max(columns.1, a)
     let inset: f32 = if round { 1.0 } else { 0.0 }
     placed(p.turns, monacula.text.Range { from: a, to: b }) { x => rect(mut v, slot.x(look, x.from), y + inset, (x.to - x.from).to_f32() * look.wide(), look.row() - 2.0 * inset, fill, 3.0 * inset) }
 }
 
-/// The column of a byte of the text; those off the screen give one near its edge.
-fn Part.column(p: Part, at: u64, look: Look) -> u64 {
-    if at <= p.at.from + p.start.at { return p.start.column }
-    walk(p.text, p.start, look.stop(), std.num.min(at, p.to) - p.at.from, p.last).column
+/// Some of these bytes were read.
+pub fn Part.shows(p: Part, r: monacula.text.Range) -> bool { let seen = p.seen(); r.from < r.to && r.from < seen.to && r.to > seen.from }
+
+/// Where bytes start and end. A line break has one cell.
+priv fn Part.ends(p: Part, r: monacula.text.Range, look: Look) -> (Spot, Spot) {
+    let to = p.spot(r.to, look)
+    (p.spot(r.from, look), if p.to == p.at.to && r.to > p.at.to { Spot { at: to.at, column: to.column + 1 } } else { to })
 }
+
+/// Characters in one ink, whatever their kind.
+@derive(Copy)
+pub struct Over { from: Spot, to: Spot, ink: ui.Color }
+
+/// Selected bytes of a row, in order, on their ground. If a selection has an ink, `over` gets its characters.
+pub fn Part.select<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, all: [monacula.text.Range], colors: (monacula.colors.Rgb, Option<monacula.colors.Rgb>), mut over: Vec<Over>) {
+    let far = std.u64.MAX
+    for r in all {
+        if !p.shows(r) { continue }
+        let (from, to) = p.ends(r, look)
+        p.fill(mut v, y, look, slot, (from.column, to.column), color(colors.0), false)
+        if colors.1 is .Some(ink) { over.push(Over { from, to: if r.to < p.seen().to { to } else { Spot { at: far, column: far } }, ink: color(ink) }) }
+    }
+}
+
+/// Cuts a piece of a row where its ink changes. `over` is in order.
+fn split(over: [Over], from: Spot, to: Spot, ink: ui.Color, f: |Spot, Spot, ui.Color| -> ()) {
+    let at = from
+    for x in over {
+        if x.to.column <= at.column { continue }
+        if x.from.column >= to.column { break }
+        if x.from.column > at.column { f(at, x.from, ink); at = x.from }
+        let end = if x.to.column < to.column { x.to } else { to }
+        f(at, end, x.ink)
+        at = end
+    }
+    if at.column < to.column { f(at, to, ink) }
+}
+
+/// The place of a byte of the text; those off the screen give one near its edge.
+priv fn Part.spot(p: Part, at: u64, look: Look) -> Spot {
+    if at <= p.at.from + p.start.at { return p.start }
+    walk(p.text, p.start, look.stop(), std.num.min(at, p.to) - p.at.from, p.last)
+}
+
+fn Part.column(p: Part, at: u64, look: Look) -> u64 { p.spot(at, look).column }
 
 /// A line of one point below bytes `r`.
 fn Part.underline<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, r: monacula.text.Range, ink: ui.Color) {
@@ -93,40 +137,40 @@ pub fn Part.end(p: Part, look: Look, slot: Slot) -> f32 { slot.x(look, p.column(
 priv fn Part.is_wide(p: Part, r: Run) -> bool { r.cells == 2 && p.text.byte(r.from - p.start.at) >= 0xE1u8 }
 
 /// The text in its colors.
-pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: [(Spot, Spot)], mut all: Vec<Run>) {
+pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, over: [Over], mut all: Vec<Run>) {
     let near = c.token_at(p.line, p.start.at)
     let tokens = c.tokens(p.line)
-    p.paint_with(mut v, tokens[near.k..tokens.len], near.at, c.hold().saturating_sub(p.at.from), y, look, theme, slot, under, mut all, c.lang_at(p.line))
+    p.paint_with(mut v, tokens[near.k..tokens.len], near.at, c.hold().saturating_sub(p.at.from), y, look, theme, slot, over, mut all, c.lang_at(p.line))
 }
 
-/// `tokens` start at byte `first` of the line, and end at `plain`. Each character of `under`, from its first to its second place, takes the color of the ground.
-fn Part.paint_with<Msg>(p: Part, mut v: ui.View<Msg>, tokens: [monacula.colors.Token], first: u64, plain: u64, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: [(Spot, Spot)], mut all: Vec<Run>, lang: monacula.colors.Lang = monacula.colors.PLAIN) {
-    let cell = look.wide()
+/// `tokens` start at byte `first` of the line, and end at `plain`. The characters of `over` take its ink.
+fn Part.paint_with<Msg>(p: Part, mut v: ui.View<Msg>, tokens: [monacula.colors.Token], first: u64, plain: u64, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, over: [Over], mut all: Vec<Run>, lang: monacula.colors.Lang = monacula.colors.PLAIN) {
     all.clear()
     runs(p.text, p.start, tokens, first, theme, look.stop(), p.last, plain, mut all, lang)
+    let inks = theme.inks_in(lang)
+    let k: u64 = 0
     for r in all {
-        let ink = theme.ink_in(lang, r.kind)
+        let ink = inks[r.kind.number()]
         let face = if p.is_wide(r) { look.wide_face ?? face_of(look, ink) } else { face_of(look, ink) }
+        while k < over.len && over[k].to.at <= r.from { k += 1 }
         let paint = color(ink.color)
-        let x = slot.x(look, r.column)
-        if ink.underline { rect(mut v, x, std.f32.round(y + (look.row() + look.size_pt) / 2.0 + 1.0), r.cells.to_f32() * cell, 1.0, paint, 0.0) }
-        if p.turns.len() > 0 && p.turn_paint(mut v, r, y, look, slot, face, paint, under, color(theme.ground)) { continue }
-        if under.len == 0 { put(mut v, p.text[r.from - p.start.at..r.to - p.start.at], x, y, (r.cells + 2).to_f32() * cell, look, face, paint); continue }
-        let at = Spot { at: r.from, column: r.column }
-        for u in under {
-            if u.0.at < at.at || u.0.at >= r.to { continue }
-            for part in [(at, u.0, paint), (u.0, u.1, color(theme.ground))] {
-                if part.0.at < part.1.at { put(mut v, p.text[part.0.at - p.start.at..part.1.at - p.start.at], slot.x(look, part.0.column), y, (part.1.at - part.0.at + 2).to_f32() * cell, look, face, part.2) }
-            }
-            at = u.1
-        }
-        if at.at < r.to { put(mut v, p.text[at.at - p.start.at..r.to - p.start.at], slot.x(look, at.column), y, (if at.at == r.from { r.cells } else { r.to - at.at } + 2).to_f32() * cell, look, face, paint) }
+        let (from, to) = (Spot { at: r.from, column: r.column }, Spot { at: r.to, column: r.column + r.cells })
+        if k == over.len || over[k].from.at >= r.to { p.piece(mut v, from, to, y, look, slot, face, paint, ink.underline); continue }
+        split(over[k..over.len], from, to, paint) { a, b, paint => p.piece(mut v, a, b, y, look, slot, face, paint, ink.underline) }
     }
 }
 
+@inline
+priv fn Part.piece<Msg>(p: Part, mut v: ui.View<Msg>, from: Spot, to: Spot, y: f32, look: Look, slot: Slot, face: u8, paint: ui.Color, underline: bool) {
+    let (cell, x, cells) = (look.wide(), slot.x(look, from.column), to.column - from.column)
+    if underline { rect(mut v, x, std.f32.round(y + (look.row() + look.size_pt) / 2.0 + 1.0), cells.to_f32() * cell, 1.0, paint, 0.0) }
+    if p.turns.len() > 0 && p.turn_paint(mut v, Run { from: from.at, to: to.at, column: from.column, cells }, y, look, slot, face, paint) { return }
+    put(mut v, p.text[from.at - p.start.at..to.at - p.start.at], x, y, (cells + 2).to_f32() * cell, look, face, paint)
+}
+
 /// Paints a run that has text from right to left: false if this one has none. Letters of Hebrew stand alone, each in its cell.
-/// Those of Arabic and the like join, so a word is drawn as a whole, from the right edge of its cells. The characters of `under` take the ink `ground`.
-priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look: Look, slot: Slot, face: u8, ink: ui.Color, under: [(Spot, Spot)], ground: ui.Color) -> bool {
+/// Those of Arabic and the like join, so a word is drawn as a whole, from the right edge of its cells.
+priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look: Look, slot: Slot, face: u8, ink: ui.Color) -> bool {
     let all = monacula.text.Range { from: r.column, to: r.column + r.cells }
     if !(std.slice.any(p.turns.view_of()) { x => x.from < all.to && x.to > all.from }) { return false }
     let s = p.text[r.from - p.start.at..r.to - p.start.at]
@@ -135,12 +179,11 @@ priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look:
     let word = Run {}
     cells(s, Spot { at: r.from, column: r.column }, look.stop()) { c =>
         let lead = b[c.at - r.from]
-        let marked = std.slice.any(under) { u => u.0.at == c.at }
         let joins = lead >= 0xD8u8 && lead <= 0xDFu8 && caret_cells(p.turns, monacula.text.Range { from: c.column, to: c.column + c.width }).1
-        if !joins || marked { p.word_paint(mut v, word, y, look, slot, face, ink); word = Run {} }
+        if !joins { p.word_paint(mut v, word, y, look, slot, face, ink); word = Run {} }
         let one = Run { from: c.at, to: c.at + c.len, column: c.column, cells: c.width }
         if lead == ' ' || lead == '\t' { return true }
-        if !joins || marked { p.word_paint(mut v, one, y, look, slot, face, if marked { ground } else { ink }) } else if word.to == c.at { word.to = one.to; word.cells += c.width } else { p.word_paint(mut v, word, y, look, slot, face, ink); word = one }
+        if !joins { p.word_paint(mut v, one, y, look, slot, face, ink) } else if word.to == c.at { word.to = one.to; word.cells += c.width } else { p.word_paint(mut v, word, y, look, slot, face, ink); word = one }
         true
     }
     p.word_paint(mut v, word, y, look, slot, face, ink)

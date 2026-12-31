@@ -11,24 +11,23 @@ pub struct Brush {
     place: u64
     line: u64
     select: monacula.text.Range
-    chosen: ui.Color
     draft: Option<Composed>
     pair: Option<monacula.code.Pair>
     /// Kept from row to row for their memory.
-    spots: Vec<(Spot, Spot)> = []
+    chosen: Vec<monacula.text.Range> = []
+    over: Vec<Over> = []
     all: Vec<Run> = []
     /// Parts of notes that may still be drawn.
     left: u64 = PARTS
 }
 
-pub fn Brush.of(c: monacula.code.Code, p: Pane, theme: monacula.colors.Theme, caret: bool) -> Brush {
+pub fn Brush.of(c: monacula.code.Code, p: Pane, caret: bool) -> Brush {
     let t = c.text()
     let select = p.chosen(t)
     let place = p.caret_byte(t)
     Brush {
         caret, place, line: t.line_of(place), select
         bare: select.from == select.to || p.draft is .Some(_)
-        chosen: color(if p.focused { theme.select } else { theme.select_idle })
         draft: p.composed(t)
         pair: if caret && p.focused && p.draft is .None { p.pair(c) } else { .None }
     }
@@ -54,32 +53,46 @@ pub fn Brush.row<Msg>(mut b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, 
     let seen = if own || others.len == 0 { others } else { p.others_in(part.seen()) }
     let marks = p.marks_in(if own { monacula.text.Range { from: t.line(b.line).from, to: t.line(b.line).next } } else { part.seen() })
     for m in marks { if !m.here { part.band(mut v, x.y, look, slot, on_line(b.draft, own, m.at), color(theme.find)) } }
-    part.band(mut v, x.y, look, slot, on_line(b.draft, own, b.select), b.chosen)
-    for o in seen { part.band(mut v, x.y, look, slot, on_line(b.draft, own, o.at), b.chosen) }
+    b.chosen.clear()
+    b.over.clear()
+    let main = on_line(b.draft, own, b.select)
+    if part.shows(main) { b.chosen.push(main) }
+    for o in seen { let r = on_line(b.draft, own, o.at); if part.shows(r) { b.chosen.push(r) } }
+    if b.chosen.len() > 1 { b.chosen.sort_by_key() { r => r.from } }
+    let colors: (monacula.colors.Rgb, Option<monacula.colors.Rgb>) = if b.chosen.is_empty() { (theme.select, .None) } else { theme.selection(c.lang_at(x.line), p.focused) }
+    // One with an ink lies over all other marks, as the ink was made for its ground.
+    if colors.1 is .None { part.select(mut v, x.y, look, slot, b.chosen, colors, mut b.over) }
     for m in marks { if m.here { part.band(mut v, x.y, look, slot, on_line(b.draft, own, m.at), color(theme.find_here)) } }
     if b.pair is .Some(two) { for at in [two.open, two.close] { part.band(mut v, x.y, look, slot, monacula.text.Range { from: at, to: at + 1 }, color(theme.bracket)) } }
-    if !own && !c.notes().is_empty() { part.note_lines(mut v, c.notes(), x.y, look, slot, theme, mut b.left) }
+    if colors.1 is .Some(_) { part.select(mut v, x.y, look, slot, b.chosen, colors, mut b.over) }
+    if !own && !c.notes().is_empty() { part.note_lines(mut v, c.notes(), x.y, look, slot, theme, b.over, mut b.left) }
     // Between CR and LF the caret stands at the end of the line.
     let byte = if b.draft is .Some(d) && own { d.caret } else { std.num.min(b.place, l.to).saturating_sub(l.from) }
     let bytes: Vec<u64> = if here { [byte] } else { [] }
     for o in seen { if b.caret && o.head() >= l.from && o.head() <= l.to { bytes.push(if b.draft is .Some(d) && own { d.at(o.head()) } else { o.head() - l.from }) } }
     if bytes.len() > 1 { bytes.sort(); bytes.dedup() }
-    b.spots.clear()
     for at in bytes {
         if !p.focused || !p.blink.lit || at < slot.from.at || (at >= slot.to && !x.ends) { continue }
         let found = match b.draft { .Some(d) if own => caret_spots(d.text, 0, [], l, look, part.last, at), _ => caret_spots(t, x.line, p.rulers, l, look, part.last, at) }
         let .Some(two) = found else { continue }
         let (start, next) = two
+        // A line below a selected character has to be seen on its ground.
+        let ink = color(theme.caret)
+        if look.caret == .Underline { for o in b.over { if o.from.at <= start.at && start.at < o.to.at { ink = o.ink } } }
         let (cells, right) = caret_cells(part.turns, monacula.text.Range { from: start.column, to: std.num.max(next.column, start.column + 1) })
-        caret_mark(mut v, look, slot.x(look, if right && look.caret == .Bar { cells.to } else { cells.from }), x.y, (cells.to - cells.from).to_f32() * look.wide(), color(theme.caret))
-        if look.caret == .Block && next.at > start.at { b.spots.push(two) }
+        caret_mark(mut v, look, slot.x(look, if right && look.caret == .Bar { cells.to } else { cells.from }), x.y, (cells.to - cells.from).to_f32() * look.wide(), ink)
+        if look.caret == .Block && next.at > start.at {
+            // Before a selection that starts here: the first one gives the ink.
+            let k = std.slice.partition_point(b.over.view_of()) { x => x.from.at < start.at }
+            b.over.insert(k, Over { from: start, to: next, ink: color(theme.ground) }) catch { _ => () }
+        }
     }
     match b.draft {
         .Some(d) if own => {
-            part.paint_with(mut v, d.tokens(c), 0, d.at(c.hold()), x.y, look, theme, slot, b.spots, mut b.all, c.lang_at(x.line))
+            part.paint_with(mut v, d.tokens(c), 0, d.at(c.hold()), x.y, look, theme, slot, b.over, mut b.all, c.lang_at(x.line))
             part.underline(mut v, x.y, look, slot, monacula.text.Range { from: d.from, to: d.to }, color(theme.text()))
         }
-        _ => part.paint(mut v, c, x.y, look, theme, slot, b.spots, mut b.all)
+        _ => part.paint(mut v, c, x.y, look, theme, slot, b.over, mut b.all)
     }
     if here && !own && p.draft is .Some(d) { if caret_spots(t, x.line, p.rulers, l, look, part.last, byte) is .Some(two) { draft_over(mut v, d, slot.x(look, two.0.column), x.y, look, theme) } }
     if end && x.ends { part.end(look, slot) } else { slot.width }
