@@ -59,7 +59,14 @@ shut() {
 }
 keys() { xdotool key --clearmodifiers --delay 40 "$@"; sleep 0.3; }
 title() { xdotool getwindowname "$window"; }
-copied() { printf none | xclip -selection clipboard -i >/dev/null 2>&1; sleep 0.1; keys ctrl+a ctrl+c; timeout 3 xclip -selection clipboard -o || true; }
+# A slow machine needs a moment for it. The keys are pressed once: a lost key is a mistake.
+copied() {
+    printf none | xclip -selection clipboard -i >/dev/null 2>&1
+    tries=0; until [ "$(timeout 3 xclip -selection clipboard -o || true)" = none ] || [ $((tries += 1)) -gt 25 ]; do sleep 0.1; done
+    keys ctrl+a ctrl+c
+    tries=0; while [ "$(timeout 3 xclip -selection clipboard -o || true)" = none ] && [ $((tries += 1)) -lt 25 ]; do sleep 0.2; done
+    timeout 3 xclip -selection clipboard -o || true
+}
 
 open show docs/sample/queue.ts
 want 'show: the file is its title' docs/sample/queue.ts "$(title)"
@@ -67,8 +74,8 @@ want 'show: all of the text can be copied' "$(cat docs/sample/queue.ts)" "$(copi
 shut
 
 open chat docs/sample/answer.md
-tries=0
-until [ "$(copied)" = "$(cat docs/sample/answer.md)" ] || [ $((tries += 1)) -gt 20 ]; do sleep 0.3; done
+rounds=0
+until [ "$(copied)" = "$(cat docs/sample/answer.md)" ] || [ $((rounds += 1)) -gt 20 ]; do sleep 0.3; done
 want 'chat: all of the answer has come' "$(cat docs/sample/answer.md)" "$(copied)"
 shut
 
