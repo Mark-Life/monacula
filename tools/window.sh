@@ -4,10 +4,10 @@
 # Needs Xvfb, xmodmap, xprop, openbox, xdotool, xclip, ffmpeg and a Vulkan driver; the one of Mesa that needs no graphics card is enough.
 set -eu
 demo=$1 png=${2:-}
-work=$(cd "$(dirname "$0")/.." && pwd)/.deps/window
+# A folder for each run, so that two at once do not mix. It stays when something is wrong.
+work=$(cd "$(dirname "$0")/.." && pwd)/.deps/window/$$
 mkdir -p "$work"
 unset WAYLAND_DISPLAY XAUTHORITY
-rm -f "$work/screen"
 Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
 server=$!
 app= manager= bad=0 steps=0
@@ -104,3 +104,4 @@ click 700 300; fresh; type small; want 'typing after the window changed its size
 kill -0 $app
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
+rm -r "$work"
