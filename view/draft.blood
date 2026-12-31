@@ -1,0 +1,153 @@
+/// Text on its way: an input method or a dead key shows it at the caret before it is taken.
+/// It is drawn in its line, underlined, with the rest of the line behind it. It is not in the text and no step of undo.
+namespace monacula.view
+
+/// Goes in the place of the bytes `at`, which follow all changes of the text.
+struct Draft { at: monacula.text.Range, text: str, caret: u64 }
+
+fn Draft.place(d: Draft, t: monacula.text.Text) -> monacula.text.Range {
+    let to = std.num.min(d.at.to, t.len())
+    monacula.text.Range { from: std.num.min(d.at.from, to), to }
+}
+
+/// The line `line` with the draft in it, as a text of its own. Its bytes `[from, to)` are the draft, those up to `rest` of the line are hidden.
+struct Composed { line: u64, start: u64, from: u64, to: u64, rest: u64, caret: u64, text: monacula.text.Text }
+
+/// None also for a very long line: there the draft lies over the text.
+fn Pane.composed(p: Pane, t: monacula.text.Text) -> Option<Composed> {
+    let .Some(d) = p.draft else { return .None }
+    let at = d.place(t)
+    let line = t.line_of(at.from)
+    let l = t.line(line)
+    if l.to - l.from + d.text.len() >= LONG { return .None }
+    let rest = std.num.max(std.num.min(at.to, l.to), at.from)
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from, to: at.from }, mut b)
+    b.push_str(d.text)
+    let end: Vec<u8> = []
+    t.read(monacula.text.Range { from: rest, to: l.next }, mut end)
+    b.append_copy(end)
+    let from = at.from - l.from
+    .Some(Composed { line, start: l.from, from, to: from + d.text.len(), rest, caret: from + d.caret, text: monacula.text.Text.of(move b) })
+}
+
+/// Where a byte of the document is in this text.
+fn Composed.at(d: Composed, at: u64) -> u64 {
+    if at <= d.start { 0 } else if at <= d.start + d.from { at - d.start } else if at <= d.rest { d.to } else { std.num.min(at - d.rest + d.to, d.text.len()) }
+}
+
+/// Bytes that the draft hides give an empty range.
+fn Composed.range(d: Composed, r: monacula.text.Range) -> monacula.text.Range { monacula.text.Range { from: if r.from == d.start + d.from { d.to } else { d.at(r.from) }, to: d.at(r.to) } }
+
+/// The colors of the line, with none on the draft.
+fn Composed.tokens(d: Composed, c: monacula.code.Code) -> Vec<monacula.colors.Token> {
+    let out: Vec<monacula.colors.Token> = []
+    let (at, put) = (0u64, false)
+    let hidden = (d.from, d.rest - d.start)
+    for x in c.tokens(d.line) {
+        let end = at + x.len()
+        if at < hidden.0 { out.push(monacula.colors.Token.of(x.kind(), std.num.min(end, hidden.0) - at)) }
+        if !put && end >= hidden.0 { put = true; out.push(monacula.colors.Token.of(monacula.colors.NONE, d.to - d.from)) }
+        if end > hidden.1 { out.push(monacula.colors.Token.of(x.kind(), end - std.num.max(at, hidden.1))) }
+        at = end
+    }
+    out
+}
+
+fn Composed.cuts(d: Composed, look: Look, w: Wrap) -> Cuts { Cuts.of(d.text, 0, d.text.line(0), [], look, w) }
+
+/// The row, the line and the column of the caret on screen, in a draft that of its own caret.
+fn Pane.caret_at(p: Pane, c: monacula.code.Code, look: Look) -> At {
+    let t = c.text()
+    if p.composed(t) is .Some(d) {
+        let l = d.text.line(0)
+        let s = seek(d.text, l, look.stop(), d.caret, std.u64.MAX)
+        let cuts = d.cuts(look, p.rows.wrap)
+        let x = cuts.piece(d.text, 0, l, [], look, cuts.holds(s))
+        return At { row: p.rows.above(t, p.rows.shown_for(t, d.line)) + x.k, line: d.line, column: x.hang + on_screen(turns_in(d.text, l, look, x.from, x.to), s.column).saturating_sub(x.base) }
+    }
+    let .Some(d) = p.draft else {
+        let (at, x) = p.spot_in(c, look, p.here(t))
+        let turns = turns_in(t, t.line(at.line), look, x.from, x.to)
+        return if turns.is_empty() { at } else { At { row: at.row, line: at.line, column: x.hang + on_screen(turns, at.column + x.base - x.hang).saturating_sub(x.base) } }
+    }
+    let at = p.spot(c, look, d.place(t).from)
+    At { row: at.row, line: at.line, column: at.column + width(d.text[0..d.caret]) }
+}
+
+/// The byte of the document where the caret or the draft is.
+fn Pane.caret_byte(p: Pane, t: monacula.text.Text) -> u64 { if p.draft is .Some(d) { d.place(t).from } else { p.here(t) } }
+
+/// Shows what an input method has so far, in the place of the selection.
+fn Pane.compose(mut p: Pane, c: monacula.code.Code, look: Look, text: str, caret: u64) {
+    if text.is_empty() { p.drop_draft(c, look); return }
+    let at = p.taken(c.text())
+    // One line in any case: an input method that sends more shows it as blanks.
+    let b: Vec<u8> = std.bytes.of_str(text)
+    for x in mut b { if x == '\n' || x == '\r' { x = ' ' } }
+    p.draft = .Some(Draft { at, text: lossy(move b), caret: std.text.floor_char_boundary(text, std.num.min(caret, text.len())) })
+    p.follow = false
+    p.reveal(c, look)
+}
+
+/// Forgets the draft; its line gets its own rows again.
+fn Pane.drop_draft(mut p: Pane, c: monacula.code.Code, look: Look) {
+    let t = c.text()
+    let .Some(d) = std.mem.take(mut p.draft) else { return }
+    let line = t.line_of(d.place(t).from)
+    p.set_rows(t, look, line, Cuts.of(t, line, t.line(line), p.rulers, look, p.rows.wrap).rows)
+    p.settle(c, look)
+}
+
+/// Makes room for the rows of the line with the draft. Costs nothing without one.
+fn Pane.compose_rows(mut p: Pane, t: monacula.text.Text, look: Look) {
+    if p.rows.wrap.cols == 0 { return }
+    if p.composed(t) is .Some(d) { p.set_rows(t, look, d.line, d.cuts(look, p.rows.wrap).rows) }
+}
+
+/// What is on screen stays there.
+priv fn Pane.set_rows(mut p: Pane, t: monacula.text.Text, look: Look, line: u64, rows: u64) {
+    let was = p.rows.of_line(t, line)
+    if p.rows.wrap.cols == 0 || p.rows.is_plain(t) || was == 0 || was == rows { return }
+    let first = p.rows.at(t, whole((p.top - look.above()) / look.row().to_f64())).line
+    let _ = p.rows.put(line, line + 1, [run_of(1, rows)])
+    if line < first { p.top += (rows.to_f64() - was.to_f64()) * look.row().to_f64() }
+}
+
+/// Call first for each event of an editor. A click, a key or the loss of the focus takes a draft as it is:
+/// put the text in the place of the bytes with `Pane.moved` and `Pane.go`, then go on with the event.
+/// No `Pane.reveal` between them: a click means what is on screen now.
+pub fn Pane.finish(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Option<(monacula.text.Range, str)> {
+    if !(e is .Down { .. } | .Key { .. } | .Do { .. } | .Focus(false)) { return .None }
+    let .Some(d) = p.draft else { return .None }
+    let (at, text) = (d.place(c.text()), d.text.clone())
+    // The lines that the text takes the place of go away above the one that is clicked.
+    let end = c.text().line(c.text().line_of(at.from)).to
+    if at.to > end && e is .Down { x, y, .. } { let hit = p.at(c, look, x, y); if hit > end { p.aim = .Some(hit) } }
+    p.drop_draft(c, look)
+    p.forget = true
+    .Some((at, text))
+}
+
+/// Where the caret is in the pane, or its nearest point when it is scrolled away.
+pub fn Pane.caret_rect(p: Pane, c: monacula.code.Code, look: Look) -> ui.Rect {
+    let at = p.caret_at(c, look)
+    let x = p.gutter(c, look).to_f64() + at.column.to_f64() * look.wide().to_f64() - p.scroll(false)
+    let y = at.row.to_f64() * look.row().to_f64() + look.above() - p.scroll(true)
+    ui.Rect {
+        x: std.num.clamp(x, 0.0, std.num.max(p.size.w - 1.0, 0.0).to_f64()).to_f32()
+        y: std.num.clamp(y, 0.0, std.num.max(p.size.h - look.row(), 0.0).to_f64()).to_f32()
+        w: 1.0, h: look.row()
+    }
+}
+
+/// Call once a turn while the pane is an editor, with its place in the window: the system then puts the list of an input method,
+/// and the emoji beside the caret. Without the call dead keys and signs with Option do not work on macOS.
+pub fn Pane.tell_host(mut p: Pane, c: monacula.code.Code, look: Look, place: ui.Rect, mut w: ui.Window) needs { ui.WindowHost } {
+    // The draft is in the text now: the input method has to forget it, also without the focus. The place goes to it again after that,
+    // because a field of `ui` that has the focus now does not work with an input method that is off.
+    if std.mem.replace(mut p.forget, false) { let _ = w.set_ime_cursor(ui.ImeCursor.inactive()) } else if !p.focused { return }
+    let r = p.caret_rect(c, look)
+    let (from, to) = p.told(c.text())
+    let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect { x: place.x + r.x, y: place.y + r.y, ..r }, from, to))
+}

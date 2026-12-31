@@ -9,7 +9,7 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
 
-Not built yet: input methods (Chinese, Japanese), caret blink, exact caret places in right-to-left text.
+Input methods (Chinese, Japanese), dead keys and a tree for screen readers are there. Nobody has listened to it with VoiceOver yet: [docs/voiceover-test.md](docs/voiceover-test.md). In Arabic words the caret stands only near its letter.
 
 ## Packages
 
@@ -106,6 +106,30 @@ list_top += pane.wants()                                 // a key or a drag went
 The wheel goes on to your scroll view, a turn sideways stays in the block. The full example, with an answer that arrives: [demo/chat.blood](demo/chat.blood).
 
 ![An answer with three code blocks, each with a button that copies it](docs/chat.png)
+
+## Editing, for everyone
+
+![Letters of a Japanese input method on their way, Hebrew and Arabic in strings](docs/people.png)
+
+```blood
+if pane.finish(code, look, e) is .Some(x) { put(x.0, x.1) }         // for each event: letters of an input method that it ends. Code.edit, Pane.moved, Pane.go
+match pane.wish(code, look, e) {
+    .Replace { at, text } => replace(at, text)                      // the same, then Pane.reveal
+    .Nothing => pane.apply(code, look, e)
+    ...                                                             // clipboard and undo
+}
+
+pane.tell_host(code, look, place, mut window)                       // once a turn, or dead keys and input methods do not work on macOS
+if pane.beat(now, monacula.view.Beat {}) is .Some(ns) { ... }       // the caret blinks: call it again after so many nanoseconds
+
+pane.read_aloud = true                                              // a screen reader is on
+let _ = window.a11y_announce(pane.take_words(), false)              // once a turn: the letter, word or line of the last move
+
+pane.keys = [monacula.view.Bind { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true }, act: .DeleteWordRight }]
+theme.sharpen(7.0)                                                  // more contrast
+```
+
+`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `demo/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [demo/user.blood](demo/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
 
 ## Find
 
@@ -244,7 +268,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks; or: file python FILE
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks, people; or: file python FILE
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
@@ -255,6 +279,7 @@ On macOS. A window opens, takes the focus and gets keys and scrolling from the p
 ```sh
 sh bench/build.sh .deps/stock
 sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
+sh bench/run.sh ".deps/stock|people"                                  # an input method; with READER=1 the tree for screen readers
 F="fling 1,fling 1,fling 1,fling 1"
 FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 30,fast 250,steady 4,steady 4,$F,$F,resize 3" >.deps/times.txt
 bun bench/report.ts .deps/times.txt
@@ -262,6 +287,7 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 ```
 
 - `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `STILL=1`: a caret that does not blink. `SHOT=file.png` with `people` keeps a picture.
 - `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
 - `VIEW=changes FILE=old STREAM=new` shows a diff, `VIEW=changes FILE=patch` a patch. Its `check` needs `docs/sample/before/queue.ts` and `docs/sample/queue.ts`.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.

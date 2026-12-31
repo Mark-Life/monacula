@@ -1,0 +1,111 @@
+/// What a screen reader gets. `ui` makes its tree from nodes, and painted text is none, so an editor is a text field with the text
+/// around the caret as its value, and a text to read has one node for each line on screen.
+namespace monacula.view
+
+/// Lines, and bytes, of the part of a text that is the value of its field. It moves by whole steps, so that few keys change it.
+priv const LINES: u64 = 50
+priv const BYTES: u64 = 4096
+
+/// The bytes around the caret that a screen reader gets as the value.
+pub fn Pane.heard(p: Pane, t: monacula.text.Text) -> monacula.text.Range {
+    let at = p.here(t)
+    let first = (t.line_of(at) / LINES * LINES).saturating_sub(LINES)
+    let last = std.num.min(first + 3 * LINES, t.lines()) - 1
+    let low = snap(t, (at / BYTES * BYTES).saturating_sub(BYTES))
+    let from = std.num.max(t.line(first).from, low)
+    monacula.text.Range { from, to: std.num.max(std.num.min(t.line(last).to, snap(t, std.num.min(low + 3 * BYTES, t.len()))), at) }
+}
+
+/// The selection in UTF-16 units of that value. Input methods and screen readers of macOS ask for it.
+fn Pane.told(p: Pane, t: monacula.text.Text) -> (u32, u32) {
+    let (all, some) = (p.heard(t), p.chosen(t))
+    (units(t, all, some.from), units(t, all, some.to))
+}
+
+priv fn units(t: monacula.text.Text, all: monacula.text.Range, at: u64) -> u32 { (t.units_before(std.num.clamp(at, all.from, all.to)) - t.units_before(all.from)).to_u32() }
+
+/// The field lies over the drawing, takes the events and has the focus. Without a reader it has no value, which costs nothing.
+priv fn field<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane) {
+    let t = c.text()
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.platform_field_with_hint("text", "${c.lang().name()} editor, ${counted(t.lines())}", "", "", ui.doc.Selection {}, 0, true, ui.FieldSpec { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style })
+    if p.read_aloud { v.describe(0u8, piece(t, p.heard(t))) }
+}
+
+fn counted(lines: u64) -> str { if lines == 1 { "1 line" } else { "$lines lines" } }
+
+/// What a line says at most.
+priv const SPOKEN: u64 = 1000
+
+/// Words for what stands `y` points below the top edge, under a key that stays the same while it is on screen.
+pub struct Said { pub key: str, pub y: f32, pub words: str }
+
+/// Nodes with words and nothing to see, each as high as the way to the next one. `list` goes from top to bottom.
+pub fn say<Msg>(mut v: ui.View<Msg>, size: ui.Size, list: Vec<Said>) {
+    v.col("lines", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        for i in 0..list.len() {
+            let from = if i == 0 { 0.0 } else { std.num.clamp(list[i].y, 0.0, size.h) }
+            let to = if i + 1 < list.len() { std.num.clamp(list[i + 1].y, from, size.h) } else { size.h }
+            if to <= from { continue }
+            v.text_box(list[i].key, "", .Fixed(size.w), .Fixed(to - from), ui.StyleId.none())
+            v.describe_label(list[i].words)
+        }
+    }
+}
+
+/// A line with its number, if there are any: `12: let a`.
+pub fn line_words(t: monacula.text.Text, line: u64, number: u64, look: Look) -> str {
+    let s = read_line(t, t.line(line), 0, SPOKEN)
+    let text = if std.text.trim_view(s).is_empty() { "blank" } else { s }
+    if look.numbers { "${number + 1}: $text" } else { text }
+}
+
+priv fn lines<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Vec<Shown>, look: Look) {
+    let t = c.text()
+    let list: Vec<Said> = []
+    for x in shown {
+        // The rows of one line are one node.
+        if list.len() > 0 && x.k > 0 { continue }
+        let hidden = match p.rows.fold_at(x.line) { .Some(f) => ", ${counted(f.last - f.line)} folded", .None => "" }
+        list.push(Said { key: "${x.line}", y: x.y, words: "${line_words(t, x.line, x.line, look)}$hidden" })
+    }
+    say(mut v, p.size, list)
+}
+
+/// Words for the last move of the caret, once, for `ui.Window.a11y_announce`. Empty when there is nothing to say.
+/// `ui` 0.0.28 does not tell a screen reader that the caret of a field has moved.
+pub fn Pane.take_words(mut p: Pane) -> str { std.mem.take(mut p.words) }
+
+/// The caret was at `was`.
+fn Pane.tell_move(mut p: Pane, c: monacula.code.Code, act: Act, extend: bool, was: u64) {
+    if !p.read_aloud { return }
+    let t = c.text()
+    let at = p.caret()
+    let passed = piece(t, cropped(monacula.text.Range { from: std.num.min(was, at), to: std.num.max(was, at) }))
+    p.words = if act == .SelectAll { "all selected" } else if extend {
+        if was == at { "" } else { "${spoken(passed)} ${if (at > p.anchor()) == (at > was) { "selected" } else { "not selected" }}" }
+    } else if act is .Left | .Right | .WordLeft | .WordRight { spoken(passed) } else if act is .LineStart | .LineEnd | .ParagraphStart | .ParagraphEnd {
+        let l = t.line(t.line_of(at))
+        if at == l.to { "end of line" } else { spoken(piece(t, monacula.text.Range { from: at, to: right_of(t, at) })) }
+    } else {
+        let n = t.line_of(at)
+        "${line_words(t, n, n, Look { numbers: false })}, line ${n + 1}"
+    }
+}
+
+fn cropped(r: monacula.text.Range) -> monacula.text.Range { monacula.text.Range { from: r.from, to: std.num.min(r.to, r.from + SPOKEN) } }
+
+priv const SIGNS: [(u8, str); 34] = [
+    (' ', "space"), ('\t', "tab"), ('\n', "new line"), ('!', "exclamation mark"), ('"', "quote"), ('#', "number sign"), ('$', "dollar"), ('%', "percent"), ('&', "and sign")
+    (39, "apostrophe"), ('(', "left parenthesis"), (')', "right parenthesis"), ('*', "star"), ('+', "plus"), (',', "comma"), ('-', "minus"), ('.', "dot"), ('/', "slash"), (':', "colon")
+    (';', "semicolon"), ('<', "less than"), ('=', "equals"), ('>', "greater than"), ('?', "question mark"), ('@', "at sign"), ('[', "left bracket"), (92, "backslash"), (']', "right bracket")
+    ('^', "caret sign"), ('_', "underscore"), ('`', "back quote"), ('{', "left brace"), ('|', "bar"), ('}', "right brace")
+]
+
+/// A sign or a blank alone has a name: a screen reader may pass over it in silence.
+fn spoken(s: str) -> str {
+    if s == "\r\n" { return "new line" }
+    if s.len() != 1 { return s.clone() }
+    for x in SIGNS { if x.0 == s.byte(0) { return x.1.clone() } }
+    if s.byte(0) == '~' { "tilde" } else if std.text.is_ascii_upper(s.byte(0)) { "capital $s" } else { s.clone() }
+}

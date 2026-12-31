@@ -1,0 +1,50 @@
+/// What a screen reader gets of a review: a node for each head and each row on screen, in words.
+namespace monacula.diff_view
+
+priv fn Review.line_words(r: Review, x: Shown, side: Side) -> str {
+    let s = r.sheets[x.file]
+    let n = if side is .Old { x.row.old } else { x.row.new }
+    let .Some(line) = s.line_in(side, n) else { return "" }
+    monacula.view.line_words(s.code(side).text(), line, n, monacula.view.Look {})
+}
+
+fn Review.row_words(r: Review, x: Shown) -> str {
+    if x.note { return r.sheets[x.file].note() }
+    match x.row.kind {
+        .Same => r.line_words(x, .New)
+        .Old => "removed ${r.line_words(x, .Old)}"
+        .New => "added ${r.line_words(x, .New)}"
+        .Both => "changed ${r.line_words(x, .Old)}, now ${r.line_words(x, .New)}"
+        _ => hidden_words(x.row)
+    }
+}
+
+fn Review.head_words(r: Review, file: u64) -> str {
+    let s = r.sheets[file]
+    let name = s.names()
+    let word = s.word()
+    "${name.0}${name.1}, ${if word.is_empty() { "" } else { "$word, " }}${s.file.diff.added()} added, ${s.file.diff.removed()} removed, ${if s.open { "open" } else { "closed" }}"
+}
+
+fn say<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>) {
+    let list: Vec<monacula.view.Said> = []
+    let heads = r.heads_shown()
+    let k: u64 = 0
+    for x in rows {
+        while k < heads.len() && heads[k].y <= x.y { list.push(r.said(heads[k])); k += 1 }
+        list.push(monacula.view.Said { key: "${x.file} ${x.n}", y: x.y, words: r.row_words(x) })
+    }
+    while k < heads.len() { list.push(r.said(heads[k])); k += 1 }
+    monacula.view.say(mut v, r.size, list)
+}
+
+priv fn Review.said(r: Review, h: Head) -> monacula.view.Said { monacula.view.Said { key: "head ${h.file}", y: h.y, words: r.head_words(h.file) } }
+
+/// Words for the change that a key went to, once, for `ui.Window.a11y_announce`.
+pub fn Review.take_words(mut r: Review) -> str { std.mem.take(mut r.words) }
+
+fn Review.tell_change(mut r: Review) {
+    if !r.read_aloud { return }
+    let .Some(h) = r.here_rows() else { return }
+    for x in r.lines(0.0) { if x.file == h.0 && x.n == h.1.from { r.words = r.row_words(x); return } }
+}

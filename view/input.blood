@@ -5,6 +5,7 @@ namespace monacula.view
 pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
     p.fit(c, look)
     p.settle(c, look)
+    if !(e is .Size(_) | .Scroll { .. } | .Up) { p.wake() }
     match e {
         .Size(s) => {
             p.size = ui.Size { w: tame(s.w, 0.0, 1.0e6, 0.0), h: tame(s.h, 0.0, 1.0e6, 0.0) }
@@ -26,9 +27,9 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
             p.follow = dy > 0.0 && c.is_open() && p.top + SNAP >= p.lowest(c, look)
         }
         .Down { x, y, clicks, extend } => {
-            if p.on_button(look, x, y) { return }
-            if p.sign_under(c, look, x, y) is .Some(line) { p.toggle_fold(c, look, line); return }
-            let r = p.pressed(c, look, x, y, clicks)
+            let aim = std.mem.take(mut p.aim)
+            if aim is .None { if p.sign_under(c, look, x, y) is .Some(line) { p.toggle_fold(c, look, line); return } }
+            let r = match aim { .Some(at) => monacula.text.Range { from: at, to: at }, .None => p.pressed(c, look, x, y, clicks) }
             p.goal = std.u64.MAX
             let from = if extend && clicks <= 1u32 { p.anchor() } else { r.from }
             p.drag = Drag.of(clicks, if from == r.from { r } else { monacula.text.Range { from, to: from } }, x, y)
@@ -40,41 +41,49 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
             p.go(anchor, caret)
         }
         .Up => p.drag.on = false
-        .Key { key, mods } => p.key(c, look, key, mods)
+        .Key { key, mods } => { let (act, extend) = p.act(key, mods); p.run(c, look, act, extend) }
+        .Do { act, extend } => p.run(c, look, act, extend)
+        .Compose { text, caret } => p.compose(c, look, text, caret)
         .Type(_) => ()
     }
 }
 
-/// Moves the caret. Keys that change the text are for `Pane.wish`.
-priv fn Pane.key(mut p: Pane, c: monacula.code.Code, look: Look, key: ui.KeyIn, mods: ui.Mods) {
+/// Moves the caret and scrolls. What changes the text is for `Pane.wish`.
+priv fn Pane.run(mut p: Pane, c: monacula.code.Code, look: Look, act: Act, extend: bool) {
     let t = c.text()
     let at = p.caret()
+    let l = t.line(t.line_of(at))
     let empty = p.select.from == p.select.to
     let row = look.row()
     let page = std.num.max(whole((p.size.h / row).to_f64()), 2) - 1
-    let to = match key {
-        .Left if mods.cmd => p.row_start(c, look, at)
-        .Left if mods.opt => word_left(t, at)
-        .Left => if empty || mods.shift { left_of(t, at) } else { p.select.from }
-        .Right if mods.cmd => p.row_end(c, look, at)
-        .Right if mods.opt => word_right(t, at)
-        .Right => if empty || mods.shift { right_of(t, at) } else { p.select.to }
-        .Up if mods.cmd => 0
-        .Down if mods.cmd => t.len()
+    let to = match act {
+        .Left => if empty || extend { left_of(t, at) } else { p.select.from }
+        .Right => if empty || extend { right_of(t, at) } else { p.select.to }
+        .WordLeft => word_left(t, at)
+        .WordRight => word_right(t, at)
+        .LineStart => p.row_start(c, look, at)
+        .LineEnd => p.row_end(c, look, at)
+        .ParagraphStart => l.from
+        .ParagraphEnd => l.to
+        .ParagraphUp => t.line(t.line_of(left_of(t, at))).from
+        .ParagraphDown => t.line(t.line_of(if at < l.to { at } else { l.next })).to
         .Up => p.vertical(c, look, 1, true)
         .Down => p.vertical(c, look, 1, false)
         .PageUp => p.vertical(c, look, page, true)
         .PageDown => p.vertical(c, look, page, false)
-        .Home => p.row_start(c, look, at)
-        .End => p.row_end(c, look, at)
-        .Char { ch } if mods.cmd && ch == 'a' => { p.go(0, t.len()); return }
+        .Top => 0
+        .Bottom => t.len()
+        .SelectAll => { p.go(0, t.len()); p.tell_move(c, act, false, at); return }
+        .ScrollUp | .ScrollDown => { p.apply(c, look, .Scroll { dx: 0.0, dy: if act == .ScrollUp { 0.0 - row } else { row } }); return }
+        .TabMoves => { p.tab_moves = !p.tab_moves; if p.read_aloud { p.words = if p.tab_moves { "Tab goes to the next field" } else { "Tab indents" } }; return }
         _ => return
     }
     let goal = p.goal
-    p.go(if mods.shift { p.anchor() } else { to }, to)
-    p.goal = if key is .Up | .Down | .PageUp | .PageDown { goal } else { std.u64.MAX }
+    p.go(if extend { p.anchor() } else { to }, to)
+    p.goal = if act is .Up | .Down | .PageUp | .PageDown { goal } else { std.u64.MAX }
     p.follow = false
     p.reveal(c, look)
+    p.tell_move(c, act, extend, at)
 }
 
 /// The place `n` rows up or down in the column where the caret started.

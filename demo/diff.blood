@@ -26,6 +26,7 @@ pub struct Changes {
     pub clicked: Option<monacula.diff_view.Wish> = .None
     priv working: bool = false
     priv pulling: bool = false
+    wants: Wants = Wants {}
 }
 
 /// Bytes of a patch read at once: about a third of a millisecond.
@@ -61,8 +62,8 @@ pub fn Changes.work(mut s: Changes) -> bool {
 
 fn Changes.event(mut s: Changes, e: monacula.view.Event) {
     if e is .Key { key: .Char { ch }, mods } {
-        if mods.cmd && ch == 'd' { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
-        if mods.cmd && ch == 't' { s.chosen += 1; s.theme = theme_at(s.chosen); return }
+        if chord(mods) && ch == 'd' { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
+        if chord(mods) && ch == 't' { s.chosen += 1; s.theme = s.wants.theme_at(s.chosen); return }
     }
     match s.review.wish(e) {
         .Copy => s.copied = .Some(s.review.selected())
@@ -104,7 +105,7 @@ fn Changes.measure(mut s: Changes, sh: ui.Window) needs { ui.WindowHost } {
     s.review.restyle(s.look)
 }
 
-fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen } {
+fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen, User } {
     let r = ui.app.Runner.open<u64, DiffMsg>()
     defer r.close()
     let fonts = ui.app.FontSet.new()
@@ -122,6 +123,9 @@ fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen 
             r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => c.focus(ui.key("changes").child("review")); on_diff(mut s, move m, mut c) })
             r.invalidate(WINDOW)
         }
+        let now = Wants.now()
+        if now != s.wants { now.dress(s.wants, mut s.theme, s.chosen); s.wants = now; s.review.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
+        let _ = r.with_window(WINDOW) { mut sh => announce(sh, s.review.take_words()) }
         if std.mem.take(mut s.copied) is .Some(text) { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
     }
     if ready { 0 } else { 2 }
