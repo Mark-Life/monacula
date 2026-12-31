@@ -40,7 +40,8 @@ fn defaults(args: [str], note: str, mut out: str) -> u8 needs { Defaults, std.sy
     }
     if args[0] == "--default-back" { return back(list, note, mut out) }
     if list.is_empty() { say(mut out, "$COMMAND: name the endings, as in --default-for .md .txt"); return 2 }
-    let (own, before, bad) = (Defaults.own(), remembered(note), false)
+    let .Some(before) = remembered(note) else { say(mut out, "$COMMAND: $note cannot be read, so nothing is changed"); return 1 }
+    let (own, bad) = (Defaults.own(), false)
     for e in list {
         let old = Defaults.app(e)
         if old == own { say(mut out, ".$e\topens in $NAME already"); continue }
@@ -54,7 +55,8 @@ fn defaults(args: [str], note: str, mut out: str) -> u8 needs { Defaults, std.sy
 /// To the apps of before. Without endings: all.
 priv fn back(list: Vec<str>, note: str, mut out: str) -> u8 needs { Defaults, std.sys.Fs } {
     let (rest, bad): (Vec<(str, str)>, bool) = ([], false)
-    for (e, app) in remembered(note) {
+    let .Some(before) = remembered(note) else { say(mut out, "$COMMAND: $note cannot be read, so nothing is changed"); return 1 }
+    for (e, app) in before {
         if !list.is_empty() && !list.contains(e) { rest.push((e.clone(), app.clone())); continue }
         if app.is_empty() || !Defaults.set(e, app) { bad = true; rest.push((e.clone(), app.clone())); say(mut out, ".$e\tnot changed: no app is known from before. Finder can do it: Get Info, Open with") } else { say(mut out, ".$e\topens in $app again") }
     }
@@ -67,11 +69,13 @@ priv fn say(mut out: str, words: str) { out = "$out$words
 
 priv fn has(list: Vec<(str, str)>, e: str) -> bool { for x in list { if x.0 == e { return true } }; false }
 
-priv fn remembered(note: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+/// None: the file is there, but cannot be read.
+priv fn remembered(note: str) -> Option<Vec<(str, str)>> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
-    let text = std.sys.Fs.read_text(note) catch { _ => return out }
+    if !(std.sys.Fs.exists(note) catch { _ => return .None }) { return .Some(out) }
+    let text = std.sys.Fs.read_text(note) catch { _ => return .None }
     for l in std.text.split(text, "\n") { if (try std.text.split_once(l, "\t")) is .Ok(x) { out.push((x.before.clone(), x.after.clone())) } }
-    out
+    .Some(out)
 }
 
 priv fn remember(note: str, list: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
