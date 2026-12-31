@@ -603,13 +603,13 @@ refresh            40%        60%                 refresh
 ```
 
 - `ui` 0.0.28 has to send a frame 40% of a refresh before the one that takes it. A frame sent later than about 10 ms after a refresh missed the next one. So the next frame starts as late as fits: its CPU time (like that of the last one) and 15% more before that moment.
-- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, one refresh in six had no new frame.
+- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, one refresh in five had no new frame.
 - The times of the refreshes come from a small Objective-C file (`demo/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
 - On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. `demo --plain` does so everywhere.
 
 - **The loop shortens the delay** when input comes faster than the screen refreshes, or while text streams: about 30 ms less for fast keys and steady scroll. It changes little for single keys and key repeat.
-- **The price:** it leaves out a few more refreshes, up to 1 in 90 when events come at uneven times. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
-- **Held keys of the menu:** macOS looks through the menus for each press with Command, which takes some milliseconds. With one press at each refresh the loop shows every second one.
+- **The price:** it leaves out some refreshes where `ui` leaves out none: about 1 in 100 in flings, 1 in 20 for fast keys while text streams in, and 1 in 5 to 1 in 11 with very long lines, where frames take longer. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
+- **Held keys of the menu:** macOS looks through the menus for each press with Command, which takes some milliseconds. With one press at each refresh the loop shows every second one, `ui` by itself each one.
 - **Limit: a frame that keeps the GPU busy for longer than a refresh.** Then the loop leaves out a third of the refreshes, `ui` a fifth. The loop cannot see how long the GPU takes.
 - Every shown time falls on a refresh. Tearing was not checked by eye.
 
@@ -639,7 +639,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 345 pass on Linux and on the Mac, 31 Dec 2026 |
+| `tools/test.sh` | 347 pass on Linux and on the Mac, 31 Dec 2026 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
