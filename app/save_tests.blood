@@ -49,7 +49,7 @@ test "quit does not ask: the texts come back, and the file is as it was" {
         // The file is asked for again, so its window gets the draft, and stays in front.
         let (s2, x2) = start([a.clone()], drafts)
         assert until(mut s2, mut x2, { s => s.docs.len() == 2 && s.docs[0].changed })
-        assert s2.front == FIRST && text_of(s2.docs[0]) == "mine $TEXT" && text_of(s2.docs[1]) == "no name yet" && s2.docs[1].path.is_empty()
+        assert s2.docs[0].turn > 0 && s2.front == FIRST && text_of(s2.docs[0]) == "mine $TEXT" && text_of(s2.docs[1]) == "no name yet" && s2.docs[1].path.is_empty()
         does(mut s2, .Act(FIRST, .Save))
         assert until(mut s2, mut x2, { s => !s.docs[0].changed }) && file_of(a) == "mine $TEXT"
         // The other one goes away for good.
@@ -114,6 +114,30 @@ test "changed outside: loaded without own text, and with it the user picks" {
         does(mut s, .PickStrip(FIRST, .Act(.Save)))
         assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == mine
         assert quit(mut s, move x)
+    }
+}
+
+test "a file that hangs gets its window without the text, and the draft of before still comes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let s = State.new(monacula.colors.Theme.dark())
+        let a = t.join("a.ts")?
+        put_file(a, TEXT)
+        s.expect(a)
+        kind(mut s, FIRST, "x")
+        assert s.docs[0].loading && !s.docs[0].changed && text_of(s.docs[0]).is_empty()
+        let whole = std.sys.Fs.resolve(a) catch { _ => a.clone() }
+        // Its text is there already, from a draft: the window that waits goes.
+        let d = Doc.blank()
+        d.path = whole.clone()
+        let _ = s.put(move d)
+        s.opened(a, whole, .None, monacula.files.open(a, monacula.files.Wish {}), true)
+        assert s.docs.len() == 1 && !s.docs[0].loading
+        s.close(s.docs[0].id)
+        s.expect(a)
+        s.opened(a, whole, .None, monacula.files.open(a, monacula.files.Wish {}), true)
+        assert s.docs.len() == 1 && text_of(s.docs[0]) == TEXT && !s.docs[0].editor.read_only
     }
 }
 
