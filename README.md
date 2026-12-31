@@ -96,7 +96,7 @@ The wheel goes on to your scroll view, a turn sideways stays in the block. The f
 
 ## Find
 
-`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of 0.1 to 2 ms, and what is on screen comes first.
+`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of at most about 2 ms, and what is on screen comes first.
 
 ```blood
 let f = monacula.find.Find.new()

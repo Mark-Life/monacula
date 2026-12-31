@@ -325,19 +325,21 @@ folds: lines that are hidden ─────────────────
 - **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. Three panes with 108,251 lines each, M4: 18 ms on the main thread for a frame before, 5 now, and 5 without wrap.
-- The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
+- The caret has one place at a border of two rows: the start of the lower one. In a long line a tab can be wider than a row: Up goes past the rows that have no character. A click behind the end of a row takes the last place before it, a drag the end.
 
 A million lines, 48.9 MB, one pane, `times view`, us, median / slowest 1%. M4: as above, middle one of three runs. EPYC 9645: shared, one run:
 
 | What | M4, no wrap | M4, wrap | EPYC, no wrap | EPYC, wrap |
 |---|---:|---:|---:|---:|
-| Scroll by 3 rows | 0.7 / 0.9 | 1 / 1.6 | 0.7 / 1.6 | 1.1 / 2.3 |
-| A key, text and pane | 2.9 / 4.5 | 7 / 10 | 4.1 / 16 | 11 / 32 |
-| Describe a frame | 51 / 65 | 60 / 84 | 83 / 147 | 109 / 200 |
-| Another width: the event | - | 29 / 45 | - | 68 / 123 |
-| Until all rows are counted | - | 67,000 / 155,000 | - | 142,000 |
-| One line of 16 MB: a key | - | 46 / 55 | - | 65 |
-| One line of 16 MB: describe a frame | - | 410 / 468 | - | 492 |
+| Scroll by 3 rows | 0.7 / 0.9 | 1.1 / 1.7 | 0.8 / 2.3 | 1.4 / 4 |
+| A key, text and pane | 2.9 / 4.7 | 7.1 / 12 | 5.2 / 17 | 13 / 34 |
+| Describe a frame | 50 / 64 | 59 / 82 | 89 / 200 | 114 / 213 |
+| Another width: the event | - | 30 / 46 | - | 63 / 100 |
+| Until all rows are counted | - | 67,000 / 155,000 | - | 106,000 |
+| One line of 16 MB: a key | - | 47 / 54 | - | 76 |
+| One line of 16 MB: describe a frame | - | 410 / 471 | - | 548 |
+
+Marks cost what is seen of them. A hundred lines of 14,000 bytes with a mark on each 11th, no wrap: a frame takes 145 us without marks and 219 with them on the M4, 289 and 402 on the EPYC; to collect the marks 27 and 43 us.
 
 In a window, M4, 60 Hz, three panes with 108,251 lines each, two runs with and two without wrap, taking turns:
 
@@ -376,12 +378,12 @@ An app with thousands of blocks keeps their heights and asks only for those that
 click on a sign ──> Code.find_blocks, in steps ──> Fold: line, last line hidden ──> Rows ──> rows on screen
 ```
 
-- **What a block is** (`code/blocks.blood`): a line whose last open bracket is closed in another line, or a line before lines that stand further to the right. The longer one counts. A line that starts with the bracket that closes stays on screen.
+- **What a block is** (`code/blocks.blood`): a line whose last open bracket is closed in another line, or a line before lines that stand further to the right. The longer one counts. A line that starts with the bracket that closes stays on screen. A bracket that nothing closes, as in code that still arrives, goes to the last line with text.
 - **Brackets** in strings, comments and plain text between tags do not count: the tokens tell. All kinds of brackets count as one, so `(]` is a pair. In a line over 4 KB they start no block.
-- **Nothing waits for a long search.** The end of a block, all blocks and the other bracket of a pair are looked for in steps, by `Pane.work`, and only in lines whose colors are sure. A sign needs only the lines on screen and 8 more.
+- **Nothing waits for a long search.** The end of a block, all blocks and the other bracket of a pair are looked for in steps, by `Pane.work`, and only in lines whose colors are sure. A sign needs only the lines on screen and 8 more. A click asks the same lines, so each sign that is drawn folds.
 - **One fold is inside of another or beside it,** never across. Closing one that crosses another opens that one.
 - **In another language** the search for folds and pairs starts anew: `Code.round` tells, as the text stays the same.
-- **What opens a fold:** a click on the sign or on the dots, a key that moves the caret into it, `show_range` for a hit in it, an edit of a line in it. Closing one moves a caret in it to the end of the line that stays.
+- **What opens a fold:** a click on the sign or on the dots, a key that moves the caret into it, `show_range` for a hit in it, an edit of a line in it. Closing one moves a caret in it to the end of the line that stays. All folds that one edit touches open in one pass over the list.
 - Folded text is still text: it is copied, searched and lexed.
 - `Look.guides` draws a line in the indent each so many columns. The app chooses the number: the view does not guess the indent of a file.
 
@@ -389,20 +391,21 @@ click on a sign ──> Code.find_blocks, in steps ──> Fold: line, last line
 
 | What | Median | Slowest 1% | M4, median | Slowest 1% |
 |---|---:|---:|---:|---:|
-| Describe a frame of one pane, 480 x 900 | 110 | 198 | 78 | 87 |
-| The same with signs and guide lines | 155 | 254 | 104 | 113 |
-| Fold or open a block | 24 | 141 | 16 | 58 |
-| A block that holds all lines: one step | 751 | 1,681 | 347 | 590 |
-| The same, until it is folded | 146,000 | 257,000 | 66,000 | 107,000 |
-| All blocks: one step, the last one | 786, 3,666 | 1,135, 4,561 | 357, 1,286 | 436, 1,370 |
-| All blocks, until they are folded | 159,000 | 171,000 | 69,000 | 72,000 |
-| The other bracket, a million lines away: one step | 535 | 774 | 203 | 225 |
+| Describe a frame of one pane, 480 x 900 | 99 | 231 | 56 | 64 |
+| The same with signs and guide lines | 135 | 237 | 82 | 92 |
+| Fold or open a block | 23 | 120 | 16 | 58 |
+| A block that holds all lines: one step | 741 | 1,605 | 353 | 606 |
+| The same, until it is folded | 149,000 | 237,000 | 67,000 | 110,000 |
+| All blocks: one step, the last one | 755, 1,915 | 1,131, 2,584 | 362, 1,313 | 444, 1,445 |
+| All blocks, until they are folded | 150,000 | 159,000 | 70,000 | 72,000 |
+| One letter over all of the text, 209,701 folds closed: the pane | 454 | 520 | 218 | 226 |
+| The other bracket, a million lines away: one step | 495 | 816 | 205 | 226 |
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
 
 ## Find
 
-`find` and `view` do not know each other. The app joins them: `Pane.seen_bytes` tells what is on screen, `Find.hits` gives the hits there, `Pane.set_marks` paints them and `Pane.show_range` goes to one. See `Block.hunt` in `demo/search.blood`.
+`find` and `view` do not know each other. The app joins them: `Pane.seen_bytes` tells what is on screen, `Find.hits` gives the hits there (of a line wider than the pane only those that can be seen), `Pane.set_marks` paints them and `Pane.show_range` goes to one. See `Block.hunt` in `demo/search.blood`.
 
 ```
 Find.set ──> one item, not searched ──work, in steps──> pages of 32 KB with their hits ──> tree: bytes, hits, bytes not searched
@@ -412,7 +415,8 @@ change ──> pages near it are not searched again ─────────�
 - **Order of the work:** the hit that `go` asked for, then the bytes on screen, then the rest. So the first hit and the marks do not wait for the whole text.
 - **The tree** gives the number of a hit, the hit before or after a place and the count in log time.
 - **Words** (`words.blood`): two bytes of the word are compared at 32 places at a time. Without `same_case` each character may have either case, if both take the same number of bytes: `ſ` finds no `s`.
-- **Patterns** (`pattern.blood`): Blood's own `regex`. One search takes time in line with its text, but all hits of a line could still take its square: `a|a.*z` reads to the end of the line for each `a`. So a search sees 4 KB at most, and a step counts what it reads.
+- **Patterns** (`pattern.blood`): Blood's own `regex`. One search takes time in line with its text, but all hits of a line could still take its square: `a|a.*z` reads to the end of the line for each `a`. So a search sees 4 KB at most, and each search costs its page a part of what it could have read. A page that has cost too much ends between two hits, in the middle of a line too, and the next one goes on there. Lazy patterns (`*?`) and `(?m)` cannot use the table of `regex` and count 16 times as much. Before this, one step could take 0.26 s.
+- **Whole words**: a letter is what `\w` is in `regex`, also outside of ASCII, so quotes and dashes are none. Words that begin or end with a sign may touch a letter there: `.map` is in `x.map`. A hit of a pattern may not.
 - **An edit** searches the pages it touches again, for a pattern also the rest of the line. A page whose first hit is cut by a hit from the page before is searched again too.
 
 | Limit | What happens |
@@ -425,18 +429,29 @@ change ──> pages near it are not searched again ─────────�
 
 48.9 MB, a million lines of TypeScript, steps as in the demo (1 MB of words, 128 KB for a pattern), Linux, AMD EPYC 9645, shared, `times find`:
 
-| Search | Hits | A new search | One step, median | Slowest | All of it | After one edit |
+| Search | Hits | A new search | One step, median | Slowest 1% | All of it | After one edit |
 |---|---:|---:|---:|---:|---:|---:|
-| A word that is not there | 0 | 11 us | 117 us | 232 us | 5.9 ms | 5 us |
-| `return` | 116,161 | 203 us | 290 us | 421 us | 14 ms | 12 us |
-| `e` | 4,146,399 | 651 us | 1.1 ms | 2.2 ms | 51 ms | 35 us |
-| Pattern `return` | 116,161 | 304 us | 106 us | 290 us | 56 ms | 51 us |
-| Pattern `\w+\(` | 415,548 | 585 us | 351 us | 738 us | 177 ms | 128 us |
-| Pattern `a\|a.*\x01`, made to be slow | 2,164,284 | 736 us | 552 us | 1.2 ms | 403 ms | 262 us |
-| `return` in one line of 16 MB | 45,660 | 67 us | 362 us | 509 us | 5.9 ms | 11 us |
-| Pattern `\w+\(` in one line of 16 MB | 165,909 | 307 us | 60 us | 303 us | 27 ms | 17 ms, in steps |
+| A word that is not there | 0 | 14 us | 136 us | 222 us | 6.4 ms | 6 us |
+| `return` | 116,161 | 178 us | 303 us | 447 us | 15 ms | 11 us |
+| `e` | 4,146,399 | 566 us | 971 us | 1.4 ms | 47 ms | 32 us |
+| Pattern `return` | 116,161 | 273 us | 104 us | 159 us | 53 ms | 45 us |
+| Pattern `\w+\(` | 415,548 | 450 us | 324 us | 436 us | 156 ms | 109 us |
+| Pattern `".*?"`, on the slow way of `regex` | 22,701 | 197 us | 26 us | 52 us | 53 ms | 19 us |
+| Pattern `a\|a.*\x01`, made to be slow | 2,164,284 | 609 us | 594 us | 847 us | 323 ms | 222 us |
+| `return` in one line of 16 MB | 45,660 | 35 us | 285 us | 361 us | 4.4 ms | 11 us |
+| Pattern `\w+\(` in one line of 16 MB | 165,909 | 290 us | 26 us | 46 us | 30 ms | 18 ms, in steps |
 
-On the M4 (AC power, Low Power Mode off, middle one of three runs) all of it takes: a word that is not there 3.3 ms, `return` 7.4, `e` 28, pattern `return` 23, `\w+\(` 90, the slow one 170. One step: 0.05 to 0.6 ms, the slowest 1% under 0.7.
+On the M4 (AC power, Low Power Mode off, middle one of three runs) all of it takes: a word that is not there 3.3 ms, `return` 7.4, `e` 28, pattern `return` 25, `\w+\(` 93, `".*?"` 32, the slow one 170. One step: 0.02 to 0.6 ms, the slowest 1% under 0.7.
+
+Patterns made to be slow, in 200 KB of `a` (one line, or lines of 4 KB) and in 180 KB of names, one step, the slowest 1%, `times find`:
+
+| Pattern | EPYC, one run | M4, middle of three |
+|---|---:|---:|
+| `a\|a.*z`, `a(.*z)?`, `(a*)*b\|a`, `\w(\w*\()?` | up to 1.3 ms | up to 0.4 ms |
+| `\w(.{0,900}Z)?` | up to 1.1 ms | up to 0.7 ms |
+| `a.*?z\|a`, `(?m)a$\|a.*z\|a` | up to 1.7 ms | up to 0.7 ms |
+
+Single steps took up to 8 ms on the EPYC, which is shared, and up to 4 ms on the M4.
 
 "A new search" is `Find.set`: it reads the pattern and frees the old hits. Four million hits take 33 MB, `return` 1.3 MB.
 
@@ -840,7 +855,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 274 pass on Linux. 271 of them were there for the last run on the Mac: all pass |
+| `tools/test.sh` | 282 pass on Linux and on the Mac |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -849,7 +864,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
 | `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
-| `tools/random` with wrap, find, folds, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 108,365 sessions, 7,540,705 steps in 1,000 s on Linux, 10,300 sessions in 60 s on the Mac: nothing wrong. Before that it found mistakes, all fixed now. Some came only after more than 20,000 sessions |
+| `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
