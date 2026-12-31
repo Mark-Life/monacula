@@ -1,0 +1,87 @@
+/// Real processes that behave badly: `fake.sh`. They need a shell, so these tests do nothing on Windows.
+namespace monacula.lsp_run.tests
+
+struct Seen { ready: u64 = 0, ends: Vec<str> = [], tail: str = "", answers: u64 = 0, again: bool = true, slowest: u64 = 0, turns: u64 = 0 }
+
+/// The tests run in the root of the repo or in this folder.
+fn script() -> str needs { std.sys.Fs } {
+    for path in ["lsp-run/fake.sh", "fake.sh"] { let s = std.sys.Fs.read_text(path) catch { _ => "" }; if !s.is_empty() { return s } }
+    "exit 9"
+}
+
+const QUICK: monacula.lsp_run.Options = monacula.lsp_run.Options { most_fails: 3, first_wait: 1_000_000 }
+
+const TEXT: str = "abc"
+
+/// Runs the fake server until `enough`, or for ten seconds.
+fn run(how: str, patience: u64, options: monacula.lsp_run.Options, enough: |Seen| -> bool) -> Seen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let s = monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program: "/bin/sh", args: ["-c", script(), "fake", how.clone()], folder: "/etc" }, options, std.perf.now_ns())
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { start_patience: patience }, std.perf.now_ns())
+    let t = monacula.text.Text.of(std.bytes.of_str(if options.most_waiting < 1_000_000 { std.text.repeat(TEXT, 1_000_000) } else { TEXT }))
+    let doc = c.open("file:///a", "x")
+    let seen = Seen {}
+    let end = std.perf.now_ns() + 10_000_000_000
+    let pause = std.sync.WaitFlag.new()
+    while !enough(seen) && std.perf.now_ns() < end {
+        let from = std.perf.now_ns()
+        let x = s.turn(mut c, from)
+        seen.turns += 1
+        if x is .Ended { why, tail, again } { seen.ends.push(why.clone()); seen.tail = tail.clone(); seen.again = again } else { seen.slowest = std.num.max(seen.slowest, std.perf.now_ns() - from) }
+        c.sync(doc, t, from)
+        for n in c.take_news() { match n { .Ready => { seen.ready += 1; let _ = c.ask(doc, t, .Hover { at: 0 }, from) }, .Answer { .. } => seen.answers += 1, _ => () } }
+        let _ = pause.wait_timeout(500_000)
+    }
+    std.sync.WaitFlag.close(move pause)
+    s.close()
+    seen
+}
+
+test "servers that answer, end, flood, sleep, talk nonsense" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live } {
+        let good = run("good", 5_000_000_000, QUICK) { s => s.answers > 0 }
+        assert good.ready == 1 && good.answers == 1 && good.ends.is_empty()
+        let dies = run("dies", 5_000_000_000, QUICK) { s => !s.again }
+        assert dies.ends.len() == 3 && dies.ends[0] == "it ended with 7" && dies.tail.contains("out of luck")
+        let junk = run("junk", 5_000_000_000, QUICK) { s => !s.again }
+        assert junk.ends[2] == "it writes what is no message"
+        let mute = run("mute", 50_000_000, QUICK) { s => !s.again }
+        assert mute.ends[0] == "it does not answer"
+        let side = run("side", 5_000_000_000, QUICK) { s => s.answers > 0 }
+        assert side.answers == 1
+        let no = run("refuses", 5_000_000_000, QUICK) { s => !s.again }
+        assert no.ready == 0 && no.ends.len() == 3 && no.ends[0] == "it does not want to start: no licence"
+        let flood = run("flood", 5_000_000_000, QUICK) { s => s.turns > 500 }
+        assert flood.ends.is_empty() && flood.ready == 1
+    }
+}
+
+test "a long text is no reason to stop a server that reads, only one that does not read" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live } {
+        let small = QUICK
+        small.most_waiting = 100_000
+        let reads = run("reads", 5_000_000_000, small) { s => s.turns > 200 }
+        assert reads.ready == 1 && reads.ends.is_empty()
+        small.read_patience = 50_000_000
+        let deaf = run("deaf", 5_000_000_000, small) { s => !s.again }
+        assert deaf.ends.len() == 3 && deaf.ends[0] == "it does not read what it is told"
+    }
+}
+
+test "a program is never taken from the project" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/nobody-here"), ("PATH", "/bin")])?), std.sys.SystemFs } {
+        assert monacula.lsp_run.Spec { program: "sh" }.found() is .Some(_)
+        for bad in ["./sh", "bin/sh", "", "../sh", "no-such-program-here"] { assert monacula.lsp_run.Spec { program: bad.clone() }.found() is .None }
+        // The home of the user is no project, and `/` holds it.
+        for folder in ["/home/nobody-here", "/"] { assert monacula.lsp_run.Spec { program: "sh", folder: folder.clone() }.found() is .Some(_) }
+        assert monacula.lsp_run.Spec { program: "no-such-program-here" }.missing() == "there is no program no-such-program-here"
+        // All of `PATH` lies in the project.
+        let inside = monacula.lsp_run.Spec { program: "sh", folder: "/bin" }
+        assert inside.found() is .None && inside.missing().contains("lies in the opened folder")
+        for v in inside.env() { assert !v.starts_with("PATH=/") }
+        inside.program = "/bin/sh"
+        assert inside.found() is .Some(_)
+    }
+}

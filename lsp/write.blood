@@ -1,0 +1,89 @@
+/// The messages of a client as bytes. `Out` holds them, each with its head, until the app sends them.
+namespace monacula.lsp
+
+struct Out { bytes: Vec<u8> = [] }
+
+fn Out.put(mut o: Out, body: std.bytes.Bytes) {
+    o.bytes.push_str("Content-Length: ${body.len()}\r\n\r\n")
+    o.bytes.push_bytes(body.view_of())
+}
+
+/// `params` is JSON.
+fn Out.notify(mut o: Out, method: str, params: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(params.len() + 80)
+    b.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":")
+    b.push_bytes(params.view_of())
+    b.push_byte('}')
+    o.put(b)
+}
+
+fn Out.request(mut o: Out, id: u64, method: str, params: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.with_capacity(params.len() + 100)
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":")
+    b.push_bytes(params.view_of())
+    b.push_byte('}')
+    o.put(b)
+}
+
+/// `result` is JSON.
+fn Out.reply(mut o: Out, id: str, result: str) { let b = std.bytes.Bytes.new(); b.push_str("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"); o.put(b) }
+
+fn Out.refuse(mut o: Out, id: str) { let b = std.bytes.Bytes.new(); b.push_str("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"not known\"}}"); o.put(b) }
+
+fn json(s: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_str(s); b }
+
+/// `s` as a JSON string.
+fn quoted(s: str) -> str { let b = std.bytes.Bytes.new(); std.json.push_str(mut b, s); b.into_str_lossy() }
+
+fn place_json(p: Place) -> str { "{\"line\":${p.line},\"character\":${p.unit}}" }
+fn span_json(s: Span) -> str { "{\"start\":${place_json(s.from)},\"end\":${place_json(s.to)}}" }
+
+/// A part of a text as a JSON string. It is UTF-8: `Doc` has looked.
+fn push_text(mut b: std.bytes.Bytes, t: monacula.text.Text, r: monacula.text.Range) { std.json.push_str_bytes(mut b, bytes_of(t, r.from, r.to)) }
+
+/// What this client can do. Only that is promised here, so a server sends nothing else.
+const CAN: str = """
+    {"general":{"positionEncodings":["utf-8","utf-16"]},
+    "workspace":{"applyEdit":true,"configuration":true,"workspaceEdit":{"documentChanges":true}},"window":{"workDoneProgress":false},
+    "textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{"versionSupport":true,"dataSupport":true},"completion":{"completionItem":{"snippetSupport":true,"documentationFormat":["plaintext","markdown"],"deprecatedSupport":true,"tagSupport":{"valueSet":[1]},"resolveSupport":{"properties":["documentation","detail","additionalTextEdits"]}},"contextSupport":true},
+    "hover":{"contentFormat":["plaintext","markdown"]},"signatureHelp":{"signatureInformation":{"documentationFormat":["plaintext","markdown"],"parameterInformation":{"labelOffsetSupport":true},"activeParameterSupport":true}},"definition":{"linkSupport":true},"references":{},
+    "rename":{},"formatting":{},"codeAction":{"isPreferredSupport":true,"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix","refactor","source"]}}}}}
+    """
+
+/// `file:///home/me/a%20b.ts` for `/home/me/a b.ts`, and `file:///c:/a.ts` for `C:\\a.ts`.
+pub fn uri_of(path: str) -> str {
+    let out = "file://"
+    let b: [u8] = path
+    let drive = b.len > 1 && b[1] == ':'
+    if drive { out.push("/") }
+    for i in 0..b.len {
+        let c = if b[i] == 92 && drive { '/' } else if drive && i == 0 { std.text.ascii_lower(b[i]) } else { b[i] }
+        if std.text.is_ascii_alnum(c) || c is '/' | '-' | '_' | '.' | '~' || (drive && i == 1) { out.push_byte(c) } else { out.push("%${hex(c >> 4)}${hex(c & 15u8)}") }
+    }
+    out
+}
+
+priv fn hex(n: u8) -> str { let i = n.to_u64(); "0123456789ABCDEF"[i..i + 1].clone() }
+
+/// The path of a `file:` URI. None for any other, and for one with broken signs in it.
+pub fn path_of(uri: str) -> Option<str> {
+    if !uri.starts_with("file:///") { return .None }
+    let b: [u8] = uri
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < b.len {
+        if b[i] == '%' {
+            if i + 2 >= b.len { return .None }
+            let .Some(high) = digit(b[i + 1]) else { return .None }
+            let .Some(low) = digit(b[i + 2]) else { return .None }
+            if high == 0u8 && low == 0u8 { return .None }
+            out.push(high * 16 + low)
+            i += 3
+        } else { out.push(b[i]); i += 1 }
+    }
+    let from: u64 = if out.len() > 2 && out[2] == ':' { 1 } else { 0 }
+    let s = std.text.from_utf8_slice(out.view_of()[from..out.len()]) catch { _ => return .None }
+    .Some(s)
+}
+
+priv fn digit(c: u8) -> Option<u8> { if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None } }
