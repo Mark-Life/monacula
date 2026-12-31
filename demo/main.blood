@@ -14,7 +14,7 @@ namespace monacula.demo
 const WINDOW: u64 = 0
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, Refresh, User, Screen.Real, std.tasks.PoolTasks, monacula.rich_copy.Clipboard } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, std.tasks.PoolTasks, monacula.rich_copy.Clipboard } {
         let args = std.os.args()
         let plain = args.len() > 0 && args[0] == "--plain"
         if plain { args = args.slice(1, args.len()) }
@@ -84,40 +84,10 @@ priv fn theme_of(given: str) -> monacula.colors.Theme needs { std.sys.Fs, std.sy
     monacula.colors.Theme.dark()
 }
 
-/// Real bold and italic faces, by their exact names. On Linux also one for Chinese, Japanese and Korean: `ui` finds none there by itself.
-pub fn faces() -> Vec<(u8, str)> {
-    let os = std.os.target_os()
-    let names = if os == 1 { ["Menlo-Regular", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"] } else if os == 2 { ["Consolas", "Consolas-Bold", "Consolas-Italic", "Consolas-BoldItalic"] } else { ["DejaVu Sans Mono", "DejaVuSansMono-Bold", "DejaVuSansMono-Oblique", "DejaVuSansMono-BoldOblique"] }
-    let all: Vec<(u8, str)> = []
-    for i in 0..names.len { all.push((ui.FACE_USER + i.to_u8(), names[i].clone())) }
-    if os == 0 { all.push((WIDE, "Noto Sans Mono CJK SC")) }
-    all
-}
-
-const WIDE: u8 = ui.FACE_USER + 4
-
-pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } { let look = with_faces(s.look, sh); s.set_look(look) }
-
-/// The fonts of `faces`, and how wide their letters are in this window.
-fn with_faces(was: monacula.view.Look, sh: ui.Window) -> monacula.view.Look needs { ui.WindowHost } {
-    let look = was
-    look.face = or_mono(sh, ui.FACE_USER)
-    look.bold = or_mono(sh, ui.FACE_USER + 1)
-    look.italic = or_mono(sh, ui.FACE_USER + 2)
-    look.bold_italic = or_mono(sh, ui.FACE_USER + 3)
-    if std.os.target_os() == 0 { look.wide_face = .Some(WIDE) }
-    look.cell = sh.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
-    look
-}
-
-/// A name that this machine does not know gives a face with letters of many widths.
-priv fn or_mono(sh: ui.Window, face: u8) -> u8 needs { ui.WindowHost } {
-    let (narrow, wide) = (sh.measure_text("iiiiiiiiii", 12.0, face, ""), sh.measure_text("MMMMMMMMMM", 12.0, face, ""))
-    if narrow > 0.99 * wide { face } else { ui.FACE_MONO }
-}
+pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } { let look = monacula.host.with_faces(s.look, sh); s.set_look(look) }
 
 /// See demo/diff.blood.
-fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Screen, User, std.tasks.Tasks } fails { std.sys.IoError } {
+fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, monacula.host.Screen, monacula.host.User, std.tasks.Tasks } fails { std.sys.IoError } {
     let mode = args[0].clone()
     let files = args.slice(if mode == "--diff-shot" { 2 } else { 1 }, args.len())
     if files.is_empty() || (files.len() > 1 && files.len() % 2 == 1) {
@@ -130,15 +100,15 @@ fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 need
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.
-fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen, User, monacula.rich_copy.Clipboard } {
+fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
     let r = if turns > 0 { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
     let fonts = ui.app.FontSet.new()
-    for f in faces() { fonts.add(f.0, f.1) }
+    for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
     let ready = false
     let turn: u64 = 0
-    let pace = Pace.new(plain)
+    let pace = monacula.host.Pace.new(plain)
     loop {
         let on_screen = pace.next(mut r, WINDOW, mut s, { s, mut sh =>
             sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
@@ -160,7 +130,7 @@ fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Sc
             })
             r.invalidate(WINDOW)
         }
-        if s.heed(Wants.now()) { r.invalidate(WINDOW) }
+        if s.heed(monacula.host.Wants.now()) { r.invalidate(WINDOW) }
         let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
         if std.mem.take(mut s.copied) is .Some(rich) { let _ = r.with_window(WINDOW) { mut sh => write_colors(sh, rich) } }
         for need in std.mem.take(mut s.needs_host) {

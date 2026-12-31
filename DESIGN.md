@@ -31,6 +31,8 @@ rich-copy ──> rich ──> code          (add-ons: the clipboard ──> cod
 files ──> text                       (add-on: open, safe save, drafts of unsaved text)
 
 diff-view ──> diff, editor, find     (add-on: changes of many files; the core does not know it)
+
+demo, app ──> host ──> view          (the loop of a window, fonts for code, what the user has set)
 ```
 
 | Folder | Package | May use | Never |
@@ -54,7 +56,9 @@ diff-view ──> diff, editor, find     (add-on: changes of many files; the cor
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
-| `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
+| `host` | `monacula.host` | `view`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
+| `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
+| `app` | `monacula.app` | all, `ui`, own C code for files from the system | being used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -789,7 +793,7 @@ click, key, loss of focus ──> Pane.finish: the draft is taken as it is, noth
 - **The list of words** stands at `Pane.caret_rect`. `Pane.tell_host` gives it to the system once a turn. `ui` 0.0.28 does that only for its own fields of one line, and without it macOS sends no dead keys and no signs with Option.
 - **Afterwards** `tell_host` makes the system forget the letters, also when the focus is gone. Else the next field would get them once more.
 - **Limit:** the part that is chosen right now has no thicker line. `ui` drops where it starts.
-- **Limit:** the accents of a held key. macOS puts the accent in the place of the letter that is already there, but `ui` 0.0.28 drops the place ([#2937](https://github.com/anomalyco/blood/issues/2937)): the text would get "e" and "é". So the demo sets `ApplePressAndHoldEnabled` to off for itself, and a held key repeats. An app of your own has to do the same (`demo/native/user.m`).
+- **Limit:** the accents of a held key. macOS puts the accent in the place of the letter that is already there, but `ui` 0.0.28 drops the place ([#2937](https://github.com/anomalyco/blood/issues/2937)): the text would get "e" and "é". So the demo sets `ApplePressAndHoldEnabled` to off for itself, and a held key repeats. An app of your own has to do the same (`host/native/user.m`).
 
 ### Screen readers
 
@@ -803,7 +807,7 @@ click, key, loss of focus ──> Pane.finish: the draft is taken as it is, noth
 
 `take_words` gives words for the last move: the letter, word or line, "selected", names of signs. Deleted letters are said once the text has lost them. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
 
-`ui` does not say that a reader is on. The demo asks macOS (`demo/user.blood`). On Linux and Windows it does not ask yet, and `ui` has no reader support on Linux.
+`ui` does not say that a reader is on. The demo asks macOS (`host/user.blood`). On Linux and Windows it does not ask yet, and `ui` has no reader support on Linux.
 
 What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md). Not done yet.
 
@@ -880,7 +884,7 @@ Measured: [docs/speed.md](docs/speed.md#in-a-real-window).
 
 **`ui` by itself** draws after each batch of input. With input faster than the screen up to three frames wait in line.
 
-**The loop of the demo.** `Pace.next` does what `ui.app.Runner.next` does, from its public parts. After a frame it sleeps, and only then reads the input:
+**The loop of the demo,** in `host`. `Pace.next` does what `ui.app.Runner.next` does, from its public parts. After a frame it sleeps, and only then reads the input:
 
 ```
 refresh            40%        60%                 refresh
@@ -891,7 +895,7 @@ refresh            40%        60%                 refresh
 
 - `ui` 0.0.28 has to send a frame 40% of a refresh before the one that takes it. A frame sent later than about 10 ms after a refresh missed the next one. So the next frame starts as late as fits: its CPU time (like that of the last one) and 15% more before that moment.
 - A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, about one refresh in six had no new frame.
-- The times of the refreshes come from a small Objective-C file (`demo/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
+- The times of the refreshes come from a small Objective-C file (`host/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
 - On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. `demo --plain` does so everywhere.
 
 - **The loop shortens the delay** when input comes faster than the screen refreshes, or while text streams: about 30 ms less for fast keys and steady scroll. It changes little for single keys and key repeat.
@@ -914,6 +918,24 @@ Checks of the parts, from programs that are not in this repo:
 | Each line alone, last to first, from its stored state, junk after it | 15,052 of 15,052 |
 | Paused each 100 bytes, text as one line | 3,464 of 3,464 |
 
+## App
+
+`app` shows each file in a window of its own: one `Doc` with a `Code`, a `Pane` and an `Editor`, one engine for all. `state.blood` opens no window and reads no file, so its tests need neither.
+
+```
+system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ──> State.answer ──> State.docs ──> a window for each
+```
+
+- **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made. The delegate rings a bell that `Shell.fd` waits for; the loop takes the paths and reads the files.
+- **No empty page.** With a file on the command line the first frame has its text: `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. `ui` shows a window after its first frame. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty. No clock decides that, so a slow start gives no extra window.
+- **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
+- **It stays without a window** on macOS: the quit policy is `Explicit`. The system wakes the loop for the next file.
+- **Only files are read,** and only up to 1 GB. A pipe or a device could hold up the loop, and with it all windows.
+- **Asked again for an open file,** it reads the file again and changes what lies between the first and the last difference. So caret and scroll stay with their text when one place has changed. It watches no file.
+- **Read only.** `Editor.read_only` until files can be saved. A test runs each command of `ACTS` against the text.
+- **`ui` draws all windows for each message**, so only the caret in front blinks.
+- With more than one window `ui.app.Runner` looks for events each 16 ms, not when they come. That takes 3 to 9% of a core on an M4 while nothing happens.
+
 ## Tests
 
 ```sh
@@ -926,7 +948,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 581 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 585 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
