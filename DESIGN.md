@@ -821,7 +821,8 @@ system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ─�
 ```
 
 - **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made. The delegate rings a bell that `Shell.fd` waits for; the loop takes the paths and reads the files.
-- **No empty page.** The first window is declared hidden. It gives the fonts their widths; then the file is read, colored and drawn, and `ui` shows the window after this frame. If macOS names no file for a second, the text is empty.
+- **No empty page.** With a file on the command line the first frame has its text: `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. `ui` shows a window after its first frame. If macOS names no file for a second, the text is empty.
+- **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
 - **It stays without a window** on macOS: the quit policy is `Explicit`. The system wakes the loop for the next file.
 - **Read only.** `Editor.read_only` until files can be saved. A test runs each command of `ACTS` against the text.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.

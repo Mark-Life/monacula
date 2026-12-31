@@ -1,6 +1,8 @@
 // Files that the system asks for: a double click, "Open With", the Dock. Main thread only.
 // `ui` 0.0.28 has an application delegate without these two methods, so they are added to it before it is made.
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -8,6 +10,7 @@
 #include <unistd.h>
 
 static NSMutableArray<NSData *> *waiting;
+static IMP fronted;
 static int bell[2] = { -1, -1 };
 
 void times_mark(uint64_t point);
@@ -29,6 +32,19 @@ static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
     return YES;
 }
 
+static void warm(void) {
+    (void)MTLCreateSystemDefaultDevice();
+    CTFontRef f = CTFontCreateWithName(CFSTR("Menlo"), 13, NULL);
+    CGGlyph g; UniChar c = 'a';
+    if (CTFontGetGlyphsForCharacters(f, &c, &g, 1)) CGPathRelease(CTFontCreatePathForGlyph(f, g, NULL));
+    CFRelease(f);
+}
+
+static void to_front(id self, SEL cmd, id sender) {
+    ((void (*)(id, SEL, id))fronted)(self, cmd, sender);
+    [CATransaction flush];
+}
+
 // Gives a file descriptor that can be read when a path waits, -1 when the system never asks.
 int32_t files_start(void) {
     Class delegate = NSClassFromString(@"UiAppDelegate");
@@ -37,8 +53,13 @@ int32_t files_start(void) {
     waiting = [NSMutableArray new];
     class_addMethod(delegate, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
     class_addMethod(delegate, @selector(applicationOpenUntitledFile:), (IMP)open_untitled, "B@:@");
-    // The program reads its own arguments: without this AppKit would open them a second time.
-    @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO" }]; }
+    // The program reads its own arguments: without the first line AppKit would open them a second time.
+    // Without the second a new window takes a quarter of a second to grow to its size.
+    @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO", @"NSAutomaticWindowAnimationsEnabled" : @NO }]; }
+    // Such a window goes to the system with the next turn of the main loop, which can be the next blink of the caret: so at once.
+    fronted = method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)to_front);
+    // The driver of the graphics card and the font system load while AppKit starts.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ warm(); });
     return bell[0];
 }
 

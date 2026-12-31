@@ -29,7 +29,7 @@ The app offers itself under "Open With" for texts and source code. It never make
 - From the terminal into the app that runs: `alias monacula='open -b io.github.mark-life.monacula'`.
 - The signature is made on your Mac and holds only there. For others the app needs a real one.
 
-`native/files.m` takes the files from the system: `ui` 0.0.28 does not. The window is made hidden and comes with its text, so there is no empty page before.
+`native/files.m` takes the files from the system: `ui` 0.0.28 does not. The window comes with its text, so there is no empty page before.
 
 ## Linux and Windows
 

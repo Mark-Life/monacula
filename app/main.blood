@@ -1,7 +1,7 @@
 /// monacula [--theme THEME] [FILE]...     a window for each file; none: an empty text
 /// monacula --shot PNG FILE               a picture, no window
 /// monacula --version | --help
-/// MONACULA_TIMES=FILE: when each step of the start was done. See native/times.m and mac/times.sh.
+/// MONACULA_TIMES=FILE: when each step of the start was done. See native/times.m and mac/times.ts.
 namespace monacula.app
 
 pub extern service Files {
@@ -12,12 +12,9 @@ pub extern service Files {
 pub extern service Times { fn mark(point: u64) = "times_mark"; }
 
 const MAIN: u64 = 1
-const WINDOW: u64 = 2
-const FILE: u64 = 3
-const FONTS: u64 = 4
-const DRAWN: u64 = 5
+const FILE: u64 = 2
+const FONTS: u64 = 3
 
-const MAC: bool = std.os.target_os() == 1
 /// macOS names the file right after the start. When it says nothing for so long, there is none.
 const LATE: u64 = 1_000_000_000
 /// Bytes of a path. macOS has 1024.
@@ -80,7 +77,6 @@ fn window(mut s: State) -> u8 needs { ui.WindowHost, monacula.host.Refresh, mona
     r.set_fonts(move fonts)
     let pace = monacula.host.Pace.new()
     let late = std.perf.now_ns() + LATE
-    let drawn: u64 = 0
     // The first turn only makes the window. It must not wait for a key.
     r.wake_now()
     loop {
@@ -88,21 +84,18 @@ fn window(mut s: State) -> u8 needs { ui.WindowHost, monacula.host.Refresh, mona
         let more = pace.next(mut r, front, mut s, { s, mut sh =>
             if s.waiting { sh.window_with(FIRST, NAME, spec(s, false)); if bell >= 0 { sh.at("late", late, .Late) } }
             for d in s.docs {
-                sh.window_with(d.id, d.title(), spec(s, s.measured || !MAC))
+                sh.window_with(d.id, d.title(), spec(s, true))
                 let id = d.id
                 sh.on_change() { w => .Size(id, w) }
                 sh.on_close(.Closed(id))
             }
             if bell >= 0 { sh.fd(bell, .Asked) }
-        }, { id, s, mut v => draw(id, s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) })
         if !more { return if s.measured { 0 } else { 2 } }
         if r.quit_requested() { return 0 }
-        if s.measured && drawn != s.front && r.is_open(s.front) { drawn = s.front; Times.mark(DRAWN) }
         if !s.measured {
-            Times.mark(WINDOW)
             let _ = r.with_window(FIRST) { mut sh => s.set_look(monacula.host.with_faces(s.look, sh)) }
             s.measured = true
-            Times.mark(FONTS)
         }
         let path = Vec.filled<u8>(LONGEST, 0)
         loop {

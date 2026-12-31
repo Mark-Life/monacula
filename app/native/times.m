@@ -10,8 +10,7 @@
 #include <unistd.h>
 
 static int out = -1;
-static _Atomic bool wanted;
-static IMP launched, device_set, next_drawable, fronted;
+static IMP launched, made, device_set, fronted;
 
 static double now(void) { struct timeval t; gettimeofday(&t, NULL); return (double)t.tv_sec * 1e3 + (double)t.tv_usec / 1e3; }
 static void put(const char *name, double at) { dprintf(out, "%s\t%.3f\n", name, at); }
@@ -19,20 +18,33 @@ static void put(const char *name, double at) { dprintf(out, "%s\t%.3f\n", name, 
 static void hook(Class c, SEL s, IMP with, IMP *was) { *was = method_setImplementation(class_getInstanceMethod(c, s), with); }
 
 static void launching(id self, SEL cmd) { ((void (*)(id, SEL))launched)(self, cmd); put("appkit", now()); }
+static id make(id self, SEL cmd, NSRect at, NSWindowStyleMask style, NSBackingStoreType store, BOOL later) {
+    id w = ((id (*)(id, SEL, NSRect, NSWindowStyleMask, NSBackingStoreType, BOOL))made)(self, cmd, at, style, store, later);
+    put("window", now());
+    return w;
+}
 static void device_found(id self, SEL cmd, id device) { put("device", now()); ((void (*)(id, SEL, id))device_set)(self, cmd, device); }
-static void to_front(id self, SEL cmd, id sender) { ((void (*)(id, SEL, id))fronted)(self, cmd, sender); put("front", now()); }
 
-// The first frame after the file was read. Its time on the screen comes from the system.
-static id drawable(id layer, SEL cmd) {
-    id<CAMetalDrawable> d = ((id (*)(id, SEL))next_drawable)(layer, cmd);
-    if (d && wanted) {
-        wanted = false;
-        [d addPresentedHandler:^(id<MTLDrawable> done) {
-            if (done.presentedTime > 0) put("shown", now() - (CACurrentMediaTime() - done.presentedTime) * 1e3);
-            else { put("unseen", now()); wanted = true; }
-        }];
+// Asks the window server each millisecond until it has the window on the screen.
+static void watch(CGWindowID window) {
+    const void *one = (const void *)(uintptr_t)window;
+    CFArrayRef list = CFArrayCreate(NULL, &one, 1, NULL);
+    for (int i = 0; i < 2000; i++, usleep(1000)) {
+        @autoreleasepool {
+            NSArray<NSDictionary *> *found = CFBridgingRelease(CGWindowListCreateDescriptionFromArray(list));
+            if ([found.firstObject[(id)kCGWindowIsOnscreen] boolValue]) { put("seen", now()); break; }
+        }
     }
-    return d;
+    CFRelease(list);
+}
+
+// `ui` shows a window as soon as its first frame is with the graphics card.
+static void to_front(NSWindow *self, SEL cmd, id sender) {
+    put("drawn", now());
+    CGWindowID window = (CGWindowID)self.windowNumber;
+    ((void (*)(id, SEL, id))fronted)(self, cmd, sender);
+    put("front", now());
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ watch(window); });
 }
 
 __attribute__((constructor)) static void start(void) {
@@ -42,13 +54,12 @@ __attribute__((constructor)) static void start(void) {
     if (!sysctl((int[]){ CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() }, 4, &me, &n, NULL, 0)) put("start", (double)me.kp_proc.p_starttime.tv_sec * 1e3 + (double)me.kp_proc.p_starttime.tv_usec / 1e3);
     hook(NSApplication.class, @selector(finishLaunching), (IMP)launching, &launched);
     hook(CAMetalLayer.class, @selector(setDevice:), (IMP)device_found, &device_set);
-    hook(CAMetalLayer.class, @selector(nextDrawable), (IMP)drawable, &next_drawable);
+    hook(NSWindow.class, @selector(initWithContentRect:styleMask:backing:defer:), (IMP)make, &made);
     hook(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)to_front, &fronted);
 }
 
 void times_mark(uint64_t point) {
-    static const char *const names[] = { "asked", "main", "window", "file", "fonts", "drawn" };
+    static const char *const names[] = { "asked", "main", "file", "fonts" };
     if (out < 0 || point >= sizeof names / sizeof *names) return;
     put(names[point], now());
-    if (point == 3) wanted = true;
 }

@@ -4,7 +4,7 @@
 import { rmSync } from "node:fs"
 import { resolve } from "node:path"
 
-const steps = ["asked", "start", "main", "appkit", "device", "window", "file", "fonts", "drawn", "front", "shown"] as const
+const steps = ["asked", "start", "main", "file", "appkit", "window", "device", "fonts", "drawn", "front", "seen"] as const
 type Step = (typeof steps)[number]
 type Run = Partial<Record<Step, number>>
 
@@ -21,12 +21,12 @@ const now = () => performance.timeOrigin + performance.now()
 const nap = (ms: number) => Bun.sleep(ms)
 const lines = async () => ((await Bun.file(log).exists()) ? (await Bun.file(log).text()).trim().split("\n") : [])
 
-/** All steps since line `from`, relative to `zero`. The last `shown` counts: before it the window may still be hidden. */
+/** All steps since line `from`, relative to `zero`. The first of each name counts. */
 const read = async (from: number, zero: number): Promise<Run> => {
 	const end = now() + 4000
 	for (;;) {
-		const run = Object.fromEntries((await lines()).slice(from).map((l) => l.split("\t")).map(([k, v]) => [k, Number(v) - zero])) as Run
-		if ((run.shown && run.front && run.drawn) || now() > end) return run
+		const run = Object.fromEntries((await lines()).slice(from).toReversed().map((l) => l.split("\t")).map(([k, v]) => [k, Number(v) - zero])) as Run
+		if (run.seen || now() > end) return run
 		await nap(20)
 	}
 }
@@ -55,12 +55,14 @@ const row = (name: string, runs: Run[], zero?: Step) => {
 		const all = runs.flatMap((r) => (r[s] === undefined ? [] : [(r[s] ?? 0) - (zero ? (r[zero] ?? 0) : 0)]))
 		return all.length ? Math.round(median(all) ?? 0) : "-"
 	}
-	const ends = runs.flatMap((r) => (r.shown === undefined ? [] : [r.shown - (zero ? (r[zero] ?? 0) : 0)]))
+	const ends = runs.flatMap((r) => (r.seen === undefined ? [] : [r.seen - (zero ? (r[zero] ?? 0) : 0)]))
 	console.log(`| ${name} | ${steps.map(cell).join(" | ")} | ${Math.round(Math.max(...ends))} | ${ends.length} |`)
 }
 
 const [plain, through, again]: [Run[], Run[], Run[]] = [[], [], []]
 await stop()
+// macOS checks a program that it has not seen yet, so the first start of a new build takes longer. It is told apart.
+const first = await direct()
 for (let i = 0; i < Number(rounds); i++) {
 	plain.push(await direct())
 	await nap(100)
@@ -73,6 +75,7 @@ for (let i = 0; i < Number(rounds); i++) {
 }
 rmSync(log, { force: true })
 rmSync(second, { force: true })
+console.log(`first start: ${Math.round((first.seen ?? Number.NaN) - (first.start ?? 0))} ms\n`)
 console.log(`ms, medians | ${steps.join(" | ")} | slowest | runs`)
 console.log(`|---|${steps.map(() => "---:|").join("")}---:|---:|`)
 row("the program, from its start", plain, "start")

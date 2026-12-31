@@ -5,7 +5,7 @@
 #include <time.h>
 
 void times_mark(uint64_t point) {
-    static const char *const names[] = { "asked", "main", "window", "file", "fonts", "drawn" };
+    static const char *const names[] = { "asked", "main", "file", "fonts" };
     const char *path = getenv("MONACULA_TIMES");
     struct timespec t;
     if (!path || point >= sizeof names / sizeof *names) return;

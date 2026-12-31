@@ -185,6 +185,42 @@ A frame without a window, with the time of the graphics system, three panes of 1
 
 How to run it: [README](../README.md#times-in-a-real-window).
 
+## Start of the app
+
+M4, 60 Hz, each way 20 starts in one go, the program and the file already in memory. Milliseconds until the window server has the window, with its text, on the screen; the light of the screen comes up to one refresh later:
+
+| Start | Median | Slowest |
+|---|---:|---:|
+| The program itself, small file | 149 | 177 |
+| The program itself, 113,300 lines, 2.7 MB | 155 | 173 |
+| Through `open`, small file | 216 | 236 |
+| Through `open`, 113,300 lines | 231 | 244 |
+| A second file through `open`, the app runs | 100 | 124 |
+| The same, from the moment when macOS asks the app | 46 | 53 |
+
+Where the time goes, small file:
+
+| Done after | The program itself | Through `open` |
+|---|---:|---:|
+| The program starts | 0 | 31 |
+| `main` | 19 | 71 |
+| AppKit is ready | 78 | 146 |
+| The window is made, hidden | 105 | 159 |
+| Metal | 108 | 162 |
+| Fonts | 111 | 165 |
+| macOS names the file | - | 188 |
+| The file is read and colored | 19 | 191 |
+| The first frame is drawn | 128 | 197 |
+| The window is ordered to the front | 135 | 203 |
+| It is on the screen | 149 | 216 |
+
+- **The rare languages cost nothing here:** with the core languages only 145 and 214 ms, which is within the noise.
+- **The first start of a new build is slower,** 407 and 421 ms (two single starts): macOS checks a program that it has not seen. The first start after a reboot is not measured.
+- Most of the time is AppKit's own: 59 of the 149 ms are between `main` and "AppKit is ready".
+- What helped: a flush after the window is ordered to the front (`open`: 726 to 239 ms, medians of 12), and one frame less before it (the program itself: 176 to 142 ms, medians of 12).
+
+How to run it: [app/README](../app/README.md#how-long-the-start-takes).
+
 ## In a browser
 
 The demo as WebAssembly in Chrome without a window, 1440 x 900, about 200 frames, the second of two runs. Median / slowest 1% of the script and the calls to the canvas together. What Chrome does after that is not in it:
