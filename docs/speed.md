@@ -13,7 +13,7 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The EPYC columns of the next two tables: commit `fad9e64`. All else, also each M4 column marked "older": commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still. Blood since then follows its compiler and is slower than in these tables: 1.6 MB of real files take 6.2 ms in place of 5.9 in the fastest pass and 7.9 in place of 7.4 in the middle one, 2.8 MB of `std` and `pkg` 11.6 in place of 11.3 and 13.8 in place of 12.8 (EPYC, 31 and 21 runs each in turns, middle of the runs; from one round to the next the loss was 2 to 4% and 4 to 8%).
 
 ## Without a window
 

@@ -1,0 +1,85 @@
+/// Inks for the code of one language, over any theme: ground, caret, selection and the like stay those of the theme.
+namespace monacula.colors
+
+/// The inks of a kind and of all kinds below it. `none` is text without a kind.
+@derive(Eq)
+pub struct Row { pub kind: str = "", pub dark: Ink = Ink {}, pub light: Ink = Ink {} }
+
+fn Row.ink(r: Row, dark: bool) -> Ink { if dark { r.dark } else { r.light } }
+
+/// Later rows go over earlier ones. What no row names keeps the ink of the theme.
+@derive(Eq)
+pub struct Style {
+    pub name: str = ""
+    /// The grounds these inks were chosen for: on another one an ink is lifted until it can be read as well as there.
+    pub dark: Rgb = Rgb {}
+    pub light: Rgb = Rgb { r: 255, g: 255, b: 255 }
+    pub rows: Vec<Row> = []
+}
+
+@derive(Eq)
+struct Worn { lang: Lang, style: Style, inks: Vec<Ink> }
+
+/// More contrast than this no text needs.
+priv const ENOUGH: f64 = 4.5
+/// An ink keeps this part of its contrast on the line of the caret and on the lines of a diff.
+priv const ON_LINE: f64 = 0.7
+/// And this part on a selection, a match and a bracket.
+priv const ON_MARK: f64 = 0.6
+
+/// Paints the code of `lang` in `style`. A style without rows is the look of the theme itself.
+pub fn Theme.wear(mut t: Theme, lang: Lang, style: Style) {
+    t.worn.retain() { w => w.lang != lang }
+    if !style.rows.is_empty() { t.worn.push(Worn { lang, style: style.clone(), inks: t.inks_of(style) }) }
+}
+
+/// What `wear` gave this language.
+pub fn Theme.style(t: Theme, lang: Lang) -> Style {
+    for w in t.worn { if w.lang == lang { return w.style.clone() } }
+    Style { name: "App theme" }
+}
+
+/// The ink of a kind in the code of one language.
+pub fn Theme.ink_in(t: Theme, lang: Lang, k: Kind) -> Ink {
+    for w in t.worn { if w.lang == lang { return w.inks[k.id.to_u64()] } }
+    t.ink(k)
+}
+
+/// Call it after a change of an ink or of a ground: that of the text, a line, a selection or a match.
+/// It fits the styles again, and keeps the contrast that `sharpen` asked for.
+pub fn Theme.refit(mut t: Theme) {
+    if t.least > 0.0 { t.lift() }
+    let old = move t.worn
+    t.worn = []
+    for w in old { t.wear(w.lang, w.style) }
+}
+
+/// A whole theme from a style, with the ground it was made for.
+pub fn Style.theme(s: Style, dark: bool) -> Theme {
+    let ground = if dark { s.dark } else { s.light }
+    let text: Rgb = .hex(if dark { 0xffffffu32 } else { 0u32 })
+    for r in s.rows { if r.kind == "none" { text = r.ink(dark).color } }
+    let t = colored(Theme.plain(s.name, dark, ground, text))
+    t.worn = []
+    for r in s.rows { set_below(mut t.inks, r.kind, r.ink(dark)) }
+    t
+}
+
+priv fn Theme.inks_of(t: Theme, s: Style) -> Vec<Ink> {
+    let inks = t.inks.clone()
+    let home = if t.dark { s.dark } else { s.light }
+    for r in s.rows {
+        let ink = r.ink(t.dark)
+        let least = std.num.min(ink.color.contrast(home), ENOUGH)
+        let (line, mark) = (least * ON_LINE, least * ON_MARK)
+        ink.color = away(ink.color, t.dark, [(t.ground, least), (t.line, line), (t.added, line), (t.removed, line), (t.select, mark), (t.find, mark), (t.find_here, mark), (t.bracket, mark)])
+        if t.least > 0.0 { ink.color = t.sharp(ink.color) }
+        set_below(mut inks, r.kind, ink)
+    }
+    inks
+}
+
+priv fn set_below(mut inks: Vec<Ink>, kind: str, ink: Ink) { for k in 0..Kind.count() { if is_below(monacula.colors.gen.KINDS[k], kind) { inks[k] = ink } } }
+
+/// `string.escape` for `string`, and `string` itself.
+fn is_below(kind: str, top: str) -> bool { kind == top || (kind.starts_with(top) && kind.byte(top.len()) == '.') }

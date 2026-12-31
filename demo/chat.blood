@@ -13,6 +13,8 @@ struct Part { code: monacula.code.Code, pane: monacula.view.Pane, look: monacula
 pub struct Chat {
     engine: monacula.languages.Engine = monacula.languages.Engine.new()
     pub theme: monacula.colors.Theme
+    /// The theme of the blocks: code lies on a ground of its own.
+    inset: monacula.colors.Theme
     chosen: u64 = 0
     /// All parts that have begun to arrive, and those that wait, last first.
     pub parts: Vec<Part> = []
@@ -31,7 +33,7 @@ const SIDE: f32 = 28.0
 
 /// Words are Markdown, what stands between fences is code.
 pub fn Chat.of(text: Vec<u8>, theme: monacula.colors.Theme) -> Chat {
-    let s = Chat { theme: theme.clone() }
+    let s = Chat { theme: theme.clone(), inset: inset(theme) }
     let all: Vec<Part> = []
     let lang = monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN
     let (words, inside) = (lang, false)
@@ -46,6 +48,18 @@ pub fn Chat.of(text: Vec<u8>, theme: monacula.colors.Theme) -> Chat {
     if some.len() > 0 { all.push(part(if inside { lang } else { words }, move some, inside)) }
     while all.try_pop() is .Some(p) { s.next.push(move p) }
     s
+}
+
+priv fn inset(theme: monacula.colors.Theme) -> monacula.colors.Theme {
+    let t = theme.clone()
+    t.ground = t.ground.mix(t.text(), 13)
+    t.refit()
+    t
+}
+
+priv fn Chat.dress(mut s: Chat, move theme: monacula.colors.Theme) {
+    s.inset = inset(theme)
+    s.theme = move theme
 }
 
 priv fn part(lang: monacula.colors.Lang, move source: Vec<u8>, code: bool) -> Part {
@@ -95,7 +109,11 @@ pub fn Chat.lay_out(mut s: Chat) -> bool {
 
 /// What the user has set in the system, and the words for a screen reader since the last call.
 fn Chat.heed(mut s: Chat, now: monacula.host.Wants) -> str {
-    dress(now, s.wants, mut s.theme, s.chosen)
+    if now.contrast != s.wants.contrast {
+        let theme = s.theme.clone()
+        dress(now, s.wants, mut theme, s.chosen)
+        s.dress(move theme)
+    }
     s.wants = now
     let words = ""
     for p in mut s.parts { p.pane.read_aloud = now.read_aloud; words.push(p.pane.take_words()) }
@@ -131,7 +149,8 @@ priv fn Part.pull(mut p: Part) -> f64 { let look = p.look; p.pane.pull(p.code, l
 priv fn Part.apply(mut p: Part, e: monacula.view.Event) -> f64 { let look = p.look; p.pane.apply(p.code, look, e); p.pane.wants() }
 
 fn Chat.event(mut s: Chat, i: u64, e: monacula.view.Event) {
-    if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) && ch == 't' { s.chosen += 1; s.theme = theme_for(s.wants, s.chosen); return } }
+    if e is .Key { key: .Char { ch: 'p' }, mods } { if monacula.host.chord(mods) { s.dress(next_style(s.theme)); return } }
+    if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) && ch == 't' { s.chosen += 1; s.dress(theme_for(s.wants, s.chosen, s.theme.style(monacula.colors.BLOOD))); return } }
     match s.parts[i].wish(e) {
         .Copy => s.copied = .Some(s.parts[i].pane.selected(s.parts[i].code))
         .CopyAll => s.copied = .Some(monacula.view.whole_text(s.parts[i].code))
@@ -157,13 +176,10 @@ pub fn draw_chat(s: Chat, mut v: ui.View<ChatMsg>) {
     v.on_input() { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(.Wheel(dy)) } else { .Pass } }
 }
 
-/// Code lies on a ground of its own.
 priv fn one_part(s: Chat, i: u64, mut v: ui.View<ChatMsg>) {
     let p = s.parts[i]
-    let theme = s.theme.clone()
-    if p.look.copy { theme.ground = theme.ground.mix(theme.text(), 13) }
     let side = v.style(ui.Style { pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 0.0 } })
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed((p.high + SPACE).to_f32()), style: side }) { mut v =>
-        monacula.view.block(mut v, "block", p.code, p.pane, p.look, theme) { move e => .At(i, move e) }
+        monacula.view.block(mut v, "block", p.code, p.pane, p.look, if p.look.copy { s.inset } else { s.theme }) { move e => .At(i, move e) }
     }
 }
