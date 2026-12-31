@@ -950,7 +950,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **No empty page.** A file on the command line is read on its thread, and the first frame waits for it, at most 200 ms. After that the window says "Opening". `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty.
 - **Drafts come after the first frame.** What is typed before that is told to the guard later.
 - **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
-- **It stays without a window** on macOS: the quit policy is `Explicit`. On Linux and Windows it ends with its last window.
+- **It stays without a window** on macOS: the quit policy is `Explicit`. `Quit` of `ui` 0.0.28 does nothing then, so `files.m` makes it `terminate:`. On Linux and Windows it ends with its last window.
 - **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
 - **The panels for a path** are own code (`native/panels.*`): `ui.desktop` 0.0.28 cannot be linked on Windows. Linux has a box with a field. While a panel is open the loop stands still, so the drafts go out first.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
