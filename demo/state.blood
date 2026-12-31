@@ -33,7 +33,7 @@ pub struct State {
     priv working: bool = false
     priv pulling: bool = false
     priv blinking: bool = false
-    pub wants: Wants = Wants {}
+    pub wants: monacula.host.Wants = monacula.host.Wants {}
 }
 
 pub const FILE: u64 = 0
@@ -101,7 +101,7 @@ priv fn Block.restyle(mut b: Block, was: monacula.view.Look, now: monacula.view.
 /// Command and `[`: folds the block of the line with the caret, or opens it. Command and `]`: folds all, or opens all.
 priv fn Block.folds(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> bool {
     let .Key { key: .Char { ch }, mods } = e else { return false }
-    if !chord(mods) || (ch != '[' && ch != ']') { return false }
+    if !monacula.host.chord(mods) || (ch != '[' && ch != ']') { return false }
     if ch == '[' { b.pane.toggle_fold(b.code, look, b.code.text().line_of(b.pane.caret())) } else if b.pane.folds().len > 0 { b.pane.open_all(b.code, look) } else { b.pane.fold_all(b.code, look) }
     true
 }
@@ -134,15 +134,15 @@ priv fn State.place(s: State, i: u64) -> ui.Rect {
 pub fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
     let (look, place) = (s.look, s.place(EDITOR))
     s.blocks[EDITOR].tell(look, place, mut sh)
-    for i in 0..s.blocks.len() { announce(sh, s.blocks[i].pane.take_words()) }
+    for i in 0..s.blocks.len() { monacula.host.announce(sh, s.blocks[i].pane.take_words()) }
 }
 
 priv fn Block.tell(mut b: Block, look: monacula.view.Look, place: ui.Rect, mut sh: ui.Window) needs { ui.WindowHost } { b.pane.tell_host(b.code, look, place, mut sh) }
 
 /// Call when they may have changed. True if they have.
-pub fn State.heed(mut s: State, now: Wants) -> bool {
+pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
     if s.wants == now { return false }
-    now.dress(s.wants, mut s.theme, s.chosen)
+    dress(now, s.wants, mut s.theme, s.chosen)
     s.wants = now
     for i in 0..s.blocks.len() { s.blocks[i].pane.read_aloud = now.read_aloud }
     true
@@ -152,13 +152,34 @@ pub fn State.heed(mut s: State, now: Wants) -> bool {
 pub fn State.turn_theme(mut s: State, back: bool) {
     let n = monacula.themes.IDS.len + 2
     s.chosen = (s.chosen + (if back { n - 1 } else { 1 })) % n
-    s.theme = s.wants.theme_at(s.chosen, s.theme.style(monacula.colors.BLOOD))
+    s.theme = theme_for(s.wants, s.chosen, s.theme.style(monacula.colors.BLOOD))
 }
 
 /// The two of the core, then those of the add-on, round and round.
 fn theme_at(i: u64) -> monacula.colors.Theme {
     let n = i % (monacula.themes.IDS.len + 2)
     if n == 0 { monacula.colors.Theme.dark() } else if n == 1 { monacula.colors.Theme.light() } else { monacula.themes.named(monacula.themes.IDS[n - 2]) ?? monacula.colors.Theme.dark() }
+}
+
+/// The theme with a number, for this user. Blood wears `style` in it.
+fn theme_for(w: monacula.host.Wants, i: u64, style: monacula.colors.Style) -> monacula.colors.Theme {
+    let t = theme_at(i)
+    t.wear(monacula.colors.BLOOD, style)
+    if w.contrast { t.sharpen(7.0) }
+    t
+}
+
+/// The theme after a change from `was`.
+fn dress(w: monacula.host.Wants, was: monacula.host.Wants, mut t: monacula.colors.Theme, i: u64) { if w.contrast && !was.contrast { t.sharpen(7.0) } else if was.contrast && !w.contrast { t = theme_for(w, i, t.style(monacula.colors.BLOOD)) } }
+
+/// The same theme with the next style for Blood.
+fn next_style(t: monacula.colors.Theme) -> monacula.colors.Theme {
+    let (all, worn) = (monacula.colors.Style.for_blood(), t.style(monacula.colors.BLOOD).name)
+    let next = all[0]
+    for k in 0..all.len() { if all[k].name == worn { next = all[(k + 1) % all.len()] } }
+    let new = t.clone()
+    new.wear(monacula.colors.BLOOD, next)
+    new
 }
 
 pub fn State.set_look(mut s: State, now: monacula.view.Look) {
@@ -188,8 +209,8 @@ priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
 pub fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     s.blocks[i].settle(s.look, e)
     if e is .Key { key, mods } {
-        if key is .Char { ch } && chord(mods) && s.style(ch, mods.shift) { return }
-        if key == (ui.KeyIn.Char { ch: 'c' }) && chord(mods) && mods.shift { s.copy_colors(i); return }
+        if key is .Char { ch } && monacula.host.chord(mods) && s.style(ch, mods.shift) { return }
+        if key == (ui.KeyIn.Char { ch: 'c' }) && monacula.host.chord(mods) && mods.shift { s.copy_colors(i); return }
     }
     let look = s.look
     if s.blocks[i].searches(look, e) || s.blocks[i].folds(look, e) { return }
