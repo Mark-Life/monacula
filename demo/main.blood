@@ -58,22 +58,36 @@ priv fn theme_of(name: str) -> monacula.colors.Theme needs { std.sys.Fs, std.sys
     monacula.colors.Theme.dark()
 }
 
-/// Real bold and italic faces, by their exact names.
-pub fn faces() -> [(u8, str); 4] {
-    if std.os.target_os() == 1 { [(ui.FACE_USER, "Menlo-Regular"), (ui.FACE_USER + 1, "Menlo-Bold"), (ui.FACE_USER + 2, "Menlo-Italic"), (ui.FACE_USER + 3, "Menlo-BoldItalic")] } else { [(ui.FACE_USER, "DejaVu Sans Mono"), (ui.FACE_USER + 1, "DejaVuSansMono-Bold"), (ui.FACE_USER + 2, "DejaVuSansMono-Oblique"), (ui.FACE_USER + 3, "DejaVuSansMono-BoldOblique")] }
+/// Real bold and italic faces, by their exact names. On Linux also one for Chinese, Japanese and Korean: `ui` finds none there by itself.
+pub fn faces() -> Vec<(u8, str)> {
+    let os = std.os.target_os()
+    let names = if os == 1 { ["Menlo-Regular", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"] } else if os == 2 { ["Consolas", "Consolas-Bold", "Consolas-Italic", "Consolas-BoldItalic"] } else { ["DejaVu Sans Mono", "DejaVuSansMono-Bold", "DejaVuSansMono-Oblique", "DejaVuSansMono-BoldOblique"] }
+    let all: Vec<(u8, str)> = []
+    for i in 0..names.len { all.push((ui.FACE_USER + i.to_u8(), names[i].clone())) }
+    if os == 0 { all.push((WIDE, "Noto Sans Mono CJK SC")) }
+    all
 }
+
+const WIDE: u8 = ui.FACE_USER + 4
 
 pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } { let look = with_faces(s.look, sh); s.set_look(look) }
 
 /// The fonts of `faces`, and how wide their letters are in this window.
 fn with_faces(was: monacula.view.Look, sh: ui.Window) -> monacula.view.Look needs { ui.WindowHost } {
     let look = was
-    look.face = ui.FACE_USER
-    look.bold = ui.FACE_USER + 1
-    look.italic = ui.FACE_USER + 2
-    look.bold_italic = ui.FACE_USER + 3
+    look.face = or_mono(sh, ui.FACE_USER)
+    look.bold = or_mono(sh, ui.FACE_USER + 1)
+    look.italic = or_mono(sh, ui.FACE_USER + 2)
+    look.bold_italic = or_mono(sh, ui.FACE_USER + 3)
+    if std.os.target_os() == 0 { look.wide_face = .Some(WIDE) }
     look.cell = sh.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
     look
+}
+
+/// A name that this machine does not know gives a face with letters of many widths.
+priv fn or_mono(sh: ui.Window, face: u8) -> u8 needs { ui.WindowHost } {
+    let (narrow, wide) = (sh.measure_text("iiiiiiiiii", 12.0, face, ""), sh.measure_text("MMMMMMMMMM", 12.0, face, ""))
+    if narrow > 0.99 * wide { face } else { ui.FACE_MONO }
 }
 
 /// See demo/diff.blood.
