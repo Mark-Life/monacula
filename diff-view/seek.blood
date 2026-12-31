@@ -1,0 +1,239 @@
+/// Finds words or a pattern in all files: in the new texts, and in the lines that were removed. Equal lines count once.
+/// Files on screen come first. The order of hits is that of the rows in one column.
+namespace monacula.diff_view
+
+@derive(Copy, Eq)
+struct Hit { file: u64, side: Side, at: monacula.text.Range }
+
+/// The way to the next hit. `from`: where it starts in the first file, none for its edge; `files`: how many it has passed.
+@derive(Copy)
+struct Goal { file: u64, from: Option<Hit>, back: bool, files: u64 = 0 }
+
+@derive(Copy)
+struct Marked { at: monacula.text.Range, here: bool }
+
+/// Looks for something, or for nothing with an empty query. False if the pattern cannot be read: see `find_error`.
+pub fn Review.look_for(mut r: Review, move q: monacula.find.Query) -> bool {
+    let lead = monacula.find.Find.new()
+    let fine = lead.set(monacula.text.Text.new(), move q)
+    for s in mut r.sheets { if s.finds.len() > 0 { s.finds = [] }; s.gone_hits = 0 }
+    r.search = if lead.is_on() || !fine { [move lead] } else { [] }
+    r.hit = .None
+    r.goal = .None
+    r.seeking = 0
+    fine
+}
+
+pub fn Review.find_error(r: Review) -> str { if r.search.is_empty() { return "" }; r.search[0].error().clone() }
+
+/// Hits so far, and if all files are searched.
+pub fn Review.found(r: Review) -> (u64, bool) {
+    let (n, all) = (0u64, true)
+    if !r.is_seeking() { return (0, true) }
+    for s in r.sheets { if s.finds.is_empty() { all = false; continue }; n += s.finds[1].count() + s.gone_hits; all = all && s.is_searched() }
+    (n, all)
+}
+
+/// Goes to the next hit, or the one before: from the last one, the caret, or the top of the screen. After the last hit comes the first.
+/// `work` finishes it when files on the way are not searched yet.
+pub fn Review.find_next(mut r: Review, back: bool) {
+    if !r.is_seeking() || r.sheets.is_empty() { return }
+    let from = r.hit
+    if r.writes is .Some(f) {
+        let p = r.sheets[f].pane.caret()
+        if from is .None || from is .Some(h) && (h.file != f || h.side is .Old || h.at.to != p) { from = .Some(Hit { file: f, side: .New, at: monacula.text.Range { from: p, to: p } }) }
+    }
+    if from is .None {
+        let m = r.first_line()
+        let s = r.sheets[m.file]
+        let (side, line) = if m.new != NO_LINE { (Side.New, m.new) } else { (Side.Old, m.old) }
+        if s.line_in(side, line) is .Some(n) { let at = s.code(side).text().line(n).from; from = .Some(Hit { file: m.file, side, at: monacula.text.Range { from: at, to: at } }) }
+    }
+    r.goal = .Some(Goal { file: match from { .Some(h) => h.file, .None => 0 }, from, back })
+    r.go_on()
+}
+
+/// The number of the hit that `find_next` went to, counted from 0, when all before it are known.
+pub fn Review.hit_number(r: Review) -> Option<u64> {
+    let .Some(h) = r.hit else { return .None }
+    let n: u64 = 0
+    for i in 0..=h.file { let s = r.sheets[i]; if !s.is_searched() { return .None }; if i < h.file { n += s.finds[1].count() + s.gone_hits } }
+    let (old, new) = r.sheets[h.file].borders(h)
+    .Some(n + r.sheets[h.file].finds[1].count_before(new) + r.sheets[h.file].count_gone(old))
+}
+
+priv fn Review.is_seeking(r: Review) -> bool { r.search.len() > 0 && r.search[0].is_on() }
+
+priv fn Sheet.is_searched(s: Sheet) -> bool { s.finds.len() > 0 && s.finds[0].is_done() && s.finds[1].is_done() }
+
+/// Searches about `bytes` bytes: files on screen, the one that `find_next` waits for, then the rest. True when nothing is left.
+fn Review.seek(mut r: Review, bytes: u64) -> bool {
+    if !r.is_seeking() || r.sheets.is_empty() { return true }
+    let left = bytes
+    let near: Vec<u64> = []
+    r.tree.each(.C, monacula.view.whole(r.top)) { h => near.push(h.item.d); h.before.c.to_f64() + h.item.c.to_f64() < r.top + r.size.h.to_f64() }
+    for f in near { r.seek_in(f, mut left) }
+    while left > 0 && r.goal is .Some(g) { r.seek_in(g.file, mut left); if r.sheets[g.file].is_searched() { r.go_on() } }
+    let n = r.sheets.len()
+    for _ in 0..n {
+        if left == 0 { return false }
+        if r.seeking >= n { r.seeking = 0 }
+        r.seek_in(r.seeking, mut left)
+        if r.sheets[r.seeking].is_searched() { r.seeking += 1 }
+    }
+    left > 0
+}
+
+priv fn Review.seek_in(mut r: Review, f: u64, mut left: u64) {
+    if left == 0 || r.sheets[f].is_searched() { return }
+    if r.sheets[f].finds.is_empty() { r.sheets[f].finds = [r.search[0].like(r.sheets[f].old.text()), r.search[0].like(r.sheets[f].new.text())] }
+    for i in 0..2u64 {
+        let t = if i == 0 { r.sheets[f].old.text() } else { r.sheets[f].new.text() }
+        if r.sheets[f].finds[i].is_done() || left == 0 { continue }
+        if r.sheets[f].finds[i].work_for(mut r.search[0], t, [], left) { left = left.saturating_sub(t.len() + 64) } else { left = 0 }
+    }
+    r.sheets[f].count_hits()
+}
+
+/// Call when a search has gone on or the rows have changed.
+fn Sheet.count_hits(mut s: Sheet) { s.gone_hits = if s.is_searched() { s.count_gone(std.u64.MAX) } else { 0 } }
+
+/// Hits in removed lines before byte `end` of the old text.
+priv fn Sheet.count_gone(s: Sheet, end: u64) -> u64 {
+    if s.finds[0].count() == 0 { return 0 }
+    let n: u64 = 0
+    for r in s.gone_parts() { if r.from >= end { break }; n += s.finds[0].count_before(std.num.min(r.to, end)) - s.finds[0].count_before(r.from) }
+    n
+}
+
+/// The bytes of the removed lines, change by change.
+priv fn Sheet.gone_parts(s: Sheet) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    let t = s.old.text()
+    for b in s.file.diff.blocks() {
+        if b.old_len == 0 { continue }
+        let (Some(a), Some(z)) = (s.line_in(.Old, b.old), s.line_in(.Old, b.old_end() - 1)) else { continue }
+        out.push(monacula.text.Range { from: t.line(a).from, to: std.num.max(t.line(z).next, t.line(z).from + 1) })
+    }
+    out
+}
+
+/// Where the hits after a place begin in both texts: all before it start in front of these bytes.
+priv fn Sheet.borders(s: Sheet, h: Hit) -> (u64, u64) {
+    let t = s.code(h.side).text()
+    let line = s.number_of(h.side, t.line_of(h.at.from))
+    let d = s.file.diff
+    let row = s.row_of(h.side, line)
+    let change = d.change_at(row)
+    if h.side is .Old {
+        // Removed lines stand above the added ones of their change.
+        let n = s.line_from(.New, if change is .Some(c) { d.lines_above(c.from, true) } else { d.row(row).new })
+        return (h.at.from, start_of(s.new.text(), n))
+    }
+    let n = s.line_from(.Old, if change is .Some(c) { d.lines_above(c.to, false) } else { d.lines_above(row, false) })
+    (start_of(s.old.text(), n), h.at.from)
+}
+
+priv fn start_of(t: monacula.text.Text, line: u64) -> u64 { if line < t.lines() { t.line(line).from } else { t.len() + 1 } }
+
+/// The next hit in a file that is searched. `from`: none for all of it.
+priv fn Sheet.next_hit(s: Sheet, file: u64, from: Option<Hit>, back: bool) -> Option<Hit> {
+    let (old, new): (u64, u64) = match from { .Some(h) => s.borders(h), .None => if back { (std.u64.MAX, std.u64.MAX) } else { (0, 0) } }
+    // Not the one that it starts from.
+    if from is .Some(h) && !back && h.at.to > h.at.from { if h.side is .Old { old += 1 } else { new += 1 } }
+    let a = s.next_gone(old, back)
+    let b = if back { s.finds[1].last_before(new) } else { s.finds[1].first_from(new) }
+    let x = a.map { move at => Hit { file, side: .Old, at } }
+    let y = b.map { move at => Hit { file, side: .New, at } }
+    let (Some(p), Some(q)) = (x, y) else { return if x is .Some(_) { x } else { y } }
+    let first = s.order(p) < s.order(q)
+    if first != back { x } else { y }
+}
+
+priv fn Sheet.order(s: Sheet, h: Hit) -> u64 { s.file.diff.order_of(s.number_of(h.side, s.code(h.side).text().line_of(h.at.from)), h.side is .New) }
+
+/// The next hit of the old text in a removed line.
+priv fn Sheet.next_gone(s: Sheet, from: u64, back: bool) -> Option<monacula.text.Range> {
+    if s.gone_hits == 0 { return .None }
+    let parts = s.gone_parts()
+    let n = parts.len()
+    let k = std.slice.partition_point(parts.view_of()) { p => if back { p.from < from } else { p.to <= from } }
+    if back {
+        for i in 0..k { let p = parts[k - 1 - i]; if s.finds[0].last_before(std.num.min(p.to, from)) is .Some(h) { if h.from >= p.from { return .Some(h) } } }
+        return .None
+    }
+    for i in k..n { let p = parts[i]; if s.finds[0].first_from(std.num.max(p.from, from)) is .Some(h) { if h.from < p.to { return .Some(h) } } }
+    .None
+}
+
+/// Goes on to the hit as far as files are searched.
+priv fn Review.go_on(mut r: Review) {
+    loop {
+        let .Some(g) = r.goal else { return }
+        if g.file >= r.sheets.len() { r.goal = .None; return }
+        if !r.sheets[g.file].is_searched() { return }
+        if r.sheets[g.file].next_hit(g.file, g.from, g.back) is .Some(h) { r.goal = .None; r.show_hit(h); return }
+        // The file where it began comes again at the end, as a whole.
+        if g.files == r.sheets.len() { r.goal = .None; return }
+        let n = r.sheets.len()
+        r.goal = .Some(Goal { file: if g.back { (g.file + n - 1) % n } else { (g.file + 1) % n }, from: .None, back: g.back, files: g.files + 1 })
+    }
+}
+
+/// Opens the file and the fold around a hit, selects it, and scrolls to it.
+priv fn Review.show_hit(mut r: Review, h: Hit) {
+    r.hit = .Some(h)
+    r.follow = false
+    if !r.sheets[h.file].open { r.open_file(h.file, true) }
+    if r.writes is .Some(_) { if h.side is .New && r.edit_at(h.file, h.at.from, h.at.to) { return }; r.leave() }
+    r.select = Select { file: h.file, side: h.side, anchor: h.at.from, caret: h.at.to }
+    let n = r.sheets[h.file].code(h.side).text().line_of(h.at.from)
+    let line = r.sheets[h.file].number_of(h.side, n)
+    r.show_line(h.file, h.side, line)
+    let row = r.sheets[h.file].row_of(h.side, line)
+    let k = r.sheets[h.file].row_in_line(h.side, n, h.at.from)
+    let y = r.start_of_row(h.file, row) - r.top
+    let high = r.look.row().to_f64()
+    // One that cannot be seen goes to the upper part of the screen.
+    if y < r.head() || y + high > r.size.h.to_f64() { r.top += y - r.head() - std.f64.round((r.size.h.to_f64() - r.head()) / 4.0); r.settle() }
+    r.bring(h.file, r.sheets[h.file].row_of(h.side, line), k)
+    r.show_columns(h, n)
+}
+
+/// The row on screen of line `n` that shows a byte of the text.
+fn Sheet.row_in_line(s: Sheet, side: Side, n: u64, at: u64) -> u64 {
+    let t = s.code(side).text()
+    let l = t.line(n)
+    s.cuts(side, n).row_of(t, n, s.rulers(side), std.num.min(at, l.to).saturating_sub(l.from))
+}
+
+/// Goes to the side when a hit is out of view there.
+priv fn Review.show_columns(mut r: Review, h: Hit, n: u64) {
+    if r.wrap.is_on() { return }
+    let s = r.sheets[h.file]
+    let t = s.code(h.side).text()
+    let slot = r.slot(r.half_of(h.side))
+    let cell = r.look.wide().to_f64()
+    let at = monacula.view.column_of(t, n, s.rulers(h.side), r.look, h.at.from - t.line(n).from).to_f64() * cell
+    let end = monacula.view.column_of(t, n, s.rulers(h.side), r.look, h.at.to - t.line(n).from).to_f64() * cell
+    if at < r.left { r.left = at } else if end > r.left + slot.width.to_f64() - 3.0 * cell { r.left = std.num.max(end - slot.width.to_f64() + 3.0 * cell, 0.0) }
+    r.limit()
+}
+
+/// The hits of a line, and which of them is the current one.
+fn Review.found_in(r: Review, f: u64, side: Side, n: u64) -> Vec<Marked> {
+    let out: Vec<Marked> = []
+    let s = r.sheets[f]
+    if s.finds.is_empty() { return out }
+    let l = s.code(side).text().line(n)
+    for at in s.finds[if side is .Old { 0 } else { 1 }].hits(monacula.text.Range { from: l.from, to: l.to }) { out.push(Marked { at, here: r.hit is .Some(h) && h.file == f && h.side == side && h.at == at }) }
+    out
+}
+
+/// After an edit: hits near it are looked for again.
+fn Review.move_hits(mut r: Review, f: u64, side: Side, xs: [monacula.text.Change]) {
+    if r.sheets[f].finds.is_empty() { return }
+    if side is .Old { r.sheets[f].finds[0].moved_all(r.sheets[f].old.text(), xs) } else { r.sheets[f].finds[1].moved_all(r.sheets[f].new.text(), xs) }
+    if r.hit is .Some(h) { if h.file == f { r.hit = .None } }
+    r.sheets[f].count_hits()
+}

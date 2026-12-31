@@ -1,0 +1,170 @@
+/// Editing the new side, in both layouts.
+namespace monacula.diff_view.writes
+
+fn editing(layout: monacula.diff.Layout) -> monacula.diff_view.Review {
+    let r = monacula.diff_view.tests.review(1, layout)
+    r.edits = true
+    r.focused = true
+    r
+}
+
+fn new_text(r: monacula.diff_view.Review, file: u64) -> str { monacula.view.whole_text(r.sheet(file).code(.New)) }
+fn old_text(r: monacula.diff_view.Review, file: u64) -> str { monacula.view.whole_text(r.sheet(file).code(.Old)) }
+
+fn key(mut r: monacula.diff_view.Review, key: ui.KeyIn, mods: ui.Mods) -> monacula.diff_view.Reply { r.on(.Key { key, mods }, 1) }
+fn act(mut r: monacula.diff_view.Review, act: monacula.view.Act) -> monacula.diff_view.Reply { r.on(.Do { act, extend: false }, 1) }
+fn letters(mut r: monacula.diff_view.Review, s: str) { for i in 0..s.len() { let _ = r.on(.Type(s[i..i + 1].clone()), 1) } }
+
+/// Line and column of the main caret in the new text, counted from 0.
+fn caret(r: monacula.diff_view.Review) -> (u64, u64) {
+    let .Some(f) = r.writes_in() else { return (999, 999) }
+    let t = r.sheet(f).code(.New).text()
+    let at = r.sheets[f].pane.caret()
+    let n = t.line_of(at)
+    (n, at - t.line(n).from)
+}
+
+/// Clicks into the new text, between two letters.
+fn click(mut r: monacula.diff_view.Review, line: u64, column: u64) -> monacula.diff_view.Reply {
+    let h = r.half_of(.New)
+    let y = monacula.diff_view.tests.y_of(r, 0, line)
+    assert y > 0.0
+    let e = monacula.diff_view.tests.down(h.x + h.gutter + column.to_f32() * 8.0 + 1.0, y + 5.0)
+    let out = r.on(e, 1)
+    let _ = r.on(.Up, 1)
+    out
+}
+
+/// The rows are those of a new diff of the same texts, but for folds.
+fn right(r: monacula.diff_view.Review) {
+    let s = r.sheet(0)
+    assert s.diff().blocks() == monacula.diff.Diff.of(s.code(.Old).text(), s.code(.New).text(), monacula.diff.Options {}).blocks()
+}
+
+test "a click puts the caret into the new text, letters go in, the rows follow and nothing else moves" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = editing(l)
+        let was = r.lines(0.0)
+        let _ = click(mut r, 4, 6)
+        assert r.writes_in() == .Some(0) && caret(r) == (4, 6)
+        letters(mut r, "x")
+        assert std.text.contains(new_text(r, 0), "  morex()")
+        let now = r.lines(0.0)
+        assert was.len() == now.len()
+        for i in 0..now.len() { assert now[i].y == was[i].y && now[i].row.kind == was[i].row.kind }
+        right(r)
+        // An equal line becomes a change.
+        let _ = click(mut r, 2, 0)
+        letters(mut r, "p")
+        assert std.text.starts_with(monacula.diff_view.tests.shape(r), if l is .One { "==--++" } else { "==~~+" })
+        right(r)
+        let _ = act(mut r, .Undo)
+        let _ = act(mut r, .Undo)
+        assert new_text(r, 0) == monacula.diff_view.tests.NEW && r.lines(0.0).len() == was.len()
+        right(r)
+        let _ = act(mut r, .Redo)
+        assert std.text.contains(new_text(r, 0), "  morex()")
+    }
+}
+
+test "the caret goes over removed rows and folds, and at the last fold it opens some lines" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = editing(l)
+        let _ = click(mut r, 2, 1)
+        let _ = key(mut r, .Down, ui.Mods {})
+        assert caret(r) == (3, 1)
+        for _ in 0..4u64 { let _ = key(mut r, .Down, ui.Mods {}) }
+        assert caret(r) == (7, 1)
+        // Lines 8 to 15 are in the fold.
+        let _ = key(mut r, .Down, ui.Mods {})
+        assert caret(r) == (16, 1)
+        let _ = key(mut r, .Up, ui.Mods { shift: true })
+        assert caret(r) == (7, 1) && r.selected() == "\n2\n3\n4\n5\n6\n7\n8\n9\n1"
+    }
+    let old = std.text.repeat("same line\n", 100)
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.edits = true
+    r.add(monacula.diff_view.tests.sheet(old, "new\n$old", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    assert monacula.diff_view.tests.shape(r) == "+===f98"
+    let _ = click(mut r, 3, 2)
+    let _ = key(mut r, .Down, ui.Mods {})
+    assert caret(r) == (4, 2) && monacula.diff_view.tests.shape(r) == "+=======f94"
+    let _ = act(mut r, .Bottom)
+    assert caret(r) == (101, 0) && r.top == r.lowest()
+}
+
+test "many carets, brackets and lines work as in the editor" {
+    let r = editing(.Two)
+    let _ = click(mut r, 3, 9)
+    let _ = act(mut r, .AddBelow)
+    letters(mut r, "(")
+    assert std.text.contains(new_text(r, 0), "let x =() 2\n  more()()")
+    let _ = act(mut r, .Undo)
+    let _ = act(mut r, .OneCaret)
+    let _ = act(mut r, .CopyLinesDown)
+    assert r.sheet(0).code(.New).text().lines() == 22
+    right(r)
+    let _ = act(mut r, .Enter)
+    right(r)
+    assert key(mut r, .Char { ch: 'v' }, ui.Mods { cmd: true }).need == .Paste
+    let x = r.paste("a\nb\nc")
+    assert x.changes.len() == 1 && x.file == 0
+    right(r)
+}
+
+test "what an input method has so far shows in the line and is no change yet" {
+    let r = editing(.Two)
+    let _ = click(mut r, 4, 6)
+    let _ = r.on(.Compose { text: "ni", caret: 2 }, 1)
+    assert new_text(r, 0) == monacula.diff_view.tests.NEW && r.sheets[0].draft == .Some((4, 1))
+    let _ = r.on(.Type("\u{4f60}"), 1)
+    assert std.text.contains(new_text(r, 0), "more\u{4f60}()")
+    right(r)
+    let _ = r.on(.Compose { text: "ha", caret: 2 }, 1)
+    let _ = click(mut r, 2, 0)
+    assert std.text.contains(new_text(r, 0), "more\u{4f60}ha()") && caret(r) == (2, 0)
+}
+
+test "Escape reads again, e writes at the current change, and a patch can only be read" {
+    let r = editing(.One)
+    let _ = click(mut r, 4, 6)
+    let _ = key(mut r, .Escape, ui.Mods {})
+    assert r.writes_in() is .None
+    let top = r.top
+    let _ = r.on(.Type("x"), 1)
+    assert new_text(r, 0) == monacula.diff_view.tests.NEW && r.top == top
+    let _ = key(mut r, .Char { ch: 'e' }, ui.Mods {})
+    assert caret(r) == (3, 0)
+    let _ = key(mut r, .F { n: 7u8 }, ui.Mods {})
+    assert caret(r) == (19, 0)
+    let _ = key(mut r, .F { n: 7u8 }, ui.Mods { shift: true })
+    assert caret(r) == (3, 0)
+    let p = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    p.edits = true
+    p.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    let b: Vec<u8> = []
+    monacula.diff.write_patch(mut b, monacula.diff_view.tests.head("a.ts", "a.ts"), std.bytes.of_str(monacula.diff_view.tests.OLD), std.bytes.of_str(monacula.diff_view.tests.NEW), monacula.diff.compare(std.bytes.of_str(monacula.diff_view.tests.OLD), std.bytes.of_str(monacula.diff_view.tests.NEW), .Exact), 3)
+    p.push(b)
+    p.finish()
+    assert !p.sheet(0).can_edit() && std.text.contains(p.head_words(0), "read only")
+    let _ = click(mut p, 4, 6)
+    assert p.writes_in() is .None && p.on(.Type("x"), 1).refused
+    assert p.on(.Key { key: .Char { ch: 'e' }, mods: ui.Mods {} }, 1).refused
+}
+
+test "others write: the view stays, and the user's undo takes back only his own" {
+    let r = editing(.One)
+    r.apply(.Size(ui.Size { w: 800.0, h: 120.0 }))
+    let _ = r.edit_at(0, 0, 0)
+    letters(mut r, "me")
+    r.apply(.Scroll { dx: 0.0, dy: 120.0 })
+    let y = monacula.diff_view.tests.y_of(r, 0, 6)
+    assert y > 0.0
+    let x = r.change(0, [monacula.text.Cut { at: monacula.text.Range { from: 3, to: 3 }, from: 0, to: 4 }], "a\nb\n")
+    assert x.changes.len() == 1 && monacula.diff_view.tests.y_of(r, 0, 8) == y
+    right(r)
+    let _ = act(mut r, .Undo)
+    assert std.text.starts_with(new_text(r, 0), "ia\nb\nmport a")
+    right(r)
+}

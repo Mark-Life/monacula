@@ -1,0 +1,108 @@
+/// Accept and reject.
+namespace monacula.diff_view.decisions
+
+const OLD: str = monacula.diff_view.tests.OLD
+const NEW: str = monacula.diff_view.tests.NEW
+
+fn reading(l: monacula.diff.Layout) -> monacula.diff_view.Review { monacula.diff_view.writes.editing(l) }
+fn new_text(r: monacula.diff_view.Review) -> str { monacula.diff_view.writes.new_text(r, 0) }
+fn old_text(r: monacula.diff_view.Review) -> str { monacula.diff_view.writes.old_text(r, 0) }
+
+test "reject puts the old lines back, accept takes the new ones over, and undo goes through both" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = reading(l)
+        let _ = r.go(false)
+        let x = r.command(.Reject, 1)
+        assert x.decisions.len() == 1 && x.decisions[0].applied && !x.decisions[0].accept && x.changes.len() == 1
+        assert x.decisions[0].change == (monacula.diff.Block { old: 3, old_len: 1, new: 3, new_len: 2 })
+        assert std.text.starts_with(new_text(r), "import a\n\nfn one() {\n  let x = 1\n}\n") && r.sheet(0).diff().blocks().len() == 1
+        // The next change is the current one now.
+        let y = r.command(.Accept, 1)
+        assert y.decisions.len() == 1 && y.decisions[0].accept && y.changes.is_empty()
+        assert old_text(r) == new_text(r) && r.sheet(0).diff().blocks().is_empty()
+        assert r.command(.Accept, 1).decisions.is_empty()
+        let _ = r.command(.Undo, 1)
+        assert old_text(r) == OLD && r.sheet(0).diff().blocks().len() == 1
+        let _ = r.command(.Undo, 1)
+        assert new_text(r) == NEW && r.sheet(0).diff().blocks().len() == 2
+        monacula.diff_view.writes.right(r)
+        let _ = r.command(.Redo, 1)
+        let _ = r.command(.Redo, 1)
+        assert old_text(r) == new_text(r) && r.sheet(0).diff().blocks().is_empty()
+    }
+}
+
+test "a whole file in one step, with the folds as they were" {
+    for accept in [true, false] {
+        let r = reading(.Two)
+        let was = r.lines(0.0).len()
+        let x = r.command(if accept { .AcceptFile } else { .RejectFile }, 1)
+        assert x.decisions.len() == 2
+        assert old_text(r) == (if accept { NEW } else { OLD }) && new_text(r) == old_text(r)
+        assert monacula.diff_view.tests.shape(r) == (if accept { "========f8=====" } else { "=======f8=====" })
+        let _ = was
+        let _ = r.command(.Undo, 1)
+        assert old_text(r) == OLD && new_text(r) == NEW && r.sheet(0).diff().blocks().len() == 2
+        let _ = r.command(.Redo, 1)
+        assert new_text(r) == old_text(r) && r.sheet(0).diff().blocks().is_empty()
+    }
+}
+
+test "only the selected lines go over, and the caret says which change is meant" {
+    let r = reading(.Two)
+    let t = r.sheet(0).code(.New).text()
+    let l = t.line(4)
+    assert r.edit_at(0, l.from, l.next)
+    let x = r.on(.Key { key: .Backspace, mods: ui.Mods { cmd: true, shift: true } }, 1)
+    assert x.decisions.len() == 1 && x.decisions[0].change.new_len == 1 && x.decisions[0].change.old_len == 0
+    assert std.text.contains(new_text(r), "let x = 2\n}\n")
+    let _ = r.on(.Do { act: .Undo, extend: false }, 1)
+    assert new_text(r) == NEW && r.selected() == "  more()\n"
+    assert r.edit_at(0, l.from, l.from)
+    let y = r.on(.Key { key: .Enter, mods: ui.Mods { cmd: true } }, 1)
+    assert y.decisions[0].change.new_len == 2 && std.text.contains(old_text(r), "let x = 2\n  more()\n}")
+    assert new_text(r) == NEW
+}
+
+test "lines at the end of the file, with and without a break there" {
+    for x in [("a\nb", "a"), ("a", "a\nb"), ("a\nb\n", "a"), ("a\r\nb\r\nc", "a\r\nc"), ("", "x\ny\n"), ("x\ny", "")] {
+        for accept in [true, false] {
+            let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+            r.edits = true
+            r.add(monacula.diff_view.tests.sheet(x.0, x.1, .One))
+            r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+            for _ in 0..5u64 { let _ = r.go(false); let _ = r.command(if accept { .Accept } else { .Reject }, 1) }
+            assert old_text(r) == (if accept { x.1 } else { x.0 }) && new_text(r) == old_text(r)
+        }
+    }
+}
+
+test "a patch is not changed, but the app hears what is wanted" {
+    let p = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    p.edits = true
+    p.buttons = true
+    p.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    let b: Vec<u8> = []
+    monacula.diff.write_patch(mut b, monacula.diff_view.tests.head("a.ts", "a.ts"), std.bytes.of_str(OLD), std.bytes.of_str(NEW), monacula.diff.compare(std.bytes.of_str(OLD), std.bytes.of_str(NEW), .Exact), 3)
+    p.push(b)
+    p.finish()
+    let chips = p.chips(p.lines(0.0))
+    assert chips.len() == 4
+    let c = chips[1]
+    assert c.accept && p.chip_words(c) == "Accept change, 2 added, 1 removed, line 4"
+    let x = p.on(monacula.diff_view.tests.down(c.at.x + 3.0, c.at.y + 3.0), 1)
+    assert x.decisions.len() == 1 && !x.decisions[0].applied && x.decisions[0].accept && x.decisions[0].change.new == 3
+}
+
+test "a button at a change rejects it, also under a head and without a click on the text" {
+    let r = reading(.One)
+    r.buttons = true
+    r.apply(.Size(ui.Size { w: 800.0, h: 120.0 }))
+    r.apply(.Scroll { dx: 0.0, dy: 80.0 })
+    for c in r.chips(r.lines(0.0)) { assert c.at.y >= r.head().to_f32() }
+    let c = r.chips(r.lines(0.0))[0]
+    assert !c.accept
+    let x = r.on(monacula.diff_view.tests.down(c.at.x + 3.0, c.at.y + 3.0), 1)
+    assert x.decisions.len() == 1 && x.decisions[0].applied && r.writes_in() is .None
+    assert std.text.contains(new_text(r), "let x = 1\n}")
+}

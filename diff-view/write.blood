@@ -1,0 +1,394 @@
+/// Editing inside a diff. The caret is in the new text of one file; `monacula.editor` works on that text, and the rows follow.
+/// The pane of the file has the carets, but draws nothing: a point on screen becomes one in the pane, by line and row.
+namespace monacula.diff_view
+
+/// What an event did. `changes`: of the new text of `file`, in their order, for whatever else follows it.
+pub struct Reply {
+    pub file: u64 = 0
+    pub changes: Vec<monacula.text.Change> = []
+    /// Work with the clipboard. For `Paste` the app calls `Review.paste`.
+    pub need: monacula.editor.Need = .Nothing
+    /// A click on a line number, or nothing.
+    pub wish: Wish = .Nothing
+    pub decisions: Vec<Decision> = []
+    /// The user wants to edit a file that can only be read: see `Sheet.can_edit`.
+    pub refused: bool = false
+}
+
+/// Does what the user wants, in a review with `edits`. `now`: a clock in nanoseconds, for the steps of undo.
+pub fn Review.on(mut r: Review, e: monacula.view.Event, now: u64) -> Reply {
+    let out = Reply {}
+    if !r.edits { r.read_only(e, mut out); return out }
+    match e {
+        .Down { x, y, .. } | .Add { x, y, .. } | .Column { x, y } => r.pressed(e, x, y, now, mut out)
+        .Drag { x, y } => {
+            r.drag.move_to(x, y)
+            if r.writes is .Some(f) && r.drag.on { r.give(f, .Drag { x, y }, now, mut out) } else { r.apply(e) }
+        }
+        .Key { key, mods } => {
+            let act = r.act(key, mods)
+            let .Some(f) = r.writes else {
+                if act == .Copy { r.read_only(e, mut out) } else { r.obey(act, now, mut out) }
+                return out
+            }
+            if act != .Nothing { r.settle_draft(e, now, mut out); r.obey(act, now, mut out); return out }
+            let pane = r.sheets[f].pane.act(key, mods)
+            if pane.0 == .OneCaret && r.sheets[f].pane.carets() == (monacula.view.Carets { list: [monacula.view.Caret.of(r.sheets[f].pane.caret(), r.sheets[f].pane.caret())] }) { r.leave(); return out }
+            r.typed(f, e, pane.0, pane.1, now, mut out)
+        }
+        .Do { act, extend } => if r.writes is .Some(f) { r.typed(f, e, act, extend, now, mut out) }
+        .Type(_) | .Compose { .. } => if r.writes is .Some(f) { r.typed(f, e, .Space, false, now, mut out) } else {
+            let f = r.current_file()
+            out.refused = e is .Type(_) && f < r.sheets.len() && !r.sheets[f].can_edit()
+            if out.refused { out.file = f; if r.read_aloud { r.words = "read only" } }
+        }
+        .Focus(on) => {
+            r.focused = on
+            if r.writes is .Some(f) { r.typed(f, e, .Nothing, false, now, mut out) }
+        }
+        .Up => { r.apply(e); if r.writes is .Some(f) { r.give(f, e, now, mut out) } }
+        .Size(_) | .Scroll { .. } => r.apply(e)
+    }
+    out
+}
+
+priv fn Review.read_only(mut r: Review, e: monacula.view.Event, mut out: Reply) {
+    out.wish = r.wish(e)
+    if out.wish == .Copy { out.need = .Copy(r.selected()); out.wish = .Nothing }
+    r.apply(e)
+}
+
+/// A command as a value, from a menu or a button.
+pub fn Review.command(mut r: Review, act: Act, now: u64) -> Reply {
+    let out = Reply {}
+    if act == .Copy { let s = r.selected(); if !s.is_empty() { out.need = .Copy(move s) }; return out }
+    r.obey(act, now, mut out)
+    out
+}
+
+priv fn Review.obey(mut r: Review, act: Act, now: u64, mut out: Reply) {
+    match act {
+        .Edit => { r.write_here(); out.refused = r.writes is .None; out.file = r.current_file() }
+        .Accept | .Reject | .AcceptFile | .RejectFile => r.decide(act is .Accept | .AcceptFile, act is .AcceptFile | .RejectFile, mut out)
+        .Undo | .Redo => if r.last_file() is .Some(f) { r.give(f, .Do { act: if act == .Undo { .Undo } else { .Redo }, extend: false }, now, mut out) }
+        _ => r.run(act)
+    }
+}
+
+/// Text from the clipboard, as one step.
+pub fn Review.paste(mut r: Review, text: str) -> Reply {
+    let out = Reply {}
+    let .Some(f) = r.writes else { return out }
+    let (look, m) = (r.pane_look(), r.first_line())
+    let x = r.sheets[f].pasted(look, text)
+    r.told(f, x, m, mut out)
+    r.show_caret(f)
+    out
+}
+
+/// The file with the caret, or none.
+pub fn Review.writes_in(r: Review) -> Option<u64> { r.writes }
+
+/// Puts the caret, or a selection, into the new text of a file, which gets the keys from now on. False if that file can only be read.
+pub fn Review.edit_at(mut r: Review, file: u64, anchor: u64, caret: u64) -> bool {
+    if !r.take_pen(file) { return false }
+    r.sheets[file].pane.go(anchor, caret)
+    r.show_caret(file)
+    true
+}
+
+/// The text is read again: the caret goes, and the keys move the view.
+pub fn Review.leave(mut r: Review) {
+    let .Some(f) = r.writes else { return }
+    r.writes = .None
+    r.sheets[f].pane.focused = false
+    r.drag.on = false
+    let at = r.sheets[f].pane.caret()
+    r.select = Select { file: f, side: .New, anchor: at, caret: at }
+    let row = r.sheets[f].caret_row()
+    let line = r.sheets[f].file.diff.row(row)
+    if line.kind is .New | .Both { r.here = .Some(Stop { file: f, old: line.old, new: line.new }) }
+}
+
+/// Nothing to draw but the text: what stands left of it is the diff's.
+fn Review.pane_look(r: Review) -> monacula.view.Look { monacula.view.Look { numbers: false, folds: false, copy: false, pad_x: 0.0, pad_y: 0.0, ..r.look } }
+
+fn Review.current_file(r: Review) -> u64 {
+    if r.writes is .Some(f) { return f }
+    if r.here is .Some(s) { return s.file }
+    if r.sheets.is_empty() { 0 } else { r.first_line().file }
+}
+
+/// The file with the caret, or the one that was changed last.
+priv fn Review.last_file(r: Review) -> Option<u64> { if r.writes is .Some(_) { r.writes } else { r.last } }
+
+/// The row of the diff with the main caret.
+fn Sheet.caret_row(s: Sheet) -> u64 { let t = s.new.text(); s.file.diff.row_of_new(t.line_of(std.num.min(s.pane.caret(), t.len()))) }
+
+/// At the current change, or at the first line on screen.
+fn Review.write_here(mut r: Review) {
+    if r.sheets.is_empty() { return }
+    let (file, row) = if r.here is .Some(s) { (s.file, if s.new == NO_LINE { r.sheets[s.file].file.diff.row_of_old(s.old) } else { r.sheets[s.file].file.diff.row_of_new(s.new) }) } else { let f = r.first_line().file; (f, r.sheets[f].heights.at(r.top - r.start_of(f)).0) }
+    let d = r.sheets[file].file.diff
+    if d.change_at(row) is .Some(c) { row = c.from }
+    let line = std.num.min(d.lines_above(row, true), r.sheets[file].new.text().lines() - 1)
+    let at = r.sheets[file].new.text().line(line).from
+    if !r.edit_at(file, at, at) { r.leave() }
+}
+
+/// The caret goes to this file, and leaves the one it was in.
+priv fn Review.take_pen(mut r: Review, file: u64) -> bool {
+    if file >= r.sheets.len() || !r.edits || !r.sheets[file].can_edit() { return false }
+    if r.writes != .Some(file) { r.leave() }
+    r.writes = .Some(file)
+    r.last = .Some(file)
+    r.follow = false
+    r.select = Select {}
+    r.sheets[file].pane.focused = r.focused
+    r.sheets[file].pane.read_aloud = r.read_aloud
+    r.fit_pane(file)
+    true
+}
+
+/// The pane is as wide as the text of its half, and as high as the view below a head.
+priv fn Review.fit_pane(mut r: Review, f: u64) {
+    let look = r.pane_look()
+    let half = r.half_of(.New)
+    let w = (if r.wrap.is_on() { r.wrap.width(look) } else { std.num.max(half.w - half.gutter, 0.0) }) + look.wide()
+    let h = std.num.max(r.size.h - r.head().to_f32(), 0.0)
+    r.sheets[f].pane.set_left(r.left)
+    if r.paned == .Some((f, w, h)) { return }
+    r.paned = .Some((f, w, h))
+    r.sheets[f].size_pane(look, ui.Size { w, h })
+}
+
+/// An input method that this event ends puts its text in first.
+priv fn Review.settle_draft(mut r: Review, e: monacula.view.Event, now: u64, mut out: Reply) {
+    let .Some(f) = r.writes else { return }
+    if r.sheets[f].draft is .None { return }
+    let (look, m) = (r.pane_look(), r.first_line())
+    let x = r.sheets[f].settled(look, e, now)
+    r.told(f, x, m, mut out)
+}
+
+priv fn Review.pressed(mut r: Review, e: monacula.view.Event, x: f32, y: f32, now: u64, mut out: Reply) {
+    r.settle_draft(.Down { x, y, clicks: 1, extend: false }, now, mut out)
+    let hit = r.spot(x, y)
+    if hit is .Chip(c) { r.decide_at(c, mut out); return }
+    if hit is .Row { at, side, number, .. } {
+        let text = side is .New && !at.note && !(number && r.look.numbers) && !(at.row.kind is .Fold | .Gap | .Wait)
+        if text && r.sheets[at.file].can_edit() {
+            let fresh = r.writes != .Some(at.file)
+            if r.take_pen(at.file) {
+                r.here = if at.row.kind is .Same { .None } else { .Some(Stop { file: at.file, old: at.row.old, new: at.row.new }) }
+                r.drag = monacula.view.Drag.of(1, monacula.text.Range {}, x, y)
+                let first = if e is .Down { clicks, .. } && fresh { monacula.view.Event.Down { x, y, clicks, extend: false } } else { e }
+                r.give(at.file, first, now, mut out)
+                return
+            }
+        }
+        // More lines of the text that is edited: the caret stays.
+        if at.row.kind is .Fold || (number && r.look.numbers) { r.read_only(if e is .Down { .. } { e } else { .Down { x, y, clicks: 1, extend: false } }, mut out); return }
+    }
+    if hit is .Nothing | .Head { .. } { if e is .Down { .. } { r.read_only(e, mut out) }; return }
+    r.leave()
+    r.read_only(if e is .Down { .. } { e } else { .Down { x, y, clicks: 1, extend: false } }, mut out)
+}
+
+/// The same event with its place in the pane.
+priv fn Review.in_pane(mut r: Review, f: u64, move e: monacula.view.Event) -> monacula.view.Event {
+    let (x, y) = match e { .Down { x, y, .. } | .Add { x, y, .. } | .Column { x, y } | .Drag { x, y } => (x, y), _ => return e }
+    let look = r.pane_look()
+    let half = r.half_of(.New)
+    let at = r.line_under(f, .New, y)
+    let last = r.sheets[f].new.text().lines() - 1
+    let (line, k, own) = at ?? (last, std.u64.MAX, true)
+    let to = r.sheets[f].point(look, line, k)
+    let right = look.wide() + if at is .None { 1.0e6 } else if own || e is .Column { .. } { x - half.x - half.gutter } else { 0.0 - r.left.to_f32() }
+    match e {
+        .Down { clicks, extend, .. } => .Down { x: right, y: to, clicks, extend }
+        .Add { clicks, .. } => .Add { x: right, y: to, clicks }
+        .Column { .. } => .Column { x: right, y: to }
+        _ => .Drag { x: right, y: to }
+    }
+}
+
+/// The editor of a file gets an event, and the diff follows. What is on screen stays.
+priv fn Review.give(mut r: Review, f: u64, e: monacula.view.Event, now: u64, mut out: Reply) {
+    r.fit_pane(f)
+    let (look, m) = (r.pane_look(), r.first_line())
+    let own = r.in_pane(f, e.clone())
+    r.sheets[f].pane.set_left(r.left)
+    let x = r.sheets[f].told(look, own, now)
+    r.told(f, x, m, mut out)
+}
+
+/// The same for keys and letters: then the caret comes into view.
+priv fn Review.typed(mut r: Review, f: u64, e: monacula.view.Event, act: monacula.view.Act, extend: bool, now: u64, mut out: Reply) {
+    if act is .ScrollUp | .ScrollDown { let row = r.look.row().to_f64(); r.scroll(if act == .ScrollUp { -row } else { row }); return }
+    r.give(f, e, now, mut out)
+    if act is .Up | .Down | .PageUp | .PageDown | .AddAbove | .AddBelow {
+        let up = act is .Up | .PageUp | .AddAbove
+        let look = r.pane_look()
+        r.sheets[f].pass_folds(look, up, extend)
+    }
+    if !(act is .Nothing | .Copy | .CopyAll | .Paste | .SelectAll | .TabMoves) { r.show_caret(f) }
+}
+
+/// The next line that no fold hides. At an end of the file: the hidden one that is nearest.
+priv fn past_fold(d: monacula.diff.Diff, line: u64, up: bool) -> Option<u64> {
+    let x = d.row(d.row_of_new(line))
+    if !(x.kind is .Fold) { return .None }
+    if up { return .Some(if x.new == 0 { x.lines - 1 } else { x.new - 1 }) }
+    .Some(if x.new + x.lines == d.new_lines() { x.new } else { x.new + x.lines })
+}
+
+priv fn Sheet.size_pane(mut s: Sheet, look: monacula.view.Look, size: ui.Size) { s.pane.apply(s.new, look, .Size(size)) }
+priv fn Sheet.point(mut s: Sheet, look: monacula.view.Look, line: u64, k: u64) -> f32 { s.pane.point(s.new, look, line, k) }
+priv fn Sheet.told(mut s: Sheet, look: monacula.view.Look, e: monacula.view.Event, now: u64) -> monacula.editor.Reply { s.editor.on(mut s.new, mut s.pane, look, e, now) }
+priv fn Sheet.settled(mut s: Sheet, look: monacula.view.Look, e: monacula.view.Event, now: u64) -> monacula.editor.Reply { s.editor.settle(mut s.new, mut s.pane, look, e, now) }
+priv fn Sheet.pasted(mut s: Sheet, look: monacula.view.Look, text: str) -> monacula.editor.Reply { s.editor.paste(mut s.new, mut s.pane, look, text) }
+priv fn Sheet.pass_folds(mut s: Sheet, look: monacula.view.Look, up: bool, extend: bool) {
+    let p = std.mem.replace(mut s.pane, monacula.view.Pane.new())
+    p.pass_over(s.new, look, up, extend, { line => past_fold(s.file.diff, line, up) })
+    s.pane = move p
+}
+priv fn Sheet.tell_host(mut s: Sheet, look: monacula.view.Look, place: ui.Rect, mut w: ui.Window) needs { ui.WindowHost } { s.pane.tell_host(s.new, look, place, mut w) }
+priv fn Sheet.changed(mut s: Sheet, look: monacula.view.Look, cuts: [monacula.text.Cut], bytes: [u8]) -> Vec<monacula.text.Change> {
+    let x = s.new.edit_all(cuts, bytes)
+    s.editor.heard_all(s.new, mut s.pane, look, x.changes)
+    move x.changes
+}
+
+/// What an editor did goes to all that follows its text. `m`: what stood at the top before.
+fn Review.told(mut r: Review, f: u64, move x: monacula.editor.Reply, m: Mark, mut out: Reply) {
+    out.file = f
+    let was = r.sheets[f].draft
+    let line = m
+    if !x.changes.is_empty() { line = r.follow_text(f, .New, x.changes, m, .None) }
+    if x.mark is .Some(k) { line = r.turn_old(f, k.id, line) }
+    r.sheets[f].draft = r.sheets[f].pane.draft_rows(r.sheets[f].new)
+    if r.wrap.is_on() && was != r.sheets[f].draft {
+        for d in [was, r.sheets[f].draft] { if d is .Some(d) { r.sheets[f].remeasure(r.sheets[f].file.diff.row_of_new(d.0)) } }
+        r.recount(f)
+        r.back_to(line, false)
+    }
+    if out.changes.is_empty() { out.changes = move x.changes } else { out.changes.append_copy(x.changes) }
+    out.need = move x.need
+}
+
+/// The text of a side has changed: rows, blocks, marks, hits and the current change go along. `even`: both texts are the same now, those of this side stayed.
+/// Gives the mark in the lines of now.
+fn Review.follow_text(mut r: Review, f: u64, side: Side, xs: [monacula.text.Change], m: Mark, even: Option<Side>) -> Mark {
+    let new_side = side is .New
+    if even is .Some(e) { r.sheets[f].file.diff.even_out(e is .Old) } else {
+        if !r.sheets[f].file.diff.edited_all(r.sheets[f].old.text(), r.sheets[f].new.text(), xs, new_side) && !r.rough.contains(f) { r.rough.push(f) }
+    }
+    for x in xs {
+        if (if new_side { r.sheets[f].new_rulers.is_empty() } else { r.sheets[f].old_rulers.is_empty() }) { break }
+        if new_side { monacula.view.follow_rulers(mut r.sheets[f].new_rulers, r.sheets[f].new.text(), x) } else { monacula.view.follow_rulers(mut r.sheets[f].old_rulers, r.sheets[f].old.text(), x) }
+    }
+    r.sheets[f].move_notes(xs, side)
+    r.move_known(f, side, xs)
+    r.move_hits(f, side, xs)
+    if r.select.file == f && r.select.side == side && !r.sheets[f].holds(r.select) { r.select = Select {} }
+    let line = m
+    if m.file == f { let n = r.moved_line(f, side, xs, if new_side { m.new } else { m.old }); if new_side { line.new = n } else { line.old = n } }
+    if r.here is .Some(h) { if h.file == f { let n = r.moved_line(f, side, xs, if new_side { h.new } else { h.old }); r.here = .Some(if new_side { Stop { new: n, ..h } } else { Stop { old: n, ..h } }) } }
+    r.recount(f)
+    r.back_to(line, !new_side)
+    line
+}
+
+/// A selection of the text for reading does not follow edits.
+priv fn Sheet.holds(s: Sheet, x: Select) -> bool { x.anchor == x.caret && x.caret <= s.code(x.side).text().len() }
+
+priv fn Review.moved_line(r: Review, f: u64, side: Side, xs: [monacula.text.Change], line: u64) -> u64 {
+    if line == NO_LINE { return line }
+    let list = [line].to_vec()
+    follow_lines(r.sheets[f].code(side).text(), xs, mut list)
+    list[0]
+}
+
+/// Marks inside of lines that did not change stay, so that nothing flickers.
+priv fn Review.move_known(mut r: Review, f: u64, side: Side, xs: [monacula.text.Change]) {
+    let keys: Vec<Pair> = []
+    for k in r.known.keys_view() { if k.file == f { keys.push(k) } }
+    let kept: Vec<(Pair, monacula.diff.Marks)> = []
+    for k in keys {
+        let v = r.known.remove(k)
+        if xs.len > 64 { continue }
+        let (line, same) = (if side is .New { k.new } else { k.old }, true)
+        for x in xs {
+            if line >= x.line + x.old_lines { line = line - x.old_lines + x.new_lines } else if line >= x.line { same = false; break }
+        }
+        if same && v is .Some(marks) { kept.push((if side is .New { Pair { new: line, ..k } } else { Pair { old: line, ..k } }, marks)) }
+    }
+    for x in move kept { let (k, v) = move x; r.known.insert(k, move v) }
+}
+
+/// Scrolls until the caret can be seen, and shows its line when a fold hides it.
+fn Review.show_caret(mut r: Review, f: u64) {
+    if !r.sheets[f].open { r.open_file(f, true) }
+    let look = r.pane_look()
+    let (line, k, column) = r.sheets[f].pane.caret_place(r.sheets[f].new, look)
+    r.show_line(f, .New, line)
+    r.follow = false
+    if !r.wrap.is_on() {
+        let half = r.half_of(.New)
+        let x = column.to_f64() * look.wide().to_f64()
+        let room = std.num.max((half.w - half.gutter).to_f64() - 3.0 * look.wide().to_f64(), 0.0)
+        if x < r.left { r.left = x } else if x > r.left + room { r.left = x - room }
+    }
+    r.bring(f, r.sheets[f].file.diff.row_of_new(line), k)
+    // Rows that were measured on the way can have moved it.
+    if r.wrap.is_on() { r.bring(f, r.sheets[f].file.diff.row_of_new(line), k) }
+}
+
+/// Scrolls as little as it takes to see line `k` of a row.
+fn Review.bring(mut r: Review, f: u64, row: u64, k: u64) {
+    let high = r.look.row().to_f64()
+    let y = r.start_of_row(f, row) + k.to_f64() * high
+    if y - r.head() < r.top { r.top = y - r.head() } else if y + high > r.top + r.size.h.to_f64() { r.top = y + high - r.size.h.to_f64() }
+    r.settle()
+}
+
+/// Takes a line out of its fold. What stands at the top stays.
+fn Review.show_line(mut r: Review, f: u64, side: Side, line: u64) {
+    let d = r.sheets[f].file.diff
+    if d.rows() == 0 || !(d.row(r.sheets[f].row_of(side, line)).kind is .Fold) { return }
+    let m = r.first_line()
+    if r.sheets[f].file.diff.reveal(line, side is .New) { r.recount(f); r.back_to(m, false) }
+}
+
+/// Where the main caret or its draft is in the view.
+fn Review.caret_spot(r: Review, f: u64) -> (f32, f32) {
+    let look = r.pane_look()
+    let (line, k, column) = r.sheets[f].pane.caret_place(r.sheets[f].new, look)
+    let half = r.half_of(.New)
+    let y = r.start_of_row(f, r.sheets[f].file.diff.row_of_new(line)) - r.top + (k * r.line_high()).to_f64()
+    let x = (half.x + half.gutter).to_f64() + column.to_f64() * look.wide().to_f64() - r.left
+    (x.to_f32(), y.to_f32())
+}
+
+/// Call once a turn, with the place of the review in the window: see `monacula.view.Pane.tell_host`.
+pub fn Review.tell_host(mut r: Review, place: ui.Rect, mut w: ui.Window) needs { ui.WindowHost } {
+    let .Some(f) = r.last_file() else { return }
+    let look = r.pane_look()
+    let (x, y) = r.caret_spot(f)
+    let at = r.sheets[f].pane.caret_rect(r.sheets[f].new, look)
+    r.sheets[f].tell_host(look, ui.Rect { x: place.x + x - at.x, y: place.y + y - at.y, ..place }, mut w)
+}
+
+/// See `monacula.view.Pane.beat`: the caret goes on and off.
+pub fn Review.beat(mut r: Review, now: u64, b: monacula.view.Beat) -> Option<u64> { if r.writes is .Some(f) { r.sheets[f].pane.beat(now, b) } else { .None } }
+
+/// Changes the new text of a file for somebody else, such as an agent or a formatter. The steps of undo of the user stay, and the view stays where it is.
+pub fn Review.change(mut r: Review, file: u64, cuts: [monacula.text.Cut], bytes: [u8]) -> Reply {
+    let out = Reply { file }
+    if file >= r.sheets.len() || !r.sheets[file].can_edit() || cuts.len == 0 { out.refused = true; return out }
+    let (look, m) = (r.pane_look(), r.first_line())
+    out.changes = r.sheets[file].changed(look, cuts, bytes)
+    let _ = r.follow_text(file, .New, out.changes, m, .None)
+    out
+}
