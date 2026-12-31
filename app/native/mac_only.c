@@ -11,7 +11,7 @@ void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed
 uint64_t dress_frame(uint64_t host, double *into, size_t room) { (void)host, (void)into, (void)room; return 0; }
 uint64_t dress_place(double *frame, size_t room, uint64_t beside) { (void)frame, (void)room, (void)beside; return 0; }
 uint64_t dress_bundle(uint8_t *into, size_t room) { (void)into, (void)room; return 0; }
-uint64_t door_open(const uint8_t *path, size_t n) { (void)path, (void)n; return 0; }
+void door_open(const uint8_t *path, size_t n) { (void)path, (void)n; }
 uint64_t door_next(uint8_t *into, size_t room, uint64_t *visit, size_t one) { (void)into, (void)room, (void)visit, (void)one; return 0; }
 void door_leave(uint64_t visit, uint64_t good) { (void)visit, (void)good; }
 void door_close(void) {}

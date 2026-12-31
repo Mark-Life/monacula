@@ -19,6 +19,7 @@ typedef struct { int fd, left; bool bad; } Visit;
 static Visit visits[256];
 static NSMutableArray<NSArray *> *asked; // [kind and bytes, number of the visit]
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic bool open_now;
 static char place[sizeof(((struct sockaddr_un *)0)->sun_path)];
 
 // One connection that hangs holds up no other.
@@ -51,8 +52,25 @@ static void *hear(void *arg) {
     return NULL;
 }
 
+static bool taken(struct sockaddr_un *a) {
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    bool yes = s >= 0 && connect(s, (struct sockaddr *)a, sizeof *a) == 0;
+    if (s >= 0) close(s);
+    return yes;
+}
+
+// All of it on a thread: the disk may be slow. Another app of this kind keeps its door.
 static void *listen_all(void *arg) {
-    int s = (int)(intptr_t)arg;
+    (void)arg;
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    strcpy(a.sun_path, place);
+    @autoreleasepool { [NSFileManager.defaultManager createDirectoryAtPath:@(place).stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]; }
+    int s = taken(&a) ? -1 : socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0) return NULL;
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+    unlink(place);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || chmod(place, 0600) || listen(s, 16)) { close(s); return NULL; }
+    open_now = true;
     for (int fd; (fd = accept(s, NULL, NULL)) >= 0 || errno == EINTR || errno == ECONNABORTED;) {
         pthread_t t;
         if (fd < 0) continue;
@@ -63,24 +81,13 @@ static void *listen_all(void *arg) {
     return NULL;
 }
 
-// `path`: with a zero behind it. 0: there is no door, or another app of this kind has it.
-uint64_t door_open(const uint8_t *path, size_t n) {
-    struct sockaddr_un a = { .sun_family = AF_UNIX };
-    if (n < 2 || n > sizeof a.sun_path) return 0;
-    memcpy(a.sun_path, path, n);
-    int s = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (s < 0) return 0;
-    fcntl(s, F_SETFD, FD_CLOEXEC);
-    if (connect(s, (struct sockaddr *)&a, sizeof a) == 0) { close(s); return 0; }
-    close(s);
-    unlink(a.sun_path);
-    s = socket(AF_UNIX, SOCK_STREAM, 0);
-    fcntl(s, F_SETFD, FD_CLOEXEC);
+// `path`: with a zero behind it.
+void door_open(const uint8_t *path, size_t n) {
     pthread_t t;
-    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || chmod(a.sun_path, 0600) || listen(s, 16) || (asked = [NSMutableArray new], pthread_create(&t, NULL, listen_all, (void *)(intptr_t)s))) { close(s); return 0; }
-    pthread_detach(t);
-    memcpy(place, a.sun_path, sizeof place);
-    return 1;
+    if (n < 2 || n > sizeof place) return;
+    memcpy(place, path, n);
+    asked = [NSMutableArray new];
+    if (pthread_create(&t, NULL, listen_all, NULL) == 0) pthread_detach(t);
 }
 
 // The length of the next one: "f" and a path, or "t" and a text. 0: none. `room` may be too small: then nothing is taken.
@@ -103,4 +110,4 @@ void door_leave(uint64_t visit, uint64_t good) {
     pthread_mutex_unlock(&lock);
 }
 
-void door_close(void) { if (place[0]) unlink(place); }
+void door_close(void) { if (open_now) unlink(place); }
