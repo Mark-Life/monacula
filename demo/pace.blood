@@ -1,57 +1,65 @@
-/// At most one new frame for each refresh of the screen, with all input that came until then.
+/// At most one new frame for each refresh of the screen, with all input that came until its start.
 /// `ui` 0.0.28 draws after each batch of input. When input is faster than the screen, up to three finished frames wait for it.
-/// `Pace.next` is `ui.app.Runner.next` with one more step: after a frame, `rest` sleeps until the refresh that takes it. Only then is the input read.
-/// So a frame after a pause starts at once. Where the refreshes of the screen are not known it draws as `ui` does.
+/// `Pace.next` is `ui.app.Runner.next` with one more step: after a frame, `rest` sleeps until the last moment at which the next one is still in time. Only then is the input read.
+/// So a frame after a pause starts at once. So does one that takes a whole refresh of CPU time. Where the refreshes of the screen are not known it draws as `ui` does.
 namespace monacula.demo
 
 pub shareable extern service Refresh {
     fn after(ns: u64) -> u64 = "refresh_after";
     fn every() -> u64 = "refresh_every";
     fn sleep(until: u64) = "refresh_sleep";
+    fn work() -> u64 = "refresh_work";
 }
 
-/// The frames on their way to the screen. Times are nanoseconds of the host clock.
+/// What the loop knows of the screen. Times are nanoseconds of the host clock.
+pub service Screen {
+    /// The number of the last frame of a window, 0 for none.
+    fn sent(window: u64) -> u64
+    fn now() -> u64
+    /// The first refresh at or after a time, 0 when not known.
+    fn after(ns: u64) -> u64
+    fn every() -> u64
+    /// CPU time of this thread. Waiting is not in it.
+    fn work() -> u64
+    fn sleep(until: u64) -> ()
+}
+
+pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
+    fn sent(window: u64) -> u64 { if window == 0 { 0 } else { ui.WindowHost.gpu_fence(window, 0) } }
+    fn now() -> u64 { ui.WindowHost.now_ns() }
+    fn after(ns: u64) -> u64 { Refresh.after(ns) }
+    fn every() -> u64 { Refresh.every() }
+    fn work() -> u64 { Refresh.work() }
+    fn sleep(until: u64) -> () { Refresh.sleep(until) }
+}
+
 pub struct Pace {
     priv off: bool
-    /// A frame the GPU still works on, 0 for none.
-    priv busy: u64 = 0
-    /// The refresh that takes the last finished frame. The screen takes one frame at each.
-    priv taken: u64 = 0
-    /// The last time a refresh went without a new frame, so that no frame waits.
-    priv paused: u64 = 0
+    priv sent: u64 = 0
+    /// The CPU time when the input was read.
+    priv read: u64 = 0
 }
 
 /// With `off` it draws as `ui` does.
 pub fn Pace.new(off: bool = false) -> Pace { Pace { off } }
 
-const SECOND: u64 = 1_000_000_000
-const MOST_REFRESHES: u64 = 6
+/// How long before a refresh `ui` 0.0.28 has to send a frame. Later, and the next refresh takes it. Measured at 60 Hz.
+fn ahead(every: u64) -> u64 { every * 40 / 100 }
 
-/// At the refresh `at` the GPU is done with `done` frames more. May the next one start?
-/// A frame that waits delays all after it, so once a second a refresh without a new frame lets it go. More often would cost more frames than it saves time.
-fn Pace.may_start(mut p: Pace, at: u64, every: u64, done: u64) -> bool {
-    for _ in 0..done { p.taken = std.num.max(at, p.taken + every) }
-    let waiting = (p.taken + every / 2 - std.num.min(at, p.taken)) / every
-    if waiting == 0 || waiting == 1 && at < p.paused + SECOND { return true }
-    p.paused = at
-    false
+/// A frame that took `work` was sent at `now`, and the refresh `taken` takes it. When should the next one start, to be sent in time for the refresh after that?
+/// `work` can differ from frame to frame, so it starts 15% of a refresh earlier.
+fn next_start(now: u64, work: u64, taken: u64, every: u64) -> u64 {
+    if work > every * 9 / 10 { return now }
+    std.num.max(now, taken + every - ahead(every) - every * 15 / 100 - work)
 }
 
-/// Sleeps until the next frame may start: at most one more waits for the screen, and the GPU has at most the last one to do.
-fn Pace.rest<Id: std.Copy + std.Eq, Msg>(mut p: Pace, r: ui.app.Runner<Id, Msg>, id: Id) needs { ui.WindowHost, Refresh } {
-    let h = r.window_handle(id)
-    let sent = if h == 0 { 0 } else { ui.WindowHost.gpu_fence(h, 0) }
-    let next = Refresh.after(ui.WindowHost.now_ns())
-    if p.off || sent == 0 || sent == p.busy || next == 0 { return }
-    let every = Refresh.every()
-    for i in 0..MOST_REFRESHES {
-        Refresh.sleep(next + i * every)
-        let done: u64 = 0
-        if p.busy != 0 && ui.WindowHost.gpu_fence(h, p.busy) == 0 { done += 1; p.busy = 0 }
-        if sent != 0 && ui.WindowHost.gpu_fence(h, sent) == 0 { done += 1; sent = 0 }
-        if p.may_start(next + i * every, every, done) && p.busy == 0 { break }
-    }
-    p.busy = sent
+fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
+    let sent = Screen.sent(window)
+    if p.off || sent == p.sent { return }
+    p.sent = sent
+    let (now, every) = (Screen.now(), Screen.every())
+    let taken = Screen.after(now + ahead(every))
+    if taken != 0 { Screen.sleep(next_start(now, Screen.work() - p.read, taken, every)) }
 }
 
 /// See `ui.app.Runner.next`.
@@ -64,7 +72,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
     shell: |S, mut ui.app.Shell<Id, Msg>| -> (),
     draw: |Id, S, mut ui.View<Msg>| -> (),
     update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
-) -> bool from {} needs { ui.WindowHost, Refresh } {
+) -> bool from {} needs { ui.WindowHost, Screen } {
     if r.should_exit() { return false }
     let clean = false
     defer { if !clean { r.abort_turn() } }
@@ -111,10 +119,11 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                     pump = move quit
                     continue
                 }
-                p.rest(r, id)
+                p.rest(r.window_handle(id))
                 r.reconcile_wakes()
                 r.begin_post_route()
                 pump = r.poll_and_begin_route()
+                p.read = Screen.work()
             }
             .Draw { slot } => {
                 let name = r.slot_id(slot)

@@ -117,7 +117,7 @@ blood build monacula.demo.main -o .deps/demo
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret.
 
-On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
+On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
 
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file

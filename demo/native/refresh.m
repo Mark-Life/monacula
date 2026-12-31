@@ -4,8 +4,9 @@
 #include <mach/mach_time.h>
 #include <stdint.h>
 #include <sys/event.h>
+#include <time.h>
 
-static double at, every, used;
+static _Atomic double at, every, used;
 
 @interface Refresh : NSObject @end
 @implementation Refresh
@@ -25,13 +26,21 @@ uint64_t refresh_after(uint64_t ns) {
         [link invalidate];
         of = w; every = 0;
         link = [w displayLinkWithTarget:[Refresh new] selector:@selector(tick:)];
-        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        // On its own thread: a tick that waits for the main thread tells the time it was handed over, not that of the refresh.
+        CADisplayLink *fresh = link;
+        [NSThread detachNewThreadWithBlock:^{
+            [fresh addToRunLoop:NSRunLoop.currentRunLoop forMode:NSRunLoopCommonModes];
+            CFRunLoopRun();
+        }];
     }
     used = CACurrentMediaTime();
     link.paused = NO;
     double t = (double)ns / 1e9;
     return every > 0 ? (uint64_t)((at + ceil((t - at) / every) * every) * 1e9) : 0;
 }
+
+// Waiting is not in it.
+uint64_t refresh_work(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); }
 
 uint64_t refresh_every(void) { return (uint64_t)(every * 1e9); }
 

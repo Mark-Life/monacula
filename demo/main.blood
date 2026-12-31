@@ -3,14 +3,16 @@
 /// monacula.demo --time <file> [stream]            frame times, no window
 /// monacula.demo --try <file> [stream]             the loop of the window for 200 turns, with one typed letter
 /// monacula.demo --themes <png> <file> <theme>...  one file in several themes, side by side
-/// Before all of these: --theme <theme>. A theme is `dark`, `light`, an id of `monacula.themes` or a Zed theme file.
+/// Before all of these: --plain, then --theme <theme>. With --plain the window draws as `ui` does, without `Pace`. A theme is `dark`, `light`, an id of `monacula.themes` or a Zed theme file.
 namespace monacula.demo
 
 const WINDOW: u64 = 0
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, ui.WindowHost, Refresh } {
+    provide { std.sys.Host, ui.WindowHost, Refresh, Screen.Real } {
         let args = std.os.args()
+        let plain = args.len() > 0 && args[0] == "--plain"
+        if plain { args = args.slice(1, args.len()) }
         let first = if args.len() > 1 && args[0] == "--theme" { theme_of(args[1])? } else { monacula.colors.Theme.dark() }
         if args.len() > 1 && args[0] == "--theme" { args = args.slice(2, args.len()) }
         if args.len() > 3 && args[0] == "--themes" {
@@ -21,7 +23,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let mode = if args.len() > 0 && args[0].starts_with("--") { args[0].clone() } else { "" }
         let skip: u64 = if mode == "--shot" { 2 } else if mode == "--time" || mode == "--try" { 1 } else { 0 }
         if args.len() <= skip {
-            std.sys.Stdio.eprintln("usage: demo [--theme THEME] [--shot PNG | --time | --try] FILE [FILE TO STREAM]")
+            std.sys.Stdio.eprintln("usage: demo [--plain] [--theme THEME] [--shot PNG | --time | --try] FILE [FILE TO STREAM]")
             return 2
         }
         let path = args[skip].clone()
@@ -32,12 +34,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if mode == "--time" { return time(mut s) }
         if mode == "--try" {
             let was = s.blocks[EDITOR].code.text().len()
-            let code = window(mut s, 200)
+            let code = window(mut s, 200, plain)
             let grown = s.blocks[EDITOR].code.text().len() - was
             std.sys.Stdio.eprintln("loop ended with $code, ${s.sent} bytes streamed, $grown typed")
             return if code == 0 && s.sent > 0 && grown == 1 { 0 } else { 1 }
         }
-        window(mut s, 0)
+        window(mut s, 0, plain)
     }
 }
 
@@ -70,7 +72,7 @@ pub fn State.measure(mut s: State, sh: ui.Window) needs { ui.WindowHost } {
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.
-fn window(mut s: State, turns: u64) -> u8 needs { ui.WindowHost, Refresh } {
+fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen } {
     let r = if turns > 0 { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
     let fonts = ui.app.FontSet.new()
@@ -78,7 +80,7 @@ fn window(mut s: State, turns: u64) -> u8 needs { ui.WindowHost, Refresh } {
     r.set_fonts(move fonts)
     let ready = false
     let turn: u64 = 0
-    let pace = Pace.new()
+    let pace = Pace.new(plain)
     loop {
         let on_screen = pace.next(mut r, WINDOW, mut s, { s, mut sh =>
             sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
