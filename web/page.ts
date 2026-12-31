@@ -125,10 +125,10 @@ function resize() {
   step(EV.resize, 0, point(width), point(height))
 }
 
-function text(s: string) {
+function text(s: string, typed: boolean) {
   waiting()
   const from = performance.now()
-  const taken = s && e.web_text(handle, ...input.put(encoder.encode(s.replaceAll('\r\n', '\n'))))
+  const taken = s && e.web_text(handle, ...input.put(encoder.encode(s.replaceAll('\r\n', '\n'))), typed ? 1 : 0)
   log.work += performance.now() - from
   if (taken) step()
 }
@@ -151,21 +151,21 @@ typed.addEventListener('keydown', ev => {
 })
 typed.addEventListener('input', ev => {
   if ((ev as InputEvent).isComposing) return
-  text(typed.value)
+  text(typed.value, true)
   typed.value = ''
 })
 typed.addEventListener('compositionstart', () => typed.classList.add('open'))
-typed.addEventListener('compositionend', () => { typed.classList.remove('open'); text(typed.value); typed.value = '' })
+typed.addEventListener('compositionend', () => { typed.classList.remove('open'); text(typed.value, true); typed.value = '' })
 typed.addEventListener('copy', clip)
 typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
-typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain')); ev.preventDefault() })
+typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
 canvas.addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return
   ev.preventDefault()
   typed.focus()
   canvas.setPointerCapture(ev.pointerId)
-  act(EV.down, ev.shiftKey ? 2 : 0, point(ev.clientX), point(ev.clientY))
+  act(EV.down, (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0), point(ev.clientX), point(ev.clientY))
 })
 canvas.addEventListener('pointermove', ev => { moved = [point(ev.clientX), point(ev.clientY)]; draw() })
 canvas.addEventListener('pointerup', ev => { act(EV.up, 0, point(ev.clientX), point(ev.clientY)) })
