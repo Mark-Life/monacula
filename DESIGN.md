@@ -578,7 +578,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
-| 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found |
+| 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
