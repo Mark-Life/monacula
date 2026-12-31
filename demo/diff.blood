@@ -6,6 +6,7 @@
 ///
 /// A click into the new text, or E: write there, and Escape to read again. Command and Enter: accept the change, or the selected lines.
 /// Command, Shift and Backspace: reject it. The same with Option: the whole file. Nothing is written to the files.
+/// Command, Shift and C: copy with colors. A click on a line number: a comment under the line.
 /// Command and D: the other layout, unless you write. Command and R: wrap long lines or not. Command and F: find.
 /// Option and Up or Down, or F7: from change to change. Enter: more lines around it, with Shift all.
 /// Option and Left or Right: close or open a file. Command and T: next theme.
@@ -31,6 +32,10 @@ pub struct Changes {
     pub rejected: u64 = 0
     /// The last line number that was clicked.
     pub clicked: Option<monacula.diff_view.Wish> = .None
+    /// The numbers of the blocks under lines, also of closed ones.
+    comments: Vec<u64> = []
+    /// With colors, for the clipboard.
+    copied: Option<monacula.rich.Rich> = .None
     priv working: bool = false
     priv pulling: bool = false
     priv blinking: bool = false
@@ -41,6 +46,8 @@ pub struct Changes {
 
 /// Bytes of a patch read at once: about a third of a millisecond.
 const PATCH_STEP: u64 = 131_072
+/// Height of a comment.
+const COMMENT: f32 = 68.0
 
 fn Changes.new(theme: monacula.colors.Theme, layout: monacula.diff.Layout) -> Changes {
     let look = monacula.view.Look { pad_x: 4.0 }
@@ -95,7 +102,7 @@ fn on_diff(mut s: Changes, move m: DiffMsg, mut cmds: ui.Cmds<DiffMsg>) {
 fn draw_diff(s: Changes, mut v: ui.View<DiffMsg>) {
     v.col("changes", ui.Box { h: .Fill }) { mut v =>
         title_bar(mut v, s.theme, true, s.title())
-        monacula.diff_view.show(mut v, "review", s.review, s.theme) { move e => .Is(move e) }
+        monacula.diff_view.show_with(mut v, "review", s.review, s.theme, { move e => .Is(move e) }, { mut v, id => draw_comment(s, mut v, id) })
     }
 }
 
@@ -119,7 +126,7 @@ priv fn compare_all(jobs: std.sync.Channel<monacula.diff_view.Job>, results: std
     }
 }
 
-fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen, User, std.tasks.Tasks } {
+fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen, User, std.tasks.Tasks, monacula.rich_copy.Clipboard } {
     let (jobs, results) = (std.sync.Channel.new<monacula.diff_view.Job>(1), std.sync.Channel.new<monacula.diff_view.Job>(1))
     let code = scope {
         let worker = fork { compare_all(jobs, results) }
@@ -133,7 +140,7 @@ fn diff_window(mut s: Changes, plain: bool) -> u8 needs { ui.WindowHost, Screen,
     code
 }
 
-priv fn diff_loop(mut s: Changes, plain: bool, jobs: std.sync.Channel<monacula.diff_view.Job>, results: std.sync.Channel<monacula.diff_view.Job>) -> u8 needs { ui.WindowHost, Screen, User } {
+priv fn diff_loop(mut s: Changes, plain: bool, jobs: std.sync.Channel<monacula.diff_view.Job>, results: std.sync.Channel<monacula.diff_view.Job>) -> u8 needs { ui.WindowHost, Screen, User, monacula.rich_copy.Clipboard } {
     let r = ui.app.Runner.open<u64, DiffMsg>()
     defer r.close()
     let fonts = ui.app.FontSet.new()
@@ -155,6 +162,7 @@ priv fn diff_loop(mut s: Changes, plain: bool, jobs: std.sync.Channel<monacula.d
         if now != s.wants { now.dress(s.wants, mut s.theme, s.chosen); s.wants = now; s.review.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
         let again = false
         let _ = r.with_window(WINDOW) { mut sh => again = s.serve(mut sh) }
+        if std.mem.take(mut s.copied) is .Some(rich) { let _ = r.with_window(WINDOW) { mut sh => write_colors(sh, rich) } }
         if results.try_recv() is .Ok(j) { s.comparing = false; s.review.took_job(j); again = true }
         if !s.comparing && s.review.take_job() is .Some(j) { s.comparing = jobs.try_send(move j) is .Ok(_) }
         if again { r.invalidate(WINDOW) }

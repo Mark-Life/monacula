@@ -6,6 +6,7 @@ fn Changes.event(mut s: Changes, e: monacula.view.Event) {
     if e is .Key { key: .Char { ch }, mods } {
         // In the text it is the next same word.
         if chord(mods) && ch == 'd' && s.review.writes_in() is .None { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
+        if chord(mods) && ch == 'c' && mods.shift { s.copy_colors(); return }
         if chord(mods) && ch == 'p' { s.theme = next_style(s.theme); return }
         if chord(mods) && ch == 't' { s.chosen += 1; s.theme = s.wants.theme_at(s.chosen, s.theme.style(monacula.colors.BLOOD)); return }
         if chord(mods) && ch == 'r' { s.look.wrap = !s.look.wrap; s.review.set_wrap(s.look.wrap); return }
@@ -16,9 +17,33 @@ fn Changes.event(mut s: Changes, e: monacula.view.Event) {
 
 priv fn Changes.did(mut s: Changes, r: monacula.diff_view.Reply) {
     match r.need { .Nothing => (), .Copy(text) => s.needs.push(.Copy(text.clone())), .Paste => s.needs.push(.Paste) }
-    if r.wish is .Line { file, side, line, extend } { s.clicked = .Some(.Line { file, side, line, extend }) }
+    if r.wish is .Line { file, side, line, extend } {
+        s.clicked = .Some(.Line { file, side, line, extend })
+        s.turn_comment(monacula.diff_view.Anchor { file, side, line })
+    }
     // Here an app tells its agent.
     for d in r.decisions { if d.accept { s.accepted += 1 } else { s.rejected += 1 } }
+}
+
+/// A click on a line number opens a comment under the line, and closes it again. Here an app has its own.
+fn Changes.turn_comment(mut s: Changes, at: monacula.diff_view.Anchor) {
+    for id in s.comments { if s.review.block_at(id) == .Some(at) { let _ = s.review.drop_block(id); return } }
+    s.comments.push(s.comments.len())
+    s.review.put_block(s.comments.len() - 1, at, COMMENT)
+}
+
+/// The block with this number: it knows its line, also after edits above it.
+fn draw_comment<M: std.Storable>(s: Changes, mut v: ui.View<M>, id: u64) {
+    let .Some(at) = s.review.block_at(id) else { return }
+    let (ground, text) = (monacula.view.color(s.theme.ground), monacula.view.color(s.theme.text()))
+    let card = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.08)), border_w: 1.0, border: .Some(ui.Color.mix_srgb(ground, text, 0.25)), radius: 6.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 } })
+    let (name, words) = (v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.75)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) }), v.style(ui.Style { color: .Some(text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+    v.col("comment", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, top: 6.0, bottom: 6.0 } }) { mut v =>
+        v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: card }) { mut v =>
+            v.text("line", "Line ${at.line + 1}, ${if at.side is .Old { "before" } else { "after" }}", name)
+            v.text("words", "A comment stays at its line. Click the number again to close it.", words)
+        }
+    }
 }
 
 fn Changes.pasted(mut s: Changes, text: str) { let r = s.review.paste(text); s.did(r) }

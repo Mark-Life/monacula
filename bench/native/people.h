@@ -61,9 +61,12 @@ static void check_composing(void) {
         said("escape behind a dead key leaves nothing on its way", !marked() && seen.len <= len + 2, [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
     }
     len = seen.len;
+    // With another layout the letter has two bytes.
+    __block uint64_t one;
+    on_main(^{ one = [hard_key(14, 0, false).characters lengthOfBytesUsingEncoding:NSUTF8StringEncoding]; });
     for (int i = 0; i < 4; i++) { [NSApp postEvent:hard_key(14, 0, i > 0) atStart:NO]; nap(i ? 0.05 : 0.5); }
     nap(0.3);
-    said("a held key repeats: ui cannot put an accent in the place of its letter", seen.len == len + 4, [NSString stringWithFormat:@"%llu letters", seen.len - len]);
+    said("a held key repeats: ui cannot put an accent in the place of its letter", seen.len == len + 4 * one, [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
     len = seen.len;
     compose(@"n"); compose(@"ni"); nap(0.1); press(100, line(1), 1); nap(0.2);
     said("a click in another pane takes them too", seen.len == len + 2, [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
