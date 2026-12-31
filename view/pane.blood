@@ -185,21 +185,20 @@ priv const FEW: u64 = 256
 /// After many changes at once call it for each, in their order. Only the last call measures lines.
 pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.text.Change) {
     let t = c.text()
-    let row = look.row().to_f64()
-    let first = p.rows.line_at(whole((p.top - look.above()) / row))
-    let was = p.rows.sum()
+    let first = p.rows.old_at(look, p.place(look, 0.0), false).0
+    let was = p.rows.runs.sum()
     let now = x.rev == t.rev()
     follow_rulers(mut p.rulers, t, x)
     p.kept = .None
     if p.folding.len() > 0 && x.line < p.folding[0].at() { p.folding = [] }
-    if !p.rows.follows(x) { p.fit(c, look) } else if p.rows.sum() == 0 { p.rows.rev = x.rev } else {
+    if !p.rows.follows(x) { p.fit(c, look) } else if p.rows.runs.is_empty() { p.rows.rev = x.rev } else {
         if now && x.new_lines == 1 { p.rule(t, x.line, look) }
-        let new: Vec<monacula.text.tree.Item> = [p.rows.unmeasured(x.new_lines)]
-        if now && x.new_lines <= FEW { new = count_rows(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, p.rows.wrap, std.u64.MAX).0 }
+        let new: Vec<monacula.text.tree.Item> = []
+        if now && x.new_lines <= FEW { new = p.rows.measure(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, std.u64.MAX).0 } else { p.rows.runs.add(mut new, x.new_lines, p.rows.unmeasured()) }
         p.rows.change(x, new)
     }
     p.wake()
-    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { x.new_lines.to_f64() - x.old_lines.to_f64() } else { p.rows.sum().to_f64() - was.to_f64() } * row }
+    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { (x.new_lines.to_f64() - x.old_lines.to_f64()) * look.row().to_f64() } else { p.rows.runs.sum().to_f64() - was.to_f64() } }
     p.select = monacula.text.Range { from: shifted(p.select.from, x), to: shifted(p.select.to, x) }
     if p.others.len() > 0 {
         for o in mut p.others { o.at = monacula.text.Range { from: shifted(o.at.from, x), to: shifted(o.at.to, x) } }
@@ -219,12 +218,11 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
 
 /// Call after the font, its size, the spacing or the wrap has changed: the line at the top stays there.
 pub fn Pane.restyle(mut p: Pane, c: monacula.code.Code, was: Look, now: Look) {
-    let (old, new) = (was.above(), now.above())
-    let before = p.top
-    p.top = if p.top > old { (p.top - old) / was.row().to_f64() * now.row().to_f64() + new } else if old > 0.0 { p.top / old * new } else { 0.0 }
+    p.fit(c, was)
+    let (old, a) = (was.above(), p.hold(c.text(), was))
+    a.off = if p.top > old { a.off / was.row().to_f64() * now.row().to_f64() } else if old > 0.0 { a.off / old * now.above() } else { 0.0 - now.above() }
     p.left = p.left / was.wide().to_f64() * now.wide().to_f64()
-    p.kept = match p.kept { .Some(a) if a.top == before => .Some(Anchor { at: a.at, off: if a.off > 0.0 { a.off / was.row().to_f64() * now.row().to_f64() } else { a.off }, top: p.top }), _ => .None }
-    p.fit(c, now)
+    p.cut_for(c.text(), now, p.wrap(c, now), a)
     p.around(c, now, 0)
     p.settle(c, now)
     p.ready(c, now)

@@ -114,7 +114,7 @@ priv fn Pane.step(mut p: Pane, c: monacula.code.Code, look: Look, x: Caret, act:
         .Bottom => t.len()
         _ => {
             let up = act is .Up | .PageUp
-            let page = if act is .Up | .Down { 1 } else { std.num.max(whole((p.size.h / look.row()).to_f64()), 2) - 1 }
+            let page = if act is .Up | .Down { 1 } else { std.num.max(p.screen(look), 2 * look.high()) - look.high() }
             let (to, goal) = p.shifted_row(c, look, at, x.goal, page, up) ?? (if up { 0 } else { t.len() }, if x.goal == std.u64.MAX { p.spot(c, look, at).column } else { x.goal })
             return Caret { goal, ..Caret.of(if extend { x.anchor() } else { to }, to) }
         }
@@ -122,26 +122,26 @@ priv fn Pane.step(mut p: Pane, c: monacula.code.Code, look: Look, x: Caret, act:
     Caret.of(if extend { x.anchor() } else { to }, to)
 }
 
-/// The place `n` rows up or down in the column `goal`, or in its own, and that column. None past the first and the last row.
-fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, goal: u64, n: u64, up: bool) -> Option<(u64, u64)> {
+/// The place `by` points up or down, but at least one row, in the column `goal`, or in its own, and that column. None past the first and the last row.
+fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, goal: u64, by: u64, up: bool) -> Option<(u64, u64)> {
     let t = c.text()
     let here = p.spot(c, look, at)
     let column = if goal == std.u64.MAX { here.column } else { goal }
-    let row = here.row
-    if up && row == 0 { return .None }
-    if p.rows.left() > 0 {
-        // The rows on the way have to be known.
-        p.survey(t, look, std.num.min(here.line, here.line.saturating_sub(n)), here.line + n + 1)
-        row = p.spot(c, look, at).row
-    }
-    let last = p.rows.count(t) - 1
-    if !up && row >= last { return .None }
-    let to = if up { row.saturating_sub(n) } else { std.num.min(row + n, last) }
+    let to = here.row
     loop {
-        p.rule(t, p.rows.at(t, to).line, look)
+        let row = p.spot(c, look, at).row
+        to = p.rows.at(t, look, if up { row.top.saturating_sub(by) } else { row.top + std.num.max(by, row.high) })
+        // The rows on the way have to be known.
+        let (from, end) = (std.num.min(row.line, to.line), std.num.max(row.line, to.line) + 1)
+        if p.rows.runs.next_guess(from, end) is .Some(_) { p.survey(t, look, from, end); continue }
+        if to.top == row.top { return .None }
+        break
+    }
+    loop {
+        p.rule(t, to.line, look)
         let place = p.in_row(c, look, to, column)
         // Rows in a tab that is wider than they are have no character: the place in them is the start of the next row.
-        if !up || place < at || to == 0 { return .Some((place, column)) }
-        to -= 1
+        if !up || place < at || to.top == 0 { return .Some((place, column)) }
+        to = p.rows.at(t, look, to.top - 1)
     }
 }

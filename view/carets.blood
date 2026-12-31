@@ -162,31 +162,35 @@ fn Pane.select_columns(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y
     let (at, column) = p.row_under(c, look, x, y)
     let start = std.num.min(corner.at, t.len())
     p.count_at(t, look, start)
-    let here = p.spot(c, look, start)
+    let here = p.spot(c, look, start).row
     // Only rows that can get a caret are measured. A line that is not has at least the one row it counts for, so `far` is far enough.
+    let most = (MOST_CARETS - 1) * look.high()
     if at.line < here.line {
-        let far = p.rows.at(t, here.row.saturating_sub(MOST_CARETS - 1)).line
-        p.survey(t, look, std.num.max(at.line, far), here.line)
+        p.survey(t, look, std.num.max(at.line, p.rows.at(t, look, here.top.saturating_sub(most)).line), here.line)
     } else {
-        let far = p.rows.at(t, here.row + MOST_CARETS - 1).line
-        p.survey(t, look, here.line, std.num.min(at.line, far) + 1)
+        p.survey(t, look, here.line, std.num.min(at.line, p.rows.at(t, look, here.top + most).line) + 1)
     }
-    let to = p.rows.above(t, at.line) + at.k
-    let from = p.spot(c, look, start).row
+    let to = p.rows.row(t, look, at.line, at.k)
+    let row = p.spot(c, look, start).row
+    let up = to.top < row.top
     let (a, b) = (corner.column, whole(column + 0.5))
     let (low, high) = (std.num.min(a, b), std.num.max(a, b))
     let list: Vec<Caret> = []
     let short: Vec<Caret> = []
-    let first = if from <= to { from } else { std.num.max(to, from.saturating_sub(MOST_CARETS - 1)) }
-    let last = if from <= to { std.num.min(to, from + MOST_CARETS - 1) } else { from }
-    for row in first..last + 1 {
+    for n in 0..MOST_CARETS {
+        if n > 0 {
+            if if up { row.top <= to.top } else { row.top >= to.top } { break }
+            row = p.rows.at(t, look, if up { row.top - 1 } else { row.top + row.high })
+        }
         let (start, reached) = p.in_row_to(c, look, row, low)
         if reached < low { short.push(Caret.of(start, start)); continue }
         let end = if high == low { start } else { p.in_row_to(c, look, row, high).0 }
         list.push(if b < a { Caret.of(end, start) } else { Caret.of(start, end) })
     }
     if list.is_empty() { list = move short }
-    p.set_carets(Carets { main: if from <= to { list.len() - 1 } else { 0 }, list: move list })
+    let last = list.len() - 1
+    if up { list.reverse() }
+    p.set_carets(Carets { main: if up { 0 } else { last }, list: move list })
 }
 
 /// Also when the pane has missed a change.

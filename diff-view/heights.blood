@@ -3,7 +3,7 @@
 namespace monacula.diff_view
 
 /// `rows`: points of each row; its `guess` is a line on screen.
-struct Heights { wrap: monacula.view.Wrap = monacula.view.Wrap {}, rows: Runs = Runs { guess: 18 } }
+struct Heights { wrap: monacula.view.Wrap = monacula.view.Wrap {}, rows: monacula.text.tree.Runs = monacula.text.tree.Runs.new(18) }
 
 @inline
 fn Heights.is_plain(h: Heights) -> bool { h.rows.is_empty() }
@@ -17,6 +17,13 @@ fn Heights.above(h: Heights, n: u64) -> u64 { h.rows.above(n) }
 /// The row at a point, and how far below its top edge the point is.
 fn Heights.at(h: Heights, y: f64) -> (u64, f64) { let (n, top) = h.rows.at(monacula.view.whole(y)); (n, y - top.to_f64()) }
 
+/// Goes along with the rows: `log` is what `Diff.take_log` gives, `rows` how many there are now, `each` the number of new ones.
+fn follow(mut h: monacula.text.tree.Runs, log: Option<Vec<monacula.diff.Splice>>, rows: u64, each: u64) {
+    if log is .Some(list) && !h.is_empty() { for x in list { h.fill(x.at, x.at + x.old, x.new, each) }; return }
+    h.forget()
+    h.fill(0, 0, rows, each)
+}
+
 /// Call when the rows have changed, or what decides their height.
 fn Sheet.fit(mut s: Sheet, line: u64, wrap: monacula.view.Wrap) {
     if s.heights.rows.guess != line || s.heights.wrap != wrap { s.heights.rows.forget() }
@@ -27,10 +34,10 @@ fn Sheet.fit(mut s: Sheet, line: u64, wrap: monacula.view.Wrap) {
     if plain && s.finds.is_empty() { return }
     let rows = s.file.diff.rows()
     let log = s.file.diff.take_log()
-    if s.finds.len() > 0 { s.gone.follow(log, rows, .None) }
+    if s.finds.len() > 0 { follow(mut s.gone, log, rows, monacula.text.tree.UNKNOWN) }
     if plain { return }
     let known = !s.heights.is_plain()
-    s.heights.rows.follow(log, rows, if wrap.is_on() { .None } else { .Some(line) })
+    follow(mut s.heights.rows, log, rows, if wrap.is_on() { monacula.text.tree.UNKNOWN } else { line })
     if wrap.is_on() { return }
     let hit: Vec<monacula.text.Range> = []
     if log is .Some(list) && known {
@@ -52,7 +59,7 @@ fn Sheet.row_of(s: Sheet, side: Side, line: u64) -> u64 { if side is .Old { s.fi
 fn Sheet.remeasure(mut s: Sheet, row: u64) {
     if s.heights.is_plain() || row >= s.file.diff.rows() { return }
     let (_, high) = s.measured(s.file.diff.row(row))
-    s.heights.rows.set(row, high)
+    s.heights.rows.fill(row, row + 1, 1, high)
 }
 
 /// Measures rows `[from, to)`, about `bytes` bytes of them. Gives the bytes that are left.
@@ -110,6 +117,12 @@ fn Sheet.rows_of(s: Sheet, side: Side, n: u64) -> u64 {
 }
 
 fn Review.line_high(r: Review) -> u64 { r.look.row().to_u64() }
+
+/// Points of the first `k` rows of a line.
+fn Review.rows_high(r: Review, k: u64) -> f64 { (k * r.line_high()).to_f64() }
+
+/// The row of a line that is `y` points below its top edge, and how far below the edge of this row that is.
+fn Review.row_in(r: Review, y: f64) -> (u64, f64) { let k = monacula.view.whole(y / r.rows_high(1)); (k, y - r.rows_high(k)) }
 
 /// The wrap that the size of the view asks for. Both sides have the same.
 fn Review.wrap_now(r: Review) -> monacula.view.Wrap {
