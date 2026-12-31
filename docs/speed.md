@@ -41,7 +41,7 @@ Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More i
 | Go | 502 | 867 | 275 | 489 |
 | Blood | 394 | 514 | 184 | 262 |
 | Markdown chat with code | 323 | 334 | 150 | 202 |
-| HTML, translated | 437 | 1,216 | 262 | 774 |
+| HTML, translated at that time | 437 | 1,216 | 262 | 774 |
 
 "Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
 
@@ -54,6 +54,21 @@ Lexers by hand against the translated ones they replace, EPYC, line by line, old
 | Blood: 2 files | 2.7 |
 | Markdown: 5 documents | 1.9 to 2.5 |
 | Markdown: an answer of a chat with fences of code | 1.4 |
+
+The next seven, the same way, but each version in four builds with its functions in other orders, three rounds each. For each build the fastest pass, of the four the middle one:
+
+| Real files | Before | Now | Times as fast |
+|---|---:|---:|---:|
+| HTML: 3 pages, 1 to 485 KB | 220 to 418 | 588 to 905 | 2.0 to 2.7 |
+| HTML: a page that is mostly script | 168 | 188 | 1.1 |
+| C: 3 files, 121 to 294 KB | 170 to 269 | 351 to 534 | 2.0 to 2.1 |
+| C++: 3 files, 49 to 199 KB | 148 to 201 | 325 to 447 | 2.1 to 2.2 |
+| Java: 3 files, 49 to 170 KB | 210 to 260 | 454 to 578 | 2.2 |
+| C#: 3 files, 17 to 94 KB | 174 to 209 | 410 to 474 | 2.3 to 2.4 |
+| YAML: 5 files, 2 to 300 KB | 184 to 487 | 389 to 1,064 | 2.1 to 2.3 |
+| SQL: 3 files, 50 to 122 KB | 134 to 213 | 286 to 423 | 2.0 to 2.1 |
+
+"Before" and "Now" in millions of bytes a second. The page of 1 KB takes 1 to 3 µs now, so its 2.7 is rough. The files are those of `colors/tools/real.sh` and a few more of the same projects. In the same runs TypeScript, JSON, CSS, Python, shell, Rust, Go, Blood and Markdown were 1.00 to 1.05 times as fast as before. Vue, PHP, Kotlin and TOML, all translated: 0.97 to 1.04. Not measured on the M4 yet.
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
@@ -369,6 +384,8 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
 
+The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 174 KB to a program with the whole core (one checker with the old and the new `colors`, Linux x86-64: 2,197,208 to 2,370,840 bytes). The translated ones stay in it: a quote in Markdown, tags and templates still use them.
+
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
 | Project | Packages fetched, with those of `ui` | Program |
@@ -399,4 +416,4 @@ On an Apple M4, macOS 27, in the same order: 3,609,877, 3,609,879, 4,617,770, 3,
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
 - **Delays in a window differ by up to one refresh from one set of runs to the next.** One old build gave 41, 50 and 58 ms for steady scroll on the same day. We do not know why.
-- **Languages without a lexer by hand** use translated ones: HTML, MDX and all others that are not in the table of lexers, JavaScript, SCSS or Less. In Markdown the tags of HTML, front matter and fences in a quote use them too.
+- **Languages without a lexer by hand** use translated ones: Vue, Svelte, MDX, PHP and all others that are not in the table of lexers, JavaScript, SCSS or Less. In Markdown the tags of HTML, front matter and fences in a quote use them too.

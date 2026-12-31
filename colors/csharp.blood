@@ -1,0 +1,331 @@
+/// C#, written by hand. Its strings are in `csharp_text.blood`.
+/// Same tokens as `csharp.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const CS_IMAGE: u32 = 0xf100_000f
+
+/// What the next name is.
+priv const CS_TYPE: u8 = 1
+priv const CS_NAMESPACE: u8 = 2
+/// Behind `using static`: a namespace while a dot follows, then a type.
+priv const CS_STATIC: u8 = 3
+/// Words that are names in most places.
+priv const CLAUSE: u8 = 4
+priv const FROM: u8 = 8
+priv const ACCESSOR: u8 = 16
+priv const HEAD_WORD: u8 = 32
+priv const MATCHER: u8 = 64
+
+/// What a line leaves open, but for strings.
+priv const CS_COMMENT: u8 = 1
+priv const CS_DOC: u8 = 2
+
+/// Where in a line: before its first token, or in `[...]` that starts it, a list of attributes.
+priv const LINE_HEAD: u8 = 1
+priv const IN_ATTRIBUTES: u8 = 2
+
+priv const CS_WORDS: [(str, u8, u8); 10] = [
+    ("if do for try case else goto lock when break catch throw while yield return switch checked default finally foreach continue unchecked", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("enum class struct delegate interface", monacula.colors.kind.KEYWORD_DECLARATION, CS_TYPE)
+    ("namespace", monacula.colors.kind.KEYWORD_DECLARATION, CS_NAMESPACE)
+    ("using", monacula.colors.kind.KEYWORD_IMPORT, CS_NAMESPACE)
+    ("in out ref var async await const event fixed sealed static unsafe extern global params public managed notnull partial private virtual abstract explicit implicit internal operator override readonly required volatile protected where", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("int bool byte char long nint uint void float nuint sbyte short ulong object string ushort decimal double dynamic", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("null", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("this base", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+    ("is as new typeof sizeof nameof stackalloc", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+]
+priv const CS_MIX: u64 = 0x570e_bb32_aa22_21dd
+priv const CS_KEYS: [u64; 256] = group_keys(CS_WORDS, CS_MIX)
+priv const CS_ROWS: [Word; 256] = group_rows(CS_WORDS, CS_MIX)
+
+priv const CS_SOFT_WORDS: [(str, u8, u8); 6] = [
+    ("record", monacula.colors.kind.KEYWORD_DECLARATION, HEAD_WORD | CS_TYPE)
+    ("file", monacula.colors.kind.KEYWORD_DECLARATION, HEAD_WORD)
+    ("from", monacula.colors.kind.KEYWORD_DECLARATION, FROM)
+    ("by let join into group select equals orderby ascending descending", monacula.colors.kind.KEYWORD_DECLARATION, CLAUSE)
+    ("add get set init remove", monacula.colors.kind.KEYWORD_DECLARATION, ACCESSOR)
+    ("or and not", monacula.colors.kind.KEYWORD_OPERATOR, MATCHER)
+]
+priv const CS_SOFT_MIX: u64 = 0xdc1b_77ae_0bf3_4dad
+priv const CS_SOFT_KEYS: [u64; 256] = group_keys(CS_SOFT_WORDS, CS_SOFT_MIX)
+priv const CS_SOFT_ROWS: [Word; 256] = group_rows(CS_SOFT_WORDS, CS_SOFT_MIX)
+
+struct Sharp {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind `.`, `?.`, `->` or `::`.
+    member: bool = false
+    /// Behind a type and what may follow it in one: a name in front of a `(` is a method here.
+    typed: bool = false
+    /// A member or `get` may start here.
+    fresh: bool = false
+    place: u8 = LINE_HEAD
+    /// Behind `from`: 1 and the braces opened since. 0: in no query.
+    query: u32 = 0
+    /// The open string, and the holes that this code is in.
+    literal: Literal = Literal {}
+    hole: Slot = Slot {}
+    outer: Slot = Slot {}
+}
+
+fn Sharp.rest(mut s: Sharp) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Sharp.save(s: Sharp, mut image: std.bytes.Bytes) {
+    let bits = bit(s.member, 0) | bit(s.typed, 1) | bit(s.fresh, 2) | (s.place << 3)
+    image.push_u64_le(pair(CS_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | (bits.to_u32() << 16)))
+    image.push_u64_le(pair(s.query, 0))
+    if s.literal.form == 0 && s.hole.braces == 0 { return }
+    s.literal.save(mut image)
+    s.hole.save(mut image)
+    s.outer.save(mut image)
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Sharp.load(mut s: Sharp, image: [u8]) {
+    s = Sharp {}
+    if image.len < 16 || std.bytes.load_u32_le(image, 0) != CS_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.member = image[6] & 1 != 0
+    s.typed = image[6] & 2 != 0
+    s.fresh = image[6] & 4 != 0
+    s.place = image[6] >> 3
+    s.query = std.bytes.load_u32_le(image, 8)
+    if image.len != 56 { return }
+    s.literal = Literal.of(image, 16)
+    s.hole = Slot.of(image, 24)
+    s.outer = Slot.of(image, 40)
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Sharp.run(mut s: Sharp, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode != 0 { s.comment(b, n, 0, mut pen, mut out) }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        if s.literal.form == 0 { s.token(b, n, mut pen, mut out) } else { s.text(b, n, mut pen, mut out) }
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Sharp.token(mut s: Sharp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    if from > gap && s.place != LINE_HEAD && line_end(b, from, gap) < from { s.place = LINE_HEAD }
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    let c2 = b[from + 1]
+    if c == '/' && (c2 == '/' || c2 == '*') { return s.remark(b, n, c2, mut pen, mut out) }
+    if c == '#' && s.place == LINE_HEAD {
+        s.place = 0
+        return s.sign(b, line_end(b, n, from) - from, monacula.colors.kind.PREPROC, mut pen, mut out)
+    }
+    let first = s.place == LINE_HEAD
+    let fresh = s.fresh
+    if first { s.place = 0 }
+    s.fresh = false
+    if starts_name(c) && (c != '$' || !s.opens(b, n, mut pen, mut out)) { return s.name(b, n, fresh, mut pen, mut out) }
+    if s.at > from { return }
+    match c {
+        '(' | ')' | '{' | '}' | '[' | ']' => return s.bracket(b, n, c, first, mut pen, mut out)
+        ',' | ';' => {
+            s.expects = 0
+            s.member = false
+            if c == ';' {
+                s.typed = false
+                if s.query <= 1 {
+                    s.query = 0
+                    s.fresh = true
+                }
+            }
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        ':' => {
+            let scope = c2 == ':'
+            // What follows the value in a hole tells its format: `{a:N2}`.
+            if s.hole.braces == 1 && s.hole.rounds == 0 && !scope { s.literal = s.hole.literal.format() }
+            s.expects = 0
+            s.typed = false
+            s.member = scope
+            return s.sign(b, if scope { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => if is_digit(c2) { s.number(b, n, mut pen, mut out) } else {
+            s.member = c2 != '.'
+            s.typed = s.typed && s.member
+            return s.sign(b, if s.member { 1 } else { 2 }, if s.member { monacula.colors.kind.PUNCTUATION_DELIMITER } else { monacula.colors.kind.OPERATOR }, mut pen, mut out)
+        }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '!' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '=' | '>' | '^' | '|' | '~' | '?' => {
+            s.member = (c == '?' && c2 == '.') || (c == '-' && c2 == '>')
+            if s.member { return s.sign(b, 2, monacula.colors.kind.OPERATOR, mut pen, mut out) }
+            s.sign(b, cs_sign_len(b, from, c, c2), monacula.colors.kind.OPERATOR, mut pen, mut out)
+            // A type has no blanks there.
+            s.typed = s.typed && from == gap && !first && is_glue(b[from..s.at])
+            return
+        }
+        '"' => {
+            let _ = s.opens(b, n, mut pen, mut out)
+        }
+        '\'' => {
+            s.at = char_end(b, n, from, mut pen, mut out)
+        }
+        '@' => if starts_name(c2) && !(c2 == '$' && b[from + 2] == '"') { s.sign(b, name_end(b, n, from + 1, true) - from, monacula.colors.kind.VARIABLE, mut pen, mut out) } else if !s.opens(b, n, mut pen, mut out) { s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.member = false
+    s.typed = false
+}
+
+@inline(always)
+priv fn Sharp.sign(mut s: Sharp, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn cs_sign_len(b: [u8], from: u64, c: u8, c2: u8) -> u64 {
+    if c == '=' && c2 == '>' { return 2 }
+    if c2 != '=' && (c != c2 || !(c == '&' || c == '+' || c == '-' || c == '<' || c == '>' || c == '|' || c == '?')) { return 1 }
+    let c3 = b[from + 2]
+    if (c == '>' || c == '?') && (c3 == '>' || c3 == '=') { return if c == '>' && b[from + 3] == '=' { 4 } else { 3 } }
+    if c == '<' && c3 == '=' { 3 } else { 2 }
+}
+
+priv fn Sharp.number(mut s: Sharp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = number_run(b, n, s.at, b[s.at] == '0' && (b[s.at + 1] | 32) == 'x')
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+@inline(always)
+priv fn Sharp.bracket(mut s: Sharp, b: [u8], n: u64, c: u8, first: bool, mut pen: Pen, mut out: Vec<Token>) {
+    let square = c == '[' || c == ']'
+    if square { s.place = if c == '[' && first && !assigns(b, n, s.at) { IN_ATTRIBUTES } else { 0 } }
+    s.fresh = c == '{' || c == '}' || c == ']'
+    if s.query > 0 { if c == '{' { s.query += 1 } else if c == '}' { s.query -= 1 } }
+    s.member = false
+    if !square {
+        s.typed = false
+        s.expects = 0
+    }
+    if s.hole.braces > 0 && s.hole.turn(c) {
+        // The brace that closes the hole: back in the string.
+        s.typed = false
+        s.expects = 0
+        let len = std.num.max(std.num.min(run_of(b, s.at, '}'), s.hole.literal.holes.to_u64()), 1)
+        s.literal = s.hole.literal
+        s.hole = s.outer
+        s.outer = Slot {}
+        return s.sign(b, len, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+    }
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+}
+
+/// `[a] = b`: no attributes.
+priv fn assigns(b: [u8], n: u64, from: u64) -> bool {
+    let at = from + 1
+    while b[at] != ']' && b[at] != 0 && b[at] != '\n' && b[at] != '\r' { at += 1 }
+    if b[at] != ']' || at >= n { return false }
+    let next = blanks_end(b, n, at + 1)
+    b[next] == '=' && b[next + 1] != '='
+}
+
+@inline(always)
+priv fn Sharp.name(mut s: Sharp, b: [u8], n: u64, fresh: bool, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let next = blanks_end(b, n, to)
+    let word = if s.member { Word {} } else { word_in(b, from, to, CS_KEYS, CS_ROWS, CS_MIX) }
+    if word.len == 0 && !s.member {
+        word = word_in(b, from, to, CS_SOFT_KEYS, CS_SOFT_ROWS, CS_SOFT_MIX)
+        if word.len > 0 && !s.is_word_here(b, next, word.word, fresh) { word = Word {} }
+    }
+    let kind = word.token
+    if word.len > 0 {
+        if word.word == FROM && s.query == 0 { s.query = 1 }
+        if kind == monacula.colors.kind.KEYWORD_DECLARATION && word.word == 0 && fresh { s.fresh = true }
+        s.expects = if s.expects == CS_NAMESPACE && b[from..to] == b"static" { CS_STATIC } else { word.word & 3 }
+        s.typed = kind == monacula.colors.kind.TYPE_BUILTIN
+    } else { kind = s.name_kind(b, from, to, b[next]) }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = false
+}
+
+/// A word of `CS_SOFT_WORDS` is one here, and no name. `next`: what follows it.
+@inline(never)
+priv fn Sharp.is_word_here(s: Sharp, b: [u8], next: u64, word: u8, fresh: bool) -> bool {
+    let c = b[next]
+    match word & ~CS_TYPE {
+        MATCHER => goes_on(c) || c == '"' || c == '\'' || c == '(' || c == '{' || c == '[' || c == '<' || c == '>'
+        CLAUSE => s.query > 0
+        ACCESSOR => fresh && (c == 0 || c == ';' || c == '{' || c == '\n' || c == '\r' || (c == '=' && b[next + 1] == '>'))
+        FROM => starts_name(c)
+        _ => {
+            if !starts_name(c) { return false }
+            let two = b[next..next + 2]
+            if !goes_on(b[next + 2]) && (two == b"in" || two == b"is" || two == b"as") { return false }
+            goes_on(b[next + 4]) || b[next..next + 4] != b"with"
+        }
+    }
+}
+
+@inline(always)
+priv fn Sharp.name_kind(mut s: Sharp, b: [u8], from: u64, to: u64, next: u8) -> u8 {
+    let upper = is_upper(b[from])
+    if s.place == IN_ATTRIBUTES {
+        s.typed = false
+        return if upper { monacula.colors.kind.ATTRIBUTE } else { monacula.colors.kind.VARIABLE }
+    }
+    if s.expects != 0 {
+        let expects = s.expects
+        s.typed = expects == CS_TYPE
+        if s.typed || next != '.' { s.expects = 0 }
+        return if s.typed || (expects == CS_STATIC && next != '.') { monacula.colors.kind.TYPE } else { monacula.colors.kind.NAMESPACE }
+    }
+    let declared = s.typed
+    s.typed = upper && next != '('
+    if next == '(' { return if s.member { monacula.colors.kind.FUNCTION_METHOD } else if declared { monacula.colors.kind.FUNCTION_DEFINITION } else { monacula.colors.kind.FUNCTION } }
+    if s.member { return if upper { monacula.colors.kind.TYPE } else { monacula.colors.kind.PROPERTY } }
+    if shouts(b, from, to) {
+        s.typed = false
+        return monacula.colors.kind.CONSTANT
+    }
+    if upper { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+/// `//` or `/*`.
+priv fn Sharp.remark(mut s: Sharp, b: [u8], n: u64, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if c2 == '/' { return s.sign(b, line_end(b, n, from + 2) - from, if b[from + 2] == '/' { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, mut pen, mut out) }
+    s.mode = if starred(b, from) == monacula.colors.kind.COMMENT_DOC { CS_DOC } else { CS_COMMENT }
+    s.comment(b, n, from + 2, mut pen, mut out)
+}
+
+priv fn Sharp.comment(mut s: Sharp, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = c_comment(b, n, s.at, from, if s.mode == CS_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, mut pen, mut out)
+    s.at = at
+    if !open { s.mode = 0 }
+}
