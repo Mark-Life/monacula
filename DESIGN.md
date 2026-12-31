@@ -355,7 +355,7 @@ Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens not
 
 What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
 
-Times of the page: [docs/speed.md](docs/speed.md#in-a-browser). `demo.wasm` is 3.6 MB, 1.36 MB with gzip, with all 192 languages and 71 themes; `page.js` 12 KB.
+Times of the page: [docs/speed.md](docs/speed.md#in-a-browser). `demo.wasm` is 3.75 MB, 1.42 MB with gzip, with all 192 languages and 71 themes; `page.js` 12 KB.
 
 Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 
@@ -425,50 +425,7 @@ A command is a value, `view.Act`. A key, a menu and a test send the same one, `E
 
 `Find.replacing` turns the hits into a list of cuts, in steps like the search. With `1_048_576` a step takes about 1 ms, and the 100,000 hits below take 86 steps with groups and 14 with the case kept. Then `Editor.replace` makes one change of them. If the text changes meanwhile, it starts again; with a selection it ends without a change.
 
-### Measured without a window
-
-100,000 lines of TypeScript, 10,000 carets, ms, median of 11, Linux, AMD EPYC 9645, shared, `times editor`:
-
-| What | ms |
-|---|---:|
-| A letter, and the next | 1.7, 2.1 |
-| A step of colors, a frame | 0.9, 0.25 |
-| Backspace, Left | 4.3, 5.0 |
-| Undo, Redo | 8.8, 8.7 |
-| Paste, a line for each | 5.4 |
-| A bracket with the one that closes it | 6.8 |
-| Tab | 12 |
-| Down, Shift and a word | 17, 17 |
-| Comments | 22 |
-| Enter | 25 |
-| A drag over columns of 10,000 rows | 7.9 |
-| All same words | 3.7 |
-| Undo past 9,000 changes of others (10 runs) | 2.2 |
-| These changes, told at once with `heard_all` (5 runs) | 0.18 |
-| The same, told one by one, for all of them (5 runs) | 971 |
-
-Undo of five letters at 10,000 carets, each a step of its own, holds 4.4 MB. Enter, comments and moves by rows or words miss a frame of 16 ms at 10,000 carets.
-
-100,000 hits in 100,000 lines, ms, median of 9, steps of `1_048_576`:
-
-| Replace all | All steps before | Slowest step | The change | Undo |
-|---|---:|---:|---:|---:|
-| Words | 1.5 | 0.9 | 10.0 | 13.0 |
-| Words, upper and lower case kept | 11 | 2.1 | 10.0 | 15.2 |
-| A pattern with a group | 73 | 1.6 | 10.5 | 14.4 |
-
-Patterns made to be slow, such as `(a)(.*?x)?` on lines of 3,900 letters, one run each: a step took 0.5 to 2.3 ms in the middle, the slowest 7.8.
-
-One caret, 10,000 lines, us, this version and the one before taking turns, median of 40 runs:
-
-| What | Before | Now |
-|---|---:|---:|
-| A key, text and pane without colors | 4.60 | 4.62 |
-| The same through `Editor`, with undo | none | 4.96 |
-| One scroll event | 1.19 | 1.22 |
-| Describe a frame of one pane | 78.8 | 78.0 |
-
-So the pane is as fast as before. Undo, indent and brackets add about 0.3 us to a key.
+Times with 10,000 carets and 100,000 hits: [docs/speed.md](docs/speed.md#many-carets-and-replace). Undo of five letters at 10,000 carets, each a step of its own, holds 4.4 MB. With one caret the pane is as fast as before; undo, indent and brackets add about 0.3 us to a key (EPYC, builds taking turns). Replacing with patterns made to be slow, such as `(a)(.*?x)?` on lines of 3,900 letters: a step took 0.5 to 2.3 ms in the middle, the slowest 7.8.
 
 `Pane.wish` in `view` stays for a small field without this package. It is simpler: one caret, no undo, and Tab puts in a fixed number of blanks.
 
@@ -696,12 +653,12 @@ refresh            40%        60%                 refresh
 ```
 
 - `ui` 0.0.28 has to send a frame 40% of a refresh before the one that takes it. A frame sent later than about 10 ms after a refresh missed the next one. So the next frame starts as late as fits: its CPU time (like that of the last one) and 15% more before that moment.
-- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, one refresh in five had no new frame.
+- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, about one refresh in six had no new frame.
 - The times of the refreshes come from a small Objective-C file (`demo/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
 - On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. `demo --plain` does so everywhere.
 
 - **The loop shortens the delay** when input comes faster than the screen refreshes, or while text streams: about 30 ms less for fast keys and steady scroll. It changes little for single keys and key repeat.
-- **The price:** it leaves out some refreshes where `ui` leaves out none: about 1 in 100 in flings, 1 in 20 for fast keys while text streams in, and 1 in 5 to 1 in 11 with very long lines, where frames take longer. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
+- **The price:** it leaves out some refreshes where `ui` leaves out none: up to 1 in 100 with usual text, and 1 in 11 for fast keys with very long lines, where frames take longer. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
 - **Held keys of the menu:** macOS looks through the menus for each press with Command, which takes some milliseconds. With one press at each refresh the loop shows every second one, `ui` by itself each one.
 - **Limit: a frame that keeps the GPU busy for longer than a refresh.** Then the loop leaves out a third of the refreshes, `ui` a fifth. The loop cannot see how long the GPU takes.
 - Every shown time falls on a refresh. Tearing was not checked by eye.

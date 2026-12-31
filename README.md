@@ -14,7 +14,7 @@ Early. Typing, selection, mouse and clipboard work on four systems:
 | macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
 | Linux, x86-64 | Tests, gate, and a check in a window under X11: 34 of 34. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
 | Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
-| Web, Wasm | Check in Chrome 36 of 36 on Linux, 32 of 32 on macOS, first picture after 0.1 s. A key takes 2.4 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
+| Web, Wasm | Check in Chrome 36 of 36 on Linux, 32 of 32 on macOS, first picture after 0.1 s. A key takes 2.2 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
 | Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
 
 ![The demo under Linux, in Chrome and under Windows](docs/platforms.png)
@@ -52,7 +52,7 @@ The add-on has the rest. Use its engine in place of `monacula.colors.Engine`:
 let engine = monacula.languages.Engine.new()
 ```
 
-The highlighter alone, core against all: a program of 0.96 MB, not 1.9, built in 2.1 s, not 3.4, on an M4: [docs/speed.md](docs/speed.md#program-size).
+The highlighter alone, core against all: a program of 0.96 MB, not 1.9, built in 2.3 s, not 3.6, on an M4: [docs/speed.md](docs/speed.md#program-size).
 
 ## Themes
 
@@ -146,7 +146,7 @@ e.options.close_quotes = false                                      // also clos
 | Move lines; copy them with Shift | Command, Control, Up or Down | Alt, Up or Down |
 | Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
 
-Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 1.7 ms, the slowest command 25 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
+Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 0.6 ms on an M4, the slowest command 12 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
 
 ## Editing, for everyone
 
@@ -348,7 +348,7 @@ One part alone:
 ```sh
 sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, all
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, all
 .deps/times .deps/texts file python FILE     # a file of your own
 .deps/times .deps/texts changes              # diffs; patches of your own may follow
 ```
