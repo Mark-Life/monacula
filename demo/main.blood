@@ -6,6 +6,7 @@
 /// monacula.demo --diff ...                        changes: see diff.blood
 /// monacula.demo --server "<program> <argument>..." <file>                       with a language server: see tools.blood
 /// monacula.demo --server-shot "<program> <argument>..." <file> <letters> <png>   a picture of it, after these letters were typed
+/// monacula.demo --html PAGE FILE                                                a page with the colors
 /// monacula.demo --chat ...                        an answer with code in it: see chat.blood
 /// Before all of these: --plain, then --theme <theme>. With --plain the window draws as `ui` does, without `Pace`. A theme is `dark`, `light`, an id of `monacula.themes` or a Zed theme file.
 namespace monacula.demo
@@ -13,7 +14,7 @@ namespace monacula.demo
 const WINDOW: u64 = 0
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, Refresh, User, Screen.Real } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, Refresh, User, Screen.Real, monacula.rich_copy.Clipboard } {
         let args = std.os.args()
         let plain = args.len() > 0 && args[0] == "--plain"
         if plain { args = args.slice(1, args.len()) }
@@ -25,6 +26,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             return gallery(args[1], args[2], std.sys.Fs.read(args[2])?, themes)
         }
         if args.len() > 1 && args[0].starts_with("--diff") { return changes(args, first, plain)? }
+        if args.len() == 3 && args[0] == "--html" { return write_page(args[1], args[2], first)? }
         if args.len() == 2 && args[0] == "--chat" { return chat_window(mut Chat.of(std.sys.Fs.read(args[1])?, first), plain) }
         if args.len() == 3 && args[0] == "--chat-shot" { return chat_shot(mut Chat.of(std.sys.Fs.read(args[2])?, first), args[1]) }
         if (args.len() == 3 && args[0] == "--server") || (args.len() == 5 && args[0] == "--server-shot") {
@@ -114,7 +116,7 @@ fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 need
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.
-fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen, User } {
+fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen, User, monacula.rich_copy.Clipboard } {
     let r = if turns > 0 { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
     let fonts = ui.app.FontSet.new()
@@ -146,6 +148,7 @@ fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Sc
         }
         if s.heed(Wants.now()) { r.invalidate(WINDOW) }
         let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
+        if std.mem.take(mut s.copied) is .Some(rich) { let _ = r.with_window(WINDOW) { mut sh => write_colors(sh, rich) } }
         for need in std.mem.take(mut s.needs_host) {
             match need {
                 .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }

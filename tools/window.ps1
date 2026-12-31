@@ -95,6 +95,16 @@ try {
   Want 'Ctrl and X copies' "日本 한국 👩‍💻${nl}next" (Copied '^x')
   Keys 'z'; Want 'Ctrl and X deletes' 'z' (All)
 
+  Fresh; Put "const a = '<b>&' // 日本 👩‍💻`r`nnext"; Keys '^v', '^a'
+  Want 'Ctrl, Shift and C copies the text' "const a = '<b>&' // 日本 👩‍💻${nl}next" (Copied '^+c')
+  $html = [Windows.Forms.Clipboard]::GetText('Html')
+  Want 'and its colors as HTML' 'True' ([string]($html -match 'StartFragment:\d{10}' -and $html -match '<span style="color:#[0-9a-f]{6}">const </span>' -and $html -match '&lt;b&gt;&amp;' -and $html -match '日本 👩‍💻'))
+  $box = New-Object Windows.Forms.RichTextBox
+  $box.Rtf = [Windows.Forms.Clipboard]::GetText('Rtf')
+  Want 'and as RTF' "const a = '<b>&' // 日本 👩‍💻${nl}next" $box.Text
+  $box.Select(0, 1); $first = $box.SelectionColor; $box.Select(6, 1)
+  Want 'with a color for const' 'True' ([string]($first -ne $box.SelectionColor))
+
   Fresh; Keys 'one two one', '^f', 'two', '{ESC}'; Want 'Ctrl and F finds a word, Escape ends it' 'two' (Copied)
 
   Fresh; Keys 'alpha beta', '{ENTER}', 'gamma delta'
