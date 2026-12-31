@@ -5,15 +5,38 @@ namespace monacula.bench.times
 const LOOKED: u64 = 1_048_576
 
 fn finding(large: Vec<u8>) needs { std.sys.Stdio } {
+    hard()
     let t = monacula.text.Text.of(repeated(large, 1_000_000))
     note("bytes", t.len())
     for (name, text, regex) in [
         ("a rare word", "zzyzx", false), ("a common word", "return", false), ("one letter", "e", false)
-        ("regex: a word", "return", true), ("regex: names before a bracket", "\\w+\\(", true), ("regex: strings", "\"[^\"]*\"", true), ("regex: looks far ahead", "a|a.*\u{1}", true)
+        ("regex: a word", "return", true), ("regex: names before a bracket", "\\w+\\(", true), ("regex: strings, lazy", "\".*?\"", true), ("regex: strings", "\"[^\"]*\"", true), ("regex: looks far ahead", "a|a.*\u{1}", true)
     ] { hunt(name, mut t, monacula.find.Query { text: text.clone(), regex }) }
     let one = monacula.text.Text.of(joined(large, 16_000_000))
     hunt("16 MB line, a word", mut one, monacula.find.Query { text: "return" })
     hunt("16 MB line, regex", mut one, monacula.find.Query { text: "\\w+\\(", regex: true })
+}
+
+/// Patterns made to be slow, in long lines: how long the longest step is.
+priv fn hard() needs { std.sys.Stdio } {
+    let (flat, lines) = (std.text.repeat("a", 200_000), std.text.repeat("${std.text.repeat("a", 4000)}\n", 50))
+    for (kind, s) in [("one line", flat), ("lines of 4 KB", lines), ("names", std.text.repeat("const name = value ", 10_000))] {
+        for p in ["a|a.*z", "a(.*z)?", "(a*)*b|a", "\\w(\\w*\\()?", "\\w(.{0,900}Z)?", "a+?", "a.*?z|a", "\\ba|a\\B", "(?m)a$|a.*z|a", "."] {
+            for whole_words in [false, true] {
+                let t = monacula.text.Text.of(std.bytes.of_str(s))
+                let f = monacula.find.Find.new()
+                if !f.set(t, monacula.find.Query { text: p.clone(), regex: true, whole_words }) { note("hard, $kind: $p: ${f.error()}", 0); continue }
+                let step: Vec<u64> = []
+                loop {
+                    let b = now()
+                    let done = f.work(t, [], LOOKED)
+                    step.push(now() - b)
+                    if done { break }
+                }
+                say("hard, $kind: $p${if whole_words { ", whole words" } else { "" }}, ${f.count()} hits: one step", mut step)
+            }
+        }
+    }
 }
 
 priv fn hunt(name: str, mut t: monacula.text.Text, q: monacula.find.Query) needs { std.sys.Stdio } {

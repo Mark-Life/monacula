@@ -67,6 +67,24 @@ test "in a very long line a pattern sees what is near, also over the border of t
     assert found(t, monacula.find.Query { text: ";end$", regex: true }) == ["14996:;end"]
 }
 
+test "quotes and dashes are no letters, for words as for a pattern" {
+    let s = "say \u{201c}foo\u{201d} or \u{2014}foo\u{2014} or (foo), not \u{e9}foo foo\u{65e5} foo\u{301}"
+    for regex in [false, true] { assert found(s, monacula.find.Query { text: "foo", whole_words: true, regex }) == ["7:foo", "20:foo", "31:foo"] }
+    assert found("x.map(y) mapped", monacula.find.Query { text: ".map", whole_words: true }) == ["1:.map"]
+}
+
+test "a pattern that looks far ahead stops within a line and goes on there" {
+    let s = std.text.repeat("a", 20_000)
+    for (text, hits) in [("a|a.*z", 20_000u64), ("a(.*z)?", 20_000), ("\\w(.{0,900}Z)?", 20_000), ("a{3}$|a{2}", 10_000)] {
+        let t = monacula.find.tests.text(s)
+        let f = monacula.find.Find.new()
+        assert f.set(t, monacula.find.Query { text: text.clone(), regex: true })
+        let steps: u64 = 1
+        while !f.work(t, [], 1_048_576) { steps += 1 }
+        assert f.count() == hits && steps > 10
+    }
+}
+
 fn is_word(c: u8) -> bool { c >= 0x80u8 || c == '_' || (c >= '0' && c <= '9') || (std.text.ascii_lower(c) >= 'a' && std.text.ascii_lower(c) <= 'z') }
 
 /// One hit after the other, byte by byte.
@@ -101,6 +119,8 @@ test "after edits the hits are those of a new search" {
         let f = monacula.find.Find.new()
         let query = monacula.find.Query { text: q.0.clone(), whole_words: q.1, regex: q.2 }
         f.page = if q.2 { 4096 } else { 2 + next(mut seed, 40) }
+        // Pages end in the middle of a line too.
+        if next(mut seed, 2) == 0 { f.most = 3000 + next(mut seed, 30_000) }
         assert f.set(t, query.clone())
         for _ in 0..next(mut seed, 12) {
             for _ in 0..1 + next(mut seed, 2) {
@@ -119,6 +139,7 @@ test "after edits the hits are those of a new search" {
         if !q.2 { assert std.slice.eq(all(f, t).view_of(), slowly(b, std.bytes.of_str(q.0), q.1).view_of()) }
         let g = monacula.find.Find.new()
         g.page = std.u64.MAX / 2
+        g.most = std.u64.MAX
         assert g.set(t, query)
         done(mut g, t)
         assert std.slice.eq(all(f, t).view_of(), all(g, t).view_of())

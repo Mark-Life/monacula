@@ -35,6 +35,26 @@ fn is_word(b: u8) -> bool {
     b >= 0x80u8 || b == '_' || (b >= '0' && b <= '9') || (low >= 'a' && low <= 'z')
 }
 
+/// Is there a letter, digit or `_` just before byte `at` of `d`, or right at it?
+priv fn letter_before(d: [u8], at: u64) -> bool {
+    let k = at
+    while k > 0 && at - k < 4 { k -= 1; if (d[k] & 0xC0u8) != 0x80u8 { break } }
+    k < at && is_letter(d[k..at])
+}
+priv fn letter_at(d: [u8], at: u64) -> bool {
+    if at >= d.len { return false }
+    let k = at + 1
+    while k < d.len && k - at < 4 && (d[k] & 0xC0u8) == 0x80u8 { k += 1 }
+    is_letter(d[at..k])
+}
+
+/// The bytes of one character. What is no UTF-8 counts as a letter, as it does for a pattern.
+priv fn is_letter(b: [u8]) -> bool {
+    if b[0] < 0x80u8 { return is_word(b[0]) }
+    let s = std.text.from_utf8_slice(b) catch { _ => return true }
+    regex.is_word_scalar(std.text.decode_char(s, 0).c)
+}
+
 /// Do the words stand at byte `at` of `d`?
 priv fn Words.stand(w: Words, d: [u8], at: u64) -> bool {
     if at + w.a.len() > d.len { return false }
@@ -49,10 +69,10 @@ priv fn Words.stand(w: Words, d: [u8], at: u64) -> bool {
     }
     if !w.whole { return true }
     let end = at + w.a.len()
-    !(at > 0 && is_word(d[at - 1]) && is_word(d[at])) && !(end < d.len && is_word(d[end]) && is_word(d[end - 1]))
+    !(letter_before(d, at) && letter_at(d, at)) && !(letter_at(d, end) && letter_before(d, end))
 }
 
-/// Hits in `d` that start in `[from, to)`, first to last, none over the one before. `d` goes on behind `to` for the length of the words and a byte.
+/// Hits in `d` that start in `[from, to)`, first to last, none over the one before. `d` goes on behind `to` for the length of the words and a character.
 fn Words.scan(w: Words, d: [u8], from: u64, to: u64, mut out: Vec<Hit>) {
     let n = w.a.len()
     let (a, b) = (w.a[0], w.b[0])
