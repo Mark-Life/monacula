@@ -1,0 +1,60 @@
+/// The files that only this package reads: a line that says what it is, then records, each with its length and a sum.
+/// They only grow at the end. So whatever cuts one off, all records before the cut are whole.
+namespace monacula.files
+
+const MARK: str = "monacula 1: text that was not saved yet\n"
+
+/// Length, sum, kind.
+const HEAD: u64 = 17
+
+/// `n`: the number of the record. It is in the sum, so a record is only good in its place. Gives its length.
+fn record(fd: std.os.Fd, n: u64, kind: u8, a: [u8], b: [u8]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum = std.hash.Xxh64.new(n * 256 + kind.to_u64())
+    sum.update(a)
+    sum.update(b)
+    let head = std.bytes.Bytes.with_capacity(HEAD + a.len)
+    head.push_u64_le(a.len + b.len)
+    head.push_u64_le(sum.finish())
+    head.push_byte(kind)
+    head.push_bytes(a)
+    std.sys.Fs.write_all(fd, head.view_of())?
+    if b.len > 0 { std.sys.Fs.write_all(fd, b)? }
+    HEAD + a.len + b.len
+}
+
+@derive(Copy, Eq)
+struct Frame { kind: u8, from: u64, to: u64 }
+
+/// How the list ends. `Cut`: the last record was never finished: it stops in the middle, as after a kill, or runs out in zeros,
+/// as after a power cut. `Bad`: its bytes are there, but they are not right. `Odd`: all is right, but a newer Monacula has written it.
+@derive(Copy, Eq)
+enum End { Clean, Cut, Bad, Odd }
+
+/// The records that are whole.
+fn frames(b: [u8]) -> (Vec<Frame>, End) {
+    let out: Vec<Frame> = []
+    let mark = std.bytes.of_str(MARK)
+    let wrong = if b.len > 0 && b[b.len - 1] == 0 { End.Cut } else { End.Bad }
+    if !std.bytes.starts_with(b, mark) { return (out, if std.bytes.starts_with(mark, b) { End.Cut } else { wrong }) }
+    let at = MARK.len()
+    while at < b.len {
+        if b.len - at < HEAD { return (out, .Cut) }
+        let len = std.bytes.load_u64_le(b, at)
+        let from = at + HEAD
+        if len > b.len - from { return (out, .Cut) }
+        let kind = b[at + 16]
+        if std.hash.xxh64(b[from..from + len], out.len() * 256 + kind.to_u64()) != std.bytes.load_u64_le(b, at + 8) { return (out, wrong) }
+        out.push(Frame { kind, from, to: from + len })
+        at = from + len
+    }
+    (out, .Clean)
+}
+
+/// `len` and the bytes.
+fn put_str(mut out: std.bytes.Bytes, s: str) { out.push_u32_le(s.len().to_u32()); out.push_str(s) }
+
+fn get_str(mut r: std.bytes.Reader) -> Option<str> {
+    let n = r.u32_le()?
+    let b = r.take(n.to_u64())?
+    (try std.bytes.to_str(b)).ok()
+}

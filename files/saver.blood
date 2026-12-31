@@ -1,0 +1,37 @@
+/// All that touches the files of the user: saves, and at the start the ones that were cut off. On a thread of its own, for such
+/// a file may be on a disk that hangs, and the drafts must not wait for that.
+namespace monacula.files
+
+struct Save { key: str, rev: u64, text: Vec<u8>, order: Order }
+
+fn Save.do(move s: Save, safe: str) -> News needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let Save { key, rev, text, order } = move s
+    match move save(move text, order, safe) {
+        .Ok(saved) => .Saved { key, rev, saved: move saved, path: order.path.clone(), form: order.form }
+        .Err(trouble) => .NotSaved { key, trouble: move trouble }
+    }
+}
+
+/// The draft that is not needed after this.
+fn over_with(n: News) -> Option<Job> {
+    match n { .Saved { key, rev, saved, .. } => if saved.sure { .Some(.Drop { key: key.clone(), rev }) } else { .None }, _ => .None }
+}
+
+/// A draft that was found: is it of any use?
+fn needless(n: News) -> Option<Job> needs { std.sys.Fs, std.sys.Clock } {
+    match n { .Found(f) => if is_saved(f.header, f.text) { .Some(.Drop { key: f.key.clone(), rev: 0 }) } else { .None }, _ => .None }
+}
+
+/// Nothing would be lost without this draft: the file holds just this text, or the text is as it was when the file was opened.
+fn is_saved(h: Header, text: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(path) = h.path.clone() else { return text.len == 0 }
+    let .Ok(bytes) = write(text.to_vec(), h.form) else { return false }
+    let sum = sum_of(bytes)
+    let untouched = h.was is .Some(w) && w.sum == sum && w.size == bytes.len()
+    match look_at(path, bytes.len()) { .Some(there) => untouched || there == sum, .None => false }
+}
+
+/// The sum of the file; 0 if it is longer than `most`. None: it cannot be read.
+fn look_at(path: str, most: u64) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    match fetch(path, most) { .Ok((_, w)) => .Some(w.sum), .Err(.TooBig { .. }) => .Some(0), .Err(_) => .None }
+}

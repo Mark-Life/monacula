@@ -1,0 +1,92 @@
+/// The thread, on a real disk.
+namespace monacula.files
+
+/// Waits for news that fits, for ten seconds, and tells the guard.
+fn wait_for(k: Keeper, mut g: Guard, fits: |News| -> bool) -> Option<News> needs { std.sys.Clock } {
+    for _ in 0..5000 {
+        for n in k.news() { g.heard(n, 0); if fits(n) { return .Some(n.clone()) } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+    }
+    .None
+}
+
+fn start(dir: str) -> (Keeper, Vec<News>) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
+    let .Some(k) = move Keeper.start(dir, Pace {}) else { return start(dir) }
+    let all: Vec<News> = []
+    while !all.any({ n => n is .Ready }) { all.append_move(k.news()); std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+    (move k, all)
+}
+
+fn texts(list: [News]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in list { if n is .Found(f) { out.push(std.text.from_utf8_lossy(f.text)) } }
+    out
+}
+
+test "type, end without a save, start again, save" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let dir = t.join("state/drafts")?
+        let file = t.join("a.txt")?
+        std.sys.Fs.write_atomic(file, b"one\r\n")?
+        let .Ok(o) = open(file, Wish {}) else { assert false; return }
+        let (k, news) = start(dir)
+        assert news.len() == 1
+        let text = monacula.text.Text.of(o.text.clone())
+        let g = k.guard(Header { path: .Some(file.clone()), form: o.form, was: .Some(o.was.clone()) }, text)
+        let new = monacula.text.Text.new()
+        let g2 = k.guard(Header {}, new)
+        put_in(mut text, mut g, "two\n", 0)
+        put_in(mut new, mut g2, "no name yet", 0)
+        k.keep(mut g, text, 0, true)
+        k.keep(mut g2, new, 0, true)
+        // Another app at the same time sees nothing of it.
+        let (k2, news2) = start(dir)
+        assert news2.len() == 1
+        let _ = k2.finish()
+        assert k.finish().len() == 2
+        if !std.os.windows() { assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700; for x in names_in(dir) { assert std.sys.Fs.stat("$dir/$x")?.mode & 0o777 == 0o600 } }
+
+        let (k3, news3) = start(dir)
+        let back = texts(news3)
+        back.sort()
+        assert back == ["no name yet", "one\ntwo\n"]
+        for n in news3 {
+            let .Found(f) = n else { continue }
+            let t2 = monacula.text.Text.of(f.text.clone())
+            let g3 = k3.guard_of(f, t2)
+            if f.header.path is .None { k3.drop(move g3); continue }
+            assert f.header.form.ending == .CrLf
+            put_in(mut t2, mut g3, "three\n", 0)
+            k3.save(mut g3, t2, Order { path: file.clone(), form: f.header.form, was: f.header.was.clone() }, 0)
+            let .Some(.Saved { rev, .. }) = wait_for(k3, mut g3) { n => n is .Saved { .. } | .NotSaved { .. } } else { assert false; return }
+            assert rev == t2.rev().n && !g3.is_open()
+            // It goes on from there: the file is known, and is not asked for again.
+            put_in(mut t2, mut g3, "four\n", 0)
+            k3.save(mut g3, t2, Order { path: file.clone(), form: f.header.form, was: g3.header().was.clone() }, 0)
+        }
+        let last = k3.finish()
+        assert !last.any() { n => n is .NotSaved { .. } | .NotKept { .. } }
+        assert text_of(file) == "one\r\ntwo\r\nthree\r\nfour\r\n" && names_in(dir).is_empty()
+    }
+}
+
+test "a draft of a text that is saved already goes away by itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let dir = t.join("drafts")?
+        let file = t.join("a.txt")?
+        let (k, _) = start(dir)
+        let text = monacula.text.Text.new()
+        let g = k.guard(Header { path: .Some(file.clone()) }, text)
+        put_in(mut text, mut g, "all of it", 0)
+        k.keep(mut g, text, 0, true)
+        let _ = k.finish()
+        std.sys.Fs.write_atomic(file, b"all of it")?
+        let (k2, news) = start(dir)
+        assert texts(news).is_empty() && names_in(dir).is_empty()
+        let _ = k2.finish()
+    }
+}

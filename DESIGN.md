@@ -28,6 +28,8 @@ lsp-run ──> lsp ──> text, notes      (add-on: the process ──> the pr
 
 rich-copy ──> rich ──> code          (add-ons: the clipboard ──> code as HTML and RTF)
 
+files ──> text                       (add-on: open, safe save, drafts of unsaved text)
+
 diff-view ──> diff, editor, find     (add-on: changes of many files; the core does not know it)
 
 demo, app ──> host ──> view          (the loop of a window, fonts for code, what the user has set)
@@ -50,6 +52,7 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `lsp-run` | `monacula.lsp_run` | `std` with processes, threads, files and the environment, `lsp` | FFI, `ui`, being used by the core |
 | `rich` | `monacula.rich` | `std`, `text`, `colors`, `code` | caps, FFI, a clock, `ui`, being used by the core |
 | `rich-copy` | `monacula.rich_copy` | `rich`, own C code for the clipboard | `ui`, being used by the core |
+| `files` | `monacula.files` | `std` with files, clock, threads and random numbers, `text`, own C code for what belongs to a file but its bytes | `ui`, colors, being used by the core, a trap on any file or draft |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
@@ -81,6 +84,9 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
 | `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
+| `files.Was` | What a file was when it was read or saved: a later look tells if somebody else changed it |
+| `files.Keeper` | Two threads: one keeps drafts, one saves. One for the app, which has to call `finish` |
+| `files.Guard` | What of one text is not on the disk yet. The app keeps one beside each text |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
 | `view.Act`, `Bind`, `Platform` | What a key does, and the tables of macOS and of Linux and Windows |
 | `view.Pane` | Scroll, size, selection, folds, marks, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
@@ -734,6 +740,43 @@ All three forms, median of 400 runs, of 40 for the last line. TypeScript, colore
 
 `.deps/times .deps/texts rich` prints them. Both packages make the demo 42 KB larger (6.12 to 6.16 MB, release, Linux on x86-64).
 
+## Files
+
+**A save beside the file,** the usual way. A kill at any moment leaves the old file or the new one.
+
+1. Follow links. Put the text back into its encoding and line breaks. A letter that does not fit: refuse, and say where.
+2. Take the lock of the file and hold it to the end. So of two Monaculas one waits, then sees what the other has saved.
+3. Look: is it the file that was opened, and still what it was? If not: refuse, unless the user said `over`.
+4. Write a new file beside it, with the owner, rights, attributes and tags of the old one. Flush.
+5. Look again, rename, flush the folder. A name that must be new is given with a link, which refuses a name that is taken.
+
+If another program keeps the lock for more than 2 s, as a script that locks itself, a save beside goes on without it. A save in place is refused.
+
+**A save in place,** when a new file would break something: hard links, another owner, no rights in the folder, attributes that cannot be copied, a list of rights that forbids to remove the file.
+First a copy of the old and the new text goes to the folder of the drafts and is flushed. Then the file is read once more: if it is not the old text any more, nothing is written. After a kill the file can be a mix: `mend`, at the next start, writes the new text to its end. It does so only if each byte of the file is from the old or the new text. Else somebody else has written there: file and copy stay as they are. They also stay when the copy is damaged and the file is not the old text. The app is told.
+
+**Drafts.** A draft is one file that only grows: the whole text, then each change with a check sum. It is written 1 s after the last key, and at the latest 4 s after the first one. A new draft takes over when the changes are longer than twice the text and 1 MB. Only then the old one goes.
+
+- The window's thread copies the changed bytes, a thread of the `Keeper` writes and flushes them.
+- Saves, and all looks at files of the user, are on another thread. So a save on a disk that hangs stops no draft.
+- A change names the whole text it goes on from. If that one did not reach the disk, the change is refused and the whole text comes next.
+- Paths are kept whole, so a draft finds its file from any folder.
+- A lock on the draft says that its process lives. So a second Monacula leaves it alone, and a kill sets it free.
+- A draft goes only after a save that the disk has confirmed, or by `drop`. If it has later text than the save, it stays.
+- A draft cut off in the middle gives all up to its last whole change. One that cannot be read, or that a newer Monacula has written in a way we do not know, stays there, and the app is told.
+- The folder is open only to its user. The drafts are not encrypted.
+
+**What is left**
+
+- **Programs that take no lock,** which is most of them. Beside the file: a change between the last look and the rename is lost. That is the time of two calls to the system. In place: a change while we write and flush the file is lost or mixed with ours.
+- **A disk that hangs.** No news comes from a save on it, `finish` waits for it, and `Ready` at the start too. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true.
+- A kill does not prove a power cut: after a kill the system still writes what it holds. For that there is a disk in memory which forgets what was not flushed. It knows the rules of flush and rename, not the faults of real drives. No machine lost its power for a test.
+- macOS writes its own time and an empty name into the mark of a downloaded file (`com.apple.quarantine`) when Monacula saves it. The flags and the id stay. A small C program with the same steps keeps all of it. The cause is not known.
+- A disk without locks, as some on a network: a save works, but two at the same time can lose a change or mix a file in place, and what a killed one leaves there stays. A folder for drafts there is refused, and the app is told. No test has such a disk.
+- On Windows only the unit tests ran, with two threads that save one file: no kills, no two processes, no times.
+- Names of files must be UTF-8.
+- The first draft of a text, and each save, copy the whole text on the window's thread: [docs/speed.md](docs/speed.md#files).
+
 ## For everyone
 
 ### Input methods
@@ -899,7 +942,7 @@ system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ─�
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 21 packages
+sh tools/test.sh    # blood test, all packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -908,13 +951,19 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 555 pass on Linux and on the Mac, 31 Dec 2026 |
+| `tools/test.sh` | 592 pass on Linux and on the Mac, 31 Dec 2026 |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
 | The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. Stopped by hand, it came back with its marks. The second has no list |
 | Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
 | `lsp-run`, 6 s of lists for completion without end, 7.6 MB each, by a program that is not in this repo | 43 MB of memory at most, slowest turn 1.6 ms. With lists of 20,000 items 36 MB and 10.6 ms |
+| `files`: open and save with all encodings and line breaks, cut and random bytes; the power goes at each step of a save, also with writes that arrive in part | in each run of the tests: the old bytes or the new ones |
+| `files`: a program that saves, killed at a random moment, 1,000 times each way on the EPYC, 100 on the M4 | Beside: no file broken. In place: 160 and 17 files broken right after the kill, all whole again at the next start |
+| `files`: two processes that save one file at the same time, in place and beside: 200 pairs each way on the EPYC, 60 on the M4; and 2,000 and 600 lines added each way, each after a look | no file mixed, no line lost. Without the lock: 10 of 40 files mixed in place, 193 of 400 lines lost in place, 10 beside |
+| `files`: a program that types, killed at a random moment, 200 times on the EPYC, 40 on the M4 | The oldest lost change was at most 4.0 s old, in the middle 0.9 s; M4 3.8 s and 0.7 s |
+| `files`: 300 saves each way on a disk of 1.6 MB, Linux | 5 and 54 had no room: the old file was whole each time |
+| `files`: 17 steps taken out one by one, such as a flush or the lock, by hand | 16 fail a test. The other is a flush in the middle of a save in place: a disk may say only then that it is full |
 | VS Code theme files, the same | 8 in each run of the tests: a theme, nothing or an error, never a trap |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors but those of Blood against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up. A trap, a slow one or more than 1 in 2,000 given up fails the gate |

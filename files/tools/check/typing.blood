@@ -1,0 +1,114 @@
+/// Kills while somebody types. A ledger beside the drafts holds each state of the text and its time: a kill does not take it away.
+namespace monacula.files.check
+
+const SECOND: u64 = 1_000_000_000
+
+fn sum(t: monacula.text.Text) -> u64 {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    std.hash.xxh64(b, 0)
+}
+
+/// Types as people do: fast, with pauses, here and there, sometimes a large paste, undo and save.
+fn type_on(dir: str, seed: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, monacula.files.Extras } fails { std.sys.IoError } {
+    let r = std.rand.seeded(seed)
+    let file = std.path.join(dir, "file.txt")
+    let ledger = std.sys.Fs.open(std.path.join(dir, "ledger"), .Append)?
+    defer std.sys.Fs.close_quiet(move ledger)
+    let .Some(k) = move monacula.files.Keeper.start(std.path.join(dir, "drafts"), monacula.files.Pace {}) else { return }
+    let .Ok(o) = monacula.files.open(file, monacula.files.Wish {}) else { let _ = k.finish(); return }
+    let t = monacula.text.Text.of(o.text.clone())
+    let g = k.guard(monacula.files.Header { path: .Some(file.clone()), form: o.form, was: .Some(o.was.clone()) }, t)
+    let at: u64 = 0
+    let end = std.sys.Clock.now() + AT_MOST
+    while std.sys.Clock.now() < end {
+        let now = std.sys.Clock.now()
+        let n = r.below(100)
+        if n < 4 { at = r.below(t.len() + 1) }
+        let old = if n < 80 { 0 } else if n < 97 { std.num.min(at, 1) } else { std.num.min(at, r.below(500)) }
+        let bytes: Vec<u8> = if n < 80 { [97 + r.below(26).to_u8()] } else if n == 80 { text_no(r.below(9) * 3) } else { [] }
+        let e = t.edit(monacula.text.Range { from: at - old, to: at }, bytes)
+        at = e.change.new_to
+        g.changed(e.change, now)
+        if n == 99 { g.changed(t.undo(move e.undo).change, now); at = std.num.min(at, t.len()) }
+        if (try std.sys.Fs.write_all(ledger, "$now ${sum(t)}\n")).is_err() { break }
+        if r.below(100) == 0 { k.save(mut g, t, monacula.files.Order { path: file.clone(), form: o.form, was: g.header().was.clone() }, now) }
+        // The next key: soon, or after some thought.
+        let next = now + if r.below(25) == 0 { r.below(3 * SECOND) } else { 20_000_000 + r.below(150_000_000) }
+        while std.sys.Clock.now() < next {
+            k.keep(mut g, t, std.sys.Clock.now(), false)
+            for x in k.news() {
+                if x is .NotKept { trouble, .. } | .NotSaved { trouble, .. } { std.sys.Stdio.eprintln(trouble.say()) }
+                g.heard(x, std.sys.Clock.now())
+            }
+            rest(5_000_000)
+        }
+    }
+    let _ = k.finish()
+}
+
+/// The text that comes back after a kill: that of the draft, or else that of the file.
+fn back(dir: str) -> u64 needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, monacula.files.Extras } {
+    let .Some(k) = move monacula.files.Keeper.start(std.path.join(dir, "drafts"), monacula.files.Pace {}) else { return 0 }
+    let hit: Option<u64> = .None
+    for n in k.finish() { if n is .Found(f) { hit = .Some(std.hash.xxh64(f.text, 0)) } }
+    let file = std.sys.Fs.read(std.path.join(dir, "file.txt")) catch { _ => return 0 }
+    hit ?? std.hash.xxh64(file, 0)
+}
+
+/// How old the oldest lost change is. None: what came back was never there.
+fn lost(ledger: str, start: u64, got: u64, killed: u64) -> Option<u64> {
+    let hit: Option<u64> = if got == start { .Some(0) } else { .None }
+    let after: Option<u64> = .None
+    for line in ledger.lines() {
+        let at = line.find(" ") catch { _ => continue }
+        if n_of(line[at + 1..line.len()]) == got { hit = .Some(0); after = .None } else if after is .None { after = .Some(n_of(line[0..at])) }
+    }
+    if hit is .None { return .None }
+    .Some(match after { .Some(x) => killed.saturating_sub(x), .None => 0 })
+}
+
+/// So that no error on the way leaves one running for long.
+const AT_MOST: u64 = 20 * SECOND
+
+fn kill_typing(times: u64) -> bool needs { std.sys.Env, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, monacula.files.Extras } fails { std.sys.IoError } {
+    let r = std.rand.seeded(std.sys.Clock.now())
+    let root = std.r#test.TempDir.with_prefix("kill-typing")?
+    defer root.close()?
+    let all: Vec<u64> = []
+    let (bad, i) = (0u64, 0u64)
+    while i < times {
+        let running: Vec<(u32, str, u64)> = []
+        for _ in 0..std.num.min(50, times - i) {
+            let dir = root.join("$i")?
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic(std.path.join(dir, "file.txt"), text_no(3))?
+            let child = begin(["do-typing", dir.clone(), "${r.below(1_000_000_000)}"], true)?
+            let pid = child.pid()
+            match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, error: _ } = move e; child.abort() } }
+            running.push((pid, dir, std.sys.Clock.now() + SECOND / 5 + r.below(15 * SECOND)))
+            i += 1
+        }
+        running.sort_by_key() { x => x.2 }
+        let ended: Vec<(str, u64)> = []
+        for (pid, dir, until) in running {
+            rest(until.saturating_sub(std.sys.Clock.now()))
+            ended.push((dir.clone(), std.sys.Clock.now()))
+            let _ = try std.sys.Process.kill(pid.to_u64(), 9)
+        }
+        // Until the last one is gone, and its locks with it.
+        rest(SECOND / 5)
+        for (dir, killed) in ended {
+            let ledger = std.sys.Fs.read_text(std.path.join(dir, "ledger")) catch { _ => "" }
+            match lost(ledger, std.hash.xxh64(text_no(3), 0), back(dir), killed) {
+                .Some(ns) => { all.push(ns); if ns > 5 * SECOND { bad += 1 } }
+                .None => bad += 1
+            }
+        }
+    }
+    all.sort()
+    if all.is_empty() { return false }
+    let n = all.len()
+    say("typing: $times kills, oldest lost change: median ${ms(all[n / 2])} ms, 9 of 10 within ${ms(all[n * 9 / 10])} ms, worst ${ms(all[n - 1])} ms, $bad wrong or over 5 s")
+    bad == 0
+}
