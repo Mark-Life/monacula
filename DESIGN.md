@@ -1134,7 +1134,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 389 pass on Linux. 345 before the editor on Windows. On the Mac those of `view`, `diff-view` and `demo`, before the last ones came: 150 |
+| `tools/test.sh` | 389 pass on Linux and on Windows. On the Mac those of `view`, `diff-view` and `demo`, before the last ones came: 150 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
