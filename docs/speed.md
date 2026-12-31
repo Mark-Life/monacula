@@ -407,7 +407,7 @@ A project outside of this repository that shows a file in a window, as in the [R
 | The same, with all 71 themes to choose from | 22 | 3,377,344 bytes |
 | [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,293,992 bytes |
 
-On an Apple M4, macOS 27, in the same order: 3,609,877, 3,609,879, 4,617,770, 3,659,415 and 1,294,118 bytes.
+On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 4,617,770, 3,659,415 and 1,294,118 bytes.
 
 ## How it is measured
 
