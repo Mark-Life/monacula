@@ -80,9 +80,15 @@ pub fn Code.starts(c: Code, lines: monacula.text.Range, tab: u64) -> Vec<u64> {
     out
 }
 
-/// Some whole lines, none from `until` on. Gives their bytes; of a very long line only the start is read.
+/// Some whole lines, none from `until` on. Gives the bytes it read; of a very long line only the start, unless that is blank.
 priv fn Code.pass(c: Code, mut f: Blocks, until: u64) -> u64 {
-    let from = c.text.line(f.line).from
+    let l = c.text.line(f.line)
+    let from = l.from
+    if l.next - from > WIDE {
+        let b: Vec<u8> = []
+        c.text.read(monacula.text.Range { from, to: from + WIDE }, mut b)
+        if !std.slice.all(b.view_of(), { x => x == ' ' || x == '\t' || x == '\r' }) { f.add(b, from, []); return WIDE }
+    }
     let stop = if until < c.text.lines() { c.text.line(until).from } else { c.text.len() }
     let end = std.num.min(from + LOT, stop)
     let n = c.text.line_of(end)
@@ -93,8 +99,10 @@ priv fn Code.pass(c: Code, mut f: Blocks, until: u64) -> u64 {
     if n > f.line || to - from <= WIDE { c.brackets(b, from, mut all) }
     let (at, k): (u64, u64) = (0, 0)
     let last = if end == stop { until } else { std.num.max(n, f.line + 1) }
+    let first = f.line
     while f.line < last {
         let next = std.num.min(std.bytes.find_byte(b, at, b.len(), '\n') + 1, b.len())
+        if next - at > WIDE && f.line > first { return at }
         let i = k
         while k < all.len() && all[k].line == f.line { k += 1 }
         let part = all.view_of()[i..k]
