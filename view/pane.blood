@@ -21,11 +21,19 @@ pub struct Look {
     pub pad_x: f32 = 0.0
     pub pad_y: f32 = 0.0
     pub caret: CaretShape = .Bar
+    /// Lines wider than the view go on in the next row.
+    pub wrap: bool = false
+    /// Signs left of the text that fold a block away.
+    pub folds: bool = false
+    /// A thin line in the indent each so many columns. 0: none.
+    pub guides: u64 = 0
+    /// A button at the upper right that asks for a copy of the whole text.
+    pub copy: bool = false
 }
 
 /// `x`, or `other` if it is no number between `low` and `high`: sizes come from apps and windows.
 @inline
-priv fn tame(x: f32, low: f32, high: f32, other: f32) -> f32 { if x >= low && x <= high { x } else { other } }
+fn tame(x: f32, low: f32, high: f32, other: f32) -> f32 { if x >= low && x <= high { x } else { other } }
 
 /// Rounds down. Nothing below zero and nothing that is no number.
 @inline
@@ -56,10 +64,19 @@ pub struct Pane {
     priv back: bool = false
     /// The column that Up and Down keep.
     priv goal: u64 = std.u64.MAX
-    priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub focused: bool = false
-    priv down: bool = false
+    drag: Drag = Drag {}
+    /// Where `show_part` has put the top.
+    placed: f64 = 0.0
     rulers: Vec<Ruler> = []
+    rows: Rows = Rows {}
+    /// The byte that a change of the width keeps at the top edge, as long as nothing scrolls.
+    kept: Option<Anchor> = .None
+    marks: Vec<Mark> = []
+    /// None, or the search for what to fold.
+    folding: Vec<monacula.code.Blocks> = []
+    mating: Mating = Mating {}
 }
 
 pub fn Pane.new() -> Pane { Pane {} }
@@ -100,7 +117,7 @@ fn Pane.scroll(p: Pane, down: bool) -> f64 {
 const SNAP: f64 = 70.0
 
 pub fn Pane.gutter(_p: Pane, c: monacula.code.Code, look: Look) -> f32 {
-    if !look.numbers { return look.wide() + look.beside() }
+    if !look.numbers { return (if look.folds { 2.5 } else { 1.0 }) * look.wide() + look.beside() }
     (digits(c.text().lines()) + 3).to_f32() * look.wide() + look.beside()
 }
 
@@ -112,45 +129,57 @@ pub fn digits(lines: u64) -> u64 {
     std.num.max(digits, 3)
 }
 
-/// The lines on screen, for `Code.work`.
-pub fn Pane.lines(p: Pane, c: monacula.code.Code, look: Look) -> monacula.text.Range {
-    let row = look.row().to_f64()
-    let top = p.scroll(true) - look.above()
-    let from = std.num.min(whole(top / row), c.text().lines() - 1)
-    let to = whole((top + p.size.h.to_f64()) / row) + 1
-    monacula.text.Range { from, to: std.num.clamp(to, from + 1, c.text().lines()) }
-}
+fn shifted(at: u64, x: monacula.text.Change) -> u64 { if at <= x.from { at } else if at <= x.old_to { x.new_to } else { (at - x.old_to).saturating_add(x.new_to) } }
 
-/// The greatest `top`.
-fn Pane.lowest(p: Pane, c: monacula.code.Code, look: Look) -> f64 { std.num.max(c.text().lines().to_f64() * look.row().to_f64() + 2.0 * look.above() - p.size.h.to_f64(), 0.0) }
-
-priv fn shifted(at: u64, x: monacula.text.Change) -> u64 { if at <= x.from { at } else if at <= x.old_to { x.new_to } else { (at - x.old_to).saturating_add(x.new_to) } }
+/// New lines are measured with the change if there are not more; else as lines that nobody has looked at.
+priv const FEW: u64 = 256
 
 /// Call after the text has changed: keeps the selection, the line at the top and the end in place.
-/// After many changes at once call it for each, in their order. Only the last call measures long lines.
+/// After many changes at once call it for each, in their order. Only the last call measures lines.
 pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.text.Change) {
-    let first = whole((p.top - look.above()) / look.row().to_f64())
-    if x.line.saturating_add(x.old_lines) <= first { p.top += (x.new_lines.to_f64() - x.old_lines.to_f64()) * look.row().to_f64() }
+    let t = c.text()
+    let row = look.row().to_f64()
+    let first = p.rows.line_at(whole((p.top - look.above()) / row))
+    let was = p.rows.sum()
+    let now = x.rev == t.rev()
+    follow_rulers(mut p.rulers, t, x)
+    p.kept = .None
+    if p.folding.len() > 0 && x.line < p.folding[0].at() { p.folding = [] }
+    if !p.rows.follows(x) { p.fit(c, look) } else if p.rows.sum() == 0 { p.rows.rev = x.rev } else {
+        if now && x.new_lines == 1 { p.rule(t, x.line, look) }
+        let new: Vec<monacula.text.tree.Item> = [p.rows.unmeasured(x.new_lines)]
+        if now && x.new_lines <= FEW { new = count_rows(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, p.rows.wrap, std.u64.MAX).0 }
+        p.rows.change(x, new)
+    }
+    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { x.new_lines.to_f64() - x.old_lines.to_f64() } else { p.rows.sum().to_f64() - was.to_f64() } * row }
     p.select = monacula.text.Range { from: shifted(p.select.from, x), to: shifted(p.select.to, x) }
+    p.drag.moved(x)
+    if !now { return }
     p.settle(c, look)
-    follow_rulers(mut p.rulers, c.text(), x)
-    if x.rev == c.text().rev() { p.measure(c, look) }
+    p.fit(c, look)
+    p.ready(c, look)
+    p.measure(c, look)
 }
 
-/// Call after the font, its size or the spacing has changed: the line at the top stays there.
+/// Call after the font, its size, the spacing or the wrap has changed: the line at the top stays there.
 pub fn Pane.restyle(mut p: Pane, c: monacula.code.Code, was: Look, now: Look) {
     let (old, new) = (was.above(), now.above())
+    let before = p.top
     p.top = if p.top > old { (p.top - old) / was.row().to_f64() * now.row().to_f64() + new } else if old > 0.0 { p.top / old * new } else { 0.0 }
     p.left = p.left / was.wide().to_f64() * now.wide().to_f64()
+    p.kept = match p.kept { .Some(a) if a.top == before => .Some(Anchor { at: a.at, off: if a.off > 0.0 { a.off / was.row().to_f64() * now.row().to_f64() } else { a.off }, top: p.top }), _ => .None }
+    p.fit(c, now)
+    p.around(c, now, 0)
     p.settle(c, now)
+    p.ready(c, now)
     p.measure(c, now)
 }
 
 /// Puts the scroll place back into its limits.
-priv fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
+fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
     let low = p.lowest(c, look)
     p.top = if p.follow { low } else { std.num.min(p.scroll(true), low) }
-    p.left = p.scroll(false)
+    p.left = if p.rows.wrap.cols > 0 { 0.0 } else { p.scroll(false) }
     p.select = p.chosen(c.text())
 }
 
@@ -158,121 +187,4 @@ priv fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
 pub fn Pane.go(mut p: Pane, anchor: u64, caret: u64) {
     p.back = caret < anchor
     p.select = monacula.text.Range { from: std.num.min(anchor, caret), to: std.num.max(anchor, caret) }
-}
-
-priv fn Pane.slot(p: Pane, c: monacula.code.Code, look: Look) -> Slot { Slot { left: p.scroll(false), width: p.size.w - p.gutter(c, look) } }
-
-/// To the right it stops at the end of the widest line on screen, but never pulls back.
-priv fn Pane.sideways(mut p: Pane, c: monacula.code.Code, look: Look, dx: f64) {
-    let want = if p.left + dx > 0.0 { std.num.min(p.left + dx, 1.0e15) } else { 0.0 }
-    if dx <= 0.0 { p.left = want; return }
-    let slot = p.slot(c, look)
-    let shown = p.lines(c, look)
-    let widest: u64 = 0
-    for n in shown.from..shown.to { widest = std.num.max(widest, slot.reach(c.text(), n, p.rulers, look, want)) }
-    p.left = std.num.min(want, slot.farthest(look, widest))
-}
-
-/// Scrolls until the caret can be seen.
-pub fn Pane.reveal(mut p: Pane, c: monacula.code.Code, look: Look) {
-    p.settle(c, look)
-    let row = look.row().to_f64()
-    let n = c.text().line_of(p.caret())
-    let y = n.to_f64() * row
-    if y < p.top { p.top = y; p.follow = false }
-    let end = y + row + 2.0 * look.above()
-    if end > p.top + p.size.h.to_f64() { p.top = end - p.size.h.to_f64() }
-    let l = c.text().line(n)
-    p.rule(c.text(), n, look)
-    let x = p.seek(c.text(), n, l, look, p.caret() - l.from, std.u64.MAX).column.to_f64() * look.wide().to_f64()
-    let room = p.slot(c, look).room(look)
-    if x < p.left { p.left = x } else if x > p.left + room { p.left = x - room }
-    p.settle(c, look)
-    p.measure(c, look)
-}
-
-/// The number of the line under a point, and how many columns the point is from its start.
-priv fn Pane.under(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> (u64, f64) {
-    (std.num.min(whole((y.to_f64() + p.top - look.above()) / look.row().to_f64()), c.text().lines() - 1), p.slot(c, look).column(look, x - p.gutter(c, look)))
-}
-
-/// The place between two characters that is nearest to a point.
-pub fn Pane.at(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> u64 {
-    let (n, column) = p.under(c, look, x, y)
-    nearest(c.text(), n, p.rulers, look, column)
-}
-
-/// Scroll, size and selection. Reads the text, never changes it.
-pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
-    p.settle(c, look)
-    match e {
-        .Size(s) => { p.size = ui.Size { w: tame(s.w, 0.0, 1.0e6, 0.0), h: tame(s.h, 0.0, 1.0e6, 0.0) }; p.settle(c, look); p.measure(c, look) }
-        .Focus(on) => p.focused = on
-        .Scroll { dx, dy } => {
-            p.top += dy.to_f64()
-            p.follow = false
-            p.settle(c, look)
-            p.measure(c, look)
-            p.sideways(c, look, dx.to_f64())
-            p.follow = dy > 0.0 && c.is_open() && p.top + SNAP >= p.lowest(c, look)
-        }
-        .Down { x, y, clicks, extend } => {
-            let (n, column) = p.under(c, look, x, y)
-            let r = clicked(c.text(), n, p.rulers, look, column, clicks)
-            p.goal = std.u64.MAX
-            p.down = true
-            p.go(if extend && clicks <= 1u32 { p.anchor() } else { r.from }, r.to)
-        }
-        .Drag { x, y } => { let at = p.at(c, look, x, y); p.go(p.anchor(), at) }
-        .Up => p.down = false
-        .Key { key, mods } => p.key(c, look, key, mods)
-        .Type(_) => ()
-    }
-}
-
-/// Moves the caret. Keys that change the text are for `Pane.wish`.
-priv fn Pane.key(mut p: Pane, c: monacula.code.Code, look: Look, key: ui.KeyIn, mods: ui.Mods) {
-    let t = c.text()
-    let at = p.caret()
-    let empty = p.select.from == p.select.to
-    let row = look.row()
-    let page = std.num.max(whole((p.size.h / row).to_f64()), 2) - 1
-    let to = match key {
-        .Left if mods.cmd => home(t, at)
-        .Left if mods.opt => word_left(t, at)
-        .Left => if empty || mods.shift { left_of(t, at) } else { p.select.from }
-        .Right if mods.cmd => t.line(t.line_of(at)).to
-        .Right if mods.opt => word_right(t, at)
-        .Right => if empty || mods.shift { right_of(t, at) } else { p.select.to }
-        .Up if mods.cmd => 0
-        .Down if mods.cmd => t.len()
-        .Up => p.vertical(c, look, 1, true)
-        .Down => p.vertical(c, look, 1, false)
-        .PageUp => p.vertical(c, look, page, true)
-        .PageDown => p.vertical(c, look, page, false)
-        .Home => home(t, at)
-        .End => t.line(t.line_of(at)).to
-        .Char { ch } if mods.cmd && ch == 'a' => { p.go(0, t.len()); return }
-        _ => return
-    }
-    let goal = p.goal
-    p.go(if mods.shift { p.anchor() } else { to }, to)
-    p.goal = if key is .Up | .Down | .PageUp | .PageDown { goal } else { std.u64.MAX }
-    p.follow = false
-    p.reveal(c, look)
-}
-
-/// The place `n` lines up or down in the column where the caret started.
-priv fn Pane.vertical(mut p: Pane, c: monacula.code.Code, look: Look, n: u64, up: bool) -> u64 {
-    let t = c.text()
-    let at = p.caret()
-    let line = t.line_of(at)
-    let l = t.line(line)
-    if p.goal == std.u64.MAX { p.goal = p.seek(t, line, l, look, at - l.from, std.u64.MAX).column }
-    if up && line == 0 { return 0 }
-    if !up && line + 1 == t.lines() { return t.len() }
-    let to = if up { line.saturating_sub(n) } else { std.num.min(line + n, t.lines() - 1) }
-    let next = t.line(to)
-    p.rule(t, to, look)
-    next.from + p.seek(t, to, next, look, std.u64.MAX, p.goal).at
 }

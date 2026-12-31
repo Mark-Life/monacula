@@ -1,0 +1,196 @@
+/// Hits against a slow search, whole, in steps and after edits.
+namespace monacula.find.tests
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn text(s: str) -> monacula.text.Text { monacula.text.Text.of(std.bytes.of_str(s)) }
+
+fn done(mut f: monacula.find.Find, t: monacula.text.Text) { while !f.work(t, [], 100_000) {} }
+
+fn all(f: monacula.find.Find, t: monacula.text.Text) -> Vec<monacula.text.Range> { f.hits(monacula.text.Range { from: 0, to: t.len() }) }
+
+fn found(s: str, q: monacula.find.Query) -> Vec<str> {
+    let t = text(s)
+    let f = monacula.find.Find.new()
+    assert f.set(t, q.clone())
+    done(mut f, t)
+    let out: Vec<str> = []
+    for r in all(f, t) { out.push("${r.from}:${s[r.from..r.to]}") }
+    assert out.len() == f.count()
+    out
+}
+
+test "words in one case or both, whole or not" {
+    let s = "Foo food FOO _foo foo\nfo"
+    assert found(s, monacula.find.Query { text: "foo" }) == ["0:Foo", "4:foo", "9:FOO", "14:foo", "18:foo"]
+    assert found(s, monacula.find.Query { text: "foo", same_case: true }) == ["4:foo", "14:foo", "18:foo"]
+    assert found(s, monacula.find.Query { text: "foo", whole_words: true }) == ["0:Foo", "9:FOO", "18:foo"]
+}
+
+test "letters outside of ASCII have cases too, and hits do not overlap" {
+    assert found("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43f}\u{440}\u{418}", monacula.find.Query { text: "\u{43f}\u{420}\u{438}" }) == ["0:\u{41f}\u{440}\u{438}", "13:\u{43f}\u{440}\u{418}"]
+    assert found("aaaaa", monacula.find.Query { text: "aa" }) == ["0:aa", "2:aa"]
+    assert found("x\ny\nx\ny", monacula.find.Query { text: "x\ny" }) == ["0:x\ny", "4:x\ny"]
+}
+
+test "patterns: lines have a start and an end, empty hits do not count" {
+    let q = monacula.find.Query { text: "^a+|b$", regex: true }
+    assert found("aab\r\nbaa\nab", q) == ["0:aa", "2:b", "9:a", "10:b"]
+    assert found("abc", monacula.find.Query { text: "x*", regex: true }).is_empty()
+    assert found("Let x = LETTER", monacula.find.Query { text: "let\\b", regex: true }) == ["0:Let"]
+    assert found("foo food", monacula.find.Query { text: "fo+", regex: true, whole_words: true }) == ["0:foo"]
+    assert found("a1 b22", monacula.find.Query { text: "[a-z](\\d+?)", regex: true }) == ["0:a1", "3:b2"]
+}
+
+test "a pattern that cannot be read finds nothing and says why" {
+    let f = monacula.find.Find.new()
+    let t = text("a(b")
+    for bad in ["a(", "(a)\\1", "[z-a]", "a{9999999}"] {
+        assert !f.set(t, monacula.find.Query { text: bad.clone(), regex: true })
+        assert !f.error().is_empty() && !f.is_on() && f.work(t, [], 100) && f.count() == 0
+        f.go(0, false)
+        assert f.take() is .None
+    }
+    assert !f.set(t, monacula.find.Query { text: std.text.repeat("a", 1001) })
+}
+
+test "in a very long line a pattern sees what is near, also over the border of two blocks" {
+    let s = "${std.text.repeat("ab ", 3000)}needle-1$ ${std.text.repeat("\u{e9}", 3000)}needle-22;end"
+    let hits = found(s, monacula.find.Query { text: "needle-\\d+", regex: true })
+    assert hits == ["9000:needle-1", "15010:needle-22"]
+    // Only the last `;end` ends its line, not one at a border of a block.
+    let t = std.text.repeat("x;end", 3000)
+    assert found(t, monacula.find.Query { text: ";end$", regex: true }) == ["14996:;end"]
+}
+
+test "quotes and dashes are no letters, for words as for a pattern" {
+    let s = "say \u{201c}foo\u{201d} or \u{2014}foo\u{2014} or (foo), not \u{e9}foo foo\u{65e5} foo\u{301}"
+    for regex in [false, true] { assert found(s, monacula.find.Query { text: "foo", whole_words: true, regex }) == ["7:foo", "20:foo", "31:foo"] }
+    assert found("x.map(y) mapped", monacula.find.Query { text: ".map", whole_words: true }) == ["1:.map"]
+}
+
+test "a pattern that looks far ahead stops within a line and goes on there" {
+    let s = std.text.repeat("a", 20_000)
+    for (text, hits) in [("a|a.*z", 20_000u64), ("a(.*z)?", 20_000), ("\\w(.{0,900}Z)?", 20_000), ("a{3}$|a{2}", 10_000)] {
+        let t = monacula.find.tests.text(s)
+        let f = monacula.find.Find.new()
+        assert f.set(t, monacula.find.Query { text: text.clone(), regex: true })
+        let steps: u64 = 1
+        while !f.work(t, [], 1_048_576) { steps += 1 }
+        assert f.count() == hits && steps > 10
+    }
+}
+
+fn is_word(c: u8) -> bool { c >= 0x80u8 || c == '_' || (c >= '0' && c <= '9') || (std.text.ascii_lower(c) >= 'a' && std.text.ascii_lower(c) <= 'z') }
+
+/// One hit after the other, byte by byte.
+fn slowly(b: [u8], word: [u8], whole: bool) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    let i: u64 = 0
+    while i + word.len <= b.len {
+        let same = true
+        for k in 0..word.len { if std.text.ascii_lower(b[i + k]) != std.text.ascii_lower(word[k]) { same = false } }
+        let e = i + word.len
+        if same && whole && ((i > 0 && is_word(b[i - 1]) && is_word(b[i])) || (e < b.len && is_word(b[e]) && is_word(b[e - 1]))) { same = false }
+        if same { out.push(monacula.text.Range { from: i, to: e }); i = e } else { i += 1 }
+    }
+    out
+}
+
+fn bits(mut seed: u64, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..n { b.push_str(["a", "aa", "ab", "A", "b", "_", " ", "\n", "\u{e9}", "ba", "aaaaaaa", "\r\n"][next(mut seed, 12)]) }
+    b
+}
+
+test "after edits the hits are those of a new search" {
+    let seed: u64 = 11
+    for round in 0..400u64 {
+        let flat = round % 3 == 0
+        let start = bits(mut seed, [50u64, 3000, 9000][next(mut seed, 3)])
+        if flat { for b in mut start { if b == '\n' { b = ' ' } } }
+        let t = monacula.text.Text.of(start.clone())
+        let queries = [("aa", false, false), ("a", true, false), ("ab", true, false), ("a_b", false, false), ("(a|b)+", false, true), ("^a", false, true), ("a.*?b", false, true), ("aa$", false, true), ("\\baa", false, true), ("b.*", false, true)]
+        let q = queries[next(mut seed, 10)]
+        let f = monacula.find.Find.new()
+        let query = monacula.find.Query { text: q.0.clone(), whole_words: q.1, regex: q.2 }
+        f.page = if q.2 { 4096 } else { 2 + next(mut seed, 40) }
+        // Pages end in the middle of a line too.
+        if next(mut seed, 2) == 0 { f.most = 3000 + next(mut seed, 30_000) }
+        assert f.set(t, query.clone())
+        for _ in 0..next(mut seed, 12) {
+            for _ in 0..1 + next(mut seed, 2) {
+                let from = next(mut seed, t.len() + 1)
+                let to = std.num.min(from + [0u64, 1, 5, 9000][next(mut seed, 4)], t.len())
+                let x = t.edit(monacula.text.Range { from, to }, bits(mut seed, [0u64, 1, 4, 700][next(mut seed, 4)]))
+                f.moved(t, x.change)
+            }
+            if next(mut seed, 2) == 0 { done(mut f, t) }
+            let near = next(mut seed, t.len() + 1)
+            for _ in 0..next(mut seed, 4) { let _ = f.work(t, [monacula.text.Range { from: near, to: near + 3000 }], 1 + next(mut seed, if q.2 { 90_000 } else { 9000 })) }
+        }
+        done(mut f, t)
+        let b: Vec<u8> = []
+        t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+        if !q.2 { assert std.slice.eq(all(f, t).view_of(), slowly(b, std.bytes.of_str(q.0), q.1).view_of()) }
+        let g = monacula.find.Find.new()
+        g.page = std.u64.MAX / 2
+        g.most = std.u64.MAX
+        assert g.set(t, query)
+        done(mut g, t)
+        assert std.slice.eq(all(f, t).view_of(), all(g, t).view_of())
+        assert f.count() == g.count()
+    }
+}
+
+test "next and back go through all hits and around the end, before the search is over" {
+    let s = "${std.text.repeat("x", 200_000)}hit${std.text.repeat("y", 200_000)}hit${std.text.repeat("z", 100_000)}"
+    let t = text(s)
+    for (from, back, want, turned) in [(0u64, false, 200_000u64, false), (200_001, false, 400_003, false), (400_004, false, 200_000, true), (500_000, true, 400_003, false), (400_003, true, 200_000, false), (200_000, true, 400_003, true)] {
+        let f = monacula.find.Find.new()
+        assert f.set(t, monacula.find.Query { text: "hit" })
+        f.go(from, back)
+        let turns: u64 = 0
+        loop {
+            match f.take() {
+                .Waits => { let _ = f.work(t, [], 1); turns += 1 }
+                .Hit { at, turned: round } => { assert at.from == want && at.to == want + 3 && round == turned; break }
+                .None => { assert false; break }
+            }
+        }
+        assert turns > 0 && turns < 20
+    }
+    let f = monacula.find.Find.new()
+    assert f.set(t, monacula.find.Query { text: "nothing" })
+    f.go(5, true)
+    while f.take() is .Waits { let _ = f.work(t, [], 1) }
+    assert f.is_done() && f.count() == 0
+}
+
+test "what is on screen is searched first, and a hit knows its number" {
+    let t = text(std.text.repeat("some hit here\n", 50_000))
+    let f = monacula.find.Find.new()
+    assert f.set(t, monacula.find.Query { text: "hit" })
+    let screen = monacula.text.Range { from: 350_000, to: 351_400 }
+    assert !f.work(t, [screen], 1)
+    assert f.hits(screen).len() == 100
+    assert f.number(350_005) is .None
+    done(mut f, t)
+    assert f.count() == 50_000 && f.number(350_005) == .Some(25_000) && f.number(350_006) is .None
+}
+
+test "a search that has missed a change starts over" {
+    let t = text("a b a")
+    let f = monacula.find.Find.new()
+    assert f.set(t, monacula.find.Query { text: "a" })
+    done(mut f, t)
+    let _ = t.edit(monacula.text.Range { from: 0, to: 1 }, b"b")
+    let x = t.edit(monacula.text.Range { from: 0, to: 0 }, b"a")
+    f.moved(t, x.change)
+    done(mut f, t)
+    assert f.count() == 2
+}

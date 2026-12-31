@@ -1,0 +1,183 @@
+/// Blocks and pairs of brackets against a search that starts anew for each line.
+namespace monacula.code.blocks_tests
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+fn code(s: str, lang: str) -> monacula.code.Code {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named(lang) ?? monacula.colors.PLAIN, std.bytes.of_str(s))
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 1 }, 65_536) {}
+    c
+}
+
+fn all(c: monacula.code.Code, bytes: u64) -> Vec<monacula.code.Block> {
+    let f = monacula.code.Blocks.all(4)
+    while !c.find_blocks(mut f, bytes) {}
+    f.found()
+}
+
+fn told(s: str, lang: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all(code(s, lang), 1_000_000) { out.push("${x.line}-${x.last}") }
+    out
+}
+
+test "blocks by brackets keep the line that closes them, brackets in strings and comments do not count" {
+    assert told("if (a) {\n  b()\n}\nc()\n", "typescript") == ["0-1"]
+    assert told("f(')', {\n  a: 1, // }\n  b: [\n    2\n  ]\n})\n", "typescript") == ["0-4", "2-3"]
+    assert told("a {\n} else {\n  b\n}\n", "typescript") == ["1-2"]
+    assert told("f(\n)\nx\n", "typescript").is_empty()
+    // Not first in its line: the closing line goes too, but not when it opens the next block.
+    assert told("x = [1,\n2]\ny\n", "typescript") == ["0-1"]
+    assert told("if (a &&\n    b) {\n  c\n}\n", "typescript") == ["0-2", "1-2"]
+}
+
+test "blocks by indent end at their last line with text" {
+    assert told("def f(a,\n      b):\n    x = 1\n\n    if x:\n        y\n\n\nz\n", "python") == ["0-5", "4-5"]
+    assert told("a\n\n  b\n\tc\n", "plaintext") == ["0-3", "2-3"]
+    assert told("a\n  b", "plaintext") == ["0-1"]
+}
+
+struct Line { ink: bool, columns: u64, sum: Vec<(u64, bool)> }
+
+/// Brackets one byte at a time, each asked for its own token.
+fn slow_lines(c: monacula.code.Code) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for n in 0..c.text().lines() {
+        let l = c.text().line(n)
+        let b: Vec<u8> = []
+        c.text().read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+        let x = Line { ink: false, columns: 0, sum: [] }
+        for i in 0..b.len() {
+            if !x.ink { if b[i] == ' ' { x.columns += 1 } else if b[i] == '\t' { x.columns = x.columns / 4 * 4 + 4 } else { x.ink = true } }
+            if std.bytes.find_byte(b"()[]{}", 0, 6, b[i]) == 6 || l.next - l.from > monacula.code.WIDE { continue }
+            let p = c.token_at(n, i)
+            if p.k < c.tokens(n).len && c.tokens(n)[p.k].kind().is_prose() { continue }
+            x.sum.push((l.from + i, b[i] == '(' || b[i] == '[' || b[i] == '{'))
+        }
+        out.push(move x)
+    }
+    out
+}
+
+/// The line and the number in it of the bracket that belongs to bracket `k` of line `n`, which opens.
+fn slow_mate(all: Vec<Line>, n: u64, k: u64) -> Option<(u64, u64)> {
+    let depth: u64 = 0
+    for m in n..all.len() {
+        for i in (if m == n { k } else { 0 })..all[m].sum.len() {
+            if all[m].sum[i].1 { depth += 1 } else { depth -= 1; if depth == 0 { return .Some((m, i)) } }
+        }
+    }
+    .None
+}
+
+/// The bracket of a line that is the first to stay open at its end.
+fn left_open(x: Line) -> Option<u64> {
+    let depth: u64 = 0
+    let first: u64 = 0
+    for i in 0..x.sum.len() { if x.sum[i].1 { if depth == 0 { first = i }; depth += 1 } else if depth > 0 { depth -= 1 } }
+    if depth > 0 { .Some(first) } else { .None }
+}
+
+fn slow_block(c: monacula.code.Code, all: Vec<Line>, n: u64) -> u64 {
+    let last = n
+    if left_open(all[n]) is .Some(k) {
+        if slow_mate(all, n, k) is .Some(m) {
+            let b: Vec<u8> = []
+            c.text().read(monacula.text.Range { from: c.text().line(m.0).from, to: all[m.0].sum[m.1].0 }, mut b)
+            let first = !std.slice.any(b.view_of(), { x => x != ' ' && x != '\t' && x != ')' && x != ']' && x != '}' })
+            last = if first || left_open(all[m.0]).is_some() { m.0 - 1 } else { m.0 }
+        } else { for m in n + 1..all.len() { if all[m].ink { last = m } } }
+    }
+    if !all[n].ink { return last }
+    for m in n + 1..all.len() {
+        if !all[m].ink { continue }
+        if all[m].columns <= all[n].columns { break }
+        last = std.num.max(last, m)
+    }
+    last
+}
+
+test "blocks, pairs and the lines that start a block are those of the slow search" {
+    let parts = ["{", "}", "(", ")", "[", "]", "\n", "\n", "\n  ", "\n    ", "\n\t", "a ", "\"", "'(' ", "// }", "/* [ */", "x", "\r\n", " "]
+    let seed: u64 = 5
+    for round in 0..500u64 {
+        let s = ""
+        for _ in 0..next(mut seed, 120) { s = "$s${parts[next(mut seed, 19)]}" }
+        if round % 20 == 0 { s = "${std.text.repeat("$s\n", 300)}{${std.text.repeat("(", 5000)}\n$s" }
+        let c = code(s, "typescript")
+        let slow = slow_lines(c)
+        if slow.len() > 2000 { slow.truncate(0) }
+        let found = all(c, 1 + next(mut seed, 40_000))
+        let want: Vec<monacula.code.Block> = []
+        for n in 0..slow.len() { let last = slow_block(c, slow, n); if last > n { want.push(monacula.code.Block { line: n, last }) } }
+        if slow.is_empty() { want = all(c, 1_000_000) }
+        assert found == want
+        for x in found.view_of()[0..std.num.min(found.len(), 40)] {
+            let f = monacula.code.Blocks.of(x.line, 4)
+            while !c.find_blocks(mut f, 1 + next(mut seed, 3000)) {}
+            assert f.found() == [x]
+        }
+        let signs = c.starts(monacula.text.Range { from: 0, to: c.text().lines() }, 4)
+        assert found.len() == signs.len()
+        for i in 0..signs.len() { assert signs[i] == found[i].line }
+        // A sign that is told from a few lines is right too.
+        for _ in 0..5u64 {
+            let from = next(mut seed, c.text().lines())
+            for n in c.starts(monacula.text.Range { from, to: std.num.min(from + 1 + next(mut seed, 9), c.text().lines()) }, 4) { assert std.slice.any(found.view_of()) { x => x.line == n } }
+        }
+        // Pairs count long lines too.
+        if round % 20 == 0 { continue }
+        for n in 0..slow.len() {
+            for k in 0..slow[n].sum.len() {
+                if !slow[n].sum[k].1 { continue }
+                let from = slow[n].sum[k].0
+                let want = slow_mate(slow, n, k).map { move m => monacula.code.Pair { open: from, close: slow[m.0].sum[m.1].0 } }
+                let x = c.mate(from + 1) ?? monacula.code.Mate {}
+                assert mated(c, x) == want
+                if want is .Some(p) { assert mated(c, c.mate(p.close + 1) ?? monacula.code.Mate {}) == want }
+            }
+        }
+    }
+}
+
+fn mated(c: monacula.code.Code, m: monacula.code.Mate) -> Option<monacula.code.Pair> {
+    let x = m
+    loop {
+        match c.find_mate(mut x, 1) {
+            .Waits => ()
+            .None => return .None
+            .Pair(p) => return .Some(p)
+        }
+    }
+}
+
+test "a pair is looked for left of the caret first, and not from a bracket in a string" {
+    let c = code("f(a)(\"(\")", "typescript")
+    assert mated(c, c.mate(4) ?? monacula.code.Mate {}) == .Some(monacula.code.Pair { open: 1, close: 3 })
+    assert mated(c, c.mate(5) ?? monacula.code.Mate {}) == .Some(monacula.code.Pair { open: 4, close: 8 })
+    assert c.mate(7) is .None && c.mate(0) is .None
+}
+
+test "nothing is told before the colors are there" {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, std.bytes.of_str("a {\n \"}\"\n}\n"))
+    let f = monacula.code.Blocks.all(4)
+    assert !c.find_blocks(mut f, 1000) && f.at() == 0
+    let m = c.mate(3) ?? monacula.code.Mate {}
+    assert c.find_mate(mut m, 1000) is .Waits
+}
+
+test "a search that began in another language starts over" {
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str("a { // }\n${std.text.repeat("x\n", 50)}}\n"))
+    let e = monacula.colors.Engine.new()
+    let f = monacula.code.Blocks.all(4)
+    let _ = c.work(mut e, monacula.text.Range {}, 20)
+    assert !c.find_blocks(mut f, 1)
+    c.relang(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN)
+    while !c.work(mut e, monacula.text.Range {}, 65_536) {}
+    assert c.find_blocks(mut f, std.u64.MAX) && f.found() == [monacula.code.Block { line: 0, last: 50 }]
+}

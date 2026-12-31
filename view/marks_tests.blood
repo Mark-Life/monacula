@@ -1,0 +1,55 @@
+/// Marks: what is painted for them, and the way to a place that is not on screen.
+namespace monacula.view.marks
+
+fn at(from: u64, to: u64) -> monacula.text.Range { monacula.text.Range { from, to } }
+
+test "a mark lies behind its bytes, the one the user stands on is in the other color" {
+    let f = monacula.view.paint.frame(monacula.view.paint.code("let hit = 1\nhit()\n", false), false)
+    f.pane.set_marks([monacula.view.Mark { at: at(4, 7) }, monacula.view.Mark { at: at(12, 15), here: true }])
+    assert monacula.view.paint.rects(f) == [[32.0, 0.0, 24.0, 18.0], [0.0, 18.0, 24.0, 18.0]]
+    let (fb, _) = monacula.view.paint.painted(f)
+    assert !(fb.quads[1].fill == fb.quads[2].fill).all()
+    f.pane.set_marks([])
+    assert monacula.view.paint.rects(f).is_empty()
+}
+
+test "a range far away comes on screen with a third of the view above it; one on screen does not scroll" {
+    let look = monacula.view.wrap.look()
+    let c = monacula.view.wrap.code(monacula.view.wrap.long(3000))
+    let p = monacula.view.wrap.pane(c, 12, 180.0)
+    p.show_range(c, look, at(28 * 2000 + 4, 28 * 2000 + 7))
+    let shown = p.shown(c, look)
+    assert p.select == at(56_004, 56_007) && shown[3].line == 2000 && shown[3].k == 0 && shown[3].y == 54.0
+    let top = p.top
+    p.show_range(c, look, at(28 * 2001 + 4, 28 * 2001 + 7))
+    assert p.top == top
+    p.show_range(c, look, at(4, 7))
+    assert p.top == 0.0
+}
+
+test "a line of 14 KB: only marks that can be seen are asked for and painted" {
+    let s = std.text.repeat("let e = 1; ", 1300)
+    let f = monacula.view.paint.frame(monacula.view.paint.code("$s\n$s", false), false)
+    let seen: u64 = 0
+    for r in f.pane.seen_bytes(f.c, f.look) { seen += r.to - r.from }
+    assert seen < 120
+    let marks: Vec<monacula.view.Mark> = []
+    for i in 0..1300u64 { marks.push(monacula.view.Mark { at: at(i * 11 + 4, i * 11 + 5) }) }
+    f.pane.set_marks(move marks)
+    let all = monacula.view.paint.rects(f)
+    assert all.len() > 2 && all.len() < 8
+    f.pane.left = 8000.0
+    let there = monacula.view.paint.rects(f)
+    // Column 1000 is at the left edge, the next `e` is at 1005.
+    assert there[0] == [40.0, 0.0, 8.0, 18.0] && there.len() < 8
+}
+
+test "the bytes on screen are whole lines, of a very long line only the part that can be seen" {
+    let look = monacula.view.Look { cell: 8.0, numbers: false }
+    let c = monacula.view.wrap.code("ab\n${std.text.repeat("x", 100_000)}\ncd")
+    let p = monacula.view.Pane.new()
+    p.apply(c, look, .Size(ui.Size { w: 168.0, h: 180.0 }))
+    p.apply(c, look, .Scroll { dx: 8000.0, dy: 0.0 })
+    let r = p.seen_bytes(c, look)
+    assert r.len() == 3 && r[0] == at(0, 3) && r[1].from == 1003 && r[1].to > 1020 && r[1].to < 1030 && r[2].to == 100_006
+}

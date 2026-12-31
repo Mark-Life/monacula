@@ -1,0 +1,39 @@
+/// A text as high as its rows, one of many in a scroll view of the app, such as the code in a chat.
+///
+/// The app tells the pane its width and gets the height, then tells which part of it can be seen. Only that part is drawn.
+namespace monacula.view
+
+/// Bytes whose rows are counted at once. A longer text gets its last height in steps of `Pane.work`.
+priv const COUNTED: u64 = 262_144
+
+/// Sets the width and gives the height of all rows, in points. Costs next to nothing when nothing has changed.
+pub fn Pane.height_for(mut p: Pane, c: monacula.code.Code, look: Look, width: f32) -> f64 {
+    p.follow = false
+    p.size.w = tame(width, 0.0, 1.0e6, 0.0)
+    p.fit(c, look)
+    let _ = p.count_more(c.text(), look, COUNTED)
+    p.height(c, look)
+}
+
+/// Shows `high` points from `from` on, counted from the top of the block. `high` 0: nothing of it is on screen.
+pub fn Pane.show_part(mut p: Pane, c: monacula.code.Code, look: Look, from: f64, high: f32) {
+    p.size.h = tame(high, 0.0, 1.0e6, 0.0)
+    p.top = from
+    p.settle(c, look)
+    p.ready(c, look)
+    p.measure(c, look)
+    p.placed = p.top
+}
+
+/// How far the app should scroll its view down, after a key or a drag that went out of the part on screen. Then call `show_part` again.
+pub fn Pane.wants(p: Pane) -> f64 { p.top - p.placed }
+
+/// Draws the block in a box of its full height. The wheel goes on to the scroll view, but for a turn sideways.
+pub fn block<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
+    let high = p.height(c, look).to_f32()
+    v.col(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(high) }) { mut v =>
+        if p.size.h <= 0.0 { return }
+        v.col("above", ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.top.to_f32()) }) { _ => () }
+        show(mut v, "part", c, p, look, theme, .Within, send)
+    }
+}

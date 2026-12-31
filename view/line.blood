@@ -2,10 +2,14 @@
 namespace monacula.view
 
 /// How far lines are scrolled to the right, and how much room they have, in points.
+/// A row of a wrapped line has only the bytes from `from` to `to`.
 @derive(Copy)
-pub struct Slot { pub left: f64 = 0.0, pub width: f32 = 0.0 }
+pub struct Slot { pub left: f64 = 0.0, pub width: f32 = 0.0, pub from: Spot = Spot {}, pub to: u64 = std.u64.MAX }
 
-fn Slot.first(s: Slot, look: Look) -> u64 { whole(s.left / look.wide().to_f64()) }
+fn Slot.first(s: Slot, look: Look) -> u64 { std.num.max(whole(s.left / look.wide().to_f64()), s.from.column) }
+
+/// The same for one row of a line.
+fn Slot.of(s: Slot, look: Look, p: Piece) -> Slot { Slot { left: s.left + (p.base.to_f64() - p.hang.to_f64()) * look.wide().to_f64(), width: s.width, from: p.from, to: p.to } }
 
 /// A column behind the right edge.
 fn Slot.last(s: Slot, look: Look) -> u64 { s.first(look) + whole((s.width / look.wide()).to_f64()) + 2 }
@@ -13,20 +17,30 @@ fn Slot.last(s: Slot, look: Look) -> u64 { s.first(look) + whole((s.width / look
 fn Slot.x(s: Slot, look: Look, column: u64) -> f32 { (column.to_f64() * look.wide().to_f64() - s.left).to_f32() }
 
 /// The part of a line that can be seen, read once for all that is drawn of it.
-pub struct Part { line: u64, at: monacula.text.Line, start: Spot, text: str }
+pub struct Part { line: u64, at: monacula.text.Line, start: Spot, text: str, to: u64 }
 
 pub fn Part.of(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, slot: Slot) -> Part {
     let at = t.line(line)
-    let start = seek_in(rulers, t, line, at, look, std.u64.MAX, slot.first(look))
-    Part { line, at, start, text: read_until(t, at, start, look.stop(), slot.last(look)) }
+    let first = slot.first(look)
+    let start = if first == slot.from.column { slot.from } else { seek_in(rulers, t, line, at, look, std.u64.MAX, first) }
+    let to = std.num.min(slot.to, at.to - at.from)
+    Part { line, at, start, text: read_until(t, at, start, look.stop(), slot.last(look), to), to: at.from + to }
+}
+
+/// The bytes that were read, with the end of the line if they reach it.
+fn Part.seen(p: Part) -> monacula.text.Range {
+    let from = p.at.from + p.start.at
+    let to = from + p.text.len()
+    monacula.text.Range { from, to: if to < p.to { to } else if p.to == p.at.to { p.at.next } else { p.to } }
 }
 
 /// A mark behind bytes `r` of the text, with `round` corners and a little lower than the line. It covers one cell more when it goes on in the next line.
 pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, r: monacula.text.Range, fill: ui.Color, round: bool = false) {
-    if r.from >= r.to || r.from >= p.at.next || r.to <= p.at.from { return }
+    let (ends, seen) = (p.to == p.at.to, p.seen())
+    if r.from >= r.to || r.from >= seen.to || r.to <= seen.from { return }
     let least = slot.first(look).saturating_sub(1)
     let a = std.num.max(p.column(r.from, look, slot), least)
-    let b = std.num.max(p.column(r.to, look, slot) + (if r.to > p.at.to { 1 } else { 0 }), a)
+    let b = std.num.max(p.column(r.to, look, slot) + (if ends && r.to > p.at.to { 1 } else { 0 }), a)
     let inset: f32 = if round { 1.0 } else { 0.0 }
     rect(mut v, slot.x(look, a), y + inset, (b - a).to_f32() * look.wide(), look.row() - 2.0 * inset, fill, 3.0 * inset)
 }
@@ -34,11 +48,11 @@ pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Sl
 /// The column of a byte of the text; those off the screen give one near its edge.
 priv fn Part.column(p: Part, at: u64, look: Look, slot: Slot) -> u64 {
     if at <= p.at.from + p.start.at { return p.start.column }
-    walk(p.text, p.start, look.stop(), std.num.min(at, p.at.to) - p.at.from, slot.last(look)).column
+    walk(p.text, p.start, look.stop(), std.num.min(at, p.to) - p.at.from, slot.last(look)).column
 }
 
 /// Where the line ends, or a point behind the right edge.
-pub fn Part.end(p: Part, look: Look, slot: Slot) -> f32 { slot.x(look, p.column(p.at.to, look, slot)) }
+pub fn Part.end(p: Part, look: Look, slot: Slot) -> f32 { slot.x(look, p.column(p.to, look, slot)) }
 
 /// The text in its colors. The character between `under.0` and `under.1`, if there is one, takes the color of the ground.
 pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: (Spot, Spot), mut all: Vec<Run>) {

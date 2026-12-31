@@ -15,8 +15,8 @@ priv const NO_TAB: u64 = std.u64.MAX
 @derive(Copy, Eq)
 struct Gauge { bytes: u64, before: u64, behind: u64 = NO_TAB }
 
-/// Belongs to one text. See `rule`.
-pub struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [] }
+/// Belongs to one text. See `rule`. `stops` are the starts of each 64th part.
+pub struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [], stops: Vec<Spot> = [] }
 
 @inline
 fn Gauge.end(g: Gauge, column: u64, tab: u64) -> u64 { if g.behind == NO_TAB { column + g.before } else { next_stop(column + g.before, tab) + g.behind } }
@@ -55,7 +55,19 @@ fn Ruler.of(t: monacula.text.Text, line: u64, tab: u64) -> Ruler {
     let l = t.line(line)
     let r = Ruler { line, rev: t.rev(), tab, parts: Vec.with_capacity((l.to - l.from) / PART + 2) }
     let _ = measure(t, l, tab, 0, [], mut r.parts)
+    r.add_up()
     r
+}
+
+const STOP: u64 = 64
+
+priv fn Ruler.add_up(mut r: Ruler) {
+    r.stops.clear()
+    let p = Spot {}
+    for k in 0..r.parts.len() {
+        if k % STOP == 0 { r.stops.push(p) }
+        p = Spot { at: p.at + r.parts[k].bytes, column: r.parts[k].end(p.column, r.tab) }
+    }
 }
 
 /// Follows a change. False when the line has to be measured anew. `t` is the text right after the change.
@@ -91,6 +103,7 @@ fn Ruler.follow(mut r: Ruler, t: monacula.text.Text, x: monacula.text.Change) ->
         r.parts.truncate(first)
         r.parts.append_copy(new)
     }
+    r.add_up()
     true
 }
 
@@ -98,11 +111,13 @@ fn Ruler.fits(r: Ruler, t: monacula.text.Text, line: u64, tab: u64) -> bool { r.
 
 /// The start of the part that holds the place: not past byte `at`, not past column `column`.
 fn Ruler.near(r: Ruler, at: u64, column: u64) -> Spot {
-    let p = Spot {}
-    for g in r.parts {
-        let next = g.end(p.column, r.tab)
-        if p.at + g.bytes > at || next > column { break }
-        p = Spot { at: p.at + g.bytes, column: next }
+    let k = std.slice.partition_point(r.stops.view_of()) { s => s.at <= at && s.column <= column }
+    if k == 0 { return Spot {} }
+    let p = r.stops[k - 1]
+    for i in (k - 1) * STOP..std.num.min(k * STOP, r.parts.len()) {
+        let next = r.parts[i].end(p.column, r.tab)
+        if p.at + r.parts[i].bytes > at || next > column { break }
+        p = Spot { at: p.at + r.parts[i].bytes, column: next }
     }
     p
 }
@@ -120,9 +135,10 @@ fn Pane.seek(p: Pane, t: monacula.text.Text, n: u64, l: monacula.text.Line, look
 /// Makes the missing rulers for the lines on screen and the line of the caret.
 fn Pane.measure(mut p: Pane, c: monacula.code.Code, look: Look) {
     let t = c.text()
-    let shown = p.lines(c, look)
+    let seen = p.seen(c, look)
+    let shown = monacula.text.Range { from: seen[0].from, to: seen[seen.len() - 1].to }
     let here = t.line_of(p.here(t))
-    if t.line(shown.to - 1).to - t.line(shown.from).from >= LONG { for n in shown.from..shown.to { p.rule(t, n, look) } }
+    if t.line(shown.to - 1).to - t.line(shown.from).from >= LONG { for r in seen { for n in r.from..r.to { p.rule(t, n, look) } } }
     p.rule(t, here, look)
     if p.rulers.len() > MOST_RULERS { p.rulers.retain() { r => r.line == here || (r.line >= shown.from && r.line < shown.to) } }
 }

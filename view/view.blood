@@ -5,28 +5,37 @@ pub fn color(c: monacula.colors.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 
 
 /// A text to read: scroll, select, copy.
 pub fn read<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
-    show(mut v, key, c, p, look, theme, false, send)
+    show(mut v, key, c, p, look, theme, .Read, send)
 }
 
 /// The same with a caret. The app carries out what `Pane.wish` gives.
 pub fn edit<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
-    show(mut v, key, c, p, look, theme, true, send)
+    show(mut v, key, c, p, look, theme, .Edit, send)
 }
 
-priv fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool, send: |move Event| -> Msg) {
+/// `Within`: a part of a block in a scroll view of the app.
+@derive(Copy, Eq)
+enum Use { Read, Edit, Within }
+
+fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, how: Use, send: |move Event| -> Msg) {
     let gutter = p.gutter(c, look)
+    let shown = p.shown(c, look)
     let ground = v.style(ui.Style { bg: .Some(color(theme.ground)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
     let side = v.style(ui.Style { bg: theme.gutter.map { move c => color(c) }, clip_children: true })
     v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
         v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
-            v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, look, theme, gutter) }
-            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, look, theme, caret); thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) }
+            v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, shown, look, theme, gutter); if look.folds { signs(mut v, c, p, shown, look, theme, gutter) } }
+            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, how == .Edit); if how != .Within { thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) } }
         }
+        if look.copy { v.stack("copy", ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h) }) { mut v => button(mut v, p, look, theme) } }
     }
     v.describe_label("${c.lang().name()}, ${c.text().lines()} lines")
-    listen(mut v, p.down, send)
+    if how == .Within { v.on_input() { move e => if goes_on(e) { ui.Reply.Pass } else { reply(move e, p.drag.on, send) } } } else { listen(mut v, p.drag.on, send) }
 }
+
+/// A turn of the wheel that is for the scroll view around a block.
+priv fn goes_on(e: ui.InputEvent) -> bool { if e.kind is .Wheel { dx, dy, .. } { std.num.max(dy, 0.0 - dy) >= std.num.max(dx, 0.0 - dx) } else { false } }
 
 /// Gives what the user does with the last container as an `Event`. `down`: the mouse is held.
 pub fn listen<Msg>(mut v: ui.View<Msg>, down: bool, send: |move Event| -> Msg) { v.on_input() { move e => reply(move e, down, send) } }
@@ -51,8 +60,6 @@ pub fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.C
     if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
 }
 
-priv fn y_of(p: Pane, look: Look, line: u64) -> f32 { (line.to_f64() * look.row().to_f64() + look.above() - p.scroll(true)).to_f32() }
-
 /// Puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
 pub fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
     let h = std.f32.round(look.size_pt * 1.2)
@@ -73,50 +80,76 @@ priv fn caret_mark<Msg>(mut v: ui.View<Msg>, look: Look, x: f32, y: f32, w: f32,
     }
 }
 
-priv fn numbers<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, gutter: f32) {
+priv fn numbers<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Vec<Shown>, look: Look, theme: monacula.colors.Theme, gutter: f32) {
     if !look.numbers { return }
     let dim = color(theme.number)
     let bright = color(theme.number_here)
     let here = c.text().line_of(p.here(c.text()))
-    let shown = p.lines(c, look)
-    for n in shown.from..shown.to {
+    for x in shown {
+        let n = x.line
+        if x.k > 0 { continue }
         let s = "${n + 1}"
         let w = s.len().to_f32() * look.wide()
-        put(mut v, s, gutter - look.beside() - 2.0 * look.wide() - w, y_of(p, look, n), w + look.wide(), look, look.face, if p.focused && n == here { bright } else { dim })
+        put(mut v, s, gutter - look.beside() - 2.0 * look.wide() - w, x.y, w + look.wide(), look, look.face, if p.focused && n == here { bright } else { dim })
     }
 }
 
-priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool) {
+priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Vec<Shown>, look: Look, theme: monacula.colors.Theme, caret: bool) {
     let t = c.text()
     let row = look.row()
     let cell = look.wide()
-    let slot = Slot { left: p.scroll(false), width: p.size.w }
-    let last = slot.last(look)
-    let shown = p.lines(c, look)
     let select = p.chosen(t)
-    let line = t.line_of(p.here(t))
+    let place = p.here(t)
+    let line = t.line_of(place)
     let chosen = color(if p.focused { theme.select } else { theme.select_idle })
     let all: Vec<Run> = []
-    for n in shown.from..shown.to {
-        let part = Part.of(t, n, p.rulers, look, slot)
+    let pair = if caret && p.focused { p.pair(c) } else { Option<monacula.code.Pair>.None }
+    if look.guides > 0 { guides(mut v, t, p, shown, look, theme) }
+    for x in shown {
+        let slot = x.slot
+        let part = Part.of(t, x.line, p.rulers, look, slot)
         let l = part.at
-        let y = y_of(p, look, n)
-        // Between CR and LF the caret stands at the end of the line.
-        let place = std.num.min(p.here(t), l.to)
-        let here = n == line
-        if caret && here && select.from == select.to { rect(mut v, 0.0, y, p.size.w, row, color(theme.line), 0.0) }
-        part.band(mut v, y, look, slot, select, chosen)
+        let here = caret && x.line == line
+        if here && select.from == select.to { rect(mut v, 0.0, x.y, p.size.w, row, color(theme.line), 0.0) }
+        let marks = p.marks_in(part.seen())
+        for m in marks { if !m.here { part.band(mut v, x.y, look, slot, m.at, color(theme.find)) } }
+        part.band(mut v, x.y, look, slot, select, chosen)
+        for m in marks { if m.here { part.band(mut v, x.y, look, slot, m.at, color(theme.find_here)) } }
+        if pair is .Some(two) { for at in [two.open, two.close] { part.band(mut v, x.y, look, slot, monacula.text.Range { from: at, to: at + 1 }, color(theme.bracket)) } }
         let at = Spot {}
         let next = Spot {}
-        if caret && here && p.focused {
-            at = p.seek(t, n, l, look, place - l.from, last)
+        // Between CR and LF the caret stands at the end of the line.
+        let byte = std.num.min(place, l.to).saturating_sub(l.from)
+        if here && p.focused && byte >= slot.from.at && (byte < slot.to || x.ends) {
+            let last = slot.last(look)
+            at = p.seek(t, x.line, l, look, byte, last)
             // Past the right edge the search stops before the caret.
-            if snap(t, place) == l.from + at.at {
-                if look.caret != .Bar && at.at < l.to - l.from { next = p.seek(t, n, l, look, right_of(t, place) - l.from, last + look.stop()) }
-                caret_mark(mut v, look, slot.x(look, at.column), y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
+            if snap(t, l.from + byte) == l.from + at.at {
+                if look.caret != .Bar && at.at < l.to - l.from { next = p.seek(t, x.line, l, look, right_of(t, l.from + byte) - l.from, last + look.stop()) }
+                caret_mark(mut v, look, slot.x(look, at.column), x.y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
             }
         }
-        part.paint(mut v, c, y, look, theme, slot, (at, if look.caret == .Block { next } else { at }), mut all)
+        part.paint(mut v, c, x.y, look, theme, slot, (at, if look.caret == .Block { next } else { at }), mut all)
+        if x.ends && p.rows.fold_at(x.line).is_some() { dots(mut v, part.end(look, slot), x.y, look, theme) }
+    }
+}
+
+/// Width and height of the button, and its space to the right edge.
+priv const BUTTON: (f32, f32, f32) = (26.0, 22.0, 14.0)
+
+fn Pane.on_button(p: Pane, look: Look, x: f32, y: f32) -> bool {
+    let left = p.size.w - BUTTON.0 - BUTTON.2
+    look.copy && x >= left && x < left + BUTTON.0 && y >= 4.0 && y < 4.0 + BUTTON.1
+}
+
+/// Two sheets of paper, one over the other.
+priv fn button<Msg>(mut v: ui.View<Msg>, p: Pane, look: Look, theme: monacula.colors.Theme) {
+    let (ground, ink) = (color(theme.ground.mix(theme.text(), 24)), color(theme.number_here))
+    let x = p.size.w - BUTTON.0 - BUTTON.2
+    rect(mut v, x, 4.0, BUTTON.0, BUTTON.1, ground, 5.0)
+    for at in [11.0f32, 8.0] {
+        rect(mut v, x + at - 1.0, at - 0.0, 9.0, 11.0, ink, 2.0)
+        rect(mut v, x + at, at + 1.0, 7.0, 9.0, ground, 1.0)
     }
 }
 
