@@ -31,9 +31,9 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times } {
         Times.mark(MAIN)
         let args = std.os.args()
-        let theme = monacula.colors.Theme.dark()
+        let (theme, fixed) = (monacula.colors.Theme.dark(), false)
         if args.len() > 1 && args[0] == "--theme" {
-            if named(args[1]) is .Some(t) { theme = t.clone() } else { std.sys.Stdio.eprintln("$COMMAND: no theme named ${args[1]}"); return 2 }
+            if theme_named(args[1]) is .Some(t) { theme = t.clone(); fixed = true } else { std.sys.Stdio.eprintln("$COMMAND: no theme named ${args[1]}"); return 2 }
             args = args.slice(2, args.len())
         }
         if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("$NAME $VERSION\n")?; return 0 }
@@ -50,6 +50,15 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let picture = args.len() == 3 && args[0] == "--shot"
         if !picture && args.len() > 0 && args[0].starts_with("-") { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
         let x = Store.new()
+        if !picture {
+            s.fixed = fixed
+            s.wants = monacula.host.Wants.now()
+            s.dress()
+            let config = config_folder(std.os.target_os())
+            if !config.is_empty() { s.config = join(config, "settings.json") }
+            if !own.is_empty() { s.recent = join(own, "recent.json") }
+            s.ask_own()
+        }
         let wrong = s.open_all(mut x, if picture { args.slice(2, 3) } else { args.slice(0, args.len()) }, if picture { std.u64.MAX } else { PROMPT })
         if wrong { Rights.leave_within(0); s.shut(move x); return 1 }
         if picture { s.shut(move x); return shot(mut s, args[1]) }
@@ -60,17 +69,21 @@ pub fn main() -> u8 fails { std.sys.IoError } {
 
 const HELP: str = "usage: $COMMAND [--theme THEME] [FILE[:LINE[:COLUMN]]]...\n       $COMMAND --defaults [ENDING]... | --default-for ENDING... | --default-back [ENDING]..."
 
-priv fn named(name: str) -> Option<monacula.colors.Theme> { if name == "dark" { .Some(monacula.colors.Theme.dark()) } else if name == "light" { .Some(monacula.colors.Theme.light()) } else { monacula.themes.named(name) } }
-
 /// The files of the command line, in their order. A file that takes long gets its window without the text. True when one cannot be opened: the reason is on the error output.
 fn State.open_all(mut s: State, mut x: Store, paths: Vec<str>, patience: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Rights } {
     let (end, wrong) = (std.perf.now_ns().saturating_add(patience), false)
+    let asked = paths.len() + s.asks.len()
+    std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     for p in paths { x.disk.ask(.Open { path: p.clone() }) }
     let here: Vec<Answer> = []
-    while here.len() < paths.len() && std.perf.now_ns() < end {
+    while here.len() < asked && std.perf.now_ns() < end {
         x.disk.answers().drain_with() { move a => here.push(move a) }
-        if here.len() < paths.len() { std.sys.Clock.sleep(std.time.nanos(50_000)) }
+        if here.len() < asked { std.sys.Clock.sleep(std.time.nanos(50_000)) }
     }
+    // The settings first: they say how a text looks.
+    let rest: Vec<Answer> = []
+    here.drain_with() { move a => if a is .Opened { .. } { rest.push(move a) } else { let _ = s.hear(move a, std.perf.now_ns()) } }
+    here = move rest
     for p in paths {
         let place: Option<u64> = .None
         for i in 0..here.len() { if place is .None && here[i] is .Opened { asked, .. } && asked == p { place = .Some(i) } }
@@ -79,5 +92,6 @@ fn State.open_all(mut s: State, mut x: Store, paths: Vec<str>, patience: u64) ->
         if (move try here.remove(i)) is .Ok(a) { let _ = s.hear(move a, std.perf.now_ns()) }
     }
     s.todo = []
+    s.font = s.settings.font.clone()
     wrong
 }

@@ -1,0 +1,127 @@
+/// Settings, recent files, the list of files and that of commands, on a real disk.
+namespace monacula.app
+
+/// The settings and the list of recent files are in `dir`.
+priv fn begin(dir: str, files: [str]) -> (State, Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+    let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+    s.config = "$dir/own/settings.json"
+    s.recent = "$dir/own/recent.json"
+    s.ask_own()
+    let _ = s.open_all(mut x, files.to_vec(), std.u64.MAX)
+    if s.waiting { let _ = s.put(Doc.blank()) }
+    x.start("$dir/drafts")
+    let _ = until(mut s, mut x, { s => s.docs.all({ d => d.guard.len() > 0 }) })
+    (move s, move x)
+}
+
+priv fn write(mut s: State, id: u64, text: str) {
+    does(mut s, .Act(id, .Text(.SelectAll)))
+    kind(mut s, id, text)
+    does(mut s, .Act(id, .Save))
+}
+
+test "the settings: made when asked for, used when saved, and a mistake changes nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (s, x) = begin(t.path(), [])
+        does(mut s, .Act(FIRST, .Settings))
+        assert until(mut s, mut x, { s => !s.docs[0].path.is_empty() })
+        assert text_of(s.docs[0]) == Settings.fresh() && s.docs[0].code.lang().name() == "json"
+        let id = s.front
+        write(mut s, id, "{ \"size\": 15, \"wrap\": \"always\", \"dark\": \"dracula\" }")
+        assert until(mut s, mut x, { s => s.settings.size == 15.0 })
+        assert s.look.size_pt == 15.0 && s.docs[0].wraps && s.theme.name == "Dracula"
+        write(mut s, id, "{ \"size\": 15, \"wrap\": 1 }")
+        assert until(mut s, mut x, { s => !s.docs[0].notice.is_empty() })
+        assert said(s.docs[0]).starts_with("The settings of before stay. Line 1, \"wrap\"") && s.settings.wrap == "always"
+        // A menu cannot write into it either, but the look changes.
+        write(mut s, id, "{ \"tab\": 8 }")
+        assert until(mut s, mut x, { s => s.settings.tab == 8 })
+        does(mut s, .Act(id, .Look(.Light)))
+        assert !s.theme.dark && until(mut s, mut x, { s => text_of(s.docs[0]).contains("light") })
+        assert Settings.read(file_of(s.config)) == .Ok(Settings { tab: 8, theme: "light" })
+        for (a, size) in [(Do.Bigger, 13.0f32), (.Bigger, 14.0), (.Smaller, 13.0), (.Usual, 12.0)] { does(mut s, .Act(id, a)); assert s.look.size_pt == size }
+        assert quit(mut s, move x)
+        let (s2, x2) = begin(t.path(), [])
+        assert !s2.theme.dark && s2.look.tab == 8 && s2.memory.files == [s2.config.clone()]
+        assert quit(mut s2, move x2)
+    }
+}
+
+test "a file by a few letters: the recent ones first, then the repository, also when Enter is faster than the disk" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        for (name, text) in [("p/.git/HEAD", ""), ("p/.gitignore", "out\n"), ("p/src/main.ts", "main\n1\n2\n"), ("p/src/deep/domain.ts", "x"), ("p/out/main.js", "x"), ("p/notes.md", "n"), ("q/main.txt", "q")] {
+            std.sys.Fs.make_dir_all(parent(join(dir, name)) ?? "")?
+            put_file(join(dir, name), text)
+        }
+        let (s, x) = begin(dir, [join(dir, "q/main.txt"), join(dir, "p/notes.md")])
+        s.home = dir.clone()
+        let id = s.front
+        does(mut s, .Act(id, .Quick))
+        assert until(mut s, mut x, { s => s.docs[1].box[0].whole })
+        assert s.docs[1].box[0].picks.map({ p => p.label.clone() }) == ["main.txt"] && s.docs[1].box[0].picks[0].more == "~/q"
+        does(mut s, .Words(id, "main"))
+        assert until(mut s, mut x, { s => s.docs[1].box[0].seen == s.docs[1].box[0].turn })
+        assert s.docs[1].box[0].picks.map({ p => p.label.clone() }) == ["main.txt", "main.ts", "domain.ts"]
+        does(mut s, .Words(id, "srcma:2"))
+        does(mut s, .Enter(id))
+        assert until(mut s, mut x, { s => s.docs.len() == 3 })
+        assert s.docs[2].title() == "main.ts" && s.docs[2].where_is().starts_with("Line 2,") && s.docs[1].box.is_empty()
+        // Nothing fits: the box stays.
+        does(mut s, .Act(id, .Quick))
+        does(mut s, .Words(id, "zzzz"))
+        does(mut s, .Enter(id))
+        assert until(mut s, mut x, { s => s.docs[1].box[0].whole && s.docs[1].box[0].seen == 2 })
+        assert s.docs[1].box[0].picks.is_empty()
+        does(mut s, .Cancel(id))
+        assert until(mut s, mut x, { s => s.docs[1].box.is_empty() })
+        assert quit(mut s, move x)
+        let m = Memory.read(file_of(join(dir, "own/recent.json")))
+        assert m.files == [join(dir, "p/src/main.ts"), join(dir, "p/notes.md"), join(dir, "q/main.txt")]
+    }
+}
+
+test "home is no project" {
+    assert is_wide("/", "/h/me") && is_wide("/h", "/h/me") && is_wide("/h/me", "/h/me") && !is_wide("/h/me/p", "/h/me") && !is_wide("/h/mean", "/h/me")
+}
+
+test "recent files: the last one first, each once, and no more than fifty" {
+    let m = Memory {}
+    for i in 0..60u64 { m.take(.Add("/$i")) }
+    m.take(.Add("/30"))
+    m.take(.Drop("/59"))
+    assert m.files.len() == 49 && m.files[0] == "/30" && m.files[1] == "/58"
+    m.take(.Stay(Frame { w: 800.0, h: 600.0 }))
+    assert Memory.read(std.json.encode(m)) == m && Memory.read("no json") == Memory {}
+    m.take(.Clear)
+    assert m.files.is_empty() && m.frame is .Some(_)
+}
+
+test "commands: each has its key, grey when it can do nothing, and the list does what the menu does" {
+    let s = with([("/a.ts", TEXT)])
+    for c in COMMANDS { for d in COMMANDS { assert c.act != d.act || c.label == d.label } }
+    assert key_name(Do.Commands.key(.Mac) ?? (.Tab, ui.Mods {}), .Mac) == "⇧⌘P" && key_name(Do.Commands.key(.Pc) ?? (.Tab, ui.Mods {}), .Pc) == "Ctrl+Shift+P"
+    for c in COMMANDS { if !(c.act is .Look(_) | .Theme | .Blood | .Forget | .Install | .Site | .Lang | .Encoding | .Ending | .Indent | .SameCase | .WholeWords | .Regex) && !(c.act is .Text(.TrimBlanks | .AddAll | .JoinLines)) { if Do.key(c.act, .Mac).is_none() || Do.key(c.act, .Pc).is_none() { assert c.label == "" } } }
+    assert !s.can(.Save) && !s.can(.Text(.Undo)) && !s.can(.Text(.Copy)) && s.can(.Text(.Paste)) && !s.can(.SameCase) && !s.can(.Forget)
+    kind(mut s, FIRST, "x")
+    does(mut s, .Act(FIRST, .Text(.SelectAll)))
+    assert s.can(.Save) && s.can(.Text(.Undo)) && s.can(.Text(.Copy))
+    does(mut s, .Act(FIRST, .Commands))
+    assert !s.can(.Save) && s.can(.New) && s.can(.Text(.Paste))
+    does(mut s, .Words(FIRST, "wrap"))
+    does(mut s, .Enter(FIRST))
+    assert s.docs[0].wraps && s.is_on(.Wrap) && s.docs[0].box.is_empty()
+    does(mut s, .Act(FIRST, .Theme))
+    does(mut s, .Words(FIRST, "dracula"))
+    does(mut s, .Enter(FIRST))
+    assert s.theme.name == "Dracula" && s.settings.dark == "dracula"
+    does(mut s, .Act(FIRST, .Close))
+    does(mut s, .Pick(FIRST, .Discard))
+    assert s.docs.is_empty() && !s.can(.Save) && !s.can(.Close) && s.can(.New) && s.can(.Settings)
+    does(mut s, .Act(FIRST, .New))
+    assert s.docs.len() == 1
+}
