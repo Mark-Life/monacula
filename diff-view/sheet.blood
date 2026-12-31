@@ -75,9 +75,12 @@ priv fn pour(from: monacula.text.Text, mut to: monacula.code.Code, mut rulers: V
     }
 }
 
-/// Nothing more comes.
+/// Nothing more comes. The reader leaves out the last line break of its texts.
 fn Sheet.settle(mut s: Sheet) {
     s.grows = false
+    let (old, new) = s.file.lines()
+    if old > 0 && !s.file.old_open { let _ = s.old.push([10u8]) }
+    if new > 0 && !s.file.new_open { let _ = s.new.push([10u8]) }
     s.old.finish()
     s.new.finish()
 }
@@ -95,6 +98,30 @@ fn Sheet.line_in(s: Sheet, side: Side, line: u64) -> Option<u64> {
     if line == NO_LINE { return .None }
     if s.file.hunks.is_empty() { return .Some(line) }
     if side is .Old { s.file.old_at(line) } else { s.file.new_at(line) }
+}
+
+/// The first line of the text of a side whose number in the file is `line` or more. It can be one past the last.
+fn Sheet.line_from(s: Sheet, side: Side, line: u64) -> u64 {
+    if s.line_in(side, line) is .Some(n) { return n }
+    let k = std.slice.partition_point(s.file.hunks.view_of()) { h => (if side is .Old { h.old } else { h.new }) <= line }
+    if k == s.file.hunks.len() { return s.code(side).text().lines() }
+    if side is .Old { s.file.hunks[k].old_at } else { s.file.hunks[k].new_at }
+}
+
+/// What to say behind a changed line about its line break, when it is not that of the other side.
+fn Sheet.break_note(s: Sheet, c: Cell, row: monacula.diff.Row) -> str {
+    if c.tone is .Plain { return "" }
+    let .Some(n) = s.line_in(c.side, c.line) else { return "" }
+    let t = s.code(c.side).text()
+    let l = t.line(n)
+    if l.next == l.to {
+        if s.grows || t.len() == 0 { return "" }
+        return if s.file.hunks.is_empty() && l.to == l.from { "line break at the end" } else { "no line break at the end" }
+    }
+    let other = if c.side is .Old { Side.New } else { Side.Old }
+    let .Some(m) = s.line_in(other, if !(row.kind is .Both) { row.mate } else if other is .Old { row.old } else { row.new }) else { return "" }
+    let o = s.code(other).text().line(m)
+    if o.next == o.to || o.next - o.to == l.next - l.to { "" } else if l.next - l.to == 2 { "CR LF" } else { "LF" }
 }
 
 /// The number in the file of a line of the text.

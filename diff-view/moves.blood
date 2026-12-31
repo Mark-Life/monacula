@@ -87,7 +87,7 @@ fn Review.scroll(mut r: Review, dy: f64) {
 }
 
 /// More may still come at the end.
-fn Review.is_live(r: Review) -> bool { r.sheets.len() > 0 && r.sheets[r.sheets.len() - 1].grows }
+fn Review.is_live(r: Review) -> bool { r.reads.is_some() || r.sheets.len() > 0 && r.sheets[r.sheets.len() - 1].grows }
 
 /// Both sides go together, up to the end of the widest line on screen, and never pull back.
 priv fn Review.sideways(mut r: Review, dx: f64) {
@@ -101,13 +101,14 @@ priv fn Review.sideways(mut r: Review, dx: f64) {
             let .Some(c) = cell_of(x.row, r.options.layout, h.side) else { continue }
             let .Some(n) = r.sheets[x.file].line_in(c.side, c.line) else { continue }
             let slot = r.slot(h)
-            most = std.num.max(most, slot.farthest(r.look, slot.reach(r.sheets[x.file].code(c.side).text(), n, r.sheets[x.file].rulers(c.side), r.look, want)))
+            most = std.num.max(most, slot.farthest(r.look, slot.reach(r.sheets[x.file].code(c.side).text(), n, r.sheets[x.file].rulers(c.side), r.look, want) + r.sheets[x.file].break_note(c, x.row).len()))
         }
     }
     r.left = std.num.min(want, most)
 }
 
 priv fn Review.press(mut r: Review, x: f32, y: f32, clicks: u32, extend: bool) {
+    r.down = false
     match r.spot(x, y) {
         .Nothing => ()
         .Head { file } => r.open_file(file, !r.sheets[file].open)
@@ -123,7 +124,11 @@ priv fn Review.press(mut r: Review, x: f32, y: f32, clicks: u32, extend: bool) {
                 r.select.caret = to
                 return
             }
-            let .Some(n) = r.sheets[at.file].line_in(side, if side is .Old { at.row.old } else { at.row.new }) else { return }
+            let .Some(n) = r.sheets[at.file].line_in(side, if side is .Old { at.row.old } else { at.row.new }) else {
+                let from = r.place(at.file, side, x, y)
+                r.select = Select { file: at.file, side, anchor: from, caret: from }
+                return
+            }
             let s = r.sheets[at.file]
             let half = r.halves()[if r.options.layout is .Two && side is .New { 1 } else { 0 }]
             let c = monacula.view.clicked(s.code(side).text(), n, s.rulers(side), r.look, r.slot(half).column(r.look, right), clicks)
@@ -154,23 +159,19 @@ pub fn Review.expand(mut r: Review, file: u64, row: u64, lines: u64, edge: monac
 }
 
 /// The byte in one side of a file that is nearest to a point. Rows without a line of that side give the start of the next one.
-priv fn Review.place(r: Review, file: u64, side: Side, x: f32, y: f32) -> u64 {
+fn Review.place(r: Review, file: u64, side: Side, x: f32, y: f32) -> u64 {
     let s = r.sheets[file]
     let t = s.code(side).text()
     let half = r.halves()[if r.options.layout is .Two && side is .New { 1 } else { 0 }]
     let at = (r.top + y.to_f64() - r.start_of(file) - r.head()) / r.look.row().to_f64()
     if at < 0.0 || !s.open { return if at < 0.0 { 0 } else { t.len() } }
-    let found: Option<u64> = .None
-    let exact = false
-    s.file.diff.each(monacula.view.whole(at)) { row =>
-        found = s.line_in(side, if side is .Old { row.old } else { row.new })
-        if found.is_some() { exact = !(row.kind is .Fold | .Wait) && !(row.kind is .Gap); return false }
-        exact = false
-        true
+    let row = monacula.view.whole(at)
+    let here = if row < s.file.diff.rows() { s.file.diff.row(row) } else { monacula.diff.Row { kind: .Gap } }
+    let line = if here.kind is .Fold | .Gap | .Wait { NO_LINE } else if side is .Old { here.old } else { here.new }
+    let .Some(n) = s.line_in(side, line) else {
+        let next = s.line_from(side, s.file.diff.lines_above(row, side is .New))
+        return if next < t.lines() { t.line(next).from } else { t.len() }
     }
-    let .Some(n) = found else { return t.len() }
-    let first = s.file.diff.row(monacula.view.whole(at))
-    if !exact || (if side is .Old { first.old } else { first.new }) == NO_LINE { return t.line(n).from }
     monacula.view.nearest(t, n, s.rulers(side), r.look, r.slot(half).column(r.look, x - half.x - half.gutter))
 }
 

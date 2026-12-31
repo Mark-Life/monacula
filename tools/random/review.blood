@@ -12,6 +12,8 @@ struct Pile {
     /// The file that streams, or a number past all files, and how much of it is there.
     stream: u64 = std.u64.MAX
     came: u64 = 0
+    /// The last step had to leave what stands at the top in its place.
+    kept: bool = false
 }
 
 const NO: u64 = monacula.diff.NO_LINE
@@ -120,8 +122,26 @@ priv fn feed(mut p: Pile, n: u64) -> bool {
 
 priv fn move_pile(mut p: Pile, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str> {
     let was = first_shown(p.r)
+    let next_head = first_head(p.r)
+    let wrong = move_one(mut p, mut e, mut seed, was)
+    if wrong is .Some(_) { return wrong }
+    // What moves the reader on purpose clears `kept`.
+    if p.kept && next_head is .Some(h) && !at_limit(p.r) && !near(p.r.head_y(h.0).to_f32(), h.1) { return .Some("the head of file ${h.0} moved from ${h.1} to ${p.r.head_y(h.0)}") }
+    .None
+}
+
+priv fn move_one(mut p: Pile, mut e: monacula.colors.Engine, mut seed: u64, was: Option<monacula.diff_view.Shown>) -> Option<str> {
     let follow = p.r.follow
-    match next(mut seed, 14) {
+    let what = next(mut seed, 15)
+    p.kept = !follow && (what <= 4 || what >= 13)
+    match what {
+        13 => if p.r.files() < 12 {
+            let (a, b) = pair(mut seed)
+            let i = p.r.files()
+            p.r.add(monacula.diff_view.Sheet.of(head_of(50 + i, mut seed), a.clone(), b.clone(), monacula.diff.Options { layout: p.r.layout(), context: next(mut seed, 6) }))
+            p.old.insert(i, move a) catch { _ => () }
+            p.new.insert(i, move b) catch { _ => () }
+        }
         0 | 1 | 2 | 3 => { let _ = feed(mut p, 1 + next(mut seed, [20u64, 300, 20_000][next(mut seed, 3)])) }
         4 => { p.r.set_layout(if p.r.layout() is .One { .Two } else { .One }); return if follow { .None } else { stays(p.r, was, true) } }
         5 => {
@@ -163,6 +183,17 @@ priv fn move_pile(mut p: Pile, mut e: monacula.colors.Engine, mut seed: u64) -> 
 /// The line right below the head, if it has a number of its own.
 priv fn first_shown(r: monacula.diff_view.Review) -> Option<monacula.diff_view.Shown> {
     for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && x.y.to_f64() + r.look.row().to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) { return .Some(x) } }
+    .None
+}
+
+/// The first head below the place of the one on top, when no row stands between them.
+priv fn first_head(r: monacula.diff_view.Review) -> Option<(u64, f64)> {
+    for h in r.heads_shown() {
+        let y = r.head_y(h.file)
+        if y <= 0.0 { continue }
+        for x in r.lines(0.0) { if x.file < h.file && x.y.to_f64() + r.look.row().to_f64() > r.head() { return .None } }
+        return .Some((h.file, y))
+    }
     .None
 }
 
@@ -277,6 +308,7 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
             let .Some(n) = r.sheet(y.file).line_in(c.side, c.line) else { return .Some("text in a row without a line") }
             let t = r.sheet(y.file).code(c.side).text()
             let l = t.line(n)
+            if is_note(r, y, part) { continue }
             let column = std.f64.round(((at[0] - h.x - h.gutter).to_f64() + r.left) / p.look.cell.to_f64()).to_u64()
             let s = monacula.view.seek(t, l, p.look.tab, std.u64.MAX, column)
             let b: Vec<u8> = []
@@ -289,6 +321,12 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
     }
     if seen == 0 && has_letters(r, shown) { return .Some("no text painted") }
     .None
+}
+
+/// Words about the line break stand behind the line. In a half that is scrolled they can start left of it.
+priv fn is_note(r: monacula.diff_view.Review, y: monacula.diff_view.Shown, part: str) -> bool {
+    for side in [monacula.diff_view.Side.Old, .New] { if monacula.diff_view.cell_of(y.row, r.layout(), side) is .Some(c) { if part == r.sheet(y.file).break_note(c, y.row) { return true } } }
+    false
 }
 
 priv fn over_head(r: monacula.diff_view.Review, y: f32) -> bool {

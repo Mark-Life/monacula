@@ -5,7 +5,7 @@
 namespace monacula.diff_view
 
 /// A place on screen that stays where it is while rows come and go. `row` is what counts below the head: a line by its
-/// numbers, or points from the start of the file.
+/// numbers, or points from the start of the file. In the free room behind a file it is the next file that counts.
 @derive(Copy)
 struct Mark { file: u64 = 0, old: u64 = NO_LINE, new: u64 = NO_LINE, off: f64 = 0.0, y: f64 = 0.0 }
 
@@ -19,6 +19,9 @@ struct Select { file: u64 = 0, side: Side = .New, anchor: u64 = 0, caret: u64 = 
 
 fn Select.range(s: Select) -> monacula.text.Range { monacula.text.Range { from: std.num.min(s.anchor, s.caret), to: std.num.max(s.anchor, s.caret) } }
 
+/// Line numbers have room for so many lines before a text that still arrives has them: else the code moves to the right each time they get longer.
+const ROOM: u64 = 9_999
+
 pub struct Review {
     sheets: Vec<Sheet> = []
     tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
@@ -27,8 +30,8 @@ pub struct Review {
     /// Without heads the files stand one below the other without names: for a view of one file.
     heads: bool = true
     reader: monacula.diff.Reader
-    /// The last file belongs to the reader.
-    reads: bool = false
+    /// The file that the reader still fills.
+    reads: Option<u64> = .None
     /// Stay at the end while a patch arrives.
     pub follow: bool = false
     top: f64 = 0.0
@@ -120,7 +123,8 @@ fn Review.mark(r: Review, y: f64) -> Mark {
     let at = off - r.head()
     let d = r.sheets[h.item.d].file.diff
     let n = monacula.view.whole(at / row)
-    if at < 0.0 || !r.sheets[h.item.d].open || n >= d.rows() { return Mark { file: h.item.d, off, y } }
+    if at < 0.0 { return Mark { file: h.item.d, off, y } }
+    if !r.sheets[h.item.d].open || n >= d.rows() { return if h.item.d + 1 < r.sheets.len() { Mark { file: h.item.d + 1, off: off - h.item.c.to_f64(), y } } else { Mark { file: h.item.d, off, y } } }
     let line = d.row(n)
     Mark { file: h.item.d, old: line.old, new: line.new, off: at - n.to_f64() * row, y }
 }
@@ -152,12 +156,13 @@ fn Review.first_line(r: Review) -> Mark { r.mark(r.head()) }
 /// Adds a file at the end, in the layout of the others.
 pub fn Review.add(mut r: Review, move sheet: Sheet) {
     if sheet.file.diff.options().layout != r.options.layout { sheet.file.diff.restyle(r.options.layout, r.options.context) }
+    if sheet.grows { r.most = std.num.max(r.most, ROOM) }
     r.sheets.push(move sheet)
     let i = r.sheets.len() - 1
     r.recount(i)
 }
 
-/// The next bytes of a patch. Its files come after those that are there. Nothing above the reader moves.
+/// The next bytes of a patch. Each of its files comes after those that are there when it starts. Nothing above the reader moves.
 pub fn Review.push(mut r: Review, patch: [u8]) { r.read(patch, false) }
 
 /// The patch is complete.
@@ -165,29 +170,32 @@ pub fn Review.finish(mut r: Review) { r.read([], true) }
 
 priv fn Review.read(mut r: Review, patch: [u8], ends: bool) {
     let m = r.first_line()
-    if r.reads {
-        let last = r.sheets.len() - 1
-        r.reader.resume(std.mem.replace(mut r.sheets[last].file, monacula.diff.File.of(monacula.diff.Head {}, monacula.diff.Diff.empty())))
-    }
+    r.most = std.num.max(r.most, ROOM)
+    if r.reads is .Some(i) { r.reader.resume(std.mem.replace(mut r.sheets[i].file, monacula.diff.File.of(monacula.diff.Head {}, monacula.diff.Diff.empty()))) }
     if ends { r.reader.finish() } else { r.reader.push(patch) }
-    let i = r.sheets.len() - (if r.reads { 1 } else { 0 })
+    let known = r.reads.is_some()
     for f in move r.reader.take() {
-        if i < r.sheets.len() { r.sheets[i].file = move f } else {
-            if i > 0 && r.reads { r.sheets[i - 1].settle(); r.recount(i - 1) }
+        if known && r.reads is .Some(i) { r.sheets[i].file = move f } else {
+            r.end_file()
+            r.reads = .Some(r.sheets.len())
             r.sheets.push(Sheet.of_file(move f))
         }
-        r.reads = true
-        r.sheets[i].feed()
-        r.recount(i)
-        i += 1
+        known = false
+        if r.reads is .Some(i) { r.sheets[i].feed(); r.recount(i) }
     }
-    if ends && r.reads {
-        r.reads = false
-        r.sheets[i - 1].settle()
-        r.recount(i - 1)
+    if ends {
+        r.end_file()
         r.reader = monacula.diff.Reader.new(whole(r.options))
     }
     r.back_to(m, false)
+}
+
+/// The reader has no more for its file.
+priv fn Review.end_file(mut r: Review) {
+    let .Some(i) = r.reads else { return }
+    r.reads = .None
+    r.sheets[i].settle()
+    r.recount(i)
 }
 
 /// The next bytes of the new text of a file made by `Sheet.stream`.
