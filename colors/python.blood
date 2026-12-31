@@ -241,7 +241,7 @@ priv fn Python.name(mut s: Python, b: [u8], n: u64, mut pen: Pen, mut out: Vec<T
     let from = s.at
     let to = name_end(b, n, from + 1, true)
     let word = if s.dot { Word {} } else { word_in(b, from, to, PYTHON_KEYS, PYTHON_ROWS, PYTHON_MIX) }
-    let kind = if word.len > 0 { word.token } else { s.name_kind(b, n, from, to) }
+    let kind = if word.len > 0 { word.token } else if s.head && is_soft_word(b, n, from, to) { monacula.colors.kind.KEYWORD_CONTROL } else { s.name_kind(b, from, to, is_called(b, n, to)) }
     s.at = to
     pen.emit(b, kind, to, mut out)
     let plain = word.len == 0 && kind != monacula.colors.kind.KEYWORD_CONTROL
@@ -256,19 +256,18 @@ priv fn Python.name(mut s: Python, b: [u8], n: u64, mut pen: Pen, mut out: Vec<T
 }
 
 @inline(always)
-priv fn Python.name_kind(mut s: Python, b: [u8], n: u64, from: u64, to: u64) -> u8 {
-    if s.head && is_soft_word(b, n, from, to) { return monacula.colors.kind.KEYWORD_CONTROL }
+priv fn Python.name_kind(mut s: Python, b: [u8], from: u64, to: u64, called: bool) -> u8 {
     if s.names != 0 {
         if s.names == NAMES_CLASS { return monacula.colors.kind.TYPE_CLASS }
         s.params.waits = true
         s.params.head_angles = 0
         return monacula.colors.kind.FUNCTION_DEFINITION
     }
-    if s.dot { return if is_called(b, n, to) { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.PROPERTY } }
+    if s.dot { return if called { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.PROPERTY } }
     if s.params.pattern && s.params.inside == 0 && s.params.active() { return monacula.colors.kind.VARIABLE_PARAMETER }
     if is_upper(b[from]) || b[from] == '_' { if names_constant(b, from, to) { return monacula.colors.kind.CONSTANT } }
     if s.typed || is_upper(b[from]) { return monacula.colors.kind.TYPE }
-    if is_called(b, n, to) { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }
+    if called { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }
 }
 
 @inline(always)
@@ -279,7 +278,7 @@ priv fn is_called(b: [u8], n: u64, to: u64) -> bool {
 }
 
 /// More than one byte, and a capital among them: `A`, `_` and `_1` are plain names.
-priv fn names_constant(b: [u8], from: u64, to: u64) -> bool {
+fn names_constant(b: [u8], from: u64, to: u64) -> bool {
     if to - from < 2 || !is_constant(b, from, to) { return false }
     for c in b[from..to] { if is_upper(c) { return true } }
     false
@@ -324,7 +323,7 @@ fn number_run(b: [u8], n: u64, from: u64, hex: bool) -> u64 {
     at
 }
 
-priv fn is_whole(b: [u8]) -> bool {
+fn is_whole(b: [u8]) -> bool {
     for c in b { if !is_digit(c) && c != '_' { return false } }
     true
 }

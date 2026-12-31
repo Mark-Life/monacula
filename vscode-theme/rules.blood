@@ -1,0 +1,134 @@
+/// `tokenColors` and `semanticTokenColors`.
+namespace monacula.vscode_theme
+
+/// Real files have some hundred selectors. A hostile one could keep the reader busy for seconds.
+const MOST: u64 = 10_000
+
+/// The best rule so far: color and font each come from the rule that fits best, of equal ones from the last.
+@derive(Copy)
+struct Best { style: monacula.zed_theme.parts.Style = monacula.zed_theme.parts.Style {}, color_fit: u64 = 0, font_fit: u64 = 0 }
+
+fn Best.take(mut b: Best, fit: u64, x: monacula.zed_theme.parts.Style) {
+    if fit == 0 { return }
+    if x.color is .Some(_) && fit >= b.color_fit {
+        b.style.color = x.color
+        b.color_fit = fit
+    }
+    if x.italic is .Some(_) && fit >= b.font_fit {
+        b.style = monacula.zed_theme.parts.Style { color: b.style.color, italic: x.italic, bold: x.bold, underline: x.underline }
+        b.font_fit = fit
+    }
+}
+
+/// What a rule for all code says.
+struct Root {
+    ground: Option<monacula.colors.Rgb> = .None
+    text: Option<monacula.colors.Rgb> = .None
+    /// All code is `source`: this is the color of what no other rule names.
+    source: Option<monacula.colors.Rgb> = .None
+}
+
+struct Rules {
+    root: Root = Root {}
+    /// For each row of `SCOPES` its scopes.
+    scopes: Vec<[Best; 3]>
+    meanings: Vec<Best>
+}
+
+fn Rules.of(list: Option<std.json.Cursor>, all: std.json.Cursor) -> Rules {
+    let r = Rules { scopes: Vec.filled(SCOPES.len, [Best {}, Best {}, Best {}]), meanings: Vec.filled(MEANINGS.len, Best {}) }
+    if list is .Some(c) { r.read_scopes(c) }
+    if monacula.zed_theme.parts.member(all, "semanticHighlighting") is .Some(on) {
+        if on.as_bool() catch { _ => false } { if monacula.zed_theme.parts.member(all, "semanticTokenColors") is .Some(c) { r.read_meanings(c) } }
+    }
+    r
+}
+
+/// `string, comment.line` as one text or as a list.
+priv fn Rules.read_scopes(mut r: Rules, list: std.json.Cursor) {
+    if !monacula.zed_theme.parts.is(list, .Array) { return }
+    let (left, seen) = (list, 0u64)
+    while seen < MOST {
+        let .Some(rule) = (left.next_elem() catch { _ => .None }) else { break }
+        seen += 1
+        let .Some(settings) = monacula.zed_theme.parts.member(rule, "settings") else { continue }
+        let style = style(settings)
+        let .Some(scope) = monacula.zed_theme.parts.member(rule, "scope") else {
+            if r.root.ground is .None { r.root.ground = solid(settings, "background") }
+            if r.root.text is .None { r.root.text = solid(settings, "foreground") }
+            continue
+        }
+        if monacula.zed_theme.parts.text(scope) is .Some(s) { r.scope(s, style, mut seen) } else if monacula.zed_theme.parts.is(scope, .Array) {
+            let parts = scope
+            while seen < MOST {
+                let .Some(part) = (parts.next_elem() catch { _ => .None }) else { break }
+                seen += 1
+                if monacula.zed_theme.parts.text(part) is .Some(s) { r.scope(s, style, mut seen) }
+            }
+        }
+    }
+}
+
+priv fn Rules.scope(mut r: Rules, scopes: str, style: monacula.zed_theme.parts.Style, mut seen: u64) {
+    for part in std.text.split(scopes, ",") {
+        if seen >= MOST { return }
+        seen += 1
+        let selector = std.text.trim(part)
+        if selector == "source" { if style.color is .Some(p) { if p.alpha == 255u8 { r.root.source = .Some(p.color) } } }
+        for i in 0..SCOPES.len { for k in 0..3u64 { r.scopes[i][k].take(fit(selector, SCOPES[i].1[k]), style) } }
+    }
+}
+
+priv fn Rules.read_meanings(mut r: Rules, c: std.json.Cursor) {
+    if !monacula.zed_theme.parts.is(c, .Object) { return }
+    let rest = c
+    for _ in 0..MOST {
+        let .Some(f) = (rest.next_field() catch { _ => .None }) else { return }
+        let selector = f.key_str() catch { _ => "" }
+        let x = if monacula.zed_theme.parts.text(f.value) is .Some(s) { monacula.zed_theme.parts.Style { color: monacula.zed_theme.color(s) } } else { style(f.value) }
+        for i in 0..MEANINGS.len { r.meanings[i].take(means(selector, MEANINGS[i].1, MEANINGS[i].2), x) }
+    }
+}
+
+priv fn solid(c: std.json.Cursor, name: str) -> Option<monacula.colors.Rgb> {
+    monacula.zed_theme.parts.Parts { style: c, ground: .hex(0) }.get([name.clone()])
+}
+
+/// `fontStyle` holds all of the font: an empty one means plain letters. The names of semantic tokens may also have `bold` and the like.
+priv fn style(c: std.json.Cursor) -> monacula.zed_theme.parts.Style {
+    let r = monacula.zed_theme.parts.Style {}
+    if monacula.zed_theme.parts.member(c, "foreground") is .Some(x) { if monacula.zed_theme.parts.text(x) is .Some(s) { r.color = monacula.zed_theme.color(s) } }
+    let font: Option<str> = if monacula.zed_theme.parts.member(c, "fontStyle") is .Some(x) { monacula.zed_theme.parts.text(x) } else { .None }
+    let (italic, bold, underline) = (flag(c, "italic"), flag(c, "bold"), flag(c, "underline"))
+    if font is .None && italic is .None && bold is .None && underline is .None { return r }
+    let s = font ?? ""
+    r.italic = .Some(italic ?? s.contains("italic"))
+    r.bold = .Some(bold ?? s.contains("bold"))
+    r.underline = .Some(underline ?? s.contains("underline"))
+    r
+}
+
+priv fn flag(c: std.json.Cursor, name: str) -> Option<bool> {
+    let .Some(x) = monacula.zed_theme.parts.member(c, name) else { return .None }
+    .Some(x.as_bool() catch { _ => return .None })
+}
+
+/// For each kind the color and the font that the file has for it.
+fn Rules.styles(r: Rules) -> Vec<monacula.zed_theme.parts.Style> {
+    let said: Vec<monacula.zed_theme.parts.Style> = Vec.filled(monacula.colors.Kind.count(), monacula.zed_theme.parts.Style {})
+    for i in 0..SCOPES.len {
+        let style = r.scopes[i][0].style
+        for k in 1..3u64 { if style.color is .None { style = over(r.scopes[i][k].style, style) } }
+        if monacula.colors.Kind.named(SCOPES[i].0) is .Some(k) { said[k.number()] = style }
+    }
+    for i in 0..MEANINGS.len {
+        if monacula.colors.Kind.named(MEANINGS[i].0) is .Some(k) { said[k.number()] = over(said[k.number()], r.meanings[i].style) }
+    }
+    said
+}
+
+/// What `top` says, and for the rest what is below it.
+priv fn over(below: monacula.zed_theme.parts.Style, top: monacula.zed_theme.parts.Style) -> monacula.zed_theme.parts.Style {
+    let font = if top.italic is .Some(_) { top } else { below }
+    monacula.zed_theme.parts.Style { color: if top.color is .Some(_) { top.color } else { below.color }, italic: font.italic, bold: font.bold, underline: font.underline }
+}

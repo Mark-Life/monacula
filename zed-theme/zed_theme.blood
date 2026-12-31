@@ -9,14 +9,11 @@ const MOST: u64 = 256
 /// comments and trailing commas aside. Stops after `MOST` themes.
 pub fn read(file: [u8]) -> Vec<monacula.colors.Theme> fails { std.json.Bad } {
     let json = to_json(file)
-    let all = std.json.Cursor.new(json)
-    let rest = all
-    rest.skip_value()?
-    if !rest.at_end() { let _ = rest.kind()? }
+    let all = monacula.zed_theme.parts.whole(json)?
     let r: Vec<monacula.colors.Theme> = []
-    let family = member(all, "themes")
+    let family = monacula.zed_theme.parts.member(all, "themes")
     if family is .Some(list) {
-        if !is(list, .Array) { return r }
+        if !monacula.zed_theme.parts.is(list, .Array) { return r }
         let left = list
         while r.len() < MOST {
             let .Some(one) = left.next_elem()? else { break }
@@ -25,14 +22,6 @@ pub fn read(file: [u8]) -> Vec<monacula.colors.Theme> fails { std.json.Bad } {
     } else if theme(all) is .Some(t) { r.push(t) }
     r
 }
-
-priv fn is(c: std.json.Cursor, kind: std.json.Kind) -> bool { (c.kind() catch { _ => return false }) == kind }
-
-priv fn member(c: std.json.Cursor, name: str) -> Option<std.json.Cursor> {
-    if is(c, .Object) { c.get_field(name) catch { _ => .None } } else { .None }
-}
-
-priv fn text(c: std.json.Cursor) -> Option<str> { .Some(c.as_str() catch { _ => return .None }) }
 
 /// A color and how much of the ground it covers.
 @derive(Copy, Eq)
@@ -58,43 +47,24 @@ pub fn color(s: str) -> Option<Paint> {
     .Some(Paint { color: monacula.colors.Rgb { r: part[0], g: part[1], b: part[2] }, alpha: part[3] })
 }
 
-@derive(Copy)
-priv struct Parts { style: std.json.Cursor, ground: monacula.colors.Rgb }
-
-/// The first of the names that has a color, laid over the ground.
-priv fn Parts.get(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
-    for name in names {
-        let .Some(c) = member(p.style, name) else { continue }
-        let .Some(s) = text(c) else { continue }
-        if color(s) is .Some(x) { return .Some(p.ground.mix(x.color, x.alpha)) }
-    }
-    .None
-}
-
-/// The same, but a color nobody could see counts as missing.
-priv fn Parts.seen(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
-    let c = p.get(names) ?? p.ground
-    if c == p.ground { .None } else { .Some(c) }
-}
-
 priv fn theme(c: std.json.Cursor) -> Option<monacula.colors.Theme> {
-    let .Some(style) = member(c, "style") else { return .None }
-    if !is(style, .Object) { return .None }
-    let given = if member(c, "appearance") is .Some(a) { text(a) ?? "" } else { "" }
-    let bare = Parts { style, ground: if given == "light" { .hex(0xffffff) } else { .hex(0x000000) } }
+    let .Some(style) = monacula.zed_theme.parts.member(c, "style") else { return .None }
+    if !monacula.zed_theme.parts.is(style, .Object) { return .None }
+    let given = if monacula.zed_theme.parts.member(c, "appearance") is .Some(a) { monacula.zed_theme.parts.text(a) ?? "" } else { "" }
+    let bare = monacula.zed_theme.parts.Parts { style, ground: if given == "light" { .hex(0xffffff) } else { .hex(0x000000) } }
     let ground = bare.get(["editor.background", "background"])
     let sum = if ground is .Some(g) { g.r.to_u32() + g.g.to_u32() + g.b.to_u32() } else { 0u32 }
     let dark = if given == "light" || given == "dark" { given == "dark" } else { sum < 384u32 }
     let base = if dark { monacula.colors.Theme.dark() } else { monacula.colors.Theme.light() }
-    let p = Parts { style, ground: ground ?? base.ground }
-    let name = if member(c, "name") is .Some(n) { text(n) ?? "" } else { "" }
+    let p = monacula.zed_theme.parts.Parts { style, ground: ground ?? base.ground }
+    let name = if monacula.zed_theme.parts.member(c, "name") is .Some(n) { monacula.zed_theme.parts.text(n) ?? "" } else { "" }
     let t = monacula.colors.Theme.plain(name, dark, p.ground, p.seen(["editor.foreground", "text", "foreground"]) ?? base.text())
     t.line = p.get(["editor.active_line.background"]) ?? t.line
     t.gutter = p.seen(["editor.gutter.background"])
     t.number = p.seen(["editor.line_number"]) ?? t.number
     t.number_here = p.seen(["editor.active_line_number"]) ?? t.number_here
     if player_one(style) is .Some(one) {
-        let player = Parts { style: one, ground: p.ground }
+        let player = monacula.zed_theme.parts.Parts { style: one, ground: p.ground }
         t.caret = player.seen(["cursor"]) ?? t.caret
         t.select = player.seen(["selection"]) ?? t.select
         t.select_idle = p.ground.mix(t.select, 160)
@@ -102,17 +72,15 @@ priv fn theme(c: std.json.Cursor) -> Option<monacula.colors.Theme> {
     if p.seen(["search.match_background"]) is .Some(find) { t.find = find; t.find_here = find.mix(t.text(), 50) }
     t.find_here = p.seen(["search.active_match_background"]) ?? t.find_here
     t.bracket = p.seen(["editor.document_highlight.bracket_background"]) ?? t.bracket
-    if p.seen(["version_control.added", "created"]) is .Some(x) { t.added = p.ground.mix(x, 34); one_ink(mut t, "diff.plus", x) }
-    if p.seen(["version_control.deleted", "deleted"]) is .Some(x) { t.removed = p.ground.mix(x, 34); one_ink(mut t, "diff.minus", x) }
+    if p.seen(["version_control.added", "created"]) is .Some(x) { t.added = p.ground.mix(x, 34); monacula.zed_theme.parts.one_ink(mut t, "diff.plus", x) }
+    if p.seen(["version_control.deleted", "deleted"]) is .Some(x) { t.removed = p.ground.mix(x, 34); monacula.zed_theme.parts.one_ink(mut t, "diff.minus", x) }
     t.error = p.seen(["error"]) ?? t.error
     t.warning = p.seen(["warning"]) ?? t.warning
-    if member(style, "syntax") is .Some(syntax) { kinds(mut t, syntax) }
+    if monacula.zed_theme.parts.member(style, "syntax") is .Some(syntax) { kinds(mut t, syntax) }
     .Some(t)
 }
 
-priv fn one_ink(mut t: monacula.colors.Theme, kind: str, color: monacula.colors.Rgb) { let _ = t.paint(kind, monacula.colors.Ink { color }) }
-
 priv fn player_one(style: std.json.Cursor) -> Option<std.json.Cursor> {
-    let .Some(all) = member(style, "players") else { return .None }
+    let .Some(all) = monacula.zed_theme.parts.member(style, "players") else { return .None }
     .Some(all.index(0) catch { _ => return .None })
 }
