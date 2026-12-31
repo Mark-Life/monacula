@@ -1,0 +1,50 @@
+namespace monacula.rich
+
+priv fn hex(c: monacula.colors.Rgb) -> str { "#${std.enc.hex_str([c.r, c.g, c.b])}" }
+
+/// Text that no reader of HTML takes for markup. A CR would become a line break, a zero would be lost.
+priv fn escape(mut out: str, s: str) {
+    let b: [u8] = s
+    let from: u64 = 0
+    for i in 0..b.len {
+        let x = match b[i] { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '\r' => "&#13;", 0 => "\u{fffd}", _ => continue }
+        out.push(s[from..i])
+        out.push(x)
+        from = i + 1
+    }
+    out.push(s[from..b.len])
+}
+
+priv fn css(ink: monacula.colors.Ink) -> str {
+    "color:${hex(ink.color)}${if ink.bold { ";font-weight:bold" } else { "" }}${if ink.italic { ";font-style:italic" } else { "" }}${if ink.underline { ";text-decoration:underline" } else { "" }}"
+}
+
+/// One `pre` with all styles in it, as other apps want it. Empty when it would be over `o.most`.
+pub fn html(code: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme, o: Options) -> str {
+    if too_long(code, parts, o.most) { return "" }
+    let plain = theme.ink(monacula.colors.NONE)
+    let half = o.half_points()
+    let ground = if o.ground { ";background-color:${hex(theme.ground)}" } else { "" }
+    let out = "<meta charset=\"utf-8\"><pre style=\"margin:0;font-family:'${o.font()}',monospace;font-size:${half / 2}${if half % 2 == 1 { ".5" } else { "" }}px;tab-size:${o.tab_stop()};white-space:pre;${css(plain)}$ground\">"
+    let head = out.len()
+    each(code, parts, theme) { b, ink =>
+        // A reader drops the first line break of a `pre`.
+        if out.len() == head && b[0] == '\n' { out.push("\n") }
+        if ink != plain { out.push("<span style=\""); out.push(css(ink)); out.push("\">") }
+        escape(mut out, std.text.from_utf8_lossy(b))
+        if ink != plain { out.push("</span>") }
+        out.len() <= o.most
+    }
+    out.push("</pre>")
+    if out.len() > o.most { "" } else { out }
+}
+
+/// A file of its own from what `html` gave.
+pub fn page(title: str, theme: monacula.colors.Theme, html: str) -> str {
+    let out = "<!doctype html><html><head><meta charset=\"utf-8\"><title>"
+    escape(mut out, title)
+    out.push("</title></head><body style=\"margin:16px;background-color:${hex(theme.ground)}\">")
+    out.push(html)
+    out.push("</body></html>\n")
+    out
+}

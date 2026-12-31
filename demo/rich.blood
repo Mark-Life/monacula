@@ -1,0 +1,42 @@
+/// Command, Shift and C: the selection with its colors, beside the plain copy of Command and C.
+/// monacula.demo --html PAGE FILE: a file with its colors as a page.
+namespace monacula.demo
+
+/// About 10 ms of lexing: more text stays partly plain if nobody has seen it yet.
+const COPY_WORK: u64 = 1_048_576
+
+priv fn Block.rich(mut b: Block, mut e: monacula.languages.Engine, theme: monacula.colors.Theme, look: monacula.view.Look) -> monacula.rich.Rich {
+    let parts: Vec<monacula.text.Range> = []
+    for x in b.pane.carets().list { if !x.is_empty() { parts.push(x.at) } }
+    if parts.is_empty() { return monacula.rich.Rich {} }
+    let lines = monacula.text.Range { from: b.code.text().line_of(parts[0].from), to: b.code.text().line_of(parts[parts.len() - 1].to) + 1 }
+    let _ = b.code.work(mut e, lines, COPY_WORK)
+    monacula.rich.of(b.code, parts, theme, options(look))
+}
+
+fn options(look: monacula.view.Look) -> monacula.rich.Options {
+    let os = std.os.target_os()
+    monacula.rich.Options { face: if os == 1 { "Menlo" } else if os == 2 { "Consolas" } else { "DejaVu Sans Mono" }, size_pt: look.size_pt, tab: look.tab }
+}
+
+/// Empty when nothing is selected.
+pub fn State.rich(mut s: State, i: u64) -> monacula.rich.Rich { s.blocks[i].rich(mut s.engine, s.theme, s.look) }
+
+/// The editor copies too, so it knows the pieces of many carets when the text comes back.
+fn State.copy_colors(mut s: State, i: u64) {
+    if s.blocks[i].event(s.look, .Do { act: .Copy, extend: false }) is .Some(_) { s.copied = .Some(s.rich(i)) }
+}
+
+fn write_colors(sh: ui.Window, r: monacula.rich.Rich) needs { ui.WindowHost, monacula.rich_copy.Clipboard } {
+    if !monacula.rich_copy.put(r) { let _ = sh.clipboard_write(r.text) }
+}
+
+fn write_page(to: str, path: str, theme: monacula.colors.Theme) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let code = monacula.code.Code.of(lang_of(path), std.sys.Fs.read(path)?)
+    let e = monacula.languages.Engine.new()
+    while !code.work(mut e, monacula.text.Range {}, STEP) {}
+    let html = monacula.rich.html(code, [monacula.rich.whole(code)], theme, monacula.rich.Options { most: 268_435_456, ..options(monacula.view.Look {}) })
+    if html.is_empty() { std.sys.Stdio.eprintln("the page would be over 256 MB"); return 1 }
+    std.sys.Fs.write(to, std.bytes.of_str(monacula.rich.page(std.path.file_name(path) ?? path.clone(), theme, html)))?
+    0
+}

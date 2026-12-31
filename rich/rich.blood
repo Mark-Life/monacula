@@ -1,0 +1,93 @@
+/// Code with its colors for other apps: as HTML and as RTF.
+namespace monacula.rich
+
+pub struct Options {
+    /// The name of a font. Other signs than letters, digits, blanks and `-` are left out.
+    pub face: str = "Menlo"
+    pub size_pt: f32 = 13.0
+    pub tab: u64 = 4
+    /// Paints the ground of the theme too. Without it the text of a dark theme is hard to read on white paper.
+    pub ground: bool = true
+    /// Bytes for the HTML, and for the RTF. The one that would take more is empty.
+    pub most: u64 = 4_194_304
+}
+
+/// `html` or `rtf` is empty when it would be too large: then there is only the plain text.
+@derive(Eq)
+pub struct Rich { pub text: str = "", pub html: str = "", pub rtf: str = "" }
+
+/// Parts of a text, such as the selections of many carets, with a line break between them. The colors are those that
+/// `code` has now: call `Code.work` with these lines first.
+pub fn of(code: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme, o: Options) -> Rich {
+    let text = ""
+    for i in 0..parts.len {
+        if i > 0 { text.push("\n") }
+        let b: Vec<u8> = []
+        code.text().read(parts[i], mut b)
+        text.push(std.text.from_utf8_lossy(b))
+    }
+    Rich { text: move text, html: html(code, parts, theme, o), rtf: rtf(code, parts, theme, o) }
+}
+
+pub fn whole(code: monacula.code.Code) -> monacula.text.Range { monacula.text.Range { from: 0, to: code.text().len() } }
+
+/// Bytes with one look. A line break comes alone, as one LF. False from `f` ends it.
+fn each(code: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme, f: |[u8], monacula.colors.Ink| -> bool) {
+    let plain = theme.ink(monacula.colors.NONE)
+    for i in 0..parts.len {
+        if i > 0 && !f(BREAK, plain) { return }
+        let to = std.num.min(parts[i].to, code.text().len())
+        let at = parts[i].from
+        let n = code.text().line_of(at)
+        while at < to {
+            let line = code.text().line(n)
+            // Half of a CR LF is not a line break.
+            let end = if to >= line.next { std.num.max(line.to, at) } else { to }
+            if end > at && !each_in(code, n, monacula.text.Range { from: at - line.from, to: end - line.from }, theme, f) { return }
+            if to >= line.next && line.next > line.to && !f(BREAK, plain) { return }
+            at = line.next
+            n += 1
+        }
+    }
+}
+
+const BREAK: [u8; 1] = [10]
+
+priv fn each_in(code: monacula.code.Code, n: u64, r: monacula.text.Range, theme: monacula.colors.Theme, f: |[u8], monacula.colors.Ink| -> bool) -> bool {
+    let start = code.text().line(n).from
+    let b: Vec<u8> = []
+    code.text().read(monacula.text.Range { from: start + r.from, to: start + r.to }, mut b)
+    let plain = theme.ink(monacula.colors.NONE)
+    let tokens = code.tokens(n)
+    let place = code.token_at(n, r.from)
+    let (k, reach, at) = (place.k, place.at, r.from)
+    while at < r.to {
+        let ink = if k < tokens.len { theme.ink(tokens[k].kind()) } else { plain }
+        while k < tokens.len && theme.ink(tokens[k].kind()) == ink && reach < r.to { reach += tokens[k].len(); k += 1 }
+        if k == tokens.len && ink == plain { reach = r.to }
+        let end = std.num.min(reach, r.to)
+        // A letter is never cut in two.
+        while end < r.to && b[end - r.from] & 0xc0 == 0x80 { end += 1 }
+        if end > at && !f(b.view_of()[at - r.from..end - r.from], ink) { return false }
+        at = std.num.max(at, end)
+    }
+    true
+}
+
+fn Options.half_points(o: Options) -> u64 { if o.size_pt > 1.0 && o.size_pt < 1000.0 { (o.size_pt * 2.0 + 0.5).to_u64() } else { 26 } }
+fn Options.tab_stop(o: Options) -> u64 { std.num.clamp(o.tab, 1, 64) }
+
+fn Options.font(o: Options) -> str {
+    let name = ""
+    let b: [u8] = o.face
+    for i in 0..b.len {
+        if std.text.is_ascii_alnum(b[i]) || b[i] == ' ' || b[i] == '-' { name.push(o.face[i..i + 1]) }
+    }
+    if name.is_empty() { "Menlo" } else { name }
+}
+
+fn too_long(code: monacula.code.Code, parts: [monacula.text.Range], most: u64) -> bool {
+    let sum: u64 = 0
+    for r in parts { sum += std.num.min(r.to, code.text().len()).saturating_sub(r.from); if sum > most { return true } }
+    false
+}

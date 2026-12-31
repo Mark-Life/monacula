@@ -74,6 +74,7 @@ eval "$(xdotool getwindowgeometry --shell "$window")"
 wide=$((WIDTH / 3)) top=$((34 + 8))
 # The editor: letters are 7.2 points wide, lines 18 high, and the text starts after 6 letters and 4 points.
 at() { echo $((2 * wide + 2 + 47 + $1 * 72 / 10)) $((top + 9 + $2 * 18)); }
+fresh; type 'const a'; keys ctrl+a; want 'Ctrl, Shift and C: plain text here' 'const a' "$(copied ctrl+shift+c)"
 fresh; type 'one two one'; keys ctrl+f; type two; keys Escape; want 'Ctrl and F finds a word, Escape ends it' two "$(copied)"
 
 fresh; type 'alpha beta'; keys Return; type 'gamma delta'
