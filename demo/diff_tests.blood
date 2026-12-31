@@ -1,0 +1,49 @@
+/// Changes as a user drives them, without a window.
+namespace monacula.demo.changes
+
+fn act(mut s: monacula.demo.Changes, move m: monacula.demo.DiffMsg, move cmds: ui.Cmds<monacula.demo.DiffMsg>) -> ui.Cmds<monacula.demo.DiffMsg> {
+    monacula.demo.on_diff(mut s, move m, mut cmds)
+    move cmds
+}
+
+fn changes(old: str, new: str) -> monacula.demo.Changes {
+    let s = monacula.demo.Changes.new(monacula.colors.Theme.dark(), .Two)
+    let name = std.bytes.of_str("a.ts")
+    s.review.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: name.clone(), new_path: move name }, std.bytes.of_str(old), std.bytes.of_str(new), monacula.diff.Options { layout: .Two }))
+    s.resize(ui.Size { w: 1000.0, h: 600.0 })
+    s
+}
+
+fn text_of(s: monacula.demo.Changes, side: monacula.diff_view.Side) -> str {
+    let t = s.review.sheet(0).code(side).text()
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    b.to_str() ?? ""
+}
+
+fn key(mut s: monacula.demo.Changes, mut w: ui.Scene<monacula.demo.DiffMsg>, k: ui.KeyIn, mods: ui.Mods) { w.input_with(mut s, .Key { key: k, mods }, monacula.demo.draw_diff, act) }
+
+test "click into the new text, type, undo, find, and reject with a button" {
+    let s = changes("one\ntwo\nthree\n", "one\n2\nthree\n")
+    let w = ui.Scene.open<monacula.demo.DiffMsg>(256, 1000.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, monacula.demo.draw_diff)
+    // Behind the second line, below the title and the head, and left of the buttons.
+    let y = monacula.demo.HEAD + 32.0 + 18.0 + 9.0
+    w.input_with(mut s, .Down { x: 700.0, y }, monacula.demo.draw_diff, act)
+    w.input_with(mut s, .Up { x: 700.0, y }, monacula.demo.draw_diff, act)
+    assert s.review.writes_in() == .Some(0)
+    for t in ["0", "0"] { w.input_with(mut s, .Commit { text: t.clone() }, monacula.demo.draw_diff, act) }
+    assert text_of(s, .New) == "one\n200\nthree\n"
+    key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert text_of(s, .New) == "one\n2\nthree\n"
+    key(mut s, mut w, .Char { ch: 'f' }, ui.Mods { cmd: true })
+    w.input_with(mut s, .Commit { text: "two" }, monacula.demo.draw_diff, act)
+    assert text_of(s, .New) == "one\n2\nthree\n" && s.title() == "find: two : 1 of 1"
+    key(mut s, mut w, .Escape, ui.Mods {})
+    key(mut s, mut w, .Char { ch: 'r' }, ui.Mods { cmd: true })
+    assert s.review.is_wrapped()
+    key(mut s, mut w, .F { n: 7u8 }, ui.Mods {})
+    key(mut s, mut w, .Backspace, ui.Mods { cmd: true, shift: true })
+    assert text_of(s, .New) == "one\ntwo\nthree\n" && s.title().contains("0 accepted, 1 rejected")
+}
