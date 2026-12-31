@@ -32,6 +32,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
+| `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 ## Main types
@@ -372,6 +373,7 @@ ui event ──> Event ──┬─> Pane.finish  text of an input method that t
 - `Pane.top` and `left` are `f64`: `f32` loses pixels in a file with a million lines.
 - Sideways, scrolling stops at the end of the widest line on screen, not of the whole text: the view does not know the other lines. Scrolling up or down never moves the text sideways.
 - Attach input handlers after the container closes. Inside it they do nothing.
+- Escape comes to the app as an `Event`, the pane does nothing with it. Left to `ui`, it takes the focus away, and a search in the app never ends.
 
 ### Rows
 
@@ -465,6 +467,32 @@ click on a sign ──> Code.find_blocks, in steps ──> Fold: line, last line
 | The other bracket, a million lines away: one step | 495 | 816 | 205 | 226 |
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
+
+## Systems
+
+`text`, `colors`, `languages`, `code`, `diff`, `find`, `themes` and `zed-theme` hold no system code. `tools/layers.sh` runs them here and as WebAssembly without a single import, over whole, edited, undone and streamed text in all languages, a search, diffs and patches: both must give the same number. For Windows x86-64, Linux arm64 and macOS arm64 it stops at machine code: the linker needs files of those systems.
+
+- **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows, `view/acts.blood` has a table for them. The page takes that table too, `keys.ts` turns the keys of a Mac into it.
+- **Double click.** Windows tells of a mouse move after each press, so a word just selected must stay when the mouse has not moved: `view.Drag` does that.
+- **Fonts.** `ui` on Linux knows one font for letters that the first one lacks, without Chinese. `Look.wide_face` names a font for wide letters; the demo sets it on Linux only.
+- **Web.** `web.blood` runs the demo as it is and gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps. `ui` draws again only after an event that reaches the demo; text, size and letters come from the page past `ui`, so each ends with a message. Moves and wheel wait for the next picture, and any other event first sends what waits.
+
+- **Windows.** Blood links with VCRUNTIME140.dll, which not every Windows has. The job puts static libraries under the names the linker looks for, so the demo needs only what Windows brings, and stops if that DLL is back.
+
+What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
+
+The page in Chrome without a window and without a graphics card, AMD EPYC 9645, shared, 1440 x 900, 200 frames, one run, not under the rules of the other times:
+
+| What | Program | Drawing | Together | 99% |
+|---|---:|---:|---:|---:|
+| A typed letter | 1.0 ms | 1.4 ms | 2.4 ms | 3.4 ms |
+| Wheel, 3 lines | 0.8 ms | 1.7 ms | 2.5 ms | 3.6 ms |
+
+"Drawing" is the time of the calls to the canvas. What Chrome does after them, until the picture is on screen, is not measured.
+
+From the first byte of the page: program loaded after 40 ms, first picture after 108 ms, with the server on the same machine (30 to 60 and 77 to 148 ms over all runs). `demo.wasm` is 3.6 MB, 1.36 MB with gzip, with all 192 languages and 71 themes; `page.js` 12 KB.
+
+Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 
 ## Find
 
@@ -1011,7 +1039,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 10 packages
+sh tools/test.sh    # blood test, all 11 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -1020,7 +1048,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 331 pass on Linux. On the Mac those of `view`, `diff-view` and `demo`, before the last three came: 150 |
+| `tools/test.sh` | 345 pass on Linux and on Windows. On the Mac those of `view`, `diff-view` and `demo`, before the last ones came: 150 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |

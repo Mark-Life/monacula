@@ -7,7 +7,17 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 ## State
 
-Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
+Early. Typing, selection, mouse and clipboard work on four systems:
+
+| System | State | Missing |
+|---|---|---|
+| macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
+| Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
+| Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
+| Web, Wasm | Check in Chrome 33 of 33, first picture after 0.1 s. A key takes 2.4 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
+| Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
+
+![The demo under Linux, in Chrome and under Windows](docs/platforms.png)
 
 Input methods (Chinese, Japanese), dead keys and a tree for screen readers are there. Nobody has listened to it with VoiceOver yet: [docs/voiceover-test.md](docs/voiceover-test.md). In Arabic words the caret stands only near its letter.
 
@@ -26,6 +36,7 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
+| `web` | `monacula.web` | The demo in a browser |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
 How it works and measured times: [DESIGN.md](DESIGN.md).
@@ -202,6 +213,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 ```sh
 sh tools/test.sh   # unit tests of all packages
 sh tools/gate.sh   # colors and code against Pierre, patches against git
+sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
 
@@ -224,6 +236,8 @@ blood build monacula.demo.main -o .deps/demo
 .deps/demo docs/sample/queue.ts docs/sample/answer.md                    # a window
 .deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
 ```
+
+On Linux and Windows press Ctrl where this text says Command, and Alt for Option. The usual keys of these systems work: Ctrl and Left for a word, Ctrl and Home, Ctrl and Y, Shift and Insert.
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
@@ -261,7 +275,27 @@ git diff > .deps/a.patch && .deps/demo --diff .deps/a.patch
 
 Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file.
 
-On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
+### Linux
+
+`ui` needs the headers of Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig and D-Bus, and [wgpu-native v29](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/README.md). Blood takes headers only from the usual system folders ([issue](https://github.com/anomalyco/blood/issues/2922)). Chinese, Japanese and Korean need the font Noto Sans Mono CJK.
+
+```sh
+sh tools/window.sh .deps/demo    # keys, mouse, wheel and clipboard, in an X server of its own without a screen
+```
+
+### Windows
+
+Blood needs Clang and the Windows SDK; from another system the program cannot be linked. [This job](.github/workflows/windows.yml) builds it and runs `tools/window.ps1`. To try it by hand: [docs/windows-test.md](docs/windows-test.md).
+
+### Web
+
+```sh
+sh web/build.sh .deps/web    # needs wasm-ld and Bun
+bun web/serve.ts .deps/web
+bun web/check.ts .deps/web   # the check, in a Chrome without a window
+```
+
+The browser keeps Ctrl and T for itself, and Ctrl and F. In the page the keys of the demo take Alt, on a Mac Control.
 
 ## Times without a window
 

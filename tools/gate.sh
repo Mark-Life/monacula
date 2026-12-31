@@ -1,5 +1,5 @@
 #!/bin/sh
-# Colors and code against Pierre, patches against git: fetches Pierre into .deps, makes the cases, builds the checkers, runs them.
+# Colors and code against Pierre, patches against git, and the packages without a window as WebAssembly: fetches Pierre into .deps, makes the cases, builds the checkers, runs them.
 set -eu
 cd "$(dirname "$0")/.."
 sh tools/pierre.sh
@@ -23,4 +23,5 @@ done
 # Prints only: a busy machine gives false alarms.
 .deps/build/check/check slope 1 20
 sh diff/tools/gate.sh .deps/build/diff $(git -C .deps/pierre ls-files | grep -E '\.(ts|md|json|wat)$' | sed 's|^|.deps/pierre/|' | xargs ls -d 2>/dev/null | head -400)
+sh tools/layers.sh
 echo "gate: passed"

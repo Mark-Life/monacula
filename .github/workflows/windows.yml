@@ -1,0 +1,78 @@
+name: Windows
+
+# Builds, tests and tries the demo on Windows. By hand, or when a push changes this file or the window check.
+on:
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/windows.yml, tools/window.ps1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: blood-0.0.28-windows-x86_64.zip
+  BLOOD_SHA256: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+
+jobs:
+  demo:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Blood 0.0.28
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.28/$BLOOD"
+          echo "$BLOOD_SHA256  $BLOOD" | sha256sum -c
+          7z x -y -bso0 -oblood "$BLOOD"
+          cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >>"$GITHUB_PATH"
+      - name: Tools
+        run: blood --version; clang --version; which lld-link
+      - name: Demo, for a Windows without VCRUNTIME140.dll
+        run: |
+          mkdir -p out
+          # Not every Windows has VCRUNTIME140.dll, so that part of the C runtime goes into the program.
+          # The linker looks first in this folder: here the static libraries stand in for the others.
+          # The rest, ucrt, is a part of Windows and stays outside.
+          trap 'rm -f msvcrt.lib vcruntime.lib libucrt.lib' EXIT
+          lib=$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/lib/x64 | sort -V | tail -1)
+          cp "$lib/libcmt.lib" msvcrt.lib
+          cp "$lib/libvcruntime.lib" vcruntime.lib
+          cp "$(ls "/c/Program Files (x86)/Windows Kits/10/Lib"/*/ucrt/x64/ucrt.lib | sort -V | tail -1)" libucrt.lib
+          blood build monacula.demo.main -o out/monacula-demo.exe
+          objdump -p out/monacula-demo.exe | grep 'DLL Name' | tee dlls.txt
+          grep -qi kernel32 dlls.txt
+          ! grep -iE 'vcruntime|msvcp' dlls.txt
+          cp docs/sample/queue.ts docs/sample/answer.md out
+          cp docs/sample/before/queue.ts out/queue-old.ts
+          cp LICENSE NOTICE licenses/*.txt out
+          cp themes/NOTICE.md out/NOTICE-themes.md
+      - name: Unit tests
+        if: always()
+        run: sh tools/test.sh
+      - name: Frames without a window
+        if: always()
+        run: |
+          out/monacula-demo.exe --try docs/sample/queue.ts docs/sample/answer.md
+          out/monacula-demo.exe --time docs/sample/queue.ts docs/sample/answer.md
+          out/monacula-demo.exe --shot out/shot.png docs/sample/queue.ts docs/sample/answer.md
+      - name: Keys, mouse, wheel and clipboard in a window
+        if: always()
+        shell: pwsh
+        run: tools/window.ps1 out/monacula-demo.exe out/window.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: monacula-demo-windows
+          path: out
+          retention-days: 90
