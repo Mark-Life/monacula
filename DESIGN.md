@@ -32,7 +32,7 @@ files ──> text                       (add-on: open, safe save, drafts of uns
 
 diff-view ──> diff, editor, find     (add-on: changes of many files; the core does not know it)
 
-demo, app ──> host ──> view          (the loop of a window, fonts for code, what the user has set)
+demo, app ──> host ──> editor        (the loop of a window, the clipboard, fonts for code, what the user has set)
 
 window ──> editor, host              (add-on: a whole window in a few lines; examples/ use it)
 diff-window ──> window, diff-view    (add-on: the same for changes)
@@ -59,7 +59,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
-| `host` | `monacula.host` | `view`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
+| `host` | `monacula.host` | `view`, `editor`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `window` | `monacula.window` | `text`, `colors`, `code`, `view`, `editor`, `host`, `ui`, `ui.app` | own C code, `diff-view`, being used by the core |
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
@@ -70,7 +70,9 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 
 Packages name each other without a folder: Blood refuses a package from outside whose `package.blood` has a path in it, and finds the others in `workspace.blood`. Blood takes only the folder of a package, so each has a copy of its licenses. `bun tools/release.ts` checks both.
 
-A window has one part that knows time and the system: `run` of `monacula.window`. `Page` and `Changes` have the same calls: `put`, `draw`, `on`, `turn`. Only `turn` sees the window, so all else can be tested without one. So the clipboard has to wait for it, and all events that come after a copy or a paste wait too: a cut, a paste and letters of one slow moment keep their order. `run` opens the window and gives the focus before its first turn: `ui` draws and then reads keys in one turn, so with a slow first frame all keys typed until then would be lost. `diff-window` is apart from `window`, or an app that only shows a file would fetch the packages for diffs too.
+A window has one part that knows time and the system: `run` of `monacula.window`. `Page` and `Changes` have the same calls: `put`, `draw`, `on`, `turn`. Only `turn` sees the window, so all else can be tested without one. So the clipboard has to wait for it, and all events that come after a copy or a paste wait too: a cut, a paste and letters of one slow moment keep their order. `run` opens the window and gives the focus before its first turn: `ui` draws and then reads keys in one turn, so with a slow first frame all keys typed until then would be lost. The demo does the same.
+
+An app with a loop of its own asks the clipboard in the event that wants it, as `ui` does for its fields: `on` of the demo and the app takes a closure with `host.Board`. Nothing has to wait then, and all that comes next, also a save or a close, finds the pasted text. `Board` lives for one turn and asks a clipboard that did not answer only once: under X11 each question costs 0.1 s, and a held Ctrl and V made the window stand still for 4 s. `diff-window` is apart from `window`, or an app that only shows a file would fetch the packages for diffs too.
 
 ## Main types
 
