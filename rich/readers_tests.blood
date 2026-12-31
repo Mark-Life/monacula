@@ -1,0 +1,132 @@
+/// Small strict readers: they know what HTML5 and RTF say about the few signs used here, and stop at all else.
+namespace monacula.rich
+
+@derive(Copy, Eq)
+struct Seen { c: u32, ink: monacula.colors.Ink }
+
+const SIGNS: [(str, u32); 4] = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&#13;", '\r')]
+
+fn is_at(b: [u8], i: u64, s: str) -> bool { i + s.len() <= b.len && b[i..i + s.len()] == std.bytes.of_str(s).view_of() }
+
+fn after(b: [u8], i: u64, s: str) -> u64 { assert is_at(b, i, s); i + s.len() }
+
+/// The number at `i`, and where it ends.
+fn digits(b: [u8], from: u64) -> (u32, u64) {
+    let (n, i) = (0u32, from)
+    while i < b.len && std.text.is_ascii_digit(b[i]) { n = n * 10 + (b[i] - '0').to_u32(); i += 1 }
+    (n, i)
+}
+
+fn hex_color(s: str) -> monacula.colors.Rgb {
+    let n: u32 = 0
+    for x in std.bytes.of_str(s) { n = n * 16 + (if x <= '9' { x - '0' } else { x - 'a' + 10 }).to_u32() }
+    monacula.colors.Rgb.hex(n)
+}
+
+/// A style adds to that of the outer tag, as in a browser.
+fn style_ink(style: str, outer: monacula.colors.Ink) -> monacula.colors.Ink {
+    let ink = outer
+    for part in style.split(";") {
+        if part.starts_with("color:#") { ink.color = hex_color(part[7..13]) }
+        if part == "font-weight:bold" { ink.bold = true }
+        if part == "font-style:italic" { ink.italic = true }
+        if part == "text-decoration:underline" { ink.underline = true }
+    }
+    ink
+}
+
+/// Any `<` that does not start one of the three known tags fails, and any `&` that is not a known sign.
+fn read_html(s: str) -> Vec<Seen> {
+    let b = std.bytes.of_str(s)
+    let i = after(b, 0, "<meta charset=\"utf-8\"><pre style=\"")
+    let shut = s.find_from("\">", i) catch { NotFound => 0 }
+    let plain = style_ink(s[i..shut], monacula.colors.Ink {})
+    let ink = plain
+    i = shut + 2
+    if i < b.len() && b[i] == '\n' { i += 1 }
+    let out: Vec<Seen> = []
+    let inside = false
+    loop {
+        if is_at(b, i, "</pre>") { assert !inside && i + 6 == b.len(); return out }
+        if is_at(b, i, "</span>") { assert inside; inside = false; ink = plain; i += 7; continue }
+        if b[i] == '<' {
+            assert !inside
+            i = after(b, i, "<span style=\"")
+            let end = s.find_from("\">", i) catch { NotFound => 0 }
+            for x in b.view_of()[i..end] { assert std.text.is_ascii_alnum(x) || x is ':' | ';' | '#' | '-' }
+            ink = style_ink(s[i..end], plain)
+            inside = true
+            i = end + 2
+            continue
+        }
+        if b[i] == '&' {
+            let hit = false
+            for x in SIGNS { if is_at(b, i, x.0) { out.push(Seen { c: x.1, ink }); i += x.0.len(); hit = true; break } }
+            assert hit
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        assert d.c != 0 && d.c != '\r'
+        out.push(Seen { c: d.c, ink })
+        i += d.len
+    }
+}
+
+/// Groups, the table of colors, and the words used here.
+fn read_rtf(s: str) -> Vec<Seen> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<Seen> = []
+    let table: Vec<monacula.colors.Rgb> = []
+    let i = after(b, (s.find("{\\colortbl;") catch { NotFound => 0 }), "{\\colortbl;")
+    while b[i] != '}' {
+        let (red, a) = digits(b, after(b, i, "\\red"))
+        let (green, z) = digits(b, after(b, a, "\\green"))
+        let (blue, e) = digits(b, after(b, z, "\\blue"))
+        table.push(monacula.colors.Rgb { r: red.to_u8(), g: green.to_u8(), b: blue.to_u8() })
+        i = after(b, e, ";")
+    }
+    i = after(b, i, "}{\\*\\expandedcolortbl;")
+    while b[i] != '}' { i += 1 }
+    i += 1
+    let ink = monacula.colors.Ink {}
+    let outer: Vec<monacula.colors.Ink> = []
+    let high: u32 = 0
+    while i + 1 < b.len() {
+        let x = b[i]
+        assert x < 128 && (x >= 32 || x == '\n')
+        i += 1
+        if x == '\n' { continue }
+        if x == '{' { outer.push(ink); continue }
+        if x == '}' { ink = outer.pop() catch { NotFound => ink }; continue }
+        if x != '\\' { out.push(Seen { c: x.to_u32(), ink }); continue }
+        if b[i] is '\\' | '{' | '}' { out.push(Seen { c: b[i].to_u32(), ink }); i += 1; continue }
+        let from = i
+        while std.text.is_ascii_alpha(b[i]) { i += 1 }
+        let word = s[from..i]
+        let below = b[i] == '-'
+        if below { i += 1 }
+        let (n, end) = digits(b, i)
+        i = end
+        if word == "u" {
+            i = after(b, i, "?")
+            let u = if below { 0x1_0000 - n } else { n }
+            if u >= 0xd800 && u < 0xdc00 { high = u; continue }
+            let c = if u >= 0xdc00 && u < 0xe000 { 0x1_0000 + ((high - 0xd800) << 10) + (u - 0xdc00) } else { u }
+            out.push(Seen { c, ink })
+            continue
+        }
+        if b[i] == ' ' { i += 1 }
+        match word {
+            "par" => out.push(Seen { c: '\n', ink })
+            "tab" => out.push(Seen { c: '\t', ink })
+            "cf" => ink.color = table[n.to_u64() - 1]
+            "b" => ink.bold = true
+            "i" => ink.italic = true
+            "ul" => ink.underline = true
+            "deftab" | "pard" | "pardeftab" | "f" | "fs" | "cb" | "chshdng" | "chcbpat" => ()
+            _ => assert false
+        }
+    }
+    assert b[i] == '}' && outer.is_empty()
+    out
+}

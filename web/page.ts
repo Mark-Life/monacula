@@ -1,6 +1,6 @@
 // The page around the demo: brings events in, asks for frames, and draws at most once for each refresh of the screen.
 import { ABI_VERSION, EV, FLAG_HAS_DEADLINE, FLAG_ANIMATING, HEADER, HEADER_BYTES, HEADER_WORDS, STRIDE } from './ui/abi.js'
-import { keyOf } from './keys.ts'
+import { keyOf, mac } from './keys.ts'
 import { cellOf, paint, type Plane } from './paint.ts'
 
 const canvas = document.querySelector('canvas')!
@@ -132,18 +132,29 @@ function text(s: string, typed: boolean) {
   log.work += performance.now() - from
   if (taken) step()
 }
-function selected(): string {
-  const { at, n } = input.read(e.web_selected)
+function given(what: typeof e.web_selected): string {
+  const { at, n } = input.read(what)
   return decoder.decode(new Uint8Array(e.memory.buffer, at, n))
 }
+/** The next copy takes the colors along. */
+let colors = false
 function clip(ev: ClipboardEvent) {
-  const s = selected()
+  const s = given(e.web_selected)
   if (s) ev.clipboardData!.setData('text/plain', s)
+  if (s && colors) ev.clipboardData!.setData('text/html', given(e.web_html))
   ev.preventDefault()
 }
 
 typed.addEventListener('keydown', ev => {
   if (ev.isComposing || ev.keyCode === 229) return
+  // Like the other keys of the demo: Alt, on a Mac Control.
+  if (ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
+    ev.preventDefault()
+    colors = true
+    document.execCommand('copy')
+    colors = false
+    return
+  }
   const key = keyOf(ev)
   if (!key) return
   ev.preventDefault()

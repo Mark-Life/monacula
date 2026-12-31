@@ -8,8 +8,8 @@ cd "$(dirname "$0")/.."
 dir=.deps/build/$(basename "$out")
 rm -rf "$dir"
 mkdir -p "$dir"
-cp -R text notes diff colors languages code themes zed-theme find view editor diff-view hints lsp lsp-run demo bench package.lock "$dir"
-members='"text", "notes", "diff", "colors", "languages", "code", "themes", "zed-theme", "find", "view", "editor", "diff-view", "hints", "lsp", "lsp-run", "demo", "bench"'
+cp -R text notes diff colors languages code themes zed-theme find view editor diff-view hints lsp lsp-run rich rich-copy demo bench package.lock "$dir"
+members='"text", "notes", "diff", "colors", "languages", "code", "themes", "zed-theme", "find", "view", "editor", "diff-view", "hints", "lsp", "lsp-run", "rich", "rich-copy", "demo", "bench"'
 if [ -n "$own" ]; then
     cp -R "$own" "$dir/pkg"
     members="$members, \"pkg/**\""

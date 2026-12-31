@@ -1,0 +1,126 @@
+namespace monacula.rich
+
+const BITS: [str; 30] = [
+    "</pre>", "<script>", "</span>", "&amp;", "&", "<", "\">", "<!-- ", "{\\rtf1", "\\par ", "}", "{", "\\", "\\u8364?", "\n", "\r\n", "\r", "\t", "\u{0}", "\u{1}",
+    "日本", "é", "👩‍💻", "\u{ffff}", "\u{202e}", "const x = ", "\"str\"", "/* c */", "# t *i* **b** <http://a.b>\n", "`"
+]
+const BROKEN: [u8; 5] = [0xff, 0xe6, 0x97, 0x80, 0xf0]
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed * 6364136223846793005 + 1442695040888963407; (seed >> 33) % n }
+
+fn colored(lang: str, b: [u8]) -> monacula.code.Code {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named(lang) ?? monacula.colors.PLAIN, b.to_vec())
+    let e = monacula.colors.Engine.new()
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 40 }, 65_536) {}
+    c
+}
+
+/// The slow way: each letter asks for its token.
+fn wanted(c: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    let plain = theme.ink(monacula.colors.NONE)
+    let bare = monacula.colors.Ink { color: plain.color }
+    for k in 0..parts.len {
+        if k > 0 { out.push(Seen { c: '\n', ink: bare }) }
+        let b: Vec<u8> = []
+        c.text().read(parts[k], mut b)
+        let at = parts[k].from
+        // One broken letter at a time, as long as the reader of UTF-8 takes it.
+        let i: u64 = 0
+        while i < b.len() {
+            let n = c.text().line_of(at + i)
+            let line = c.text().line(n)
+            if b[i] == '\n' { out.push(Seen { c: '\n', ink: bare }); i += 1; continue }
+            if b[i] == '\r' && i + 1 < b.len() && b[i + 1] == '\n' { i += 1; continue }
+            let end = i + 1
+            while end < b.len() && b[end] & 0xc0 == 0x80 { end += 1 }
+            let place = c.token_at(n, at + i - line.from)
+            let ink = if place.k < c.tokens(n).len { theme.ink(c.tokens(n)[place.k].kind()) } else { plain }
+            for x in std.text.from_utf8_lossy(b.view_of()[i..end]).chars() { let u: u32 = x; out.push(Seen { c: if u == 0 { 0xfffd } else { u }, ink }) }
+            i = end
+        }
+    }
+    out
+}
+
+fn same(a: Vec<Seen>, b: Vec<Seen>, name: str) {
+    if a == b { return }
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { dbg((name.clone(), i, a[i].c, b[i].c)); break } }
+    dbg((a.len(), b.len()))
+    assert false
+}
+
+fn check(c: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme) {
+    let r = of(c, parts, theme, Options {})
+    let want = wanted(c, parts, theme)
+    same(want, read_html(r.html), "html")
+    same(want, read_rtf(r.rtf), "rtf")
+}
+
+test "random texts come back with their colors" {
+    let styled = monacula.colors.Theme.dark()
+    styled.set_ink(monacula.colors.NONE, monacula.colors.Ink { color: styled.text(), bold: true, italic: true, underline: true })
+    let themes = [monacula.colors.Theme.dark(), styled]
+    let seed: u64 = 7
+    for round in 0..300u64 {
+        let theme = themes[round / 4 % 2].clone()
+        let b: Vec<u8> = []
+        for _ in 0..next(mut seed, 40) {
+            if next(mut seed, 12) == 0 { b.push(BROKEN[next(mut seed, 5)]) } else { b.push_bytes(std.bytes.of_str(BITS[next(mut seed, BITS.len)])) }
+        }
+        let c = colored((["typescript", "markdown", "html", "plaintext"])[round % 4], b)
+        check(c, [whole(c)], theme)
+        // Any places, also in the middle of a letter or of a line break.
+        let parts: Vec<monacula.text.Range> = []
+        let at: u64 = 0
+        while at < b.len() { let to = std.num.min(at + 1 + next(mut seed, 30), b.len()); parts.push(monacula.text.Range { from: at, to }); at = to + next(mut seed, 9) }
+        check(c, parts, theme)
+        // Typed since the last work: old colors that moved, and halves of letters that meet.
+        for _ in 0..4u64 {
+            let from = next(mut seed, c.text().len() + 1)
+            let _ = c.edit(monacula.text.Range { from, to: from + next(mut seed, 3) }, [BROKEN[next(mut seed, 5)], BROKEN[next(mut seed, 5)]])
+            check(c, [whole(c)], theme)
+        }
+    }
+}
+
+test "markup, styles and options" {
+    let c = colored("markdown", std.bytes.of_str("# T\n\n**b** _i_ a<b"))
+    let theme = monacula.colors.Theme.plain("t", true, .hex(0x102030), .hex(0xffffff))
+    let _ = theme.paint("title", monacula.colors.Ink { color: .hex(0xff0000), bold: true, underline: true })
+    let o = Options { face: "My Font';{}\\\"<", size_pt: 12.5, tab: 2 }
+    let r = of(c, [monacula.text.Range { from: 0, to: 3 }], theme, o)
+    assert r.html == "<meta charset=\"utf-8\"><pre style=\"margin:0;font-family:'My Font',monospace;font-size:12.5px;tab-size:2;white-space:pre;color:#ffffff;background-color:#102030\"><span style=\"color:#ff0000;font-weight:bold;text-decoration:underline\"># T</span></pre>"
+    assert r.rtf.contains("\\fcharset0 My Font;}") && r.rtf.contains("\\fs25") && r.rtf.contains("\\cb2") && r.rtf.contains("\\b\\ul ")
+    o.ground = false
+    let bare = of(c, [whole(c)], theme, o)
+    assert !bare.html.contains("background") && !bare.rtf.contains("\\cb")
+    assert bare.html.contains("a&lt;b")
+    let file = page("</title><script>", theme, r.html)
+    assert file.contains("<title>&lt;/title&gt;&lt;script&gt;</title>") && file.contains(r.html)
+}
+
+test "the first line break of a pre stays" {
+    let c = colored("plaintext", std.bytes.of_str("\r\na"))
+    assert html(c, [whole(c)], .dark(), Options {}).ends_with("\">\n\na</pre>")
+}
+
+test "too large: plain text alone" {
+    let b: Vec<u8> = []
+    for _ in 0..200 { b.push_bytes(std.bytes.of_str("const a = \"日本\"\n")) }
+    let c = colored("typescript", b)
+    let full = of(c, [whole(c)], .dark(), Options {})
+    for most in [0u64, 100, b.len(), full.html.len() - 1, full.html.len(), full.rtf.len() - 1, full.rtf.len()] {
+        let r = of(c, [whole(c)], .dark(), Options { most })
+        assert r.text == full.text
+        assert r.html == (if most >= full.html.len() { full.html.clone() } else { "" }) && r.rtf == (if most >= full.rtf.len() { full.rtf.clone() } else { "" })
+    }
+}
+
+test "nothing, places behind the end, sizes of no use" {
+    let c = colored("typescript", std.bytes.of_str("let a"))
+    let r = of(c, [], .light(), Options { size_pt: 0.0 / 0.0, tab: 0, face: "" })
+    assert r.text.is_empty() && read_html(r.html).is_empty() && read_rtf(r.rtf).is_empty()
+    check(c, [monacula.text.Range { from: 3, to: std.u64.MAX }, monacula.text.Range { from: 9, to: 12 }, monacula.text.Range { from: 4, to: 2 }], .light())
+}

@@ -38,6 +38,8 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `hints` | `monacula.hints` | Add-on: a list for completion and a box for messages |
 | `lsp` | `monacula.lsp` | Add-on: talks to language servers; bytes in, bytes out |
 | `lsp-run` | `monacula.lsp_run` | Add-on: runs a language server on a thread of its own |
+| `rich` | `monacula.rich` | Add-on: code with its colors as HTML and as RTF |
+| `rich-copy` | `monacula.rich_copy` | Add-on: puts that on the clipboard of macOS and Windows |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `vscode-theme` | `monacula.vscode_theme` | Add-on: reads VS Code theme files |
@@ -153,6 +155,24 @@ e.options.close_quotes = false                                      // also clos
 | Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
 
 Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 0.6 ms on an M4, the slowest command 12 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
+
+## Copy with colors
+
+![Code pasted into a page, from a dark and from a light theme](docs/rich.png)
+
+```blood
+let _ = code.work(mut engine, lines, 1_048_576)                                      // colors what nobody has seen yet
+let r = monacula.rich.of(code, parts, theme, monacula.rich.Options { face: "Menlo", size_pt: 13.0 })     // r.text, r.html, r.rtf
+if !monacula.rich_copy.put(r) { let _ = window.clipboard_write(r.text) }             // on Linux always the plain text
+```
+
+`parts` are ranges of the text, such as the selections of all carets. An app that knows no colors still gets the plain text. `ground: false` leaves out the ground of the theme. HTML or RTF over 4 MB (`most`) is left out. `monacula.rich.page` makes a file of it. For a diff: `review.sheet(i).code(.New)` is the text of one side.
+
+| System | Plain text | HTML | RTF |
+|---|---|---|---|
+| macOS, Windows | yes | yes | yes |
+| Web | yes | yes | no |
+| Linux | yes | no | no |
 
 ## Editing, for everyone
 
@@ -305,6 +325,8 @@ sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and mach
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
 
+`sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
+
 The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
 The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
@@ -329,6 +351,8 @@ On Linux and Windows press Ctrl where this text says Command, and Alt for Option
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
+Command, Shift and C copies with colors; Command and C copies plain text, as always. In the browser it is Alt, Shift and C, on a Mac Control, Shift and C.
+
 Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression. Tab goes to the words that replace: Enter replaces a hit, Command and Enter all.
 
 On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
@@ -346,6 +370,12 @@ A file with a language server. The program and its arguments are one word for th
 ```
 
 Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats. The help for a call stays open while you type its arguments. Page Up and Page Down go through a long box, Escape closes it.
+
+A file as a page with its colors:
+
+```sh
+.deps/demo --theme light --html page.html docs/sample/queue.ts
+```
 
 An answer in Markdown that arrives bit by bit, with blocks of code:
 
