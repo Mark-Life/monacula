@@ -24,30 +24,32 @@ static NSView *text_view(NSView *v) {
     return nil;
 }
 
-// The icon comes from the disk, and it would hold up the first picture of the window: so a moment later.
-static void give_icon(NSWindow *w) {
-    NSURL *file = w.representedURL;
-    if (!file) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+static void later(double ms, dispatch_queue_t on, dispatch_block_t work) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms * NSEC_PER_MSEC)), on, work); }
+
+// The icon comes from the disk.
+static void name_file(NSWindow *w, NSURL *file) {
+    if (file == w.representedURL || [file isEqual:w.representedURL]) return;
+    w.representedURL = file;
+    if (file) later(0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:file.path];
-        dispatch_async(dispatch_get_main_queue(), ^{ if ([w.representedURL isEqual:file]) [w standardWindowButton:NSWindowDocumentIconButton].image = icon; });
+        later(0, dispatch_get_main_queue(), ^{ if ([w.representedURL isEqual:file]) [w standardWindowButton:NSWindowDocumentIconButton].image = icon; });
     });
 }
 
-// Once for each change, the first time before the window is seen. `path`: empty for a text without a file.
+// Once for each change. `path`: empty for a text without a file. A new window gets it a moment after its first picture, or that would come later.
 void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed) {
     @autoreleasepool {
         NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
         if (!w) return;
         NSURL *file = n ? [NSURL fileURLWithPath:[[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding] ?: @"" isDirectory:NO] : nil;
-        w.titleVisibility = NSWindowTitleVisible;
         w.documentEdited = changed != 0;
-        if (file != w.representedURL && ![file isEqual:w.representedURL]) { w.representedURL = file; give_icon(w); }
         NSView *v = text_view(w.contentView);
-        if (!v || v.registeredDraggedTypes.count) return;
+        if (!v || v.registeredDraggedTypes.count) { name_file(w, file); return; }
         class_addMethod(v.class, @selector(draggingEntered:), (IMP)entered, "Q@:@");
         class_addMethod(v.class, @selector(performDragOperation:), (IMP)dropped, "B@:@");
         [v registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        NSURL *none = w.representedURL;
+        later(50, dispatch_get_main_queue(), ^{ if (w.representedURL == none) name_file(w, file); });
     }
 }
 
