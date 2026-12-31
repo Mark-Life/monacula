@@ -224,6 +224,27 @@ static void check(void) {
     wheel(x, 200, 2, 0, 0, true); nap(0.3); printf("C\tnote\twheel, two notches down\ttop %.1f\n", seen.top);
 }
 
+// The new side with its caret: `seen.anchor` is the length of the text then.
+static void edit_changes(double top) {
+    NSEventModifierFlags cmd = NSEventModifierFlagCommand, shift = NSEventModifierFlagShift;
+    wheel(places.file + 50, 200, -100000, 0, 2, false); nap(0.12);
+    press(places.file + 5 * places.cell, top + 1.5 * places.row, 1); nap(0.12);
+    uint64_t high = seen.len, n = seen.anchor, at = seen.caret;
+    printf("C\t%s\ta click puts the caret into the new text\tbyte %llu of %llu\n", n > 300 && at > 5 ? "ok" : "BAD", at, n); bad += !(n > 300 && at > 5);
+    key(7, @"x", 0, false); expect("a letter", high, n + 1, at + 1);
+    compose(@"\u304b"); nap(0.05); expect_place("the list of an input method", places.file + 6 * places.cell, top + places.row);
+    commit(@"\u304b"); expect("its text", high, n + 4, at + 4);
+    key(36, @"\r", 0, false); expect("a new line is a new row", high + (uint64_t)places.row, n + 5, at + 5);
+    for (int i = 0; i < 4 && seen.anchor != n; i++) { key(6, @"z", cmd, false); nap(0.12); }
+    expect("command and z, some times", high, n, at);
+    key(98, @"\uf70a", NSEventModifierFlagFunction, false); nap(0.12);
+    key(51, @"\x7f", cmd | shift, false); nap(0.12);
+    printf("C\t%s\tthe change is put back\t%llu bytes, before %llu\n", seen.anchor != n ? "ok" : "BAD", seen.anchor, n); bad += seen.anchor == n;
+    key(6, @"z", cmd, false); expect("and comes again", high, n, seen.caret);
+    key(15, @"r", cmd, false); nap(0.12); key(15, @"r", cmd, false); expect("wrap on and off", high, n, seen.caret);
+    key(53, @"\x1b", 0, false); nap(0.12); printf("C\t%s\tescape: the text is read again\t%llu\n", seen.anchor == 0 ? "ok" : "BAD", seen.anchor); bad += seen.anchor != 0;
+}
+
 // VIEW=changes with docs/sample/before/queue.ts and docs/sample/queue.ts, side by side. See bench/changes.blood for what `seen` and `places` hold.
 static void check_changes(void) {
     double row = places.row, head = round(row * 1.8), top = BAR + head, x = places.file + 50;
@@ -235,8 +256,8 @@ static void check_changes(void) {
     key(2, @"d", NSEventModifierFlagCommand, false); nap(0.12); expect("one column has more rows", seen.len, 0, seen.caret); bad += seen.len <= high;
     key(2, @"d", NSEventModifierFlagCommand, false); expect("side by side again", high, 0, seen.caret);
     press(places.editor - 5 * places.cell, top + 1.5 * row, 1); nap(0.12); printf("C\t%s\ta click on a number\tline %llu\n", places.lines == 2 ? "ok" : "BAD", places.lines); bad += places.lines != 2;
-    mouse(NSEventTypeLeftMouseDown, places.file + 1, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseDragged, places.file + 3 * places.cell, top + 1.5 * row, 1); nap(0.03);
-    mouse(NSEventTypeLeftMouseDragged, places.file + 6 * places.cell, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseUp, places.file + 6 * places.cell, top + 1.5 * row, 1); expect("a drag selects in one half", high, 6, seen.caret);
+    mouse(NSEventTypeLeftMouseDown, places.editor + 1, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseDragged, places.editor + 3 * places.cell, top + 1.5 * row, 1); nap(0.03);
+    mouse(NSEventTypeLeftMouseDragged, places.editor + 6 * places.cell, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseUp, places.editor + 6 * places.cell, top + 1.5 * row, 1); expect("a drag selects in one half", high, 6, seen.caret);
     nap(0.5);
     press(places.file + 20 * places.cell, top + 23.5 * row, 1); expect("a click on a bar opens its 4 lines", high + (uint64_t)(3 * row), seen.anchor, seen.caret);
     nap(0.5);
@@ -247,6 +268,7 @@ static void check_changes(void) {
     arrow(125, NSDownArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); printf("C\t%s\tnext change\trow %llu, before %llu\n", seen.caret > was ? "ok" : "BAD", seen.caret, was); bad += seen.caret <= was;
     arrow(125, NSDownArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); was = seen.caret;
     arrow(126, NSUpArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); printf("C\t%s\tthe change before\trow %llu, before %llu\n", seen.caret < was ? "ok" : "BAD", seen.caret, was); bad += seen.caret >= was;
+    edit_changes(top);
 }
 
 // Only our own window. The call is out of the SDK, but still there.
