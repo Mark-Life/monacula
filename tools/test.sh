@@ -2,4 +2,4 @@
 # Unit tests of all packages.
 set -eu
 cd "$(dirname "$0")/.."
-for p in text diff colors code zed-theme themes find view diff-view demo; do blood test "$p"; done
+for p in text diff colors languages code zed-theme themes find view diff-view demo; do blood test "$p"; done

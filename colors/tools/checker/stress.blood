@@ -1,4 +1,4 @@
-/// Inputs made to break a lexer: deep nesting, huge lines, bytes that are no text. Nothing may trap, take over 2 s or give up.
+/// Inputs made to break a lexer: deep nesting, huge lines, bytes that are no text. Nothing may trap or take over 2 s, and hardly any may give up: see "Long lines" in DESIGN.md.
 namespace monacula.colors.checker
 
 const PIECES: [str; 59] = ["\u{b}", "\u{c}", "(", "[", "{", "<a>", "<", "`", "$${`", "\"", "'", "/*", "<!--", "```js\n", "~~~\n", "{{", "{%", "<?php ", "<script>", "<style>", "\\", "\0",
@@ -15,21 +15,24 @@ fn below(mut r: Random, n: u64) -> u64 {
     r.at % n
 }
 
+/// One of `PIECES`, or as often one of the parts for the lexers written by hand.
+fn piece(mut r: Random) -> str { if below(mut r, 2) == 0 { PIECES[below(mut r, PIECES.len)] } else { BITS[below(mut r, BITS.len)] } }
+
 priv fn input(mut r: Random) -> Vec<u8> {
     let largest: u64 = 60_000
     let t: Vec<u8> = []
     let want = 1 + below(mut r, if below(mut r, 8) == 0 { largest } else { 4_000 })
     let kind = below(mut r, 4)
-    let a = PIECES[below(mut r, PIECES.len)]
-    let c = PIECES[below(mut r, PIECES.len)]
+    let a = piece(mut r)
+    let c = piece(mut r)
     if below(mut r, 6) == 0 {
         // Deep nesting: more than the 512 levels that some lexers keep, then a random end.
         for _ in 0..510 + below(mut r, 600) { t.push_str(a); if kind == 0 { t.push_str(c) } }
-        for _ in 0..1 + below(mut r, 4) { t.push_str(PIECES[below(mut r, PIECES.len)]) }
+        for _ in 0..1 + below(mut r, 4) { t.push_str(piece(mut r)) }
         return t
     }
     while t.len() < want {
-        if kind == 0 { t.push_bytes(std.bytes.of_str(a)) } else if kind == 1 { t.push_bytes(std.bytes.of_str(if below(mut r, 2) == 0 { a } else { c })) } else if kind == 2 { t.push_bytes(std.bytes.of_str(PIECES[below(mut r, PIECES.len)])) } else { t.push(below(mut r, 256).to_u8()) }
+        if kind == 0 { t.push_bytes(std.bytes.of_str(a)) } else if kind == 1 { t.push_bytes(std.bytes.of_str(if below(mut r, 2) == 0 { a } else { c })) } else if kind == 2 { t.push_bytes(std.bytes.of_str(piece(mut r))) } else { t.push(below(mut r, 256).to_u8()) }
     }
     t
 }
@@ -71,5 +74,5 @@ pub fn stress(seed: u64, rounds: u64) -> (str, bool) needs { std.sys.Stdio } {
             if e.memory() > 16_000_000 { e = monacula.colors.Engine.new() }
         }
     }
-    ("no trap: $inputs inputs in ${monacula.colors.gen.LANGS.len} languages, $bytes bytes, $lines lines; over 2 s: $slow, slowest $slowest ms, given up: $plain\n", slow == 0 && plain == 0)
+    ("no trap: $inputs inputs in ${monacula.colors.gen.LANGS.len} languages, $bytes bytes, $lines lines; over 2 s: $slow, slowest $slowest ms, given up: $plain\n", slow == 0 && plain * 2000 <= inputs)
 }

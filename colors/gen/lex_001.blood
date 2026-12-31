@@ -95,88 +95,6 @@ pub fn csCharBody(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32, se
 }
 
 @overflow(wrap)
-pub fn watStringBody(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32, seg: u32) -> u32 {
-    let seg: u32 = seg
-    let c: u32 = 0
-    let e: u32 = 0
-    let status: u32 = 0
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, quote, 1, (if (multiline == 0) { 1u32 } else { 0u32 }))
-        g.ptr = t1
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == quote) {
-            g.ptr = (g.ptr + 1)
-            status = 1
-            break
-        }
-        if (c != 92) {
-            break
-        }
-        emitTok(mut m, mut g, hl, seg, g.ptr)
-        let t2: u32 = watEscapeEnd(mut m, mut g, g.ptr)
-        e = t2
-        emitTok(mut m, mut g, 45, g.ptr, e)
-        g.ptr = e
-        if ((g.ptr == g.end) && ((g.ptr > seg) && ((m[(g.ptr - 1).to_u64()].to_u32() == 10) || (m[(g.ptr - 1).to_u64()].to_u32() == 13)))) {
-            status = 2
-        }
-        seg = g.ptr
-        continue
-    }
-    emitTok(mut m, mut g, hl, seg, g.ptr)
-    let t3: u32 = status
-    t3
-}
-
-@overflow(wrap)
-pub fn wlStringBody(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32, seg: u32) -> u32 {
-    let seg: u32 = seg
-    let c: u32 = 0
-    let e: u32 = 0
-    let status: u32 = 0
-    while true {
-        if g.fuel == 0 {
-            return 0
-        }
-        g.fuel -= 1
-        let t1: u32 = scanFindSpecial(mut m, mut g, g.ptr, g.end, quote, 1, (if (multiline == 0) { 1u32 } else { 0u32 }))
-        g.ptr = t1
-        if (g.ptr >= g.end) {
-            break
-        }
-        c = m[g.ptr.to_u64()].to_u32()
-        if (c == quote) {
-            g.ptr = (g.ptr + 1)
-            status = 1
-            break
-        }
-        if (c != 92) {
-            break
-        }
-        emitTok(mut m, mut g, hl, seg, g.ptr)
-        let t2: u32 = wlEscapeEnd(mut m, mut g, g.ptr)
-        e = t2
-        emitTok(mut m, mut g, 45, g.ptr, e)
-        g.ptr = e
-        if ((g.ptr == g.end) && ((g.ptr > seg) && ((m[(g.ptr - 1).to_u64()].to_u32() == 10) || (m[(g.ptr - 1).to_u64()].to_u32() == 13)))) {
-            status = 2
-        }
-        seg = g.ptr
-        continue
-    }
-    emitTok(mut m, mut g, hl, seg, g.ptr)
-    let t3: u32 = status
-    t3
-}
-
-@overflow(wrap)
 pub fn lexString(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32) {
     let lhs: u32 = 0
     let status: u32 = 0
@@ -202,25 +120,6 @@ pub fn csChar(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32) {
     lhs = g.ptr
     g.ptr = (g.ptr + 1)
     let t0: u32 = csCharBody(mut m, mut g, quote, multiline, hl, lhs)
-    if g.fuel == 0 {
-        return
-    }
-    status = t0
-    if ((g.streaming & ((if (g.ptr == g.eof) { 1u32 } else { 0u32 }) & ((if (status != 1) { 1u32 } else { 0u32 }) & (multiline | (if (status == 2) { 1u32 } else { 0u32 }))))) != 0) {
-        g.streamMode = 2
-        g.streamA = quote
-        g.streamB = multiline
-        g.streamHl = hl
-    }
-}
-
-@overflow(wrap)
-pub fn watString(mut m: [u8], mut g: G, quote: u32, multiline: u32, hl: u32) {
-    let lhs: u32 = 0
-    let status: u32 = 0
-    lhs = g.ptr
-    g.ptr = (g.ptr + 1)
-    let t0: u32 = watStringBody(mut m, mut g, quote, multiline, hl, lhs)
     if g.fuel == 0 {
         return
     }
@@ -492,4 +391,86 @@ pub fn streamSetNested(mut m: [u8], mut g: G, depth: u32, open: u32, close: u32,
         g.streamC = close
         g.streamHl = hl
     }
+}
+
+@overflow(wrap)
+pub fn lexHeredocArgument(mut m: [u8], mut g: G, p: u32) -> u32 {
+    let p: u32 = p
+    let c: u32 = 0
+    c = m[p.to_u64()].to_u32()
+    if ((c == 34) || (c == 39)) {
+        return 1
+    }
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        if (p >= g.end) {
+            break
+        }
+        let t1: u32 = lexIsIdentContinue(mut m, mut g, m[p.to_u64()].to_u32())
+        if (t1 == 0) {
+            break
+        }
+        p = (p + 1)
+        continue
+    }
+    let t2: u32 = lexSkipSpaceAt(mut m, mut g, p)
+    p = t2
+    if (p >= g.end) {
+        return 1
+    }
+    c = m[p.to_u64()].to_u32()
+    (if (((c == 10) || (c == 13)) || (((c == 59) || (c == 44)) || ((c == 41) || ((c == 46) || (c == 35))))) { 1u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+pub fn lineDelimiterEnds(mut m: [u8], mut g: G, p: u32, trim: u32) -> u32 {
+    let c: u32 = 0
+    if (p >= g.end) {
+        return 1
+    }
+    c = m[p.to_u64()].to_u32()
+    if ((c == 10) || (c == 13)) {
+        return 1
+    }
+    if ((trim & 4) != 0) {
+        return (if ((c == 32) || ((c - 9) <= 4)) { 1u32 } else { 0u32 })
+    }
+    if ((trim & 8) != 0) {
+        return (if (((c | 32) - 97) > 25) { 1u32 } else { 0u32 })
+    }
+    0
+}
+
+@overflow(wrap)
+pub fn lineDelimiterHash(mut m: [u8], mut g: G, p: u32, n: u32) -> u64 {
+    let p: u32 = p
+    let h: u64 = 0
+    let stop: u32 = 0
+    stop = (p + n)
+    p = (p + 24)
+    h = 14695981039346656037
+    while true {
+        g.fuel = g.fuel.saturating_sub(1)
+        h = ((h ^ m[p.to_u64()].to_u64()) * 1099511628211)
+        p = (p + 1)
+        if (p < stop) {
+            continue
+        }
+        break
+    }
+    h
+}
+
+@overflow(wrap)
+pub fn streamSaveLineDelimiter(mut m: [u8], mut g: G, p: u32, n: u32) {
+    let n: u32 = n
+    if (p == 10048) {
+        return
+    }
+    if (n > 32) {
+        let t0: u64 = lineDelimiterHash(mut m, mut g, p, n)
+        std.bytes.store_u64_le_slice(mut m, 10072, t0)
+        n = 24
+    }
+    copy(mut m, 10048, p, n)
 }

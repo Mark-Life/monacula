@@ -20,5 +20,7 @@ for set in samples random; do
 done
 .deps/build/check/check twin "$cases/samples.cases" 1 5000
 .deps/build/check/check stress 1 100
+# Prints only: a busy machine gives false alarms.
+.deps/build/check/check slope 1 20
 sh diff/tools/gate.sh .deps/build/diff $(git -C .deps/pierre ls-files | grep -E '\.(ts|md|json|wat)$' | sed 's|^|.deps/pierre/|' | xargs ls -d 2>/dev/null | head -400)
 echo "gate: passed"
