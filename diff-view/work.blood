@@ -5,10 +5,7 @@ namespace monacula.diff_view
 @derive(Copy, Eq, Hash)
 struct Pair { file: u64, old: u64, new: u64 }
 
-/// What changed inside the two. Good while both have so many bytes.
-struct Known { old_len: u64, new_len: u64, marks: monacula.diff.Marks }
-
-/// Remembered pairs. One screen has far fewer.
+/// Remembered pairs: only complete lines have a partner, so what changed inside them stays. One screen has far fewer.
 const MOST_KNOWN: u64 = 4096
 /// Remembered rulers of a text.
 const MOST_RULERS: u64 = 64
@@ -89,11 +86,11 @@ priv fn Review.rule(mut r: Review, seen: Vec<Seen>) {
 
 /// Finds what changed inside a pair, unless it is known. Gives about what it cost, in bytes.
 priv fn Review.compare(mut r: Review, p: Pair) -> u64 {
+    if r.known.get_view(p) is .Some(_) { return 0 }
     let s = r.sheets[p.file]
     let (Some(i), Some(j)) = (s.line_in(.Old, p.old), s.line_in(.New, p.new)) else { return 0 }
     let (x, y) = (s.old.text().line(i), s.new.text().line(j))
     let (n, m) = (x.to - x.from, y.to - y.from)
-    if r.known.get_view(p) is .Some(k) { if k.old_len == n && k.new_len == m { return 0 } }
     let marks = monacula.diff.Marks { alike: false }
     if n + m <= WIDEST {
         let (a, b): (Vec<u8>, Vec<u8>) = ([], [])
@@ -101,6 +98,6 @@ priv fn Review.compare(mut r: Review, p: Pair) -> u64 {
         s.new.text().read(monacula.text.Range { from: y.from, to: y.to }, mut b)
         marks = monacula.diff.marks(a, b, .Word)
     }
-    r.known.insert(p, Known { old_len: n, new_len: m, marks: move marks })
+    r.known.insert(p, move marks)
     n + m + std.num.min(n * m / 4, 65_536)
 }
