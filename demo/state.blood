@@ -209,12 +209,16 @@ pub fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
         if key == (ui.KeyIn.Char { ch: 'c' }) && monacula.host.chord(mods) && mods.shift { s.copy_colors(i); return }
     }
     let look = s.look
+    if s.blocks[i].search.open && pastes(e) { s.needs.push(.Plain(.Paste)); return }
     if s.blocks[i].searches(look, e) || s.blocks[i].folds(look, e) { return }
     if s.blocks[i].event(look, e) is .Some(need) { s.needs.push(need) }
 }
 
-/// Right after an event: its work with the clipboard.
-fn State.settle(mut s: State, board: |Need| -> Option<str>) { for x in std.mem.take(mut s.needs) { if board(x) is .Some(text) { s.pasted(text) } } }
+/// Right after an event of pane `i`: its work with the clipboard. An open search takes the text.
+fn State.settle(mut s: State, i: u64, board: |Need| -> Option<str>) {
+    let look = s.look
+    for x in std.mem.take(mut s.needs) { if board(x) is .Some(text) && !s.blocks[i].searches(look, .Type(ui.field_single_line(text))) { s.pasted(text) } }
+}
 
 pub fn State.pasted(mut s: State, text: str) { s.blocks[EDITOR].paste(s.look, text) }
 
@@ -234,7 +238,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> Op
     let sizing = m is .Window(_)
     match move m {
         .Window(w) => { s.size = ui.Size { w: w.w, h: w.h }; s.lay_out() }
-        .At(i, e) => { s.event(i, e); s.settle(board) }
+        .At(i, e) => { s.event(i, e); s.settle(i, board) }
         .Chunk => if s.receive() { cmds.after(std.time.millis(16), .Chunk) }
         .Work => s.working = false
         // The mouse is held outside of a pane.

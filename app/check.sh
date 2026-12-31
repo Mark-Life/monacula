@@ -106,6 +106,8 @@ printf 'from a pipe' | "$app" - >"$work/app.log" 2>&1 & run=$!
 window Untitled; keys ctrl+a; want 'a text from a pipe' 'from a pipe' "$(copied)"
 keys ctrl+comma; window settings.json; keys ctrl+a; want 'the settings, with all names' '{|  "theme": "system",|  "dark": "dark",' "$(brief "$(copied | head -3)")"
 type '{ "size": 20 '; keys ctrl+s; sleep 1; want 'saved, and used' '{ "size": 20 }' "$(cat "$work/state/settings.json")"
+chmod 000 "$work/state/settings.json"; keys ctrl+shift+p; type 'light'; keys Return; sleep 1; chmod 600 "$work/state/settings.json"
+want 'settings that cannot be read stay' '{ "size": 20 }' "$(cat "$work/state/settings.json")"
 xdotool windowsize --sync "$id" 700 500; sleep 1
 kill -9 $run; wait $run 2>/dev/null || true; rm -r "$work/state/drafts"
 xdotool set_desktop 0; go "$work/p/hay.txt"; id=$(xdotool search --sync --onlyvisible --name '^hay.txt$' | head -1); xdotool windowfocus --sync "$id"
@@ -114,6 +116,10 @@ xdotool windowsize --sync "$id" 640 480; sleep 1; shut; window hay.txt; xdotool 
 go; window Untitled; want 'a new window is as large as the last one' '640x480' "$(xdotool getwindowgeometry "$id" | sed -n 's/.*Geometry: //p')"
 keys ctrl+p; sleep 0.3; keys Return; window needle.txt; keys ctrl+a; want 'the recent files' 'here' "$(copied)"
 keys ctrl+q; ends
+echo old >"$work/hay.txt"; go --wait "$work/hay.txt"; window hay.txt; type 'new '; sleep 0.3; keys ctrl+shift+p; type 'quit'; keys Return; ends
+want 'a command that waits: quit without a save is an error' 'ended with 1, old' "$end, $(cat "$work/hay.txt")"
+go --wait "$work/hay.txt"; window hay.txt; keys ctrl+s; sleep 0.5; shut; ends
+want 'saved and closed is none' 'ended well, new old' "$end, $(cat "$work/hay.txt")"
 want 'a wrong name: no window, a message' "monacula: $work/none: There is no such file." "$("$app" "$work/none" 2>&1 || true)"
 
 # A disk that hangs: all calls for a path with /far/ in it wait while the flag is there.

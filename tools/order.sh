@@ -61,12 +61,16 @@ i=1; while [ $i -le 5 ]; do
     i=$((i + 1))
 done
 order demo
+fresh 'one two'; put two
+burst ctrl+f ctrl+v Escape x; want 'demo: paste into the words of find' 'one x' "$(all)"
 stop
 
 printf 'one\n1\n' >"$work/old.ts"; printf 'one\n2\n' >"$work/new.ts"
 start Monacula "$demo" --diff "$work/old.ts" "$work/new.ts"
 burst F7 e x y; sleep 0.5; want 'changes: e before the first picture starts to write' 'one|xy2|' "$(all)"
 order changes
+fresh 'one two'; put two
+burst ctrl+f ctrl+v Escape x; want 'changes: paste into the words of find' 'one x' "$(all)"
 stop
 
 if [ -n "$app_program" ]; then

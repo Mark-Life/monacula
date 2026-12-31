@@ -4,7 +4,7 @@ namespace monacula.app
 pub extern service Menus {
     fn add(menu: u64, label: [u8], key: u64, mods: u64, gap: u64, tag: u64) = "menu_add";
     fn show() = "menu_show";
-    fn state(can: u64, marks: u64) = "menu_state";
+    fn state(can: u64, alone: u64, marks: u64, front: u64) = "menu_state";
     fn recent(paths: [u8]) = "menu_recent";
     fn next() -> u64 = "menu_next";
     fn site(url: [u8]) = "menu_site";
@@ -27,7 +27,7 @@ pub extern service Door {
 const SITE: str = "https://github.com/Mark-Life/monacula"
 
 /// What the system knows already.
-struct Desk { menu: bool = false, can: u64 = 0, marks: u64 = 0, recent: Vec<str> = [], worn: Vec<(u64, str, bool)> = [] }
+struct Desk { menu: bool = false, recent: Vec<str> = [], worn: Vec<(u64, str, bool)> = [] }
 
 /// Behind the first frame, so that the start does not wait for it.
 fn Desk.show_menu(mut k: Desk) needs { Menus } {
@@ -49,11 +49,16 @@ fn code_of(k: ui.KeyIn) -> u64 {
 
 fn bits_of(m: ui.Mods) -> u64 { (if m.cmd { 1 } else { 0 }) + (if m.shift { 2 } else { 0 }) + (if m.opt { 4 } else { 0 }) + (if m.ctrl { 8 } else { 0 }) }
 
-/// Once a turn: tells the menus and the terminals what has changed.
-fn Desk.tell(mut k: Desk, mut s: State) needs { Menus, Door } {
-    let (can, marks) = (0u64, 0u64)
-    for i in 0..COMMANDS.len { if s.can(COMMANDS[i].act) { can |= 1u64 << i }; if s.is_on(COMMANDS[i].act) { marks |= 1u64 << i } }
-    if can != k.can || marks != k.marks { k.can = can; k.marks = marks; Menus.state(can, marks) }
+/// Once a turn: tells the menus and the terminals what has changed. `front`: the window of the text in front.
+fn Desk.tell(mut k: Desk, mut s: State, front: u64) needs { Menus, Door } {
+    let (can, alone, marks) = (0u64, 0u64, 0u64)
+    for i in 0..COMMANDS.len {
+        let (a, bit) = (COMMANDS[i].act, 1u64 << i)
+        if s.can(a) { can |= bit }
+        if s.can_alone(a) is .Some(true) { alone |= bit }
+        if s.is_on(a) { marks |= bit }
+    }
+    Menus.state(can, alone, marks, front)
     if s.memory.files != k.recent {
         k.recent = s.memory.files.clone()
         let all = ""
@@ -142,3 +147,6 @@ fn State.say_goodbye(s: State) needs { Door } {
     for d in s.docs { if !d.changed { for v in d.visits { Door.leave(v, 1) } } }
     Door.close()
 }
+
+/// `--wait` on this command line: is there a text of it that is not in its file, or was never read?
+fn State.left_open(s: State) -> bool { s.docs.any({ d => d.changed && d.visits.contains(0) }) || s.visits.any({ v => v.1 == 0 }) || s.left.any({ x => x.0 == 0 && !x.1 }) }

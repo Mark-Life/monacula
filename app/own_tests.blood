@@ -85,6 +85,88 @@ test "a file by a few letters: the recent ones first, then the repository, also 
     }
 }
 
+/// No more questions about the settings are open, and the disk has answered all.
+priv fn is_set(s: State) -> bool { !s.setting && s.sets.is_empty() }
+
+priv fn own_files(t: str) -> (str, str) { (join(t, native("own/settings.json")), join(t, native("own/recent.json"))) }
+
+test "own files that cannot be read stay as they are, and the user hears of it" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (settings, recent) = own_files(t.path())
+        std.sys.Fs.make_dir_all(join(t.path(), "own"))?
+        for (path, bad) in [(settings.clone(), "/gone/settings"), (recent.clone(), "/gone/recent")] { std.sys.Fs.symlink(bad, path)? }
+        let a = join(t.path(), "a.ts")
+        put_file(a, TEXT)
+        let (s, x) = begin(t.path(), [a.clone()])
+        assert until(mut s, mut x, { s => !s.docs[0].notice.is_empty() }) && said(s.docs[0]).contains("is a link to a file that is not there")
+        does(mut s, .PickStrip(FIRST, .Nothing))
+        does(mut s, .Act(FIRST, .Look(.Light)))
+        assert !s.theme.dark && until(mut s, mut x, { s => !s.docs[0].notice.is_empty() }) && said(s.docs[0]).starts_with("This counts only until the app ends")
+        does(mut s, .Act(FIRST, .Settings))
+        assert until(mut s, mut x, { s => s.awaited.is_empty() }) && s.docs.len() == 1
+        assert !s.memory.files.is_empty()
+        assert quit(mut s, move x)
+        assert std.sys.Fs.read_link(settings)? == "/gone/settings" && std.sys.Fs.read_link(recent)? == "/gone/recent"
+    }
+}
+
+test "settings behind a link: used when saved, changed there, and the link stays" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (settings, _) = own_files(t.path())
+        let there = join(t.path(), "dot.json")
+        std.sys.Fs.make_dir_all(join(t.path(), "own"))?
+        put_file(there, "{ \"size\": 14 }")
+        std.sys.Fs.symlink(there, settings)?
+        let (s, x) = begin(t.path(), [])
+        does(mut s, .Act(FIRST, .Settings))
+        assert until(mut s, mut x, { s => !s.docs[0].path.is_empty() }) && s.settings.size == 14.0
+        let id = s.front
+        write(mut s, id, "{ \"size\": 40 }")
+        assert until(mut s, mut x, { s => s.settings.size == 40.0 }) && s.look.size_pt == 40.0
+        does(mut s, .Act(id, .Look(.Light)))
+        assert until(mut s, mut x, { s => is_set(s) }) && Settings.read(file_of(there)) == .Ok(Settings { size: 40.0, theme: "light" })
+        assert quit(mut s, move x)
+        assert std.sys.Fs.read_link(settings)? == there
+    }
+}
+
+test "many changes of the settings in a row: the last one counts, also when the app ends at once" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (settings, _) = own_files(t.path())
+        let (s, x) = begin(t.path(), [])
+        for i in 0..20u64 { does(mut s, .Act(FIRST, .Look(if i % 2 == 0 { .Light } else { .Dark }))); if i % 3 == 0 { turn(mut s, mut x) } }
+        assert until(mut s, mut x, { s => is_set(s) }) && s.theme.dark && Settings.read(file_of(settings)) == .Ok(Settings { theme: "dark" })
+        does(mut s, .Act(FIRST, .Look(.Light)))
+        turn(mut s, mut x)
+        does(mut s, .Act(FIRST, .Look(.System)))
+        s.shut(move x)
+        assert Settings.read(file_of(settings)) == .Ok(Settings {})
+        // One that is no JSON is not touched, and the user hears that the choice will not stay.
+        put_file(settings, "{ \"size\": 12, }")
+        let (s2, x2) = begin(t.path(), [])
+        assert until(mut s2, mut x2, { s => !s.docs[0].notice.is_empty() })
+        does(mut s2, .PickStrip(FIRST, .Nothing))
+        does(mut s2, .Act(FIRST, .Look(.Light)))
+        assert until(mut s2, mut x2, { s => !s.docs[0].notice.is_empty() }) && said(s2.docs[0]).contains("until the app ends") && file_of(settings) == "{ \"size\": 12, }"
+        assert quit(mut s2, move x2)
+    }
+}
+
+test "quick open: a name that fits goes before a folder of a recent file" {
+    let h = Heap { root: "/h/w/work/p", home: "/h", recent: ["/h/workspace/x/f.txt", "/h/workspace/x/work.md"], lines: ["deep/work.yml", "work/a.txt"] }
+    let m = fuzzy.Matcher.new(.Smart)
+    let found = h.hits(mut m, "work").map({ x => x.label.clone() })
+    assert found[0] == "work.md" && found[1] == "work.yml" && found.len() == 4
+}
+
 test "home is no project" {
     assert is_wide("/", "/h/me") && is_wide("/h", "/h/me") && is_wide("/h/me", "/h/me") && !is_wide("/h/me/p", "/h/me") && !is_wide("/h/mean", "/h/me")
 }

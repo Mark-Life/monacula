@@ -35,7 +35,9 @@ test "click, type, undo and scroll reach the right pane" {
     assert text_of(s, monacula.demo.FILE) == FILE
 }
 
-fn press(mut s: monacula.demo.State, ch: u32, shift: bool) { s.event(monacula.demo.EDITOR, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift } }) }
+fn press(mut s: monacula.demo.State, ch: u32, shift: bool) { press_in(mut s, monacula.demo.EDITOR, ch, shift) }
+
+fn press_in(mut s: monacula.demo.State, i: u64, ch: u32, shift: bool) { s.event(i, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift } }) }
 
 test "Escape in the pane ends its search" {
     let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", std.bytes.of_str("a { b: c }\n"))
@@ -100,6 +102,32 @@ test "search: live while typing, next and back, counted again after an edit, and
     s.event(ed, .Key { key: .Escape, mods: ui.Mods {} })
     let _ = s.color(ed)
     assert !s.blocks[ed].search.open && s.blocks[ed].search.find.count() == 0
+}
+
+/// A key, and what the clipboard has.
+fn paste(mut s: monacula.demo.State, i: u64) {
+    s.event(i, .Key { key: .Insert, mods: ui.Mods { shift: true } })
+    s.settle(i) { x => if x == .Plain(.Paste) { .Some("tw\no") } else { .None } }
+}
+
+test "a paste goes into the open search, also in a file that is only read, then into the text again" {
+    let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", [])
+    for i in [monacula.demo.FILE, monacula.demo.EDITOR] {
+        let was = text_of(s, i)
+        press_in(mut s, i, 'f', false)
+        paste(mut s, i)
+        s.event(i, .Type("x"))
+        assert s.blocks[i].search.find.query().text == "tw ox" && text_of(s, i) == was
+        s.event(i, .Key { key: .Escape, mods: ui.Mods {} })
+    }
+    let (ed, was) = (monacula.demo.EDITOR, text_of(s, monacula.demo.EDITOR))
+    press(mut s, 'f', false)
+    s.event(ed, .Key { key: .Tab, mods: ui.Mods {} })
+    paste(mut s, ed)
+    assert s.blocks[ed].search.with == "tw o" && text_of(s, ed) == was
+    s.event(ed, .Key { key: .Escape, mods: ui.Mods {} })
+    paste(mut s, ed)
+    assert text_of(s, ed) != was
 }
 
 /// Rectangles on the screen.
