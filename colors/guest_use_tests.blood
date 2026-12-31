@@ -1,10 +1,12 @@
 /// Bodies do get their lexer written by hand: equal colors alone would not show it if they did not.
 namespace monacula.colors
 
+priv fn Engine.guest_name(e: Engine) -> str { if e.guest.is_on() { e.guest.lang.name() } else { "" } }
+
 test "a line behind the opening one has a guest" {
     let e = Engine.new()
     for (host, opener, guest) in [
-        ("markdown", "```ts\n", "typescript"), ("markdown", "- ```sh\n", "shellscript"), ("mdx", "~~~python x\n", "python"), ("markdown", "> ```ts\n", ""), ("markdown", "```rust\n", "")
+        ("markdown", "```ts\n", "typescript"), ("markdown", "- ```sh\n", "shellscript"), ("mdx", "~~~python x\n", "python"), ("markdown", "> ```ts\n", ""), ("markdown", "```rust\n", ""), ("markdown", "~~~\n", "plain"), ("markdown", "```md\n", "")
         ("html", "<p><script>\n", "javascript"), ("html", "<style>\n", "css"), ("vue", "<script setup lang=\"ts\">\n", "typescript"), ("vue", "<style scoped lang=\"less\">\n", "less"), ("svelte", "<style lang=\"scss\">\n", "scss")
         ("html", "<script>/* a\n", ""), ("html", "<style>a {\n", "")
     ] {
@@ -16,9 +18,21 @@ test "a line behind the opening one has a guest" {
         let tokens: Vec<Token> = []
         while !e.run(std.u64.MAX, mut tokens) {}
         let id = e.close(mut s)
-        let want = if guest == "" { PLAIN } else { Lang.named(guest) ?? PLAIN }
-        assert e.guest.lang == want
+        assert e.guest_name() == guest
         e.open(s, lang, id, 0)
-        assert e.guest.lang == want
+        assert e.guest_name() == guest
+    }
+}
+
+test "Markdown is lexed by hand, also behind a tag, front matter and fences of every kind" {
+    let e = Engine.new()
+    let s = States.new()
+    let before = START
+    for (line, by_hand) in [("---\n", true), ("a: b\n", false), ("---\n", false), ("*a*\n", true), ("<b>c</b>\n", true), ("```ts\n", true), ("let d\n", true), ("```\n", true), ("```yaml\n", true), ("e: f\n", false), ("```\n", false), ("g\n", true)] {
+        e.open(s, Lang.named("markdown") ?? PLAIN, before, line.len())
+        assert (e.own.hand != .No) == by_hand
+        e.put(std.bytes.of_str(line))
+        while !e.run(std.u64.MAX, mut []) {}
+        before = e.close(mut s)
     }
 }

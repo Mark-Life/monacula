@@ -1,0 +1,235 @@
+/// Links, emphasis, code and escapes inside one line of Markdown. `line` is where that line ends.
+/// Follows `markdown.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// What starts with `c` at `s.at`. False: `c` is text, or the `<` of a tag.
+@inline(always)
+fn Markdown.inline(mut s: Markdown, b: [u8], n: u64, c: u8, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    match c {
+        '`' => s.code(b, mut fuel, mut pen, mut out)
+        '[' => return s.link(b, mut pen, mut out)
+        '<' => return s.address(b, mut pen, mut out)
+        '\\' => {
+            let mark = s.at + 1 < n && is_mark(b[s.at + 1])
+            s.at += if mark { 2 } else { 1 }
+            pen.emit(b, if mark { monacula.colors.kind.STRING_ESCAPE } else { monacula.colors.kind.NONE }, s.at, mut out)
+        }
+        _ => s.emphasis(b, c, mut fuel, mut pen, mut out)
+    }
+    true
+}
+
+/// The signs of ASCII.
+@inline(always)
+@overflow(wrap)
+priv fn is_mark(c: u8) -> bool { c - '!' <= 14 || c - ':' <= 6 || c - '[' <= 5 || c - '{' <= 3 }
+
+/// Past the bytes equal to that at `from`.
+@inline(always)
+priv fn run_end(b: [u8], line: u64, from: u64) -> u64 {
+    let at = from + 1
+    while b[at] == b[from] && at < line { at += 1 }
+    at
+}
+
+/// Searches to the end of the line cost rounds as well: some start at many places.
+@inline(always)
+priv fn charge(mut fuel: u32, bytes: u64) { fuel = fuel.saturating_sub((bytes / 16).to_u32()) }
+
+/// Past the run of backticks that is as long as that at `from`, or 0.
+priv fn code_end(b: [u8], line: u64, from: u64, mut fuel: u32) -> u64 {
+    let at = run_end(b, line, from)
+    let len = at - from
+    while true {
+        at = find_byte(b, line, at, '`')
+        if at >= line { break }
+        let to = run_end(b, line, at)
+        if to - at == len {
+            charge(mut fuel, to - from)
+            return to
+        }
+        at = to
+    }
+    charge(mut fuel, line - from)
+    0
+}
+
+priv fn Markdown.code(mut s: Markdown, b: [u8], mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = code_end(b, s.line, from, mut fuel)
+    s.at = if to > 0 { to } else { run_end(b, s.line, from) }
+    pen.emit(b, if to > 0 { monacula.colors.kind.TEXT_LITERAL } else { monacula.colors.kind.NONE }, s.at, mut out)
+    if from == s.miss.tick { s.miss.tick = find_byte(b, s.line, s.at, '`') }
+}
+
+/// `<https://a.b>` and `<a@b.c>`.
+priv fn Markdown.address(mut s: Markdown, b: [u8], mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let to = address_end(b, s.line, s.at)
+    if to == 0 { return false }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, s.at + 1, mut out)
+    pen.emit(b, monacula.colors.kind.LINK_URI, to - 1, mut out)
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, to, mut out)
+    s.at = to
+    true
+}
+
+@overflow(wrap)
+priv fn address_end(b: [u8], line: u64, from: u64) -> u64 {
+    let at = from + 1
+    while at < line && (is_letter(b[at]) || b[at] - '+' <= 14 || b[at] == '_' || b[at] >= 128) { at += 1 }
+    if at >= line { return 0 }
+    if b[at] == ':' && at - from - 3 <= 30 && is_letter(b[from + 1]) {
+        while true {
+            at += 1
+            if at >= line { return 0 }
+            let c = b[at]
+            if c == '>' { return at + 1 }
+            if c <= ' ' || c == '<' || c == 127 { return 0 }
+        }
+    }
+    if b[at] != '@' || at == from + 1 { return 0 }
+    let name = at + 1
+    at = name
+    while at < line && (is_alphanumeric(b[at]) || b[at] == '.' || b[at] == '-') { at += 1 }
+    if at > name && at < line && b[at] == '>' { at + 1 } else { 0 }
+}
+
+@inline(always)
+priv fn is_alphanumeric(c: u8) -> bool { is_letter(c) || is_digit(c) || c >= 128 }
+
+@inline(always)
+fn opens_tag(c: u8) -> bool { is_letter(c) || c == '/' || c == '!' || c == '?' || c == ':' || c == '_' || c == '$' || c >= 128 }
+
+/// `[label](address)`, and `[![label](address)](address)`.
+priv fn Markdown.link(mut s: Markdown, b: [u8], mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let (from, line) = (s.at, s.line)
+    if from + 1 <= s.linkless { return false }
+    if from >= s.label { s.label = find_byte(b, line, from + 1, ']') }
+    let close = s.label
+    let inner = from + 1
+    if b[inner] == '!' && b[inner + 1] == '[' && from + 3 < line { if s.picture(b, close, mut pen, mut out) { return true } }
+    while true {
+        inner = find4(b, close, inner, '[', '\\', '[', '[')
+        if inner >= close || b[inner] == '[' { break }
+        inner += 2
+    }
+    if inner < close {
+        s.at = inner
+        pen.emit(b, monacula.colors.kind.NONE, inner, mut out)
+        return true
+    }
+    if close + 1 >= line || b[close + 1] != '(' {
+        s.linkless = close
+        return false
+    }
+    let to = target_end(b, line, close + 2)
+    if to < line && b[to] == ')' {
+        s.linked(b, from, close, to, mut pen, mut out)
+        return true
+    }
+    s.linkless = to
+    false
+}
+
+/// The `)` of an address, which may have pairs of its own, or the blank that ends one with an open pair.
+priv fn target_end(b: [u8], line: u64, from: u64) -> u64 {
+    let at = find4(b, line, from, '(', ')', '(', ')')
+    if at >= line || b[at] != '(' { return at }
+    let open: u64 = 0
+    while at < line {
+        let c = b[at]
+        if open > 0 && c <= ' ' { break }
+        if c == '(' { open += 1 } else if c == ')' {
+            if open == 0 { break }
+            open -= 1
+        }
+        at += 1
+    }
+    at
+}
+
+priv fn Markdown.linked(mut s: Markdown, b: [u8], from: u64, close: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, from + 1, mut out)
+    pen.emit_some(b, monacula.colors.kind.LINK_TEXT, from + 1, close, mut out)
+    s.target(b, close, to, mut pen, mut out)
+}
+
+/// `](address)`
+priv fn Markdown.target(mut s: Markdown, b: [u8], close: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, close + 2, mut out)
+    pen.emit_some(b, monacula.colors.kind.LINK_URI, close + 2, to, mut out)
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, to + 1, mut out)
+    s.at = to + 1
+}
+
+/// A picture as the label of a link. `close` is the first `]`.
+priv fn Markdown.picture(mut s: Markdown, b: [u8], close: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let (from, line) = (s.at, s.line)
+    if find_byte(b, close, from + 3, '[') < close || close + 1 >= line || b[close + 1] != '(' { return false }
+    let source = find_byte(b, line, close + 2, ')')
+    if source + 2 >= line || b[source + 1] != ']' || b[source + 2] != '(' { return false }
+    let to = find_byte(b, line, source + 3, ')')
+    if to >= line { return false }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, from + 1, mut out)
+    pen.emit(b, monacula.colors.kind.NONE, from + 2, mut out)
+    s.linked(b, from + 2, close, source, mut pen, mut out)
+    s.target(b, source + 1, to, mut pen, mut out)
+    true
+}
+
+/// A run of `*` or `_` tries the widths 3, 2 and 1; `~` pairs one or two of equal width.
+priv fn Markdown.emphasis(mut s: Markdown, b: [u8], c: u8, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    let open = run_end(b, s.line, s.at)
+    let width = open - s.at
+    if c == '~' { if width > 2 { width = 0 } } else if width > 3 { width = 3 }
+    while width > 0 {
+        let to = s.emphasis_end(b, c, width, open, mut fuel)
+        if to > 0 {
+            s.at = to
+            let kind = if c == '~' { monacula.colors.kind.MARKUP_STRIKETHROUGH } else if width == 3 { monacula.colors.kind.EMPHASIS_STRONG_ITALIC } else if width == 2 { monacula.colors.kind.EMPHASIS_STRONG } else { monacula.colors.kind.EMPHASIS }
+            pen.emit(b, kind, to, mut out)
+            return
+        }
+        width = if c == '~' { 0 } else { width - 1 }
+    }
+    s.at = open
+    pen.emit(b, monacula.colors.kind.NONE, open, mut out)
+}
+
+/// Past the marks that close `width` marks at `s.at`, whose run ends at `open`, or 0.
+/// Not in code between backticks, not behind a blank or `\`, and a `_` not beside a letter or digit.
+priv fn Markdown.emphasis_end(mut s: Markdown, b: [u8], c: u8, width: u64, open: u64, mut fuel: u32) -> u64 {
+    let line = s.line
+    if open >= line || is_space(b[open]) || (c == '_' && s.at > 0 && is_alphanumeric(b[s.at - 1])) { return 0 }
+    let bit = 1u32 << (width.to_u32() + if c == '_' { 3 } else if c == '~' { 6 } else { 0 })
+    if s.miss.line != line || open < s.miss.from || open > s.miss.tick { s.miss = Miss { line, from: open, tick: line } }
+    if s.miss.widths & bit != 0 { return 0 }
+    let at = open
+    let tick = line
+    while true {
+        at = find4(b, line, at, c, '`', c, c)
+        if at >= line { break }
+        if b[at] == '`' {
+            if tick == line { tick = at }
+            let to = code_end(b, line, at, mut fuel)
+            at = if to > 0 { to } else { run_end(b, line, at) }
+            continue
+        }
+        let run = run_end(b, line, at)
+        let slashes = at
+        while b[slashes - 1] == '\\' { slashes -= 1 }
+        at += (at - slashes) & 1
+        let to = at + width
+        let closes = to <= run && (c != '~' || to == run) && !is_space(b[at - 1])
+        if closes && (c != '_' || to >= line || b[to] >= 128 || !is_alphanumeric(b[to])) {
+            charge(mut fuel, to - open)
+            return to
+        }
+        at = run
+    }
+    charge(mut fuel, line - open)
+    s.miss.widths |= bit
+    s.miss.from = open
+    s.miss.tick = std.num.min(s.miss.tick, tick)
+    0
+}
