@@ -935,7 +935,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **No typed letter is lost.** Each change of a text goes to its `files.Guard`, so it is in a draft on the disk at most 5 seconds later. To quit asks nothing: it waits until the drafts are written, and the next start brings the texts back. Only when that fails for 5 seconds, a box asks. To close one window with unsaved text asks: Save, Discard, Cancel.
 - **The thread of the window reads and writes no file.** A disk that hangs stops the texts on it, nothing else. At the end the app waits 2 seconds for its threads, then it goes: the drafts are safe before that.
 - **News never takes the keys.** What comes by itself (not saved, changed outside, a wrong name) stands in a strip above the text with its answers. A box over the text comes only when the user asks for something.
-- **A command first ends the text of an input method.** Letters typed before a new field is there go into its words.
+- **A command first ends the text of an input method.** Letters typed before a new field is there go into its words. The focus moves with the message, so a letter right after Escape is for the text, also when the app was busy.
 - **Changed outside.** Each file is looked at every 2 seconds and when its window comes to the front. Without own text the new one is loaded as one step of undo: only the lines that differ change, so caret and scroll stay. With own text the user picks: keep mine, load theirs, compare. Until then nothing is saved. To load theirs is one step of undo too. The answer of a look counts only if the file was not read or saved meanwhile (`Doc.turn`).
 - **Opened again,** a file comes to the front. Its unsaved text stays.
 - **A mark in the title** says that the text is not that of the file. Texts up to 1 MB are compared after each change, by length and checksum: undo takes the mark away.
@@ -950,6 +950,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
 - **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
 - **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
+- **Limit:** `files` has one thread for saves, so one save that hangs holds up the others. The strip says so, and the texts are in their drafts.
 
 ## Tests
 
