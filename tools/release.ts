@@ -47,7 +47,15 @@ const links = git('ls-files', '*.md').flatMap((file) =>
     return anchor && to.endsWith('.md') && !anchorsOf(to).includes(anchor) ? [`${file}: no title for the link ${link}`] : []
   }))
 
+const starts = [...readme.matchAll(/^```blood\n([\s\S]*?)^```/gm)].map((m) => m[1])
+const bare = (spec: string) => spec.replace(/, source: \.Git \{[^}]*\}/g, '')
+const start = [
+  bare(starts[0] ?? '') !== read('examples/show/package.blood') && 'README.md: its package.blood is not that of examples/show',
+  starts[1] !== read('examples/show/main.blood') && 'README.md: its main.blood is not that of examples/show',
+].filter((x) => typeof x === 'string')
+
 const wrong = [
+  ...start,
   ...packages.flatMap(inPackage),
   ...copies.filter(({ from, to }) => !same(from, to)).map(({ from, to }) => `${to}: not the same as ${from}: bun tools/release.ts --write`),
   ...long,

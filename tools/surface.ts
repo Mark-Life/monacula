@@ -13,6 +13,7 @@ const all = args.includes('all')
 const chosen = args.filter((a) => a !== 'all')
 
 const files = run('git', 'ls-files', '*.blood').trim().split('\n').filter((f) => !f.includes('/gen/') && !f.endsWith('package.blood'))
+run('blood', 'pkg', 'fetch')
 const words = new Map(files.map((f) => [f, new Set(readFileSync(f, 'utf8').match(/\w+/g))]))
 const folderOf = (file: string) => LIBRARY.find((p) => file.startsWith(p + '/')) ?? ''
 const isUsed = (folder: string, name: string) => [...words].some(([f, w]) => folderOf(f) !== folder && w.has(name))
