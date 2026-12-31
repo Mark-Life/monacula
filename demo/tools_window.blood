@@ -44,43 +44,32 @@ fn Tools.tell(mut s: Tools, mut sh: ui.Window) needs { ui.WindowHost } {
     for x in std.mem.take(mut s.words) { monacula.host.announce(sh, x) }
 }
 
-fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let server = server_of(line, path)
     let r = ui.app.Runner.open<u64, ToolsMsg>()
     defer r.close()
     let fonts = ui.app.FontSet.new()
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
+    let size = s.size
+    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").child("over").child("pane")), .Tick) { finish(mut s, move server); return 2 }
     let ready = false
-    let pace = monacula.host.Pace.new(plain)
+    let (pace, board) = (monacula.host.Pace.new(plain), monacula.host.Board.new())
     while pace.next(mut r, WINDOW, mut s, { s, mut sh =>
         sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
         sh.on_change() { w => .Window(w) }
-    }, { _, s, mut v => draw_tools(s, mut v) }, { mut s, move m, mut c => on_tools(mut s, move m, mut c) }) {
+    }, { _, s, mut v => draw_tools(s, mut v) }, { mut s, move m, mut c => on_tools(mut s, move m, mut c) { x => clipboard(mut board, x) } }) {
+        board.turn(r.window_handle(WINDOW))
         if !ready {
             ready = true
             let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
-            r.send(mut s, WINDOW, .Tick, { mut s, move m, mut c =>
-                c.focus(monacula.view.focus_id(ui.key("root").child("over").child("pane")))
-                on_tools(mut s, move m, mut c)
-            })
+            r.send(mut s, WINDOW, .Tick, { mut s, move m, mut c => on_tools(mut s, move m, mut c) { _ => .None } })
             r.invalidate(WINDOW)
         }
         let now = monacula.host.Wants.now()
         if now != s.wants { s.wants = now; s.pane.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
         if s.listen(mut server, std.perf.now_ns()) { r.invalidate(WINDOW) }
         let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
-        for need in std.mem.take(mut s.needs_host) {
-            match need {
-                .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
-                .Measure => ()
-                .Paste => {
-                    let got: Option<str> = .None
-                    let _ = r.with_window(WINDOW) { mut sh => got = sh.clipboard_read() }
-                    if move got is .Some(text) { s.pasted(text, std.perf.now_ns()); r.invalidate(WINDOW) }
-                }
-            }
-        }
     }
     finish(mut s, move server)
     if ready { 0 } else { 2 }

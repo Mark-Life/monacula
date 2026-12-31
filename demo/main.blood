@@ -106,14 +106,17 @@ fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, mo
     let fonts = ui.app.FontSet.new()
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
+    let size = s.size
+    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").index(EDITOR).child("pane")), .Blink) { return 2 }
     let ready = false
     let turn: u64 = 0
-    let pace = monacula.host.Pace.new(plain)
+    let (pace, board) = (monacula.host.Pace.new(plain), monacula.host.Board.new())
     loop {
+        board.turn(r.window_handle(WINDOW))
         let on_screen = pace.next(mut r, WINDOW, mut s, { s, mut sh =>
             sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
             sh.on_change() { w => .Window(w) }
-        }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) { x => clipboard(mut board, x) } })
         turn += 1
         if turns > 0 {
             if turn == turns { return 0 }
@@ -123,30 +126,11 @@ fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, mo
         if !on_screen { return if ready { 0 } else { 2 } }
         if !ready {
             ready = true
-            let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
-            r.send(mut s, WINDOW, .Chunk, { mut s, move m, mut c =>
-                c.focus(monacula.view.focus_id(ui.key("root").index(EDITOR).child("pane")))
-                on(mut s, move m, mut c)
-            })
-            r.invalidate(WINDOW)
+            s.unmeasured = true
+            r.send(mut s, WINDOW, .Chunk, { mut s, move m, mut c => on(mut s, move m, mut c) { _ => .None } })
         }
+        if std.mem.replace(mut s.unmeasured, false) { let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }; r.invalidate(WINDOW) }
         if s.heed(monacula.host.Wants.now()) { r.invalidate(WINDOW) }
         let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
-        if std.mem.take(mut s.copied) is .Some(rich) { let _ = r.with_window(WINDOW) { mut sh => write_colors(sh, rich) } }
-        for need in std.mem.take(mut s.needs_host) {
-            match need {
-                .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
-                .Measure => { let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) } }
-                .Paste => {
-                    let got: Option<str> = .None
-                    let _ = r.with_window(WINDOW) { mut sh => got = sh.clipboard_read() }
-                    if move got is .Some(text) {
-                        s.pasted(text)
-                        let _ = s.color(EDITOR)
-                        r.invalidate(WINDOW)
-                    }
-                }
-            }
-        }
     }
 }

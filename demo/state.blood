@@ -1,9 +1,6 @@
 /// Three panes over one engine: a file, a stream, an editor.
 namespace monacula.demo
 
-@derive(Eq)
-pub enum Need { Copy(str), Paste, Measure }
-
 pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work, Pull, Blink }
 
 pub struct Block {
@@ -26,10 +23,9 @@ pub struct State {
     pub source: Vec<u8> = []
     pub sent: u64 = 0
     pub chunk: u64 = 24
-    /// Clipboard work for the window loop.
-    pub needs_host: Vec<Need> = []
-    /// The same, with colors.
-    pub copied: Option<monacula.rich.Rich> = .None
+    pub needs: Vec<Need> = []
+    /// The letters have another size: the window measures them.
+    pub unmeasured: bool = false
     priv working: bool = false
     priv pulling: bool = false
     priv blinking: bool = false
@@ -200,7 +196,7 @@ priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
     } else if ch == '+' || ch == '=' || ch == '-' {
         look.size_pt = std.num.clamp(look.size_pt + (if ch == '-' { -1.0 } else { 1.0 }), 8.0, 32.0)
         look.cell = look.cell / s.look.size_pt * look.size_pt
-        s.needs_host.push(.Measure)
+        s.unmeasured = true
     } else { return false }
     s.set_look(look)
     true
@@ -214,8 +210,11 @@ pub fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     }
     let look = s.look
     if s.blocks[i].searches(look, e) || s.blocks[i].folds(look, e) { return }
-    if s.blocks[i].event(look, e) is .Some(need) { s.needs_host.push(need) }
+    if s.blocks[i].event(look, e) is .Some(need) { s.needs.push(need) }
 }
+
+/// Right after an event: its work with the clipboard.
+fn State.settle(mut s: State, board: |Need| -> Option<str>) { for x in std.mem.take(mut s.needs) { if board(x) is .Some(text) { s.pasted(text) } } }
 
 pub fn State.pasted(mut s: State, text: str) { s.blocks[EDITOR].paste(s.look, text) }
 
@@ -229,12 +228,13 @@ pub fn State.receive(mut s: State) -> bool {
     to < s.source.len()
 }
 
-pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+/// `board` does the work with the clipboard, and gives the text of a paste.
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> Option<str>) {
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let sizing = m is .Window(_)
     match move m {
         .Window(w) => { s.size = ui.Size { w: w.w, h: w.h }; s.lay_out() }
-        .At(i, e) => s.event(i, e)
+        .At(i, e) => { s.event(i, e); s.settle(board) }
         .Chunk => if s.receive() { cmds.after(std.time.millis(16), .Chunk) }
         .Work => s.working = false
         // The mouse is held outside of a pane.
