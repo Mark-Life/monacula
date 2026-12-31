@@ -53,6 +53,7 @@ fn session(start: u64, mut e: monacula.colors.Engine, mut checker: monacula.colo
         let at = std.perf.now_ns()
         let wrong = turn(mut docs[i], mut e, mut checker, mut seed)
         if std.perf.now_ns() - at > SLOWEST { return .Some("step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms, ${docs[i].c.lang().name()}") }
+        if wrong is .None { wrong = folds_are_wrong(docs[i]) }
         if wrong is .None { wrong = pane_is_wrong(docs[i], mut seed) }
         if wrong is .None { wrong = place_is_wrong(docs[i].c, mut seed) }
         if wrong is .None && one_in(mut seed, 10) { wrong = picture_is_wrong(docs[i], theme, mut seed) }
@@ -90,7 +91,7 @@ fn open(mut seed: u64) -> Doc {
 
 /// One thing that a user, a stream or a frame does.
 fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.Engine, mut seed: u64) -> Option<str> {
-    match next(mut seed, 15) {
+    match next(mut seed, 16) {
         0 | 1 => {
             let new = bits(mut seed, next(mut seed, 12), one_in(mut seed, 2))
             let x = d.c.push(new)
@@ -129,6 +130,7 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.
         6 => {
             let (was, e) = (d.pane.select, key(mut seed))
             d.pane.apply(d.c, d.look, e.clone())
+            d.opened(d.pane.caret())
             let wrong = caret_is_hidden(d)
             return if wrong is .None { step_is_wrong(d, was, e) } else { wrong }
         }
@@ -138,8 +140,13 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.
             2 => if one_in(mut seed, 4) { d.c.relang(lang_of(mut seed)) }
             _ => return resize(mut d, mut seed)
         }
-        8 | 9 => d.pane.apply(d.c, d.look, event(mut seed))
+        8 | 9 => {
+            let x = event(mut seed)
+            d.pane.apply(d.c, d.look, x.clone())
+            return clicked(mut d, mut e, x)
+        }
         10 | 11 => return search_turn(mut d, mut seed)
+        12 => return fold_turn(mut d, mut e, mut seed)
         _ => {
             let was = d.pane.shown(d.c, d.look)[0]
             let _ = d.work(mut e, 1 + next(mut seed, 30_000))
@@ -168,7 +175,7 @@ fn many(mut d: Doc, mut seed: u64) -> Option<str> {
         d.bytes = replaced(d.bytes, c.at.from, c.at.to, new)
     }
     // A pane that has not heard of the changes must take care of itself.
-    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)) } else { for x in all { d.heard(x.change) } }
+    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)); if all.len() > 0 { d.folds = [] } } else { for x in all { d.heard(x.change) } }
     .None
 }
 

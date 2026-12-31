@@ -24,7 +24,7 @@ pub struct State {
     pub theme: monacula.colors.Theme
     /// The place of `theme` among the two of the core and those of the add-on.
     priv chosen: u64 = 0
-    pub look: monacula.view.Look = monacula.view.Look { pad_x: 4.0, pad_y: 8.0 }
+    pub look: monacula.view.Look = monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true }
     pub size: ui.Size = ui.Size { w: 1440.0, h: 900.0 }
     pub blocks: Vec<Block>
     /// The text that streams into the second pane, and how much of it is there.
@@ -92,6 +92,14 @@ priv fn Block.work(mut b: Block, look: monacula.view.Look, mut e: monacula.color
 
 priv fn Block.restyle(mut b: Block, was: monacula.view.Look, now: monacula.view.Look) { b.pane.restyle(b.code, was, now) }
 
+/// Command and `[`: folds the block of the line with the caret, or opens it. Command and `]`: folds all, or opens all.
+priv fn Block.folds(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> bool {
+    let .Key { key: .Char { ch }, mods } = e else { return false }
+    if !mods.cmd || (ch != '[' && ch != ']') { return false }
+    if ch == '[' { b.pane.toggle_fold(b.code, look, b.code.text().line_of(b.pane.caret())) } else if b.pane.folds().len > 0 { b.pane.open_all(b.code, look) } else { b.pane.fold_all(b.code, look) }
+    true
+}
+
 priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.Change, own: bool) {
     b.pane.moved(b.code, look, x)
     b.search.find.moved(b.code.text(), x)
@@ -152,11 +160,11 @@ pub fn State.set_look(mut s: State, now: monacula.view.Look) {
     for i in 0..s.blocks.len() { s.blocks[i].restyle(was, now) }
 }
 
-/// Command and T: next theme. Command and plus or minus: size of the text. Command and L: line numbers. Command and K: shape of the caret. Command and R: wrap long lines or not.
+/// Command and T: next theme. Command and plus or minus: size of the text. Command and L: line numbers. Command and K: shape of the caret. Command and R: wrap long lines or not. Command and U: guide lines.
 priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
     let look = s.look
     if ch == 't' { s.turn_theme(back); return true }
-    if ch == 'l' { look.numbers = !look.numbers } else if ch == 'r' { look.wrap = !look.wrap } else if ch == 'k' {
+    if ch == 'l' { look.numbers = !look.numbers } else if ch == 'r' { look.wrap = !look.wrap } else if ch == 'u' { look.guides = if look.guides == 0 { 2 } else { 0 } } else if ch == 'k' {
         look.caret = match look.caret { .Bar => .Block, .Block => .Underline, .Underline => .Bar }
     } else if ch == '+' || ch == '=' || ch == '-' {
         look.size_pt = std.num.clamp(look.size_pt + (if ch == '-' { -1.0 } else { 1.0 }), 8.0, 32.0)
@@ -171,8 +179,8 @@ fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     if e is .Key { key, mods } {
         if key is .Char { ch } && mods.cmd && s.style(ch, mods.shift) { return }
     }
-    if s.blocks[i].searches(e) { return }
     let look = s.look
+    if s.blocks[i].searches(e) || s.blocks[i].folds(look, e) { return }
     let wish = s.blocks[i].pane.wish(s.blocks[i].code, look, e)
     let chosen = s.blocks[i].pane.select
     let editable = s.blocks[i].editable

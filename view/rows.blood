@@ -142,14 +142,30 @@ fn Rows.unmeasured(r: Rows, lines: u64) -> monacula.text.tree.Item { if r.wrap.c
 /// Where the fold of a line is in the list, or belongs.
 priv fn Rows.slot(r: Rows, line: u64) -> u64 { std.slice.partition_point(r.folds.view_of()) { x => x.line < line } }
 
-/// Hides lines `f.line + 1` to `f.last`. False if they are not in the text or the line has a fold already.
+/// Hides lines `f.line + 1` to `f.last`. False if they are not in the text, or the line is hidden or has a fold already.
 fn Rows.close(mut r: Rows, t: monacula.text.Text, f: Fold) -> bool {
-    if f.last <= f.line || f.last >= t.lines() || r.fold_at(f.line).is_some() { return false }
+    if f.last <= f.line || f.last >= t.lines() || r.fold_at(f.line).is_some() || r.of_line(t, f.line) == 0 { return false }
     let k = r.slot(f.line)
+    // One fold is inside of another or beside it.
+    while k < r.folds.len() && r.folds[k].line <= f.last { if r.folds[k].last > f.last { let _ = r.open(r.folds[k].line) } else { k += 1 } }
+    k = r.slot(f.line)
     r.folds.insert(k, f) catch { _ => return false }
     if r.is_plain(t) { r.restart(t); return true }
-    if r.of_line(t, f.line) > 0 { let _ = r.put(f.line + 1, f.last + 1, [run_of(f.last - f.line, 0)]) }
+    let _ = r.put(f.line + 1, f.last + 1, [run_of(f.last - f.line, 0)])
     true
+}
+
+/// Closes these folds, which are in order, and opens all others. One that ends inside of another but starts outside of it is left out.
+fn Rows.fold_only(mut r: Rows, t: monacula.text.Text, move list: Vec<Fold>) {
+    r.folds = []
+    let around: Vec<u64> = []
+    for f in list {
+        while around.len() > 0 && around[around.len() - 1] < f.line { around.truncate(around.len() - 1) }
+        if around.len() > 0 && around[around.len() - 1] < f.last { continue }
+        around.push(f.last)
+        r.folds.push(f)
+    }
+    r.restart(t)
 }
 
 /// Shows the lines of a fold again, but not those of the folds in it. False if there is none at this line.

@@ -1,0 +1,158 @@
+/// Folding: what is hidden, what opens it again, and what is drawn for it.
+namespace monacula.view.folds
+
+const TEXT: str = "a {\n  b (\n    c\n  )\n}\nd [\n  e\n]\nf\n"
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, folds: true, guides: 2 } }
+
+struct Set { c: monacula.code.Code, p: monacula.view.Pane, look: monacula.view.Look, e: monacula.colors.Engine }
+
+fn set(s: str, look: monacula.view.Look) -> Set {
+    let x = Set { c: monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, std.bytes.of_str(s)), p: monacula.view.Pane.new(), look, e: monacula.colors.Engine.new() }
+    x.p.focused = true
+    x.send(.Size(ui.Size { w: 400.0, h: 180.0 }))
+    x.rest()
+    x
+}
+
+fn Set.send(mut s: Set, e: monacula.view.Event) { let look = s.look; s.p.apply(s.c, look, e) }
+fn Set.toggle(mut s: Set, line: u64) { let look = s.look; s.p.toggle_fold(s.c, look, line) }
+fn Set.rest(mut s: Set) { let look = s.look; while !s.p.work(mut s.c, look, mut s.e, 65_536) {} }
+fn Set.edit(mut s: Set, from: u64, to: u64, new: str) {
+    let look = s.look
+    let x = s.c.edit(monacula.text.Range { from, to }, std.bytes.of_str(new))
+    s.p.moved(s.c, look, x.change)
+    s.rest()
+}
+fn Set.lines(s: Set) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in s.p.shown(s.c, s.look) { if x.k == 0 { out.push(x.line) } }
+    out
+}
+
+fn count(all: Vec<[f32; 4]>, f: |[f32; 4]| -> bool) -> u64 { let n: u64 = 0; for r in all { if f(r) { n += 1 } }; n }
+
+test "a block goes and comes back, one inside of it stays as it was" {
+    let s = set(TEXT, look())
+    s.toggle(1)
+    assert s.lines() == [0, 1, 3, 4, 5, 6, 7, 8, 9]
+    s.toggle(0)
+    assert s.lines() == [0, 4, 5, 6, 7, 8, 9] && s.p.folds().len == 2
+    s.toggle(0)
+    assert s.lines() == [0, 1, 3, 4, 5, 6, 7, 8, 9]
+    s.toggle(8)
+    s.toggle(3)
+    assert s.p.folds().len == 1
+}
+
+test "all blocks at once, and all open again; the caret goes to the end of the line that is left" {
+    let s = set(TEXT, look())
+    let l = s.look
+    s.p.go(12, 12)
+    s.p.fold_all(s.c, l)
+    assert s.lines() == [0, 4, 5, 7, 8, 9] && s.p.caret() == 3
+    s.p.open_all(s.c, l)
+    assert s.lines().len() == 10 && s.p.folds().len == 0
+}
+
+test "the caret, a hit and an edit open what holds them" {
+    let s = set(TEXT, look())
+    let l = s.look
+    s.p.fold_all(s.c, l)
+    s.p.go(3, 3)
+    s.send(.Key { key: .Down, mods: ui.Mods {} })
+    assert s.lines() == [0, 4, 5, 7, 8, 9] && s.c.text().line_of(s.p.caret()) == 4
+    s.p.show_range(s.c, l, monacula.text.Range { from: 14, to: 15 })
+    assert s.lines() == [0, 1, 2, 3, 4, 5, 7, 8, 9]
+    // A letter in the line of the fold leaves it closed, one in the hidden lines does not.
+    s.edit(24, 24, "x")
+    assert s.lines() == [0, 1, 2, 3, 4, 5, 7, 8, 9]
+    s.edit(29, 30, "y")
+    assert s.lines().len() == 10
+    s.toggle(5)
+    s.edit(0, 0, "new\n")
+    assert s.lines() == [0, 1, 2, 3, 4, 5, 6, 8, 9, 10]
+}
+
+test "a click on the sign or on the dots folds and opens, one beside them moves the caret" {
+    let s = set(TEXT, look())
+    let gutter = s.p.gutter(s.c, s.look)
+    s.p.go(33, 33)
+    s.send(.Down { x: gutter - 8.0, y: 10.0, clicks: 1, extend: false })
+    assert s.lines() == [0, 4, 5, 6, 7, 8, 9] && s.p.caret() == 33
+    // `a {` is three cells wide, then come half a cell and the dots.
+    s.send(.Down { x: gutter + 40.0, y: 10.0, clicks: 1, extend: false })
+    assert s.lines().len() == 10 && s.p.caret() == 33
+    s.send(.Down { x: gutter + 40.0, y: 10.0, clicks: 1, extend: false })
+    assert s.p.caret() == 3
+    s.send(.Down { x: gutter - 8.0, y: 45.0, clicks: 1, extend: false })
+    assert s.p.caret() == 10 && s.p.folds().len == 0
+}
+
+test "signs, dots, guide lines and a pair of brackets are painted" {
+    let s = set(TEXT, look())
+    s.toggle(5)
+    s.p.go(9, 9)
+    s.rest()
+    assert s.p.pair(s.c) == .Some(monacula.code.Pair { open: 8, close: 18 })
+    let f = monacula.view.paint.Frame { c: s.c.clone(), pane: s.p.clone(), caret: true, look: s.look }
+    let signs: Vec<(str, f32)> = []
+    for x in monacula.view.paint.inks(f, false) { if x.text == "\u{25be}" || x.text == "\u{25b8}" || x.text == "\u{2026}" { signs.push((x.text.clone(), x.row)) } }
+    assert signs == [("\u{25be}", 0.0), ("\u{25be}", 1.0), ("\u{25b8}", 5.0), ("\u{2026}", 5.0)]
+    let all = monacula.view.paint.rects(f)
+    // Lines 1 and 3 have one guide line, line 2 has two.
+    assert count(all, { r => r[2] == 1.0 }) == 4
+    assert count(all, { r => r == [32.0, 18.0, 8.0, 18.0] || r == [16.0, 54.0, 8.0, 18.0] }) == 2
+}
+
+test "a wrapped text folds too, and a blank line takes the smaller indent around it" {
+    let l = look()
+    l.wrap = true
+    let s = set("a {\n    ${std.text.repeat("word ", 60)}\n\n  b\n}\nend\n", l)
+    s.p.go(0, 0)
+    s.toggle(0)
+    assert s.lines() == [0, 4, 5, 6]
+    s.toggle(0)
+    assert s.lines()[1] == 1 && s.p.shown(s.c, l)[2].k == 1
+    let t = set("a {\n    b\n\n  c\n}\n", look())
+    assert monacula.view.dents(t.c.text(), t.p.shown(t.c, look()), look()) == [0, 4, 2, 2, 0, 0]
+}
+
+test "a block of many lines is folded in steps, without a word from the user" {
+    let s = set("a {\n${std.text.repeat("  b(1)\n", 200_000)}}\n", look())
+    s.toggle(0)
+    assert s.p.folds().len == 0
+    s.rest()
+    assert s.lines() == [0, 200_001, 200_002]
+}
+
+test "a block that ends inside of a fold opens that fold" {
+    let s = set("a\n  b\n  c {\nd\n}\n", look())
+    s.toggle(2)
+    assert s.p.folds() == [monacula.view.Fold { line: 2, last: 3 }]
+    s.toggle(0)
+    assert s.p.folds() == [monacula.view.Fold { line: 0, last: 2 }] && s.lines() == [0, 3, 4, 5]
+}
+
+test "an edit above a search for the end of a block starts it no wrong fold" {
+    let s = set("a {\n${std.text.repeat("  b(1)\n", 200_000)}}\n", look())
+    s.toggle(0)
+    s.edit(4, 4, "  c\n")
+    assert s.p.folds().len == 0
+    s.toggle(0)
+    s.edit(s.c.text().len(), s.c.text().len(), "end")
+    assert s.p.folds() == [monacula.view.Fold { line: 0, last: 200_001 }]
+}
+
+test "the pair waits for the colors: what looked like a string is none" {
+    let l = look()
+    let s = Set { c: monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, std.bytes.of_str("x = `\n${std.text.repeat("text\n", 20_000)}`(a)")), p: monacula.view.Pane.new(), look: l, e: monacula.colors.Engine.new() }
+    s.p.focused = true
+    s.send(.Size(ui.Size { w: 400.0, h: 180.0 }))
+    let end = s.c.text().len()
+    s.p.go(end, end)
+    s.p.reveal(s.c, l)
+    let _ = s.p.work(mut s.c, l, mut s.e, 1000)
+    s.rest()
+    assert s.p.pair(s.c) == .Some(monacula.code.Pair { open: end - 3, close: end - 1 })
+}

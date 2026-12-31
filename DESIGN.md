@@ -41,7 +41,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `colors.Engine` | Lexer memory for one line at a time |
 | `colors.States`, `StateId` | The lexer states of one text, each stored once. Equal ids mean equal states |
 | `colors.Token` | 4 bytes: kind and length |
-| `code.Code` | A `Text` and its colors |
+| `code.Code` | A `Text` and its colors, its blocks and pairs of brackets |
 | `colors.Theme` | An ink for each kind and a color for each part of a view |
 | `diff.Block` | Old lines that became new lines. A list of them is a whole diff |
 | `diff.Diff` | The rows of a diff view, kept right under edits and streams |
@@ -49,8 +49,8 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
-| `view.Look` | Font, size, line height, free space, line numbers, shape of the caret |
-| `view.Pane` | Scroll, size, selection, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
+| `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
+| `view.Pane` | Scroll, size, selection, folds, marks, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
 ## One pass over a line
 
@@ -311,6 +311,33 @@ folds: lines that are hidden ─────────────────
 - **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
+
+### Folds
+
+```
+click on a sign ──> Code.find_blocks, in steps ──> Fold: line, last line hidden ──> Rows ──> rows on screen
+```
+
+- **What a block is** (`code/blocks.blood`): a line whose last open bracket is closed in another line, or a line before lines that stand further to the right. The longer one counts. A line that starts with the bracket that closes stays on screen.
+- **Brackets** in strings, comments and plain text between tags do not count: the tokens tell. All kinds of brackets count as one, so `(]` is a pair. In a line over 4 KB they start no block.
+- **Nothing waits for a long search.** The end of a block, all blocks and the other bracket of a pair are looked for in steps, by `Pane.work`, and only in lines whose colors are sure. A sign needs only the lines on screen and 8 more.
+- **One fold is inside of another or beside it,** never across. Closing one that crosses another opens that one.
+- **What opens a fold:** a click on the sign or on the dots, a key that moves the caret into it, `show_range` for a hit in it, an edit of a line in it. Closing one moves a caret in it to the end of the line that stays.
+- Folded text is still text: it is copied, searched and lexed.
+- `Look.guides` draws a line in the indent each so many columns. The app chooses the number: the view does not guess the indent of a file.
+
+1M lines, 48.7 MB, Linux, AMD EPYC 9645, shared, `times folds`, us:
+
+| What | Median | Slowest 1% |
+|---|---:|---:|
+| Describe a frame of one pane, 480 x 900 | 110 | 198 |
+| The same with signs and guide lines | 155 | 254 |
+| Fold or open a block | 24 | 141 |
+| A block that holds all lines: one step | 751 | 1,681 |
+| The same, until it is folded | 146,000 | 257,000 |
+| All blocks: one step, the last one | 786, 3,666 | 1,135, 4,561 |
+| All blocks, until they are folded | 159,000 | 171,000 |
+| The other bracket, a million lines away: one step | 535 | 774 |
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
 

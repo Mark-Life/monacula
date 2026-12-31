@@ -1,0 +1,174 @@
+/// Folding blocks away, the signs for it, guide lines, and the bracket that belongs to the one at the caret.
+namespace monacula.view
+
+/// Bytes looked at for a fold before the next frame: about half a millisecond.
+priv const AT_ONCE: u64 = 262_144
+
+/// The search for the other bracket: for a caret in one version of the text.
+@derive(Copy)
+struct Mating { at: u64 = std.u64.MAX, rev: monacula.text.Rev = monacula.text.Rev {}, left: Option<monacula.code.Mate> = .None, pair: Option<monacula.code.Pair> = .None }
+
+/// Folds the block that starts at a line away, or shows it again. A block that ends very far down goes with one of the next steps of `Pane.work`.
+pub fn Pane.toggle_fold(mut p: Pane, c: monacula.code.Code, look: Look, line: u64) {
+    p.fit(c, look)
+    if p.rows.fold_at(line).is_some() {
+        let a = p.hold(c.text(), look)
+        let _ = p.rows.open(line)
+        p.again(c, look, a)
+        return
+    }
+    p.folding = [monacula.code.Blocks.of(line, look.stop())]
+    let _ = p.fold_more(c, look, AT_ONCE)
+}
+
+/// Folds all blocks, those inside of others too. In a large text this takes some steps of `Pane.work`.
+pub fn Pane.fold_all(mut p: Pane, c: monacula.code.Code, look: Look) {
+    p.fit(c, look)
+    p.folding = [monacula.code.Blocks.all(look.stop())]
+    let _ = p.fold_more(c, look, AT_ONCE)
+}
+
+pub fn Pane.open_all(mut p: Pane, c: monacula.code.Code, look: Look) {
+    p.fit(c, look)
+    p.folding = []
+    if p.rows.folds.is_empty() { return }
+    let a = p.hold(c.text(), look)
+    p.rows.fold_only(c.text(), [])
+    p.again(c, look, a)
+}
+
+/// The closed folds in their order. A fold inside of another one is in it too.
+pub fn Pane.folds(p: Pane) -> [Fold] from { p } { p.rows.folds.view_of() }
+
+/// Goes on with what `toggle_fold` or `fold_all` began. True when nothing is left.
+fn Pane.fold_more(mut p: Pane, c: monacula.code.Code, look: Look, bytes: u64) -> bool {
+    if p.folding.is_empty() { return true }
+    if !c.find_blocks(mut p.folding[0], bytes) { return false }
+    let .Some(f) = p.folding.try_pop() else { return true }
+    let one = !f.is_all()
+    let list: Vec<Fold> = []
+    for x in f.found() { list.push(Fold { line: x.line, last: x.last }) }
+    if list.is_empty() && (one || p.rows.folds.is_empty()) { return true }
+    let a = p.hold(c.text(), look)
+    if one { let _ = p.rows.close(c.text(), list[0]) } else { p.rows.fold_only(c.text(), move list) }
+    // A caret that is gone from the screen would open the fold with the next key.
+    let line = p.rows.shown_for(c.text(), c.text().line_of(p.here(c.text())))
+    if line != c.text().line_of(p.here(c.text())) { let end = c.text().line(line).to; p.go(end, end) }
+    p.again(c, look, a)
+    true
+}
+
+/// Other rows: the same text at the top edge.
+priv fn Pane.again(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) {
+    p.back_to(c.text(), look, a)
+    p.settle(c, look)
+    p.ready(c, look)
+    p.measure(c, look)
+}
+
+/// The line whose fold a click is for: on the sign left of the text, or on the dots behind it.
+fn Pane.sign_under(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> Option<u64> {
+    let (at, column) = p.row_under(c, look, x, y)
+    let closed = p.rows.fold_at(at.line).is_some()
+    let gutter = p.gutter(c, look)
+    if x < gutter {
+        let sign = look.folds && at.k == 0 && x >= gutter - look.beside() - 2.0 * look.wide()
+        return if sign && (closed || !c.starts(monacula.text.Range { from: at.line, to: at.line + 1 }, look.stop()).is_empty()) { .Some(at.line) } else { .None }
+    }
+    if !closed || at.k + 1 < p.rows.of_line(c.text(), at.line) { return .None }
+    let l = c.text().line(at.line)
+    let end = p.piece(c.text(), at, look)
+    let to = p.seek(c.text(), at.line, l, look, std.u64.MAX, whole(column) + end.base.saturating_sub(end.hang))
+    let back = column + end.base.to_f64() - end.hang.to_f64() - to.column.to_f64()
+    if l.from + to.at >= l.to && back >= 0.5 && back <= 3.5 { .Some(at.line) } else { .None }
+}
+
+/// Looks for the bracket that belongs to the one at the caret. True when it is known, or known that there is none.
+fn Pane.mate_more(mut p: Pane, c: monacula.code.Code, bytes: u64) -> bool {
+    let t = c.text()
+    let at = p.here(t)
+    // Other colors can make a bracket part of a string.
+    if !c.is_sure(t.line_of(at)) { p.mating = Mating {}; return false }
+    if p.mating.at != at || p.mating.rev != t.rev() { p.mating = Mating { at, rev: t.rev(), left: if p.focused { c.mate(at) } else { .None } } }
+    let .Some(m) = p.mating.left else { return true }
+    let got = c.find_mate(mut m, bytes)
+    p.mating.left = .Some(m)
+    match got {
+        .Waits => return false
+        .None => p.mating.left = .None
+        .Pair(x) => { p.mating.left = .None; p.mating.pair = .Some(x) }
+    }
+    true
+}
+
+/// The bracket at the caret and the one that belongs to it.
+pub fn Pane.pair(p: Pane, c: monacula.code.Code) -> Option<monacula.code.Pair> {
+    if p.mating.at == p.here(c.text()) && p.mating.rev == c.text().rev() { p.mating.pair } else { .None }
+}
+
+fn signs<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Vec<Shown>, look: Look, theme: monacula.colors.Theme, gutter: f32) {
+    let starts: Vec<u64> = []
+    for r in p.seen(c, look) { starts.append_copy(c.starts(r, look.stop())) }
+    let ink = color(theme.number)
+    for x in shown {
+        if x.k > 0 { continue }
+        let closed = p.rows.fold_at(x.line).is_some()
+        let k = std.slice.partition_point(starts.view_of()) { n => n < x.line }
+        if !closed && (k == starts.len() || starts[k] != x.line) { continue }
+        put(mut v, if closed { "\u{25b8}" } else { "\u{25be}" }, gutter - look.beside() - 1.6 * look.wide(), x.y, 3.0 * look.wide(), look, look.face, ink)
+    }
+}
+
+/// The dots behind the last row of a line that hides others.
+fn dots<Msg>(mut v: ui.View<Msg>, end: f32, y: f32, look: Look, theme: monacula.colors.Theme) {
+    let w = look.wide()
+    rect(mut v, end + 0.5 * w, y + 3.0, 3.0 * w, look.row() - 6.0, color(theme.ground.mix(theme.text(), 32)), 3.0)
+    put(mut v, "\u{2026}", end + 1.5 * w, y, 3.0 * w, look, look.face, color(theme.number_here))
+}
+
+/// The columns of the indent of each line, for blank ones the smaller of those around them.
+fn dents(t: monacula.text.Text, shown: Vec<Shown>, look: Look) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(shown.len())
+    for i in 0..shown.len() { out.push(if i > 0 && shown[i - 1].line == shown[i].line { out[i - 1] } else { dent(t, shown[i].line, look) }) }
+    let above = near(t, shown[0].line, true, look)
+    for i in 0..out.len() {
+        if out[i] != std.u64.MAX { above = out[i]; continue }
+        let k = i
+        while k < out.len() && out[k] == std.u64.MAX { k += 1 }
+        let below = if k < out.len() { out[k] } else { near(t, shown[k - 1].line, false, look) }
+        for j in i..k { out[j] = std.num.min(above, below) }
+    }
+    out
+}
+
+/// The indent of a line in columns. The greatest number for one without text.
+priv fn dent(t: monacula.text.Text, line: u64, look: Look) -> u64 {
+    let l = t.line(line)
+    let blank = indent(t, l)
+    if blank.len() == l.to - l.from { return std.u64.MAX }
+    walk(blank, Spot {}, look.stop(), blank.len(), std.u64.MAX).column
+}
+
+/// The indent of the nearest line with text above or below, or none if it is far.
+priv fn near(t: monacula.text.Text, line: u64, up: bool, look: Look) -> u64 {
+    for i in 1..20u64 {
+        if up && line < i || !up && line + i >= t.lines() { return 0 }
+        let n = dent(t, if up { line - i } else { line + i }, look)
+        if n != std.u64.MAX { return n }
+    }
+    0
+}
+
+fn guides<Msg>(mut v: ui.View<Msg>, t: monacula.text.Text, p: Pane, shown: Vec<Shown>, look: Look, theme: monacula.colors.Theme) {
+    let ink = color(theme.ground.mix(theme.text(), 28))
+    let all = dents(t, shown, look)
+    let slot = Slot { left: p.scroll(false) }
+    for i in 0..shown.len() {
+        let column: u64 = 0
+        while column < all[i] && slot.x(look, column) < p.size.w {
+            let x = slot.x(look, column)
+            if x >= 0.0 { rect(mut v, x, shown[i].y, 1.0, look.row(), ink, 0.0) }
+            column += look.guides
+        }
+    }
+}

@@ -62,9 +62,22 @@ Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
+## Reading
+
+```blood
+let look = monacula.view.Look { wrap: true, folds: true, guides: 2 }    // long lines go on in the next row, signs to fold, lines in the indent
+
+pane.toggle_fold(code, look, line)                                      // by code what a click on the sign does
+pane.fold_all(code, look)
+pane.open_all(code, look)
+pane.show_range(code, look, range)                                      // scrolls there, selects it, opens folds
+```
+
+Call `Pane.work` before each frame, as the demo does. It colors, counts rows, and looks for the end of a long fold and for the bracket that belongs to the one at the caret, in steps.
+
 ## Find
 
-`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of about 1 ms or less, and what is on screen comes first.
+`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of 0.1 to 2 ms, and what is on screen comes first.
 
 ```blood
 let f = monacula.find.Find.new()
@@ -156,7 +169,7 @@ blood build monacula.demo.main -o .deps/demo
 .deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
 ```
 
-In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not.
+In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
 Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression.
 
@@ -191,7 +204,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
