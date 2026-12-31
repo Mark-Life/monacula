@@ -14,6 +14,10 @@ fn changes(old: str, new: str) -> monacula.demo.Changes {
     s
 }
 
+/// Left of the letters in the new text, in its second line.
+const NUMBER: f32 = 510.0
+const SECOND: f32 = monacula.demo.HEAD + 32.0 + 18.0 + 9.0
+
 fn text_of(s: monacula.demo.Changes, side: monacula.diff_view.Side) -> str {
     let t = s.review.sheet(0).code(side).text()
     let b: Vec<u8> = []
@@ -29,7 +33,7 @@ test "click into the new text, type, undo, find, and reject with a button" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, monacula.demo.draw_diff)
     // Behind the second line, below the title and the head, and left of the buttons.
-    let y = monacula.demo.HEAD + 32.0 + 18.0 + 9.0
+    let y = SECOND
     w.input_with(mut s, .Down { x: 700.0, y }, monacula.demo.draw_diff, act)
     w.input_with(mut s, .Up { x: 700.0, y }, monacula.demo.draw_diff, act)
     assert s.review.writes_in() == .Some(0)
@@ -46,4 +50,27 @@ test "click into the new text, type, undo, find, and reject with a button" {
     key(mut s, mut w, .F { n: 7u8 }, ui.Mods {})
     key(mut s, mut w, .Backspace, ui.Mods { cmd: true, shift: true })
     assert text_of(s, .New) == "one\ntwo\nthree\n" && s.title().contains("0 accepted, 1 rejected")
+}
+
+test "a click on a number opens a comment under the line, the next one closes it; copy with colors takes one side" {
+    let s = changes("one\ntwo\nthree\n", "one\n2\nthree\n")
+    let w = ui.Scene.open<monacula.demo.DiffMsg>(256, 1000.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, monacula.demo.draw_diff)
+    let high = s.review.height()
+    for grown in [monacula.demo.COMMENT.to_f64(), 0.0, monacula.demo.COMMENT.to_f64()] {
+        w.input_with(mut s, .Down { x: NUMBER, y: SECOND }, monacula.demo.draw_diff, act)
+        w.input_with(mut s, .Up { x: NUMBER, y: SECOND }, monacula.demo.draw_diff, act)
+        assert s.review.height() == high + grown
+    }
+    s.event(.Down { x: NUMBER, y: SECOND - monacula.demo.HEAD, clicks: 1, extend: true })
+    assert s.clicked is .Some(.Line { extend: true, .. })
+    assert s.review.height() == high + monacula.demo.COMMENT.to_f64()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, monacula.demo.draw_diff)
+    key(mut s, mut w, .Char { ch: 'c' }, ui.Mods { cmd: true, shift: true })
+    assert s.copied is .None
+    s.review.apply(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    key(mut s, mut w, .Char { ch: 'c' }, ui.Mods { cmd: true, shift: true })
+    let .Some(r) = s.copied.clone() else { assert false; return }
+    assert r.text == "one\n2\nthree\n" && r.html.contains("three") && s.needs.is_empty()
 }

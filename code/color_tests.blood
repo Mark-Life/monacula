@@ -1,0 +1,42 @@
+/// Colors for a part of a text, as for a copy.
+namespace monacula.code.part_colors
+
+const LINES: u64 = 20_000
+
+/// Each line is code, or text in a comment that opens in the first line.
+priv fn text(open: bool) -> monacula.code.Code {
+    let b: Vec<u8> = std.bytes.of_str(if open { "/* open\n" } else { "let b = 2\n" })
+    for _ in 0..LINES { b.push_str("let a = 1\n") }
+    monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, b)
+}
+
+priv fn letters(c: monacula.code.Code, line: u64) -> monacula.text.Range { let at = c.text().line(line).from; monacula.text.Range { from: at, to: at + 3 } }
+
+test "a part at the top is done in one small step, and nothing below it is lexed" {
+    let (c, e) = (text(false), monacula.colors.Engine.new())
+    let part = letters(c, 1)
+    assert c.color(mut e, [part], 4096)
+    assert c.is_sure(1) && c.tokens(1).len() > 1 && c.tokens(2).len() == 0
+}
+
+test "a part far down gets a guess first, and is done when all above it is" {
+    for open in [false, true] {
+        let (c, e) = (text(open), monacula.colors.Engine.new())
+        let part = letters(c, 10_000)
+        assert !c.color(mut e, [part], 4096)
+        assert c.tokens(10_000).len() > 1 && !c.is_sure(10_000)
+        let steps: u64 = 1
+        while !c.color(mut e, [part], 4096) { steps += 1; assert steps < 1000 }
+        assert c.is_sure(10_000) && (c.tokens(10_000).len() == 1) == open
+        assert c.tokens(10_002).len() == 0
+        while !c.work(mut e, monacula.text.Range {}, 65_536) {}
+        assert (c.tokens(LINES).len() == 1) == open
+    }
+}
+
+test "no parts, and parts past the end, are done without a trap" {
+    let (c, e) = (text(false), monacula.colors.Engine.new())
+    assert c.color(mut e, [], 1) && c.tokens(0).len() == 0
+    let n = c.text().len()
+    while !c.color(mut e, [monacula.text.Range { from: n + 5, to: n + 9 }], 1_048_576) {}
+}

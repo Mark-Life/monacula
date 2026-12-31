@@ -189,11 +189,12 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested. Blood is left out: see below. One known exception, older than these lexers for Markdown, Rust and Go: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
+- They give the same tokens as the translated ones on every text tested. Blood is left out: see below.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts, styles and fences** are guests: `guest.blood`. A `<script>` or `<style>` in HTML, Vue or Svelte, and a fence in Markdown or MDX, is a text of its own for Pierre too: its state starts clean and is dropped at the end. So from the line after the opening one a lexer by hand takes the whole lines. The state of the host waits in the image beside that of the guest.
+- **Broken letters at the end of a guest.** A guest sees zeros behind its body, but Pierre's lexers read on into `</script>` when the last letter lacks bytes. So `leave` keeps as many bytes there as that letter needs (`cut_letter`).
 - **Not guests,** so lexed as before: a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
 - **A guest can make the states of a host finer** in rare cases: 149 states in 2,471,969 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed. MDX and HTML themselves are translated.
@@ -203,6 +204,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 
 - **The call around each line counts too.** A line of code is about 50 bytes long, so 5 ns more a line is 4% of the time for TypeScript. So `put` copies short pieces itself (`copy_piece`), the state is compared 16 bytes at a time (`same_bytes`), and only the lexer in use is set back. Before this, PR 9 had made TypeScript 5% and JSON 10% slower: more lexers in the program, and the compiler no longer put the copy and the compare into the loop.
 - **Helpers of a hot loop stand at most two calls below it.** Blood 0.0.28 cuts a program into parts and hands LLVM only bodies that are a few calls away. A helper further down stays a call, also with `@inline(always)`, unless both land in the same part by luck. So each new lexer could slow down the others: Python and shell lost 2 to 4%, until `Pen.flush` built its token itself and `is_called` moved up. What is rare is `@inline(never)`, so that `close` and `keep_state` stay small. After a change compare all lexers with the build before, in turns: `check time FILE LANGUAGE`.
+- **The place of a function in the program file counts too, on some processors.** Not ours to fix: [docs/speed.md](docs/speed.md#limits).
 
 ### Blood
 
@@ -229,7 +231,7 @@ The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 wor
 
 For the 34 words the official Tree-sitter grammar of Blood is a second judge, by a program that is not in this repo: of 1,004,448 of them 3 differ, all `defer std.sys.close_quiet(...)`, where the grammar is wrong.
 
-The translated lexer does not judge Blood any more. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
+The translated lexer does not judge Blood any more, but it is still in use: a Blood fence behind `>` in Markdown is no guest and gets Pierre's colors. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
 
 ## Long lines
 
@@ -726,7 +728,7 @@ Code, parts, theme ──> rich.each ──┬─> html ──┐
 - **Windows:** the owner is the active window of the thread, as with `ui`. `HTML Format` holds places in bytes, made in `windows_html`.
 - **Linux:** the program that owns the selection has to answer for it, and that is `ui`. It stays plain text.
 - **Web:** the page fills the `copy` event with both forms.
-- **Diff view:** `Sheet.code` gives the text of a side. The selection of a review is not public yet.
+- **Diff view:** `Sheet.code` gives the text of a side. `Review.selection` says what is selected, `Review.color_selection` colors it also where nobody has looked. It is `Code.color`: the lines of the parts first, then those above them that are not done, and nothing below. True means that the colors stay.
 
 All three forms, median of 400 runs, of 40 for the last line. TypeScript, colored before:
 
@@ -818,6 +820,7 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 - Shift with a move selects. Option or AltGr with a letter is never a shortcut: it is how many keyboards type a sign.
 - Tab goes to the next tab stop in an editor, or moves the selected lines; Shift and Tab moves lines back. Control, Shift and M (on Linux and Windows also Control and M; `ui` gives Control there as `cmd`) lets it go to the next field instead, and back. In all other views Tab always moves on.
 - Not in the table of macOS: Control and O, Control and L.
+- **Russian, Greek and other keyboards without Latin letters, on macOS.** `ui` 0.0.28 names the key of Command and F by its letter in the layout, so no key with Command was found. The demo replaces one method of `NSEvent`, so that `ui` gets the letter that macOS itself uses with Command. An app of your own has to do the same (`host/native/user.m`).
 - In a diff, text can be selected without a mouse only as a whole side.
 - A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`. The mark that ends an emoji such as U+26A0 U+FE0F is such a letter too, but no part of a word here.
 
@@ -953,7 +956,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 585 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 592 pass on Linux and on the Mac, 31 Dec 2026 |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
@@ -975,7 +978,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
 | `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
-| `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. After the last changes of the lexers 8,919 in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
+| `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. After the last changes of the lexers 8,919 in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. All kinds of sessions with editor and diffs, 60 s each, 31 Dec 2026: 5,095 on Linux, 4,536 on the Mac, nothing wrong. Now and then such a run takes two minutes longer: in one seed the test's own check of a long line from right to left took 144 s, the drawing under 1 ms. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
 | `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 11,439 sessions, 795,679 steps in 120 s on Linux: nothing wrong. A version before found one mistake: a draft that went away at the end of a text could leave the scroll place too low. It does not check where text from right to left is drawn; unit tests do |
 | `tools/random` with the editor: many carets, each key and command, undo and redo among changes of others, pastes, replacements, folds in the way, against a list of bytes and one caret at a time | 9,387 sessions, 591,220 steps in 90 s on Linux: nothing wrong. Four mistakes put in on purpose were found: an undo that ignores changes of others, a wrong place for "in a comment", folds that follow an undo of many steps in the wrong order, and another main caret after "delete lines". Before that it found two real ones, now fixed: two deletions side by side came back with their letters mixed, and a new width after very many changes scrolled away |
 | `tools/random` with edits inside a diff, accept, reject, undo, changes of others, wrap, find and blocks, against a list of all texts so far, lines counted one by one and a plain search | 25,801 sessions of this kind alone and, just before the last fix of the test itself, 35,191 of all kinds, each 100 s on five cores on Linux; 3,987 and 3,120 in 30 s each on the Mac: nothing wrong. It found many mistakes on the way, now fixed: most with drafts of an input method, with heights when lines wrap, and with a CR at the end of a text |
@@ -991,7 +994,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 `bench` also has a check in a real window, on macOS: 38 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, find, Escape, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
 With the plan `people` it asks the window what the system asks: 16 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere and in another pane, a real dead key, Escape behind it, a held key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
-With `VIEW=changes` it does 23 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change; then in the new text a click, a letter, an input method, a new line, undo, reject and undo, wrap, Escape): all pass, with the loop.
+With `VIEW=changes` it does 25 steps in a diff (scroll, layout, a click on a number that opens a comment and one that closes it, a fold and a head, a drag in one half, next and previous change; then in the new text a click, a letter, an input method, a new line, undo, reject and undo, wrap, Escape): all pass, with the loop.
 
 More runs by hand, after `tools/gate.sh`:
 
