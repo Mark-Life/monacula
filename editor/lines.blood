@@ -1,0 +1,157 @@
+/// Commands for whole lines: those with a caret or a selection in them.
+namespace monacula.editor
+
+/// The lines of all carets, as ranges `[from, to)` that do not touch. A selection that ends at the start of a line leaves that line out.
+fn blocks(t: monacula.text.Text, all: Vec<monacula.view.Caret>) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    for x in all {
+        let (from, last) = (t.line_of(x.at.from), t.line_of(x.at.to))
+        let to = if last > from && t.line(last).from == x.at.to { last } else { last + 1 }
+        let n = out.len()
+        if n > 0 && out[n - 1].to >= from { out[n - 1].to = std.num.max(out[n - 1].to, to) } else { out.push(monacula.text.Range { from, to }) }
+    }
+    out
+}
+
+fn bytes_of(t: monacula.text.Text, from: u64, to: u64) -> Vec<u8> { let b: Vec<u8> = []; t.read(monacula.text.Range { from, to }, mut b); b }
+
+/// Each caret goes with its block. `by`: how far each block goes, and if it is to the start of the text.
+@overflow(wrap)
+priv fn Plan.go_with(mut p: Plan, t: monacula.text.Text, all: Vec<monacula.view.Caret>, lines: Vec<monacula.text.Range>, by: Vec<u64>) {
+    let k: u64 = 0
+    let len = t.len() + p.by
+    for x in all {
+        while k + 1 < lines.len() && t.line(lines[k + 1].from).from <= x.at.from { k += 1 }
+        let (from, to) = (std.num.min(x.at.from + by[k], len), std.num.min(x.at.to + by[k], len))
+        p.carets.push(if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) })
+    }
+}
+
+/// The line above or below goes to the other side of the block, so the block itself does not change.
+@overflow(wrap)
+fn move_lines(t: monacula.text.Text, all: Vec<monacula.view.Caret>, up: bool) -> Plan {
+    let plan = Plan {}
+    let lines = blocks(t, all)
+    let by: Vec<u64> = []
+    for r in lines {
+        let (first, last) = (t.line(r.from), t.line(r.to - 1))
+        if (up && r.from == 0) || (!up && r.to >= t.lines()) { by.push(0); continue }
+        if up {
+            let above = t.line(r.from - 1)
+            let b = bytes_of(t, above.to, above.next)
+            b.append_copy(bytes_of(t, above.from, above.to))
+            let _ = plan.put(monacula.text.Range { from: above.from, to: above.next }, [])
+            let _ = plan.put(monacula.text.Range { from: last.to, to: last.to }, b)
+            by.push(above.from - above.next)
+        } else {
+            let below = t.line(r.to)
+            let b = bytes_of(t, below.from, below.to)
+            b.append_copy(bytes_of(t, last.to, last.next))
+            let _ = plan.put(monacula.text.Range { from: first.from, to: first.from }, b)
+            let _ = plan.put(monacula.text.Range { from: last.to, to: below.to }, [])
+            by.push(b.len())
+        }
+    }
+    plan.go_with(t, all, lines, by)
+    plan
+}
+
+/// One more copy of each block. The carets are in the upper or in the lower one.
+@overflow(wrap)
+fn copy_lines(t: monacula.text.Text, all: Vec<monacula.view.Caret>, up: bool) -> Plan {
+    let plan = Plan {}
+    let end = line_break(t) ?? "\n"
+    let lines = blocks(t, all)
+    let by: Vec<u64> = []
+    for r in lines {
+        let (first, last) = (t.line(r.from), t.line(r.to - 1))
+        let b = bytes_of(t, first.from, last.to)
+        b.push_str(end)
+        let before = plan.by
+        let _ = plan.put(monacula.text.Range { from: first.from, to: first.from }, b)
+        by.push(if up { before } else { plan.by })
+    }
+    plan.go_with(t, all, lines, by)
+    plan
+}
+
+/// The carets go to the start of the line that comes next.
+fn delete_lines(t: monacula.text.Text, all: Vec<monacula.view.Caret>, main: u64) -> Plan {
+    let plan = Plan {}
+    for r in blocks(t, all) {
+        if t.line(r.from).from <= all[main].at.from { plan.main = .Some(plan.carets.len()) }
+        let at = monacula.text.Range { from: t.line(r.from).from, to: t.line(r.to - 1).next }
+        // The last line takes the line break before it along.
+        let from = if r.to >= t.lines() && r.from > 0 { t.line(r.from - 1).to } else { at.from }
+        plan.stand(plan.put(monacula.text.Range { from, to: at.to }, []))
+    }
+    plan
+}
+
+/// Each line and the one after it, or all lines of a selection, become one with a space between them.
+fn join_lines(t: monacula.text.Text, all: Vec<monacula.view.Caret>) -> Plan {
+    let plan = Plan {}
+    let alone = all.len() == 1 && all[0].is_empty()
+    for r in blocks(t, all) {
+        for n in r.from..std.num.max(r.to - 1, r.from + 1) {
+            if n + 1 >= t.lines() { break }
+            let (a, b) = (t.line(n), t.line(n + 1))
+            let from = ink_end(t, a)
+            let to = b.from + blanks(t, b).len()
+            let bare = from == a.from || to == b.to
+            let at = plan.put(monacula.text.Range { from, to }, b" "[0..if bare { 0 } else { 1 }])
+            if alone { plan.stand(at) }
+        }
+    }
+    if !alone || plan.carets.is_empty() { plan.carry(all) }
+    plan
+}
+
+/// The end of a line without the blanks there.
+priv fn ink_end(t: monacula.text.Text, l: monacula.text.Line) -> u64 {
+    let at = l.to
+    let b: Vec<u8> = []
+    while at > l.from {
+        let from = std.num.max(l.from, at.saturating_sub(64))
+        b.clear()
+        t.read(monacula.text.Range { from, to: at }, mut b)
+        while at > from && is_blank(b[at - from - 1]) { at -= 1 }
+        if at > from { break }
+    }
+    at
+}
+
+/// Goes over the bytes once: a file of 100,000 lines is one step.
+fn trim_blanks(t: monacula.text.Text, all: Vec<monacula.view.Caret>) -> Plan {
+    let plan = Plan {}
+    // `ink`: behind the last byte that is no blank.
+    let (at, ink) = (0u64, 0u64)
+    t.parts(monacula.text.Range { from: 0, to: t.len() }) { b =>
+        for i in 0..b.len {
+            let x = b[i]
+            if x == '\n' || x == '\r' {
+                if ink < at + i { let _ = plan.cut(monacula.text.Range { from: ink, to: at + i }, 0, 0) }
+                ink = at + i + 1
+            } else if !is_blank(x) { ink = at + i + 1 }
+        }
+        at += b.len
+        true
+    }
+    if ink < at { let _ = plan.cut(monacula.text.Range { from: ink, to: at }, 0, 0) }
+    plan.carry(all)
+    plan
+}
+
+/// One line break at the end: missing ones come, empty lines go.
+fn end_with_break(t: monacula.text.Text, all: Vec<monacula.view.Caret>) -> Plan {
+    let plan = Plan {}
+    let n = t.lines()
+    while n > 0 && t.line(n - 1).to == t.line(n - 1).from { n -= 1 }
+    if n > 0 {
+        let l = t.line(n - 1)
+        let to = if l.next == l.to { l.to } else { l.next }
+        if to == l.to { let _ = plan.put(monacula.text.Range { from: l.to, to: l.to }, std.bytes.of_str(line_break(t) ?? "\n")) } else if to < t.len() { let _ = plan.put(monacula.text.Range { from: to, to: t.len() }, []) }
+    }
+    plan.carry(all)
+    plan
+}

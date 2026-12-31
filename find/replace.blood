@@ -1,0 +1,170 @@
+/// Replaces hits: one, or all of them as a list of cuts that is made ready in steps and then goes into the text as one change.
+namespace monacula.find
+
+/// `groups`: in a query that is a pattern, `$1`, `$name` and `$0` in `with` stand for what the pattern has found, and `$$` for one `$`.
+/// `keep_case`: `OLD`, `Old` and `old` become `NEW`, `New` and `new`.
+@derive(Eq)
+pub struct Swap { pub with: str = "", pub groups: bool = false, pub keep_case: bool = false }
+
+pub struct Replacing {
+    swap: Swap
+    /// None: the whole text.
+    within: Vec<monacula.text.Range>
+    whole: bool
+    rev: monacula.text.Rev
+    /// The hits of the bytes `[lot_at, at)`, and how many of them are done.
+    lot: Vec<monacula.text.Range> = []
+    lot_at: u64 = 0
+    next: u64 = 0
+    at: u64 = 0
+    k: u64 = 0
+    /// In the order of the text, for `Text.edit_all`. Good for the text that the last step has seen.
+    pub cuts: Vec<monacula.text.Cut> = []
+    pub bytes: Vec<u8> = []
+    /// Hits that stay as they are, because their line is no UTF-8.
+    pub left_out: u64 = 0
+    window: Window = Window {}
+    scratch: regex.Scratch = regex.Scratch.new()
+}
+
+/// The bytes that the pattern sees for a hit, kept for the next hit beside it.
+struct Window { from: u64 = std.u64.MAX, text: str = "" }
+
+/// Hits are looked up for so many bytes of the text at once, and kept from step to step.
+priv const LOT: u64 = 262_144
+/// What one hit costs, in bytes that a search could have read: as it is, with its case kept, and with groups. The last two cost more for each byte of the hit.
+priv const PLAIN: u64 = 64
+priv const CASED: u64 = 128
+priv const CASED_BYTE: u64 = 16
+priv const GROUPED: u64 = 768
+priv const GROUPED_BYTE: u64 = 64
+
+/// Starts with all hits, or those that lie in `within`, ranges in order that do not overlap, such as the selections.
+pub fn Find.replacing(f: Find, move swap: Swap, move within: Vec<monacula.text.Range>) -> Replacing { Replacing { swap: move swap, whole: within.is_empty(), within: move within, rev: f.rev } }
+
+/// One step of about `bytes` bytes; the search ends first if it has not. True when `cuts` is complete.
+/// When the text has changed meanwhile it starts again; with ranges, which are for the old text, it ends without a cut.
+pub fn Replacing.work(mut r: Replacing, mut f: Find, t: monacula.text.Text, bytes: u64) -> bool {
+    if r.rev != t.rev() {
+        let n = r.within.len()
+        r = Replacing { swap: Swap { with: r.swap.with.clone(), groups: r.swap.groups, keep_case: r.swap.keep_case }, within: [], whole: r.whole, rev: t.rev() }
+        if n > 0 { return true }
+    }
+    if !r.whole && r.within.is_empty() { return true }
+    if !f.work(t, [], bytes) { return false }
+    let left = bytes
+    let easy = !r.swap.keep_case && !(r.swap.groups && f.pattern.len() > 0)
+    if easy && r.bytes.is_empty() { r.bytes.push_str(r.swap.with) }
+    while left > 0 {
+        if r.next == r.lot.len() {
+            if r.at >= t.len() { break }
+            r.lot_at = r.at
+            r.at = std.num.min(r.at + LOT, t.len())
+            r.lot = f.hits(monacula.text.Range { from: r.lot_at, to: r.at })
+            r.next = 0
+            left = left.saturating_sub(LOT / 64)
+            continue
+        }
+        let h = r.lot[r.next]
+        r.next += 1
+        // One that reaches in from the lot before is done already.
+        if h.from < r.lot_at || !r.holds(h) { continue }
+        left = left.saturating_sub(if easy { PLAIN } else { r.cost(f, h) })
+        if easy { r.cuts.push(monacula.text.Cut { at: h, from: 0, to: r.bytes.len() }); continue }
+        if f.swapped(t, h, r.swap, mut r.window, mut r.scratch) is .Some(b) { r.put(h, b) } else { r.left_out += 1 }
+    }
+    r.next == r.lot.len() && r.at >= t.len()
+}
+
+priv fn Replacing.cost(r: Replacing, f: Find, h: monacula.text.Range) -> u64 {
+    if r.swap.groups && f.pattern.len() > 0 { GROUPED + (h.to - h.from) * GROUPED_BYTE } else { CASED + (h.to - h.from) * CASED_BYTE }
+}
+
+/// Hits come in order.
+priv fn Replacing.holds(mut r: Replacing, h: monacula.text.Range) -> bool {
+    if r.whole { return true }
+    while r.k < r.within.len() && r.within[r.k].to < h.to { r.k += 1 }
+    r.k < r.within.len() && r.within[r.k].from <= h.from
+}
+
+/// The same bytes as before are not stored again.
+priv fn Replacing.put(mut r: Replacing, h: monacula.text.Range, b: [u8]) {
+    let n = r.cuts.len()
+    if n > 0 {
+        let x = r.cuts[n - 1]
+        if r.bytes.view_of()[x.from..x.to] == b { r.cuts.push(monacula.text.Cut { at: h, from: x.from, to: x.to }); return }
+    }
+    let from = r.bytes.len()
+    r.bytes.push_bytes(b)
+    r.cuts.push(monacula.text.Cut { at: h, from, to: r.bytes.len() })
+}
+
+/// What goes in the place of one hit. None if its line is no UTF-8 and groups are asked for.
+pub fn Find.replacement(f: Find, t: monacula.text.Text, hit: monacula.text.Range, swap: Swap) -> Option<Vec<u8>> {
+    let (w, scratch) = (Window {}, regex.Scratch.new())
+    f.swapped(t, hit, swap, mut w, mut scratch)
+}
+
+priv fn Find.swapped(f: Find, t: monacula.text.Text, hit: monacula.text.Range, swap: Swap, mut w: Window, mut scratch: regex.Scratch) -> Option<Vec<u8>> {
+    let b: Vec<u8> = []
+    if swap.groups && f.pattern.len() > 0 {
+        w.move_to(t, hit)
+        let at = hit.from - w.from
+        if at >= w.text.len() { return .None }
+        // The place is known, so the pattern reads no more than the hit.
+        let .Some(found) = f.pattern[0].m.captures_bytes_span_scratch(w.text, regex.Span { lo: at, hi: hit.to - w.from }, mut scratch) else { return .None }
+        let out = std.bytes.Bytes.new()
+        regex.expand_template_into(swap.with, w.text, found, mut out)
+        b.push_bytes(out)
+    } else { b.push_str(swap.with) }
+    if !swap.keep_case { return .Some(move b) }
+    let old: Vec<u8> = []
+    t.read(hit, mut old)
+    .Some(cased(std.text.from_utf8_lossy(old), std.text.from_utf8_lossy(b)))
+}
+
+/// The same bytes that `Pattern.scan` gives the pattern for a hit in this block. Empty if they are no UTF-8.
+priv fn Window.move_to(mut w: Window, t: monacula.text.Text, hit: monacula.text.Range) {
+    let l = t.line(t.line_of(hit.from))
+    let a = block_start(t, hit.from)
+    let from = if a == l.from { a } else { a - std.num.min(a, 4) }
+    if w.from == from { return }
+    w.from = from
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from, to: std.num.min(a + 2 * BLOCK, l.to) }, mut b)
+    // A cut in the middle of a character is none in the text.
+    let (i, n) = (0u64, b.len())
+    while i < n && i < 4 && from > l.from && (b[i] & 0xC0u8) == 0x80u8 { b[i] = ' '; i += 1 }
+    if from + n < l.to { while n > 0 && (b[n - 1] & 0xC0u8) == 0x80u8 { n -= 1 }; if n > 0 && b[n - 1] >= 0xC0u8 { n -= 1 } }
+    b.truncate(n)
+    w.text = ""
+    let s = std.text.from_utf8_slice(b) catch { _ => return }
+    w.text = s.clone()
+}
+
+/// `new` in the case of `old`: all large, all small, or a large first letter.
+fn cased(old: str, new: str) -> Vec<u8> {
+    let (large, small, first, letters) = (true, true, false, 0u64)
+    let k: u64 = 0
+    while k < old.len() {
+        let c = std.text.decode_char(old, k)
+        let (up, low) = (std.text.upper_char(c.c) == c.c, std.text.lower_char(c.c) == c.c)
+        if up != low {
+            if letters == 0 { first = up }
+            letters += 1
+            large = large && up
+            small = small && low
+        }
+        k += c.len
+    }
+    let out = ""
+    if letters == 0 { return std.bytes.of_str(new) }
+    k = 0
+    while k < new.len() {
+        let c = std.text.decode_char(new, k)
+        let up = (large && letters > 1) || (first && k == 0)
+        out.push_char(if up { std.text.upper_char(c.c) } else if small { std.text.lower_char(c.c) } else { c.c })
+        k += c.len
+    }
+    std.bytes.of_str(out)
+}

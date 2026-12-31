@@ -63,9 +63,14 @@ pub struct Pane {
     pub left: f64 = 0.0
     pub select: monacula.text.Range = monacula.text.Range {}
     /// The caret is at the start of the selection.
-    priv back: bool = false
+    back: bool = false
     /// The column that Up and Down keep.
-    priv goal: u64 = std.u64.MAX
+    goal: u64 = std.u64.MAX
+    /// The carets beside this one, in order.
+    others: Vec<Caret> = []
+    /// While the mouse is down: the carets from before, and the corner of a selection of columns.
+    held: Vec<Caret> = []
+    corner: Option<Corner> = .None
     size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub focused: bool = false
     drag: Drag = Drag {}
@@ -112,6 +117,10 @@ pub enum Event {
     Scroll { dx: f32, dy: f32 }
     Down { x: f32, y: f32, clicks: u32, extend: bool }
     Drag { x: f32, y: f32 }
+    /// The mouse goes down for one more caret. A drag moves that one.
+    Add { x: f32, y: f32, clicks: u32 }
+    /// The mouse goes down for a selection of columns.
+    Column { x: f32, y: f32 }
     Up
     Key { key: ui.KeyIn, mods: ui.Mods }
     /// The same without a key, for a menu or a button.
@@ -178,6 +187,11 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
     p.wake()
     if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { x.new_lines.to_f64() - x.old_lines.to_f64() } else { p.rows.sum().to_f64() - was.to_f64() } * row }
     p.select = monacula.text.Range { from: shifted(p.select.from, x), to: shifted(p.select.to, x) }
+    if p.others.len() > 0 {
+        for o in mut p.others { o.at = monacula.text.Range { from: shifted(o.at.from, x), to: shifted(o.at.to, x) } }
+        for o in mut p.held { o.at = monacula.text.Range { from: shifted(o.at.from, x), to: shifted(o.at.to, x) } }
+        p.set_carets(p.carets())
+    }
     p.drag.moved(x)
     if p.aim is .Some(at) { p.aim = .Some(shifted(at, x)) }
     if std.mem.take(mut p.gone) is .Some(g) { if g.0.from == x.from && g.0.to == x.old_to { p.words = g.1.clone() } }
@@ -209,10 +223,12 @@ fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
     p.top = if p.follow { low } else { std.num.min(p.scroll(true), low) }
     p.left = if p.rows.wrap.cols > 0 { 0.0 } else { p.scroll(false) }
     p.select = p.chosen(c.text())
+    if p.others.len() > 0 { p.keep_inside(c.text().len()) }
 }
 
-/// Selects from `anchor` to `caret`.
+/// Selects from `anchor` to `caret`. There is one caret then.
 pub fn Pane.go(mut p: Pane, anchor: u64, caret: u64) {
+    p.others.clear()
     p.back = caret < anchor
     p.select = monacula.text.Range { from: std.num.min(anchor, caret), to: std.num.max(anchor, caret) }
 }

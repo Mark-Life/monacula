@@ -1,0 +1,62 @@
+namespace monacula.code.many_tests
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 { seed = seed * 6364136223846793005 + 1442695040888963407; (seed >> 33) % n }
+
+priv fn all_colors(c: monacula.code.Code) -> Vec<Vec<monacula.colors.Token>> {
+    let out: Vec<Vec<monacula.colors.Token>> = []
+    for i in 0..c.text().lines() { out.push(c.tokens(i).to_vec()) }
+    out
+}
+
+priv fn text_of(c: monacula.code.Code) -> Vec<u8> { let b: Vec<u8> = []; c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut b); b }
+
+/// Some lines are in the text for good, others wait or were never lexed.
+priv fn session(start: u64, places: u64) {
+    let seed = start * 77 + 1
+    let lang = monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN
+    let unit = "const a = `x\ny` // b\n/* c\n*/ f({ a: \"b\" })\n"
+    let c = monacula.code.Code.of(lang, std.bytes.of_str(std.text.repeat(unit, places / 2)))
+    let e = monacula.colors.Engine.new()
+    if next(mut seed, 4) > 0 { let _ = c.work(mut e, monacula.text.Range {}, 1 + next(mut seed, 200_000)) }
+    let first = text_of(c)
+    let undos: Vec<monacula.text.Undos> = []
+    for _ in 0..4u64 {
+        let put = std.bytes.of_str(["x", "\n", "", "/*", "`\n\n", "a\nb\nc"][next(mut seed, 6)])
+        let cuts: Vec<monacula.text.Cut> = []
+        let (at, step) = (0u64, 2 * c.text().len() / places + 1)
+        for _ in 0..places {
+            let from = std.num.min(at + next(mut seed, step), c.text().len())
+            at = std.num.min(from + [0u64, 0, 2, 40][next(mut seed, 4)], c.text().len())
+            cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to: at }, from: 0, to: put.len() })
+        }
+        let x = c.edit_all(cuts, put)
+        assert c.audit() && x.changes.len() == places
+        undos.push(move x.undo)
+        let _ = c.work(mut e, monacula.text.Range {}, 1 + next(mut seed, 60_000))
+        if next(mut seed, 3) == 0 { if undos.try_pop() is .Some(u) { let y = c.undo_all(move u); undos.push(move y.undo); assert c.audit() } }
+    }
+    while !c.work(mut e, monacula.text.Range {}, 100_000) {}
+    let fresh = monacula.code.Code.of(lang, text_of(c))
+    while !fresh.work(mut e, monacula.text.Range {}, 100_000) {}
+    assert all_colors(c) == all_colors(fresh) && c.audit()
+    loop { let .Some(u) = undos.try_pop() else { break }; let _ = c.undo_all(move u) }
+    assert c.audit() && c.text().len() < first.len() * 3
+}
+
+test "very many places in one pass end in the colors of a new text" (seed: u64) { session(seed, 700) }
+
+test "so many places that all between them starts anew" { for i in 0..3u64 { session(i, 10_100) } }
+
+test "some places one by one end in the colors of a new text" (seed: u64) { session(seed, 40) }
+
+test "undo of very many places gives the text back" {
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(std.text.repeat("one two\n", 2000)))
+    let cuts: Vec<monacula.text.Cut> = []
+    for i in 0..2000u64 { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: i * 8, to: i * 8 + 3 }, from: 0, to: 4 }) }
+    let was = text_of(c)
+    let x = c.edit_all(cuts, std.bytes.of_str("1\n2 "))
+    assert c.text().lines() == 4001
+    let _ = c.undo_all(move x.undo)
+    assert text_of(c) == was && c.audit()
+}

@@ -1,0 +1,214 @@
+/// The editor of one pane: it takes events, changes the text and moves the pane along. The app owns it, as it owns the `Code` and the `Pane`.
+namespace monacula.editor
+
+@derive(Copy, Eq, Show)
+pub enum Indent { Tabs, Spaces(u64) }
+
+/// Each part can be turned off.
+@derive(Copy)
+pub struct Options {
+    /// A bracket or a quote brings the one that closes it.
+    pub close_brackets: bool = true
+    pub close_quotes: bool = true
+    /// The closing one, when it stands there already by itself, is typed over.
+    pub type_over: bool = true
+    /// A bracket or a quote goes around what is selected.
+    pub wrap: bool = true
+    /// Backspace between two that belong together deletes both.
+    pub delete_pairs: bool = true
+    /// A new line starts below the one before, further in behind an open bracket.
+    pub indent_lines: bool = true
+    /// None: as the file does it.
+    pub indent: Option<Indent> = .None
+    /// So long a rest between two letters starts a new step of undo, in nanoseconds.
+    pub pause: u64 = 1_000_000_000
+    /// Bytes for undo and redo. The last step is always kept. Text that was deleted is not in this number: the `Text` holds it.
+    pub memory: u64 = 67_108_864
+}
+
+pub struct Editor {
+    pub options: Options = Options {}
+    /// Moves and copies, but changes nothing.
+    pub read_only: bool = false
+    history: History = History {}
+    /// Pairs whose closing sign came by itself, in the order of these signs, as long as a caret stands in them. Only these are typed over.
+    closers: Vec<Pair> = []
+    /// What was copied last with more than one selection, and what `Act.Kill` took last.
+    copied: Clip = Clip {}
+    killed: Clip = Clip {}
+    /// `Act.AddNext` began with a caret in a word, so it looks for whole words.
+    whole: bool = false
+    found_indent: Option<Indent> = .None
+}
+
+pub fn Editor.new() -> Editor { Editor {} }
+
+/// Work with the clipboard, which only the app can do. For `Paste` it calls `Editor.paste` with the text.
+@derive(Eq)
+pub enum Need { Nothing, Copy(str), Paste }
+
+/// `changes`: all changes of the text, in their order, for whatever else follows it, such as a search or language tools. The pane knows them already.
+pub struct Reply { pub changes: Vec<monacula.text.Change> = [], pub need: Need = .Nothing }
+
+/// Does what the user wants. `now`: a clock in nanoseconds, for the steps of undo.
+pub fn Editor.on(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Reply {
+    let out = e.settle(mut c, mut p, look, x, now)
+    match x {
+        .Type(s) => {
+            p.drop_draft(c, look)
+            if !e.read_only { e.write(mut c, mut p, look, s, now, mut out); p.reveal(c, look) }
+        }
+        .Key { key, mods } => { let (act, extend) = p.act(key, mods); e.act(mut c, mut p, look, act, extend, now, mut out) }
+        .Do { act, extend } => e.act(mut c, mut p, look, act, extend, now, mut out)
+        .Compose { .. } if e.read_only => ()
+        _ => {
+            if x is .Down { .. } | .Add { .. } | .Column { .. } { e.whole = false }
+            p.apply(c, look, x)
+            e.leave(p)
+        }
+    }
+    out
+}
+
+/// Text of an input method that this event ends goes in first. `on` does it too: this is for an app that takes some events for itself.
+/// The screen stays: a click means what is on it.
+pub fn Editor.settle(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Reply {
+    let out = Reply {}
+    if p.finish(c, look, x) is .Some(d) { if !e.read_only { e.write(mut c, mut p, look, d.1, now, mut out) } }
+    out
+}
+
+/// A command as a value: from a menu, a list of commands or a test. The same as the event `Do`.
+pub fn Editor.run(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act, now: u64) -> Reply {
+    e.on(mut c, mut p, look, .Do { act, extend: false }, now)
+}
+
+priv fn Editor.act(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, asked: monacula.view.Act, extend: bool, now: u64, mut out: Reply) {
+    let act = if e.read_only && asked == .Cut { monacula.view.Act.Copy } else { asked }
+    if act is .Copy | .CopyAll | .Paste {
+        if act == .Paste { if !e.read_only { out.need = .Paste }; return }
+        let s = if act == .CopyAll { monacula.view.whole_text(c) } else { e.selected(c, p) }
+        if act == .CopyAll || !s.is_empty() { out.need = .Copy(move s) }
+        return
+    }
+    if act is .AddNext | .AddAll { e.add_same(c, mut p, look, act == .AddAll); e.leave(p); return }
+    e.whole = false
+    if !changes(act) { p.apply(c, look, .Do { act, extend }); e.leave(p); return }
+    if e.read_only { return }
+    if act is .Undo | .Redo { e.turn(mut c, mut p, look, act == .Redo, mut out) } else if act == .Space { e.write(mut c, mut p, look, " ", now, mut out) } else if act == .Yank {
+        let x = e.killed.clone()
+        e.put_pieces(mut c, mut p, look, x, mut out)
+    } else {
+        if act == .Cut { let s = e.selected(c, p); if s.is_empty() { return }; out.need = .Copy(move s) }
+        let plan = e.plan(c, mut p, look, act)
+        e.make(mut c, mut p, look, move plan, if erases(act) { .Erase } else { .Alone }, [], now, mut out)
+    }
+    p.reveal(c, look)
+}
+
+/// Commands that change a text. A read-only editor refuses them.
+fn changes(a: monacula.view.Act) -> bool {
+    erases(a) || a is .Cut | .Undo | .Redo | .Enter | .Space | .Indent | .Yank | .Transpose
+        | .IndentLines | .OutdentLines | .Comment | .LinesUp | .LinesDown | .CopyLinesUp | .CopyLinesDown | .JoinLines | .DeleteLines | .TrimBlanks | .EndWithBreak
+}
+
+fn erases(a: monacula.view.Act) -> bool { a is .DeleteLeft | .DeleteRight | .DeleteWordLeft | .DeleteWordRight | .DeleteToLineStart | .DeleteToLineEnd | .Kill }
+
+priv fn Editor.plan(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act) -> Plan {
+    let all = p.carets().list
+    match act {
+        .Cut => cut_out(all)
+        .Enter => e.enter(c, look, all)
+        .Transpose => transpose(c.text(), all)
+        .Indent => e.tab(c, look, all)
+        .IndentLines => e.deeper(c, look, all)
+        .OutdentLines => e.shallower(c, look, all)
+        .Comment => comment(c, all)
+        .LinesUp | .LinesDown => move_lines(c.text(), all, act == .LinesUp)
+        .CopyLinesUp | .CopyLinesDown => copy_lines(c.text(), all, act == .CopyLinesUp)
+        .JoinLines => join_lines(c.text(), all)
+        .DeleteLines => delete_lines(c.text(), all, p.carets().main)
+        .TrimBlanks => trim_blanks(c.text(), all)
+        .EndWithBreak => end_with_break(c.text(), all)
+        _ => e.erase(c, mut p, look, all, act)
+    }
+}
+
+/// Carries out a plan as one change, or as a part of the group of undo before it.
+fn Editor.make(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, move plan: Plan, how: How, typed: [u8], now: u64, mut out: Reply) {
+    let before = p.carets()
+    let after = monacula.view.Carets { list: std.mem.take(mut plan.carets), main: plan.main ?? before.main }
+    if e.closers.len() > 0 { e.closers = follow(e.closers, plan.cuts) }
+    if plan.closers.len() > 0 { e.closers.append_copy(plan.closers); e.closers.sort_by_key() { x => x.close } }
+    if plan.cuts.is_empty() {
+        p.set_carets(move after)
+        e.history.went(before, p.carets())
+        return
+    }
+    let rev = c.text().rev()
+    let undo = e.change(mut c, mut p, look, plan.cuts, plan.bytes, mut out)
+    p.set_carets(move after)
+    if how != .Type { e.leave(p) }
+    e.history.did(move undo, rev, c.text().rev(), move before, p.carets(), how, typed, now, e.options.pause)
+    e.history.fit(e.options.memory)
+}
+
+/// One place takes the way of every key, which moves the colors of its line along.
+priv fn Editor.change(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, cuts: [monacula.text.Cut], bytes: [u8], mut out: Reply) -> monacula.text.Undos {
+    if cuts.len == 1 {
+        let x = c.edit(cuts[0].at, bytes[cuts[0].from..cuts[0].to])
+        p.moved(c, look, x.change)
+        out.changes.push(x.change)
+        return monacula.text.Undos.of(move x.undo)
+    }
+    let x = c.edit_all(cuts, bytes)
+    p.moved_all(c, look, x.changes)
+    if out.changes.is_empty() { out.changes = move x.changes } else { out.changes.append_copy(x.changes) }
+    move x.undo
+}
+
+priv fn Editor.turn(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, again: bool, mut out: Reply) {
+    e.closers.clear()
+    let .Some(r) = e.history.turn(mut c, mut p, look, again) else { return }
+    p.set_carets(r.1.clone())
+    out.changes.append_copy(r.0)
+}
+
+/// Is there something to take back, or to put in again?
+pub fn Editor.can_undo(e: Editor) -> bool { e.history.back.len() > 0 }
+pub fn Editor.can_redo(e: Editor) -> bool { e.history.forth.len() > 0 }
+
+/// Bytes held for undo and redo.
+pub fn Editor.memory(e: Editor) -> u64 { e.history.memory() }
+
+/// Call after each change that did not come from this editor: a stream, an agent, a formatter. It calls `Pane.moved`.
+/// Own steps stay: an undo takes back what the user did and leaves what others wrote.
+pub fn Editor.heard(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.text.Change) { e.heard_all(c, mut p, look, [x]) }
+
+/// The same for all changes of one `Code.edit_all`, right after it. One pass, where `heard` would work for each.
+pub fn Editor.heard_all(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, xs: [monacula.text.Change]) {
+    if xs.len == 0 { return }
+    e.history.heard(xs)
+    if e.closers.len() > 0 { e.closers = follow(e.closers, cuts_of(monacula.text.shifts_of(xs))) }
+    p.moved_all(c, look, xs)
+}
+
+/// Text from the clipboard, as one step. Its line breaks become those of the file. Each caret gets a piece of it if it was copied here from as many selections, or a line if there are as many lines as carets, else all.
+pub fn Editor.paste(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, text: str) -> Reply {
+    let out = Reply {}
+    if e.read_only || text.is_empty() { return out }
+    let x = if e.copied.text == text { e.copied.clone() } else { Clip { text: text.clone() } }
+    e.put_pieces(mut c, mut p, look, x, mut out)
+    p.reveal(c, look)
+    out
+}
+
+/// Carries out many replacements as one step, such as those of `monacula.find.Replacing`. The carets stay where they are in the text.
+pub fn Editor.replace(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, move cuts: Vec<monacula.text.Cut>, move bytes: Vec<u8>) -> Reply {
+    let out = Reply {}
+    if e.read_only || cuts.is_empty() { return out }
+    let plan = Plan { cuts: move cuts, bytes: move bytes }
+    plan.carry(p.carets().list)
+    e.make(mut c, mut p, look, move plan, .Alone, [], 0, mut out)
+    out
+}

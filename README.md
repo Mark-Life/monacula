@@ -12,9 +12,9 @@ Early. Typing, selection, mouse and clipboard work on four systems:
 | System | State | Missing |
 |---|---|---|
 | macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
-| Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
+| Linux, x86-64 | Tests, gate, and a check in a window under X11: 34 of 34. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
 | Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
-| Web, Wasm | Check in Chrome 33 of 33 on Linux, 29 of 29 on macOS, first picture after 0.1 s. A key takes 2.4 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
+| Web, Wasm | Check in Chrome 36 of 36 on Linux, 32 of 32 on macOS, first picture after 0.1 s. A key takes 2.4 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
 | Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
 
 ![The demo under Linux, in Chrome and under Windows](docs/platforms.png)
@@ -32,6 +32,7 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `find` | `monacula.find` | Finds words or a pattern, in small steps, kept right under edits |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
+| `editor` | `monacula.editor` | Add-on: changes the text at all carets, undo, brackets, indent, comments |
 | `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
@@ -118,13 +119,42 @@ The wheel goes on to your scroll view, a turn sideways stays in the block. The f
 
 ![An answer with three code blocks, each with a button that copies it](docs/chat.png)
 
+## Editing
+
+![Three carets, each with a quote that closed by itself](docs/carets.png)
+
+```blood
+let e = monacula.editor.Editor.new()                                // one for each pane
+let r = e.on(mut code, mut pane, look, event, now)                  // each event; now: a clock in nanoseconds
+match r.need { .Copy(s) => ..., .Paste => ..., .Nothing => () }     // the clipboard is yours; then e.paste(mut code, mut pane, look, text)
+f.moved_all(code.text(), r.changes)                                 // whatever else follows the text, such as a search
+
+e.run(mut code, mut pane, look, .Comment, now)                      // a command from a menu, a list or a test: monacula.view.ACTS
+e.heard(code, mut pane, look, change)                               // after a change of a stream or an agent: undo leaves it alone
+e.heard_all(code, mut pane, look, all.changes)                      // the same after Code.edit_all, such as by a formatter
+e.read_only = true                                                  // moves and copies only
+e.options.close_quotes = false                                      // also close_brackets, type_over, wrap, delete_pairs, indent_lines, indent, pause, memory
+```
+
+| Do | macOS | Linux, Windows |
+|---|---|---|
+| One more caret | Option and click | Alt and click |
+| Select columns | Option, Shift and drag | Alt, Shift and drag |
+| One more caret above or below | Command, Option, Up or Down | Ctrl, Alt, Up or Down |
+| The next same word, all of them | Command and D; Command, Shift and L | Ctrl and D; Ctrl, Shift and L |
+| Back to one caret | Escape | Escape |
+| Move lines; copy them with Shift | Command, Control, Up or Down | Alt, Up or Down |
+| Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
+
+Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 1.7 ms, the slowest command 25 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
+
 ## Editing, for everyone
 
 ![Letters of a Japanese input method on their way, Hebrew and Arabic in strings](docs/people.png)
 
 ```blood
 if pane.finish(code, look, e) is .Some(x) { put(x.0, x.1) }         // for each event: letters of an input method that it ends. Code.edit, Pane.moved, Pane.go
-match pane.wish(code, look, e) {
+match pane.wish(code, look, e) {                                    // a small field with one caret and no undo; else use monacula.editor
     .Replace { at, text } => replace(at, text)                      // the same, then Pane.reveal
     .Nothing => pane.apply(code, look, e)
     ...                                                             // clipboard and undo
@@ -156,6 +186,14 @@ if f.take() is .Hit { at, .. } { pane.show_range(code, look, at) }
 pane.set_marks(marks)                                                             // from f.hits(range)
 
 f.moved(text, change)                                                             // after each edit or chunk
+```
+
+Replace all, as one step of undo:
+
+```blood
+let r = f.replacing(monacula.find.Swap { with: "$1()", groups: true }, [])       // or keep_case; ranges instead of [] for a selection
+while !r.work(mut f, text, 1_048_576) {}                                         // about 1 ms each: or a step in each frame
+let reply = e.replace(mut code, mut pane, look, std.mem.take(mut r.cuts), std.mem.take(mut r.bytes))
 ```
 
 `f.count()` counts so far, `f.is_done()` says if that is all, `f.number(at)` tells "3 of 12". The full example: [demo/search.blood](demo/search.blood).
@@ -241,7 +279,7 @@ On Linux and Windows press Ctrl where this text says Command, and Alt for Option
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
-Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression.
+Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression. Tab goes to the words that replace: Enter replaces a hit, Command and Enter all.
 
 On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
 

@@ -1,0 +1,61 @@
+/// Replacing one hit and all of them.
+namespace monacula.find.replaces
+
+/// All hits of `q` in `s` replaced, in small steps.
+fn all(s: str, move q: monacula.find.Query, move swap: monacula.find.Swap, move within: Vec<monacula.text.Range>, step: u64) -> str {
+    let t = monacula.text.Text.of(std.bytes.of_str(s))
+    let f = monacula.find.Find.new()
+    let _ = f.set(t, move q)
+    let r = f.replacing(move swap, move within)
+    while !r.work(mut f, t, step) { }
+    let _ = t.edit_all(r.cuts, r.bytes)
+    shown(t)
+}
+fn shown(t: monacula.text.Text) -> str { let b: Vec<u8> = []; t.read(monacula.text.Range { from: 0, to: t.len() }, mut b); std.text.from_utf8_lossy(b) }
+
+fn words(text: str) -> monacula.find.Query { monacula.find.Query { text: text.clone() } }
+fn pattern(text: str) -> monacula.find.Query { monacula.find.Query { text: text.clone(), regex: true, same_case: true } }
+fn with(s: str) -> monacula.find.Swap { monacula.find.Swap { with: s.clone(), groups: true } }
+
+test "words, patterns with groups, and only what lies in the ranges" {
+    for step in [1u64, 100, 1_000_000] {
+        assert all("a b a", words("a"), with("cc"), [], step) == "cc b cc"
+        assert all("a b a", words("a"), with(""), [], step) == " b "
+        assert all("a b a", words("a"), with("$$1"), [], step) == "$$1 b $$1"
+        assert all("a=1, b = 2\nc=3", pattern("(\\w) ?= ?(?P<n>\\d)"), with("$$n:$$1 $$$$"), [], step) == "1:a $$, 2:b $$\n3:c $$"
+        assert all("a a a a", words("a"), with("b"), [monacula.text.Range { from: 1, to: 3 }, monacula.text.Range { from: 6, to: 7 }], step) == "a b a b"
+        // A hit that reaches over the edge is not in it.
+        assert all("aba aba", words("aba"), with("x"), [monacula.text.Range { from: 1, to: 7 }], step) == "aba x"
+    }
+    // A pattern sees the text around the hit, not the hit alone.
+    assert all("xab ab", pattern("\\b(a)b"), with("$${1}!"), [], 1) == "xab a!"
+    assert all("${std.text.repeat("\u{e9}", 3000)}ab", pattern("(a)b"), with("$$1"), [], 1) == "${std.text.repeat("\u{e9}", 3000)}a"
+}
+
+test "the case of what goes is kept if asked for" {
+    let q = words("old")
+    assert all("old Old OLD oLd", move q, monacula.find.Swap { with: "new one", keep_case: true }, [], 1) == "new one New one NEW ONE new one"
+    assert all("\u{c9}T\u{c9} \u{c9}t\u{e9}", words("\u{e9}t\u{e9}"), monacula.find.Swap { with: "\u{e4}b", keep_case: true }, [], 1) == "\u{c4}B \u{c4}b"
+    assert all("X x", words("x"), monacula.find.Swap { with: "why", keep_case: true }, [], 1) == "Why why"
+}
+
+test "one hit alone, bytes that are no text, and a text that changes on the way" {
+    let t = monacula.text.Text.of(b"a1 a2")
+    let f = monacula.find.Find.new()
+    let _ = f.set(t, pattern("a(\\d)"))
+    let _ = f.work(t, [], 1000)
+    assert f.replacement(t, monacula.text.Range { from: 3, to: 5 }, with("<$$1>")) == .Some(std.bytes.of_str("<2>"))
+    let r = f.replacing(with("$$1"), [])
+    let _ = r.work(mut f, t, 1)
+    let x = t.edit(monacula.text.Range { from: 0, to: 3 }, b"")
+    f.moved(t, x.change)
+    while !r.work(mut f, t, 1) { }
+    assert r.cuts.len() == 1 && r.cuts[0].at == monacula.text.Range { from: 0, to: 2 }
+    let part = f.replacing(with("$$1"), [monacula.text.Range { from: 0, to: 2 }])
+    let y = t.edit(monacula.text.Range { from: 0, to: 0 }, b"\xff")
+    f.moved(t, y.change)
+    assert part.work(mut f, t, 1000) && part.cuts.is_empty()
+    let broken = f.replacing(with("$$1"), [])
+    while !broken.work(mut f, t, 1000) { }
+    assert broken.cuts.is_empty() && broken.left_out == 1
+}

@@ -123,13 +123,27 @@ fn folds_are_wrong(d: Doc) -> Option<str> {
 }
 
 /// What an edit does to the list: a fold with a changed line in it opens, but not for an edit inside of its first line.
-fn Doc.refold(mut d: Doc, x: monacula.text.Change) {
+fn Doc.refold(mut d: Doc, x: monacula.text.Change) { d.folds = refolded(d.folds, x) }
+
+fn refolded(folds: [monacula.view.Fold], x: monacula.text.Change) -> Vec<monacula.view.Fold> {
     let kept: Vec<monacula.view.Fold> = []
     let end = x.line + x.old_lines
-    for f in d.folds {
+    for f in folds {
         if f.last < x.line || (f.line == x.line && x.old_lines == 1 && x.new_lines == 1) { kept.push(f) } else if f.line >= end { kept.push(monacula.view.Fold { line: f.line + x.new_lines - x.old_lines, last: f.last + x.new_lines - x.old_lines }) }
     }
-    d.folds = move kept
+    kept
+}
+
+/// After a command of the editor: the folds move with its changes, one after the other, and those over the main caret may open. Gives what is there then.
+fn follow_folds(was: [monacula.view.Fold], changes: Vec<monacula.text.Change>, c: monacula.code.Code, p: monacula.view.Pane, mut wrong: Option<str>) -> Vec<monacula.view.Fold> {
+    let want = was.to_vec()
+    for x in changes { want = refolded(want, x) }
+    let now = p.folds().to_vec()
+    if now == want { return now }
+    let at = c.text().line_of(p.caret())
+    want.retain() { f => !(f.line < at && at <= f.last) }
+    if now != want && wrong is .None { wrong = .Some("the folds after ${changes.len()} changes: ${now.len()}, not ${want.len()}, or at other lines") }
+    now
 }
 
 /// What a caret or a hit at a byte has opened.

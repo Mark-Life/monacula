@@ -1,0 +1,115 @@
+/// Many places changed in one go. What comes out is the same as with one edit after another, last place first,
+/// but the tree is written once.
+namespace monacula.text
+
+/// Replace `at` by `[from, to)` of the bytes of the same call.
+@derive(Copy, Eq)
+pub struct Cut { pub at: Range = Range {}, pub from: u64 = 0, pub to: u64 = 0 }
+
+/// Bytes `[from, to)` give way to the pieces up to number `end`, which start where those of the spot before end.
+@derive(Copy, Eq)
+struct Spot { from: u64, to: u64, end: u64 }
+
+/// Brings back many places. As an `Undo`, it holds pieces and no text, and is valid once, on the text right after the change.
+/// If others have changed the text since, see `Undos.over`.
+@derive(Eq)
+pub struct Undos { spots: Vec<Spot> = [], pieces: Vec<monacula.text.tree.Item> = [] }
+
+/// The changes stand in the order of single edits: last place first. So each speaks of a text in which all before it is still as it was.
+pub struct Edits { pub changes: Vec<Change>, pub undo: Undos }
+
+/// `cuts` are in order and use offsets from before the call. What overlaps or lies behind the end is cut off.
+pub fn Text.edit_all(mut t: Text, cuts: [Cut], bytes: [u8]) -> Edits {
+    let spots: Vec<Spot> = Vec.with_capacity(cuts.len)
+    let items: Vec<monacula.text.tree.Item> = Vec.with_capacity(cuts.len)
+    let all = if bytes.len > 0 { t.keep(bytes) } else { monacula.text.tree.Item {} }
+    // Most calls put the same bytes everywhere.
+    let (from, to, one) = (0u64, bytes.len, all)
+    let least: u64 = 0
+    for c in cuts {
+        let end = std.num.clamp(c.at.to, least, std.num.max(t.len(), least))
+        let hi = std.num.min(c.to, bytes.len)
+        let lo = std.num.min(c.from, hi)
+        if lo != from || hi != to { one = if lo < hi { t.part(all, lo, hi) } else { monacula.text.tree.Item {} }; from = lo; to = hi }
+        if one.a > 0 { items.push(one) }
+        spots.push(Spot { from: std.num.clamp(c.at.from, least, end), to: end, end: items.len() })
+        least = end
+    }
+    t.swap_all(spots, items)
+}
+
+pub fn Text.undo_all(mut t: Text, move u: Undos) -> Edits {
+    let spots: Vec<Spot> = Vec.with_capacity(u.spots.len())
+    let items: Vec<monacula.text.tree.Item> = Vec.with_capacity(u.pieces.len())
+    let (k, least) = (0u64, 0u64)
+    for s in u.spots {
+        while k < s.end { if t.known(u.pieces[k]) is .Some(x) { items.push(x) }; k += 1 }
+        let to = std.num.clamp(s.to, least, std.num.max(t.len(), least))
+        spots.push(Spot { from: std.num.clamp(s.from, least, to), to, end: items.len() })
+        least = to
+    }
+    t.swap_all(spots, items)
+}
+
+/// One pass over the pieces from the first spot to the last.
+@overflow(wrap)
+priv fn Text.swap_all(mut t: Text, spots: [Spot], items: [monacula.text.tree.Item]) -> Edits {
+    let n = spots.len
+    let changes: Vec<Change> = Vec.with_capacity(n)
+    let undo = Undos { spots: Vec.with_capacity(n) }
+    if n == 0 { return Edits { changes: move changes, undo: move undo } }
+    let out: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len + n + 2)
+    let last = spots[n - 1].to
+    let first = if spots[0].from > 0 { t.pieces.seek_end(.A, spots[0].from).before } else { monacula.text.tree.Item {} }
+    // `line`: line breaks before the place in the old text. `by`: how far the new text runs ahead.
+    let (k, line, by, hi) = (0u64, first.b, 0u64, first.a)
+    let open: Option<Change> = .None
+    // Pieces of two spots stay apart.
+    let fresh = true
+    if t.len() > 0 {
+        t.pieces.each(.A, first.a) { h =>
+            let (a, b) = (h.before.a, h.before.a + h.item.a)
+            let p = a
+            hi = b
+            while k < n {
+                if open is .None {
+                    if spots[k].from > b || (spots[k].from == b && b < t.len()) { break }
+                    if spots[k].from > p { let x = t.part(h.item, p - a, spots[k].from - a); line += x.b; join(mut out, x); p = spots[k].from }
+                    fresh = true
+                    open = .Some(spot_change(spots, items, k, line, t.rev, mut out))
+                }
+                let .Some(x) = open else { break }
+                let to = std.num.min(spots[k].to, b)
+                if to > p { let gone = t.part(h.item, p - a, to - a); line += gone.b; if fresh { undo.pieces.push(gone) } else { join(mut undo.pieces, gone) }; fresh = false; p = to }
+                if spots[k].to > b { break }
+                x.old_lines = line - x.line + 1
+                undo.spots.push(Spot { from: x.from + by, to: x.new_to + by, end: undo.pieces.len() })
+                changes.push(x)
+                by += x.new_to - x.old_to
+                open = .None
+                k += 1
+            }
+            if p < b { let x = t.part(h.item, p - a, b - a); line += x.b; join(mut out, x) }
+            k < n || (b == last && p == b)
+        }
+    } else {
+        for i in 0..n {
+            let x = spot_change(spots, items, i, 0, t.rev, mut out)
+            undo.spots.push(Spot { from: by, to: by + x.new_to, end: 0 })
+            changes.push(x)
+            by += x.new_to
+        }
+    }
+    t.pieces.splice(.A, first.a, hi, out)
+    t.rev = Rev { n: t.rev.n + n }
+    changes.reverse()
+    Edits { changes: move changes, undo: move undo }
+}
+
+/// Adds the new pieces of spot `k` and tells what it does, but for the lines that go. `line`: that of the place in the old text.
+@overflow(wrap)
+priv fn spot_change(spots: [Spot], items: [monacula.text.tree.Item], k: u64, line: u64, rev: Rev, mut out: Vec<monacula.text.tree.Item>) -> Change {
+    let (new, breaks) = (0u64, 0u64)
+    for p in items[(if k == 0 { 0 } else { spots[k - 1].end })..spots[k].end] { join(mut out, p); new += p.a; breaks += p.b }
+    Change { rev: Rev { n: rev.n + spots.len - k }, from: spots[k].from, old_to: spots[k].to, new_to: spots[k].from + new, line, new_lines: breaks + 1 }
+}

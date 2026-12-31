@@ -81,7 +81,7 @@ try {
 
   Click ($left + 100) 300
   Fresh; Keys 'let Ab = {{}{[}{(}<"é日'
-  Want 'typed text' 'let Ab = {[(<"é日' (All)
+  Want 'typed text, and what closes it' 'let Ab = {[(<"é日")]}' (All)
   Fresh; Keys 'one two three'
   Keys '^+{LEFT}'; Want 'Ctrl, Shift and Left select a word' 'three' (Copied)
   Keys '{HOME}', '+{END}'; Want 'Home, Shift and End select the line' 'one two three' (Copied)
@@ -89,7 +89,7 @@ try {
   Keys '^z'; Want 'Ctrl and Z' 'one two three' (All)
   Keys '^y'; Want 'Ctrl and Y' 'one two ' (All)
   Keys '^{HOME}', '^{DELETE}'; Want 'Ctrl and Delete' ' two ' (All)
-  Fresh; Keys '  a', '{ENTER}', 'b', '{TAB}', 'c'; Want 'Enter keeps the indent, Tab' "  a$nl  b    c" (All)
+  Fresh; Keys '  a', '{ENTER}', 'b', '{TAB}', 'c'; Want 'Enter keeps the indent, Tab goes to the next stop' "  a$nl  b c" (All)
   Keys '^{HOME}', '+{DOWN}'; Want 'Ctrl and Home, Shift and Down' "  a$nl" (Copied)
   Fresh; Put "日本 한국 👩‍💻`r`nnext"; Keys '^v'; Want 'paste' "日本 한국 👩‍💻${nl}next" (All)
   Want 'Ctrl and X copies' "日本 한국 👩‍💻${nl}next" (Copied '^x')

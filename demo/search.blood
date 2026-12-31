@@ -1,4 +1,5 @@
 /// Search in one pane: Command and F, then type. Enter: next, with Shift the one before. Escape ends it.
+/// Tab goes to the words that replace a hit and back. There Enter replaces the hit and goes on, and with Command all of them.
 namespace monacula.demo
 
 /// Bytes of one step of the search: about 0.2 milliseconds.
@@ -8,7 +9,14 @@ pub struct Search {
     /// Letters go to the search, not to the text.
     pub open: bool = false
     pub find: monacula.find.Find = monacula.find.Find.new()
+    /// Letters go to `with`.
+    priv swaps: bool = false
+    priv with: str = ""
+    /// None, or the replacement of all hits, which is made ready in steps.
+    priv all: Vec<monacula.find.Replacing> = []
 }
+
+priv fn Search.swap(s: Search) -> monacula.find.Swap { monacula.find.Swap { with: s.with.clone(), groups: s.find.query().regex, keep_case: !s.find.query().same_case } }
 
 /// What the title says about it.
 fn Block.found(b: Block) -> str {
@@ -19,19 +27,46 @@ fn Block.found(b: Block) -> str {
     if !f.is_on() { return "find$how: " }
     let here = b.pane.select
     let at = if f.number(here.from) is .Some(n) { "${n + 1} of " } else { "" }
-    "find$how: ${q.text} : $at${f.count()}${if f.is_done() { "" } else { " so far" }}"
+    "find$how: ${q.text}${if b.search.swaps { " > ${b.search.with}" } else { "" }} : $at${f.count()}${if f.is_done() { "" } else { " so far" }}"
 }
 
 priv fn Block.look_for(mut b: Block, move q: monacula.find.Query) {
     if b.search.find.set(b.code.text(), move q) { b.search.find.go(b.pane.select.from, false) }
 }
 
+/// The hit that is selected, or none.
+priv fn Block.swap_one(mut b: Block, look: monacula.view.Look) {
+    let at = b.pane.select
+    if b.search.find.number(at.from) is .None || at.from == at.to { return }
+    let .Some(new) = b.search.find.replacement(b.code.text(), at, b.search.swap()) else { return }
+    let r = b.editor.replace(mut b.code, mut b.pane, look, [monacula.text.Cut { at, from: 0, to: new.len() }], new)
+    let _ = b.told(r)
+    b.search.find.go(b.pane.select.to, false)
+}
+
+priv fn Block.swap_all(mut b: Block, look: monacula.view.Look) -> bool {
+    if b.search.all.is_empty() { return true }
+    if !b.search.all[0].work(mut b.search.find, b.code.text(), LOOKED) { return false }
+    let .Some(x) = b.search.all.try_pop() else { return true }
+    let r = b.editor.replace(mut b.code, mut b.pane, look, move x.cuts, move x.bytes)
+    let _ = b.told(r)
+    false
+}
+
+/// `s` without its last character.
+priv fn shorter(s: str) -> str {
+    let n = s.len()
+    while n > 0 && (n == s.len() || s.byte(n) & 0xC0u8 == 0x80u8) { n -= 1 }
+    s[0..n].clone()
+}
+
 /// True if the event was for the search. Command and I: upper and lower case. Command and B: whole words. Command and E: regular expression.
-fn Block.searches(mut b: Block, e: monacula.view.Event) -> bool {
+fn Block.searches(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> bool {
     let old = b.search.find.query()
     let q = monacula.find.Query { text: old.text.clone(), same_case: old.same_case, whole_words: old.whole_words, regex: old.regex }
     let here = b.pane.select
     match e {
+        .Type(letters) if b.search.open && b.search.swaps => b.search.with = "${b.search.with}$letters"
         .Type(letters) if b.search.open => { q.text = "${q.text}$letters"; b.look_for(move q) }
         // The words of the search take whole letters only.
         .Compose { .. } if b.search.open => ()
@@ -41,14 +76,12 @@ fn Block.searches(mut b: Block, e: monacula.view.Event) -> bool {
             .Char { ch } if chord(mods) && b.search.open && ch == 'i' => { q.same_case = !q.same_case; b.look_for(move q) }
             .Char { ch } if chord(mods) && b.search.open && ch == 'b' => { q.whole_words = !q.whole_words; b.look_for(move q) }
             .Char { ch } if chord(mods) && b.search.open && ch == 'e' => { q.regex = !q.regex; b.look_for(move q) }
+            .Tab if b.search.open && !b.editor.read_only => b.search.swaps = !b.search.swaps
+            .Enter if b.search.open && b.search.swaps => if mods.cmd { b.search.all = [b.search.find.replacing(b.search.swap(), [])] } else { b.swap_one(look) }
+            .Backspace if b.search.open && b.search.swaps => b.search.with = shorter(b.search.with)
             .Enter if b.search.open => b.search.find.go(if mods.shift { here.from } else { here.from + 1 }, mods.shift)
-            .Backspace if b.search.open => {
-                let n = q.text.len()
-                while n > 0 && (n == q.text.len() || q.text.byte(n) & 0xC0u8 == 0x80u8) { n -= 1 }
-                q.text = q.text[0..n].clone()
-                b.look_for(move q)
-            }
-            .Escape if b.search.open => { b.search.open = false; q.text = ""; b.look_for(move q) }
+            .Backspace if b.search.open => { q.text = shorter(q.text); b.look_for(move q) }
+            .Escape if b.search.open => { b.search.open = false; b.search.swaps = false; b.search.all = []; q.text = ""; b.look_for(move q) }
             _ => return false
         }
         _ => return false
@@ -58,9 +91,10 @@ fn Block.searches(mut b: Block, e: monacula.view.Event) -> bool {
 
 /// One step. Shows the hit that was asked for as soon as it is known. True when nothing is left.
 fn Block.hunt(mut b: Block, look: monacula.view.Look) -> bool {
+    let swapped = b.swap_all(look)
     if !b.search.find.is_on() {
         b.pane.set_marks([])
-        return true
+        return swapped
     }
     let seen = b.pane.seen_bytes(b.code, look)
     let done = b.search.find.work(b.code.text(), seen, LOOKED)
@@ -72,5 +106,5 @@ fn Block.hunt(mut b: Block, look: monacula.view.Look) -> bool {
     let marks: Vec<monacula.view.Mark> = []
     for r in seen { for h in b.search.find.hits(r) { marks.push(monacula.view.Mark { at: h, here: h == here }) } }
     b.pane.set_marks(move marks)
-    done
+    done && swapped
 }

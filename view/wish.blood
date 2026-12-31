@@ -4,7 +4,15 @@ namespace monacula.view
 pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, CopyAll, Cut, Paste, Undo, Redo }
 
 /// What an event asks for, if the pane shows an editor. Without a wish the event goes to `Pane.apply`.
+/// This is for a small field with one caret. The add-on `monacula.editor` changes the text at all carets and has undo, indent and more.
 pub fn Pane.wish(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
+    if p.others.is_empty() { return p.asked(c, look, e) }
+    let wish = p.asked(c, look, e)
+    if wish is .Replace { .. } | .Cut | .Paste { p.others.clear() }
+    wish
+}
+
+priv fn Pane.asked(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
     p.gone = .None
     match e {
         .Type(s) => {
@@ -49,10 +57,13 @@ priv fn Pane.wish_of(mut p: Pane, c: monacula.code.Code, look: Look, act: Act) -
         _ => return .Nothing
     }
     let gone = if at.from < at.to { at } else { monacula.text.Range { from: std.num.min(at.from, other), to: std.num.max(at.to, other) } }
-    if p.read_aloud { p.gone = .Some((gone, spoken(piece(t, cropped(gone))))) }
+    p.deletes(c, gone)
     if act == .Kill { p.killed = piece(t, gone) }
     Wish.Replace { at: gone, text: "" }
 }
+
+/// Call before these bytes are deleted, so that a screen reader says them when it is done.
+pub fn Pane.deletes(mut p: Pane, c: monacula.code.Code, gone: monacula.text.Range) { p.gone = if p.read_aloud { .Some((gone, spoken(piece(c.text(), cropped(gone))))) } else { .None } }
 
 /// The characters beside a place change places; at the end of a line the two before it.
 priv fn swap(t: monacula.text.Text, l: monacula.text.Line, at: u64) -> Wish {
@@ -71,5 +82,15 @@ fn piece(t: monacula.text.Text, r: monacula.text.Range) -> str {
 /// The whole text, always UTF-8.
 pub fn whole_text(c: monacula.code.Code) -> str { piece(c.text(), monacula.text.Range { from: 0, to: c.text().len() }) }
 
-/// The selected text, exactly as it is stored, but always UTF-8.
-pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str { piece(c.text(), p.chosen(c.text())) }
+/// The selected text, exactly as it is stored, but always UTF-8. What more than one caret selects comes with a line break between the pieces.
+pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str {
+    if p.others.is_empty() { return piece(c.text(), p.chosen(c.text())) }
+    let b: Vec<u8> = []
+    let more = false
+    for x in p.carets().list {
+        if x.is_empty() { continue }
+        if std.mem.replace(mut more, true) { b.push('\n') }
+        c.text().read(x.at, mut b)
+    }
+    lossy(move b)
+}

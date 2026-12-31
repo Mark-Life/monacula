@@ -16,6 +16,7 @@ const local = (name: string, modifiers: number): [string, number] => {
   if (!mac) return [name, modifiers]
   const shift = modifiers & SHIFT
   const letter = name.length === 1
+  if (modifiers & CTRL && modifiers & ALT) return [name, META | ALT | shift]
   if (modifiers & CTRL) return name === 'y' ? ['z', META | SHIFT] : name === 'Home' ? ['ArrowUp', META | shift] : [name, (letter ? META : ALT) | shift]
   if (modifiers & ALT && letter) return [name, CTRL | shift]
   if (name === 'Home' || name === 'End') return [name === 'Home' ? 'ArrowLeft' : 'ArrowRight', META | shift]
@@ -61,7 +62,7 @@ try {
 
   await fresh()
   await type('let Ab = {[(<"é日ß')
-  want('typed text', 'let Ab = {[(<"é日ß', await all())
+  want('typed text, and what closes it', 'let Ab = {[(<"é日ß")]}', await all())
   await fresh(); await type('one two three')
   await key('ArrowLeft', CTRL | SHIFT); want('Ctrl, Shift and Left select a word', 'three', await copied())
   await key('Home'); await key('End', SHIFT); want('Home, Shift and End select the line', 'one two three', await copied())
@@ -69,7 +70,7 @@ try {
   await key('z', CTRL); want('Ctrl and Z', 'one two three', await all())
   await key('y', CTRL); want('Ctrl and Y', 'one two ', await all())
   await fresh(); await type('  a'); await key('Enter'); await type('b'); await key('Tab'); await type('c')
-  want('Enter keeps the indent, Tab', '  a\n  b    c', await all())
+  want('Enter keeps the indent, Tab goes to the next stop', '  a\n  b c', await all())
   await key('Home', CTRL); await key('ArrowDown', SHIFT); want('Ctrl and Home, Shift and Down', '  a\n', await copied())
   await fresh(); await put('日本 한국 👩‍💻\r\nnext'); await key('v', CTRL); await wait(50)
   want('paste', '日本 한국 👩‍💻\nnext', await all())
@@ -96,7 +97,12 @@ try {
   const cell = 7.2246, left = 2 * 480 + 47, line = (n: number) => 34 + 8 + 9 + 18 * n
   await fresh(); await type('one two one'); await key('f', ALT); await type('two'); await wait(50); await key('Escape')
   want('Alt and F finds a word, Escape ends it', 'two', await copied())
-  await fresh(); await type('alpha beta'); await key('Enter'); await type('gamma delta')
+  await fresh(); await type('ab ab'); await key('Enter'); await type('ab ab')
+  await click(left, line(0)); await click(left, line(1), 1, ALT); await type('x'); want('Alt and a click: one more cursor', 'xab ab\nxab ab', await all())
+  await key('z', CTRL); await click(left + cell, line(0)); for (let i = 0; i < 3; i++) await key('d', ALT)
+  await type('cd'); want('Alt and D: the next same word', 'cd cd\ncd ab', await all())
+  await click(left, line(0)); await key('ArrowDown', CTRL | ALT); await type('y'); want('Ctrl, Alt and Down: a cursor below', 'ycd cd\nycd ab', await all())
+  await wait(600); await fresh(); await type('alpha beta'); await key('Enter'); await type('gamma delta')
   await click(left + 2 * cell, line(0), 2); want('double click', 'alpha', await copied())
   await wait(600)
   await click(left + 2 * cell, line(1), 3); want('triple click', 'gamma delta', await copied())

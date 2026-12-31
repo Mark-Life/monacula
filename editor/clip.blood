@@ -1,0 +1,69 @@
+/// Text that is copied and put in, a piece for each caret.
+namespace monacula.editor
+
+/// Pieces with a line break between them, and where each ends in the text.
+struct Clip { text: str = "", ends: Vec<u64> = [] }
+
+fn Clip.add(mut x: Clip, t: monacula.text.Text, r: monacula.text.Range) {
+    if x.ends.len() > 0 { x.text.push("\n") }
+    x.text.push(std.text.from_utf8_lossy(bytes_of(t, r.from, r.to)))
+    x.ends.push(x.text.len())
+}
+
+/// What is selected. The pieces are remembered: the clipboard does not know where they end.
+fn Editor.selected(mut e: Editor, c: monacula.code.Code, p: monacula.view.Pane) -> str {
+    let x = Clip {}
+    for y in p.carets().list { if !y.is_empty() { x.add(c.text(), y.at) } }
+    let text = x.text.clone()
+    if x.ends.len() < 2 { x = Clip {} }
+    e.copied = move x
+    text
+}
+
+fn Editor.put_pieces(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: Clip, mut out: Reply) {
+    if x.text.is_empty() { return }
+    let all = p.carets().list
+    let plan = Plan {}
+    let (b, breaks) = (std.bytes.of_str(x.text), line_break(c.text()))
+    let pieces: Vec<monacula.text.Range> = []
+    if x.ends.len() == all.len() {
+        let from: u64 = 0
+        for end in x.ends {
+            let start = plan.bytes.len()
+            let _ = plan.keep_lines(b.view_of()[from..end], breaks)
+            pieces.push(monacula.text.Range { from: start, to: plan.bytes.len() })
+            from = end + 1
+        }
+    } else { pieces = plan.keep_lines(b, breaks) }
+    let whole = monacula.text.Range { from: 0, to: plan.bytes.len() }
+    let each = all.len() > 1 && pieces.len() == all.len()
+    for i in 0..all.len() {
+        let r = if each { pieces[i] } else { whole }
+        let _ = plan.cut(all[i].at, r.from, r.to)
+        plan.stand(plan.place(all[i].at.to))
+    }
+    e.make(mut c, mut p, look, move plan, .Alone, [], 0, mut out)
+}
+
+/// Keeps the text with `breaks` for its line breaks, and gives its lines. A break at the very end starts no line. Without `breaks` all stays as it is.
+priv fn Plan.keep_lines(mut p: Plan, b: [u8], breaks: Option<str>) -> Vec<monacula.text.Range> {
+    let lines: Vec<monacula.text.Range> = []
+    let i: u64 = 0
+    while i < b.len {
+        let k = std.bytes.find_byte(b, i, b.len, '\n')
+        let end = if k > i && k < b.len && b[k - 1] == '\r' { k - 1 } else { k }
+        let from = p.keep(b[i..end])
+        lines.push(monacula.text.Range { from, to: p.bytes.len() })
+        if k >= b.len { break }
+        if breaks is .Some(s) { p.bytes.push_bytes(std.bytes.of_str(s)) } else { p.bytes.push_bytes(b[end..k + 1]) }
+        i = k + 1
+    }
+    lines
+}
+
+/// How the file breaks its lines: as its first one. None if it has one line.
+fn line_break(t: monacula.text.Text) -> Option<str> {
+    if t.lines() < 2 { return .None }
+    let l = t.line(0)
+    .Some(if l.next - l.to == 2 { "\r\n" } else { "\n" })
+}

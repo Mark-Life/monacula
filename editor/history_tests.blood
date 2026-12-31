@@ -1,0 +1,144 @@
+/// Undo and redo: groups, carets, memory, and changes of others between own ones.
+namespace monacula.editor.undos
+
+test "typing comes back by words, by pauses, and all carets together; a paste and a line break stand alone" {
+    let b = monacula.editor.box.box("ts", "|\n|")
+    b.type_in("ab cd")
+    b.act(.Enter)
+    b.type_in("e")
+    b.now += 2_000_000_000
+    b.type_in("f")
+    let want = ["ab cd\ne|\nab cd\ne|", "ab cd\n|\nab cd\n|", "ab cd|\nab cd|", "ab |\nab |", "|\n|"]
+    for s in want { b.act(.Undo); assert b.shows() == s }
+    b.act(.Undo)
+    assert b.shows() == "|\n|" && !b.e.can_undo()
+    for i in 0..4u64 { b.act(.Redo); assert b.shows() == want[3 - i] }
+    b.act(.Redo)
+    assert b.shows() == "ab cd\nef|\nab cd\nef|" && !b.e.can_redo()
+    b.act(.Undo)
+    b.type_in("x")
+    b.act(.Redo)
+    assert b.shows() == "ab cd\nex|\nab cd\nex|"
+}
+
+test "a selection comes back, a move ends a group, brackets that came by themselves belong to it" {
+    let b = monacula.editor.box.box("ts", "a <<bc>> d")
+    b.type_in("x")
+    b.act(.Undo)
+    assert b.shows() == "a <<bc>> d"
+    let c = monacula.editor.box.box("ts", "|")
+    c.type_in("f(a)")
+    c.act(.Undo)
+    assert c.shows() == "|"
+    c.type_in("ab")
+    c.act(.Left)
+    c.type_in("c")
+    c.act(.Undo)
+    assert c.shows() == "a|b"
+    let d = monacula.editor.box.box("ts", "abcd|")
+    d.act(.DeleteLeft)
+    d.act(.DeleteLeft)
+    d.type_in("x")
+    d.act(.Undo)
+    assert d.shows() == "ab|"
+    d.act(.Undo)
+    assert d.shows() == "abcd|"
+}
+
+test "what others write stays through undo and redo, wherever it is" {
+    let b = monacula.editor.box.box("ts", "one\ntwo|")
+    b.type_in("ab")
+    b.other(0, 0, "new ")
+    b.other(4, 7, "ONE")
+    b.type_in("c")
+    b.other(b.c.text().len(), b.c.text().len(), "\nend")
+    assert b.shows() == "new ONE\ntwoabc|\nend"
+    b.act(.Undo)
+    assert b.shows() == "new ONE\ntwoab|\nend"
+    b.act(.Undo)
+    assert b.shows() == "new ONE\ntwo|\nend"
+    b.other(0, 4, "")
+    b.act(.Redo)
+    assert b.shows() == "ONE\ntwoab|\nend"
+    b.act(.Redo)
+    assert b.shows() == "ONE\ntwoabc|\nend"
+    // Inside of what the user wrote: only that goes.
+    b.other(8, 9, "XY")
+    b.act(.Undo)
+    b.act(.Undo)
+    assert b.shows() == "ONE\ntwoXY|\nend" || b.shows() == "ONE\ntwo|XY\nend"
+}
+
+test "a group of many steps at many carets: folds come back too" {
+    let block = "if (x) {\n  y\n}\nz\n"
+    let folded = [monacula.view.Fold { line: 200, last: 201 }]
+    for letters in ["f(a)", "[(x", "a b"] {
+        let b = monacula.editor.box.box("ts", "${std.text.repeat("a|\n", 200)}$block")
+        let was = b.shows()
+        b.p.toggle_fold(b.c, monacula.editor.box.look(), 200)
+        assert b.p.folds() == folded
+        b.type_in(letters)
+        b.act(.Enter)
+        b.act(.DeleteLeft)
+        b.act(.DeleteLeft)
+        while b.e.can_undo() { b.act(.Undo); assert b.p.folds().len == 1 }
+        assert b.shows() == was && b.p.folds() == folded
+        while b.e.can_redo() { b.act(.Redo) }
+        while b.e.can_undo() { b.act(.Undo) }
+        assert b.shows() == was && b.p.folds() == folded
+    }
+    // Backspace at one caret, 300 lines away.
+    let b = monacula.editor.box.box("ts", "${std.text.repeat("\n", 400)}|zz\n$block")
+    for _ in 0..300u64 { b.act(.DeleteLeft) }
+    b.p.toggle_fold(b.c, monacula.editor.box.look(), 101)
+    assert b.p.folds() == [monacula.view.Fold { line: 101, last: 102 }]
+    b.act(.Undo)
+    assert b.p.folds() == [monacula.view.Fold { line: 401, last: 402 }] && !b.e.can_undo()
+}
+
+test "very many changes of others at many carets, one by one and all at once" {
+    for once in [false, true] {
+        let b = monacula.editor.box.box("ts", std.text.repeat("abc|\n", 400))
+        b.type_in("x")
+        let cuts: Vec<monacula.text.Cut> = []
+        for i in 0..400u64 { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: i * 5, to: i * 5 + 1 }, from: 0, to: 2 }) }
+        if once {
+            let x = b.c.edit_all(cuts, std.bytes.of_str("AB"))
+            b.e.heard_all(b.c, mut b.p, monacula.editor.box.look(), x.changes)
+        } else { for i in 0..400u64 { b.other((399 - i) * 5, (399 - i) * 5 + 1, "AB") } }
+        b.act(.Undo)
+        assert b.shows() == std.text.repeat("ABbc|\n", 400)
+        b.act(.Redo)
+        assert b.shows() == std.text.repeat("ABbcx|\n", 400)
+    }
+}
+
+test "a step that others have deleted is passed over" {
+    let b = monacula.editor.box.box("ts", "a\n|")
+    b.type_in("x")
+    b.act(.Enter)
+    b.type_in("y")
+    b.other(2, 5, "")
+    b.act(.Undo)
+    assert b.shows() == "a\n|" && !b.e.can_undo()
+}
+
+test "a change that nobody told of ends the history, and harms nothing" {
+    let b = monacula.editor.box.box("ts", "a|")
+    b.type_in("bc")
+    let _ = b.c.edit(monacula.text.Range { from: 0, to: 2 }, b"")
+    b.act(.Undo)
+    assert monacula.view.whole_text(b.c) == "c" && !b.e.can_undo()
+}
+
+test "the memory has a limit, and the last step stays" {
+    let b = monacula.editor.box.box("ts", "|")
+    b.e.options.memory = 10_000
+    for i in 0..200u64 { b.now += 2_000_000_000; b.type_in("a") }
+    assert b.e.memory() <= 10_000 && b.e.can_undo()
+    b.e.options.memory = 0
+    b.now += 2_000_000_000
+    b.type_in("b")
+    b.act(.Undo)
+    assert monacula.view.whole_text(b.c) == std.text.repeat("a", 200) && !b.e.can_undo()
+}

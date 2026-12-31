@@ -1,0 +1,196 @@
+/// The editor: a key with one cursor, 10,000 cursors in 100,000 lines, and 100,000 replacements in one step.
+namespace monacula.bench.times
+
+struct Seat { r: Reader, e: monacula.editor.Editor = monacula.editor.Editor.new(), at: u64 = 0 }
+
+fn Seat.on(mut d: Seat, x: monacula.view.Event) -> u64 {
+    let look = d.r.look
+    d.at += 1_000_000
+    let t = now()
+    let _ = d.e.on(mut d.r.c, mut d.r.p, look, x, d.at)
+    now() - t
+}
+
+fn Seat.act(mut d: Seat, act: monacula.view.Act) -> u64 { d.on(.Do { act, extend: false }) }
+
+fn seat(b: Vec<u8>, mut e: monacula.colors.Engine) -> Seat {
+    let c = monacula.code.Code.of(ts(), b.clone())
+    finish(mut c, mut e, 0)
+    let d = Seat { r: reader(move c, LOOK, 480.0) }
+    while !d.r.work(mut e).1 {}
+    d
+}
+
+fn editing(large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let e = monacula.colors.Engine.new()
+    one_cursor(large, mut e)
+    let b = repeated(large, 100_000)
+    many_cursors(b, mut e)
+    with_others(b, mut e)
+    replacing(b, mut e)
+    places_alone(large, mut e)
+}
+
+/// The same places as `usual` types at.
+fn one_cursor(large: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = seat(large, mut e)
+    for (name, s) in [("a letter", "x"), ("a bracket", "(")] {
+        let (typed, gone): (Vec<u64>, Vec<u64>) = ([], [])
+        d.r.p.top = 0.0
+        for i in 0..300u64 {
+            let _ = d.r.event(.Scroll { dx: 0.0, dy: 540.0 })
+            let at = d.r.c.text().line(d.r.p.lines(d.r.c, LOOK).from + i % 40).to
+            d.r.p.go(at, at)
+            typed.push(d.on(.Type(s.clone())))
+            gone.push(d.act(.DeleteLeft))
+        }
+        say("10k lines: $name with the editor", mut typed)
+        say("10k lines: and Backspace after it", mut gone)
+    }
+}
+
+priv fn many_cursors(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = seat(b, mut e)
+    let stage = Stage.of(480.0)
+    let theme = monacula.colors.Theme.dark()
+    let list: Vec<monacula.view.Caret> = []
+    for i in 0..10_000u64 { let at = d.r.c.text().line(i * 10 + 3).to; list.push(monacula.view.Caret.of(at, at)) }
+    let all = monacula.view.Carets { list: move list, main: 20 }
+    let names = ["a letter", "the letter after it", "a step of colors", "a frame", "Backspace", "a bracket", "Enter", "Left", "Down", "Shift and a word", "Undo", "Redo", "a paste with a line for each", "Tab", "comments"]
+    let times: Vec<Vec<u64>> = []
+    for _ in names { times.push([]) }
+    let lines = ""
+    for i in 0..10_000u64 { lines.push("$i\n") }
+    for _ in 0..11u64 {
+        d.r.p.set_carets(all.clone())
+        d.r.p.reveal(d.r.c, LOOK)
+        times[0].push(d.on(.Type("x")))
+        times[1].push(d.on(.Type("y")))
+        times[2].push(d.r.work(mut e).0)
+        times[3].push(stage.frame(d.r, theme))
+        times[4].push(d.act(.DeleteLeft))
+        times[5].push(d.on(.Type("(")))
+        times[6].push(d.act(.Enter))
+        times[7].push(d.act(.Left))
+        times[8].push(d.act(.Down))
+        times[9].push(d.on(.Do { act: .WordLeft, extend: true }))
+        times[10].push(d.act(.Undo))
+        times[11].push(d.act(.Redo))
+        let was = now()
+        let _ = d.e.paste(mut d.r.c, mut d.r.p, LOOK, lines)
+        times[12].push(now() - was)
+        times[13].push(d.act(.Indent))
+        times[14].push(d.act(.Comment))
+        while d.e.can_undo() { let _ = d.act(.Undo) }
+        while !d.r.work(mut e).1 {}
+    }
+    for i in 0..names.len { say("100k lines, 10,000 cursors: ${names[i]}", mut times[i]) }
+    d.r.p.set_carets(move all)
+    for x in ["a", "b", "c", "d", "e"] { let _ = d.on(.Type(x.clone())); let _ = d.act(.Left) }
+    note("bytes for undo of 5 letters at 10,000 cursors, each a step", d.e.memory())
+    let (drag, same, one): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for _ in 0..11u64 {
+        d.r.p.go(0, 0)
+        d.r.p.top = 0.0
+        let _ = d.on(.Column { x: 100.0, y: 10.0 })
+        d.r.p.top = 180_000.0
+        drag.push(d.on(.Drag { x: 200.0, y: 500.0 }))
+        let _ = d.on(.Up)
+        let word = d.r.c.text().line(3).from + 4
+        d.r.p.go(word, word)
+        same.push(d.act(.AddAll))
+        d.r.p.go(word, word)
+        let _ = d.act(.AddNext)
+        one.push(d.act(.AddNext))
+    }
+    say("100k lines: a drag that selects columns in 10,000 rows", mut drag)
+    say("100k lines: all same words", mut same)
+    say("100k lines: the next one of them", mut one)
+}
+
+/// A letter at 10,000 cursors, then 9,000 changes by others beside them, and the undo of the letter.
+priv fn with_others(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let (each, whole, back): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for once in [false, true] {
+        for _ in 0..5u64 {
+            let d = seat(b, mut e)
+            let list: Vec<monacula.view.Caret> = []
+            let cuts: Vec<monacula.text.Cut> = []
+            for i in 0..10_000u64 {
+                let l = d.r.c.text().line(i * 10 + 3)
+                list.push(monacula.view.Caret.of(l.to, l.to))
+                if i < 9000 { let at = d.r.c.text().line(i * 10 + 6).from + i; cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at + 1, to: at + 1 }, from: 0, to: 1 }) }
+            }
+            d.r.p.set_carets(monacula.view.Carets { list: move list, main: 20 })
+            let _ = d.on(.Type("x"))
+            let x = d.r.c.edit_all(cuts, std.bytes.of_str("y"))
+            let t = now()
+            if once { d.e.heard_all(d.r.c, mut d.r.p, LOOK, x.changes) } else { for y in x.changes { d.e.heard(d.r.c, mut d.r.p, LOOK, y) } }
+            if once { whole.push(now() - t) } else { each.push(now() - t) }
+            back.push(d.act(.Undo))
+        }
+    }
+    say("10,000 cursors, 9,000 changes of others: told one by one", mut each)
+    say("10,000 cursors, 9,000 changes of others: told at once", mut whole)
+    say("10,000 cursors, 9,000 changes of others: undo past them", mut back)
+}
+
+priv fn replacing(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = seat(b, mut e)
+    for (name, regex, words, with) in [("words", false, "e", "EE"), ("words, their case kept", false, "e", "xy"), ("a pattern with a group", true, "(\\w)e", "$${1}xy")] {
+        let (steps, whole, put, back): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+        let n: u64 = 0
+        for _ in 0..9u64 {
+            let find = monacula.find.Find.new()
+            let _ = find.set(d.r.c.text(), monacula.find.Query { text: words.clone(), regex })
+            while !find.work(d.r.c.text(), [], 1_048_576) {}
+            let hits = find.hits(monacula.text.Range { from: 0, to: d.r.c.text().len() })
+            let end = hits[std.num.min(100_000, hits.len() - 1)].from
+            let r = find.replacing(monacula.find.Swap { with: with.clone(), groups: true, keep_case: with == "xy" }, [monacula.text.Range { from: 0, to: end }])
+            let from = now()
+            loop { let t = now(); let done = r.work(mut find, d.r.c.text(), 1_048_576); steps.push(now() - t); if done { break } }
+            whole.push(now() - from)
+            n = r.cuts.len()
+            let t = now()
+            let x = d.e.replace(mut d.r.c, mut d.r.p, LOOK, move r.cuts, move r.bytes)
+            find.moved_all(d.r.c.text(), x.changes)
+            put.push(now() - t)
+            back.push(d.act(.Undo))
+            while !d.r.work(mut e).1 {}
+        }
+        say("100k lines, $n hits, $name: a step to make them ready", mut steps)
+        say("100k lines, $n hits, $name: all steps", mut whole)
+        say("100k lines, $n hits, $name: the change", mut put)
+        say("100k lines, $n hits, $name: undo", mut back)
+    }
+}
+
+/// Text and colors without the editor.
+priv fn places_alone(large: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio } {
+    for (lines, places) in [(100_000u64, 10_000u64), (1_000_000, 100_000)] {
+        let c = monacula.code.Code.of(ts(), repeated(large, lines))
+        finish(mut c, mut e, 0)
+        for (name, put) in [("a letter", "x"), ("a line break", "\n")] {
+            let (text, code, back): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+            for _ in 0..9u64 {
+                let cuts: Vec<monacula.text.Cut> = []
+                let step = c.text().len() / places
+                for i in 0..places { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: i * step, to: i * step }, from: 0, to: 1 }) }
+                let plain = c.text().to_owned()
+                let t = now()
+                let _ = plain.edit_all(cuts, std.bytes.of_str(put))
+                text.push(now() - t)
+                t = now()
+                let x = c.edit_all(cuts, std.bytes.of_str(put))
+                code.push(now() - t)
+                t = now()
+                let _ = c.undo_all(move x.undo)
+                back.push(now() - t)
+                finish(mut c, mut e, 0)
+            }
+            say("$lines lines, $name at $places places: text", mut text)
+            say("$lines lines, $name at $places places: text and colors", mut code)
+            say("$lines lines, $name at $places places: undo", mut back)
+        }
+    }
+}

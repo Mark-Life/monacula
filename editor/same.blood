@@ -1,0 +1,51 @@
+/// More carets at places with the same text.
+namespace monacula.editor
+
+/// The word that a caret stands in, or at whose end it stands.
+priv fn word_beside(t: monacula.text.Text, at: u64) -> monacula.text.Range {
+    let before = at > 0 && is_word(byte_at(t, at - 1)) && !is_word(byte_at(t, at))
+    monacula.view.word_at(t, if before { monacula.view.left_of(t, at) } else { at })
+}
+
+/// First the words at carets without a selection; then one more caret at the next place that has the text of the main one, or at all.
+fn Editor.add_same(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, every: bool) {
+    let t = c.text()
+    let all = p.carets()
+    if (std.slice.any(all.list.view_of()) { x => x.is_empty() }) {
+        e.whole = true
+        for x in mut all.list { if x.is_empty() { let w = word_beside(t, x.at.from); x = monacula.view.Caret.of(w.from, w.to) } }
+        p.set_carets(move all)
+        all = p.carets()
+        if !every { p.reveal(c, look); return }
+    }
+    let main = all.list[all.main].at
+    if main.to - main.from > monacula.find.LONGEST || main.from == main.to { return }
+    let find = monacula.find.Find.new()
+    let _ = find.set(t, monacula.find.Query { text: std.text.from_utf8_lossy(bytes_of(t, main.from, main.to)), same_case: true, whole_words: e.whole })
+    if every {
+        let _ = find.work(t, [], std.u64.MAX)
+        let list: Vec<monacula.view.Caret> = []
+        let n: u64 = 0
+        for h in find.hits(monacula.text.Range { from: 0, to: t.len() }) {
+            if h == main { n = list.len() }
+            list.push(monacula.view.Caret.of(h.from, h.to))
+            if list.len() >= monacula.view.MOST_CARETS { break }
+        }
+        if list.len() > 0 { p.set_carets(monacula.view.Carets { list: move list, main: n }) }
+        return
+    }
+    let from = main.to
+    for _ in 0..all.list.len() + 1 {
+        find.go(from, false)
+        let found = find.take()
+        while found == .Waits && !find.work(t, [], 1_048_576) { found = find.take() }
+        if found == .Waits { found = find.take() }
+        let .Hit { at, .. } = found else { return }
+        let k = std.slice.partition_point(all.list.view_of()) { x => x.at.to <= at.from }
+        if k < all.list.len() && all.list[k].at.from < at.to { from = at.to; continue }
+        all.list.push(monacula.view.Caret.of(at.from, at.to))
+        p.set_carets(monacula.view.Carets { main: all.list.len() - 1, list: move all.list })
+        p.reveal(c, look)
+        return
+    }
+}
