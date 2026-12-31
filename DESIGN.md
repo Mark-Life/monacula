@@ -665,7 +665,7 @@ All three forms, median of 400 runs, of 40 for the last line. TypeScript, colore
 | 1,000 lines, 51 KB | 2.2 ms | 1.2 ms |
 | 10,826 lines, 529 KB | 19 ms | 12 ms |
 
-`.deps/times .deps/texts rich` prints them. Both packages make the demo 42 KB larger (6.02 to 6.06 MB, release, Linux on x86-64).
+`.deps/times .deps/texts rich` prints them. Both packages make the demo 42 KB larger (6.12 to 6.16 MB, release, Linux on x86-64).
 
 ## For everyone
 
