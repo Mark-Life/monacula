@@ -1,0 +1,89 @@
+/// usage: times FOLDER [table | lines | memory | open]      FOLDER holds tiny.ts.txt, small.ts.txt and large.ts.txt
+/// Prints name, median, 99th percentile, slowest (all in microseconds) and the number of runs.
+namespace monacula.bench.times
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            std.sys.Stdio.eprintln("usage: times FOLDER [table | lines | memory | open]")
+            return 2
+        }
+        let part = if args.len() > 1 { args[1].clone() } else { "" }
+        let small = std.sys.Fs.read("${args[0]}/small.ts.txt")?
+        let tiny = std.sys.Fs.read("${args[0]}/tiny.ts.txt")?
+        let large = std.sys.Fs.read("${args[0]}/large.ts.txt")?
+        if part == "" || part == "table" { table(small, large) }
+        if part == "" || part == "memory" { memory(tiny, small, large) }
+        if part == "" || part == "lines" { long_lines() }
+        if part == "open" { opened(large) }
+        0
+    }
+}
+
+fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+fn now() -> u64 { std.perf.now_ns() }
+fn screen(from: u64) -> monacula.text.Range { monacula.text.Range { from, to: from + 60 } }
+
+/// Bytes of one step of coloring, as in the demo.
+const STEP: u64 = 65_536
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed * 6364136223846793005 + 1442695040888963407; (seed >> 33) % n }
+
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine, line: u64) { while !c.work(mut e, screen(line), STEP) {} }
+
+/// The one line of the table that says whether a lexer or a store became slower.
+fn opened(b: Vec<u8>) needs { std.sys.Stdio } {
+    let e = monacula.colors.Engine.new()
+    let made: Vec<u64> = []
+    for _ in 0..400u64 {
+        let t = now()
+        let c = monacula.code.Code.of(ts(), b.clone())
+        finish(mut c, mut e, 0)
+        made.push(now() - t)
+    }
+    made.sort()
+    std.sys.Stdio.eprintln("10k lines: open and color all\tfastest ${us(made[0])}\ta quarter ${us(at(made, 250))}\tmedian ${us(at(made, 500))}")
+}
+
+fn at(v: Vec<u64>, per_mille: u64) -> u64 { v[std.num.min(v.len() * per_mille / 1000, v.len() - 1)] }
+fn us(ns: u64) -> str { "${ns / 1000}.${ns % 1000 / 100}${ns % 100 / 10}" }
+
+fn median(mut v: Vec<u64>) -> u64 { v.sort(); at(v, 500) }
+
+fn say(name: str, mut v: Vec<u64>) needs { std.sys.Stdio } {
+    v.sort()
+    std.sys.Stdio.eprintln("$name\t${us(at(v, 500))}\t${us(at(v, 990))}\t${us(v[v.len() - 1])}\t${v.len()}")
+}
+
+fn note(name: str, x: u64) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$name\t$x") }
+
+/// `b` again and again, `n` times.
+fn times(b: [u8], n: u64) -> Vec<u8> {
+    let r: Vec<u8> = Vec.with_capacity(b.len * n)
+    for _ in 0..n { r.push_bytes(b) }
+    r
+}
+
+/// `b` again and again, cut at a line end after `lines` lines.
+fn repeated(b: [u8], lines: u64) -> Vec<u8> {
+    let r = times(b, lines / 10_000 + 1)
+    let t = monacula.text.Text.of(move r)
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.line(lines).from }, mut out)
+    out
+}
+
+/// `b` as one line of `n` bytes, without the lines that hold `//`.
+fn joined(b: [u8], n: u64) -> Vec<u8> {
+    let t = monacula.text.Text.of(b.to_vec())
+    let one: Vec<u8> = []
+    for i in 0..t.lines() {
+        let l = t.line(i)
+        if std.bytes.find(b, l.from, l.to, b"//") == l.to { one.push_bytes(b[l.from..l.to]); one.push(' ') }
+    }
+    let r = times(one, n / one.len() + 1)
+    r.truncate(n)
+    r
+}

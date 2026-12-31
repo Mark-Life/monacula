@@ -160,8 +160,9 @@ static void expect_left(const char *what, double left, bool sane) {
     printf("C\t%s\t%s\tleft %.1f, wanted %.1f\n", ok ? "ok" : "BAD", what, seen.left, left);
 }
 static double column(int n) { return places.editor + n * places.cell + 1; }
-// The title is 34 points high, and the look of the demo has 8 free points above and below the text.
-static double line(int n) { return 42 + (n + 0.5) * places.row; }
+// The bar, and the demo's space above and below the text (pad_y).
+static const double BAR = 34, PAD = 8;
+static double line(int n) { return BAR + PAD + (n + 0.5) * places.row; }
 static void press(double x, double y, int clicks) { mouse(NSEventTypeLeftMouseDown, x, y, clicks); mouse(NSEventTypeLeftMouseUp, x, y, clicks); }
 
 // The editor holds "alpha beta\ngamma delta\nepsilon\n".
@@ -203,8 +204,8 @@ static void check(void) {
     wheel(x, 200, -30, 2, 0, false); expect_top("trackpad up", 70);
     wheel(x, 200, 200, 0, 2, false); expect_top("trackpad after the fingers are up", 270);
     wheel(x, 200, -1000, 0, 2, false); expect_top("stops at the start", 0);
-    wheel(x, 200, 1000000, 0, 2, false); expect_top("stops at the end", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 50);
-    wheel(x, 200, -30, 0, 2, false); expect_top("and turns back at once", (double)places.lines * places.row - NSHeight(win.contentView.frame) + 20);
+    wheel(x, 200, 1000000, 0, 2, false); expect_top("stops at the end", (double)places.lines * places.row - NSHeight(win.contentView.frame) + BAR + 2 * PAD);
+    wheel(x, 200, -30, 0, 2, false); expect_top("and turns back at once", (double)places.lines * places.row - NSHeight(win.contentView.frame) + BAR + 2 * PAD - 30);
     wheel(x, 200, -1000000, 0, 2, false); expect_top("back to the start", 0);
     swipe(x, 200, 100000, 0, 0, 2, false); nap(0.12); double end = seen.left;
     swipe(x, 200, 100000, 0, 0, 2, false); expect_left("sideways stops at the end of the widest line", end, end > 0 && end < 1000);

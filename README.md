@@ -92,7 +92,10 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 ```sh
 sh tools/test.sh   # unit tests of all packages
 sh tools/gate.sh   # colors and code against Pierre, patches against git
+sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
+
+The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
 The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
 
@@ -114,12 +117,22 @@ blood build monacula.demo.main -o .deps/demo
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret.
 
+On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
+
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
 ```
 
 On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
+
+## Times without a window
+
+```sh
+sh tools/pierre.sh    # the texts come with Pierre
+sh bench/times.sh .deps/times
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open
+```
 
 ## Times in a real window
 
@@ -134,7 +147,8 @@ bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
-- `FILE` and `STREAM` name the texts. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier.
+- `FILE` and `STREAM` name the texts. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.
 - Eight blocks of `fling` or `page` try eight places between two refreshes. One block alone says little.
 - To compare with a changed `ui`: `sh bench/build.sh .deps/changed FOLDER`, where the folder is a changed copy of Blood's `pkg`. Build the other side the same way from an unchanged copy.

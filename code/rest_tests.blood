@@ -1,0 +1,153 @@
+/// Long lines that are lexed again only around a change, against the lexer alone.
+namespace monacula.code.languages
+
+const PARTS: [str; 34] = [
+    "f(a, 'b') + ", "const x = {a: 1, b: [2, 3]}; ", "\"key\": 12.5e3, ", "\"a\\u00e9b\": [true, null], ", "{", "}", "[", "]", "(", ")", "\"", "'", "`", "$${", "/* ", " */ ", "/", "\\"
+    "<T extends ", "<b x={1}>", "</b>", "<", ">", "? ", ": ", "new a.b.C(", " => ", "x?: ", "\u{65e5}\u{672c} ", "\u{e9}", "@Input() ", "=/a[/]b/g; ", "`a$${b}c` ", "/** @param {x} y */ "
+]
+
+fn piece(mut seed: u64, mut out: Vec<u8>) {
+    match next(mut seed, 150) {
+        0 => for _ in 0..next(mut seed, 1500) { out.push(' ') }
+        1 => for _ in 0..next(mut seed, 500) { out.push_str("ab.c:") }
+        2 => for _ in 0..next(mut seed, 3000) { out.push_str("x,") }
+        // What the first part is, only the last one tells.
+        3 => {
+            out.push_str(["(a, b)", "f", "\"k\"", "new a.b", "let x", "{a", "a <T,"][next(mut seed, 7)])
+            for _ in 0..next(mut seed, 600) { out.push(' ') }
+            out.push_str(["=> 1, ", "(1), ", ": 2, ", "= (x) => 1, ", "}, ", ">(x), "][next(mut seed, 6)])
+        }
+        _ => out.push_str(PARTS[next(mut seed, if next(mut seed, 3) == 0 { 34 } else { 4 })])
+    }
+}
+
+fn line(mut seed: u64, size: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    while r.len() < size { piece(mut seed, mut r) }
+    r
+}
+
+/// A place that a lexer may have seen before it stopped at a rest, or that one looks back to.
+fn near_rest(c: monacula.code.Code, mut seed: u64) -> u64 {
+    let len = c.text().len()
+    if c.long.is_empty() || c.long[0].rests.is_empty() { return next(mut seed, len + 1) }
+    let at = c.long[0].rests[next(mut seed, c.long[0].rests.len())].at + next(mut seed, if next(mut seed, 2) == 0 { 40 } else { 700 })
+    std.num.min((c.text().line(c.long[0].line).from + at).saturating_sub(next(mut seed, 60)), len)
+}
+
+/// Opens, edits, works in steps of any size and takes back; at times all must equal the whole.
+fn long_session(name: str, start: u64) -> bool {
+    let seed = start
+    let e = monacula.colors.Engine.new()
+    let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+    let b = if next(mut seed, 2) == 0 { std.bytes.of_str("a = 1\n") } else { [] }
+    b.push_bytes(line(mut seed, 60_000))
+    // HTML in a template: from here on no lexer written by hand can go on.
+    if next(mut seed, 8) == 0 { b.push_str("html`<b>$${x}</b>` ") }
+    if next(mut seed, 2) == 0 { b.push_str("\nb = `2`\n") }
+    let c = monacula.code.Code.of(lang, move b)
+    let undo: Vec<monacula.text.Undo> = []
+    for round in 0..40u64 {
+        for _ in 0..1 + next(mut seed, 3) {
+            let len = c.text().len()
+            let from = match next(mut seed, 8) {
+                0 => len
+                1 => next(mut seed, len + 1)
+                _ => near_rest(c, mut seed)
+            }
+            let gone = [0u64, 0, 1, 5, 300, 20_000][next(mut seed, 6)]
+            let new: Vec<u8> = []
+            for _ in 0..next(mut seed, 3) { piece(mut seed, mut new) }
+            if next(mut seed, 30) == 0 { new.push('\n') }
+            if undo.len() > 0 && next(mut seed, 4) == 0 {
+                if undo.try_pop() is .Some(u) { let _ = c.undo(move u) }
+            } else {
+                let x = c.edit(monacula.text.Range { from, to: from + gone }, new)
+                undo.push(move x.undo)
+            }
+        }
+        for _ in 0..next(mut seed, 4) { let _ = c.work(mut e, screen(next(mut seed, c.text().lines())), 1 + next(mut seed, 40_000)) }
+        if round % 5 == 4 {
+            finish(mut c, mut e, mut seed)
+            if !right(c, mut e) { return false }
+        }
+    }
+    finish(mut c, mut e, mut seed)
+    right(c, mut e)
+}
+
+test "a change in a long line of script or JSON gives the colors of the whole" {
+    for name in ["typescript", "javascript", "tsx", "jsx", "json", "jsonc", "json5", "jsonl"] {
+        for start in 1..13u64 {
+            let ok = long_session(name, start * 7919)
+            if !ok { dbg("$name $start") }
+            assert ok
+        }
+    }
+}
+
+test "a key in a long line lexes a few KB, not the line" {
+    for (name, bit) in [("typescript", "f(a, 'b') + "), ("json", "{\"a\": [1, true]}, ")] {
+        let e = monacula.colors.Engine.new()
+        let b: Vec<u8> = []
+        while b.len() < 1_000_000 { b.push_str(bit) }
+        let c = monacula.code.Code.of(monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, move b)
+        let seed: u64 = 4
+        finish(mut c, mut e, mut seed)
+        for _ in 0..50u64 {
+            let at = next(mut seed, c.text().len())
+            let _ = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(" 1"))
+            assert c.work(mut e, screen(0), 40_000)
+        }
+        assert right(c, mut e)
+    }
+}
+
+test "a change far behind a rest is seen if the token before the rest depends on it" {
+    let e = monacula.colors.Engine.new()
+    for (name, head, ends) in [
+        ("typescript", "; (a, b)", ["=> 1", "+ 1"]), ("typescript", "; f", ["(1)", "+ 1"]), ("typescript", "; new a.b", ["(1)", ".c(1)"])
+        ("typescript", "; {a", [": 1}", ", b}"]), ("typescript", "; let x", ["= (y) => 1", "= 1"]), ("tsx", "; a <T,", [">(x)", "+ 1"])
+        ("json", ", \"k\"", [": 1", ", 1"])
+    ] {
+        for cut in 0..12u64 {
+            for blanks in [0u64, 3, 40, 250, 400] {
+                let b: Vec<u8> = []
+                while b.len() < 8192 - cut { b.push_str("1") }
+                b[1] = '('
+                b.push_str(head)
+                for _ in 0..blanks { b.push(' ') }
+                let at = b.len()
+                b.push_str(ends[0])
+                while b.len() < 40_000 { b.push_str(", 1") }
+                let c = monacula.code.Code.of(monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, move b)
+                let seed = cut + 1
+                finish(mut c, mut e, mut seed)
+                let to: u64 = 1
+                for _ in 0..2u64 {
+                    let _ = c.edit(monacula.text.Range { from: at, to: at + ends[1 - to].len }, std.bytes.of_str(ends[to]))
+                    finish(mut c, mut e, mut seed)
+                    assert right(c, mut e)
+                    to = 1 - to
+                }
+            }
+        }
+    }
+}
+
+test "a long line that is gone leaves nothing behind for the line that takes its place" {
+    let e = monacula.colors.Engine.new()
+    let b: Vec<u8> = []
+    for part in ["[1, \"a\"], ", "\"b\", ", "{\"c\": null}, "] {
+        let from = b.len()
+        while b.len() < from + 30_000 { b.push_str(part) }
+        b.push('\n')
+    }
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("json") ?? monacula.colors.PLAIN, move b)
+    let seed: u64 = 1
+    finish(mut c, mut e, mut seed)
+    let _ = c.edit(monacula.text.Range { from: 20_000, to: c.text().line(1).to - 9 }, [])
+    let _ = c.edit(monacula.text.Range { from: c.text().line(1).to - 50, to: c.text().line(1).to - 49 }, std.bytes.of_str("\""))
+    finish(mut c, mut e, mut seed)
+    assert right(c, mut e)
+}

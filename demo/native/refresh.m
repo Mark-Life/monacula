@@ -20,7 +20,7 @@ static double at, every, used;
 uint64_t refresh_after(uint64_t ns) {
     static CADisplayLink *link; static __weak NSWindow *of;
     NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
-    if (!w) return 0;
+    if (![w respondsToSelector:@selector(displayLinkWithTarget:selector:)]) return 0; // before macOS 14
     if (w != of) {
         [link invalidate];
         of = w; every = 0;

@@ -1,0 +1,73 @@
+/// Texts whose lexer states take much memory: the colors are those of a new `Code`, or the text is plain.
+namespace monacula.code.fit
+
+const CODE: str = "let a = `b $${c} d`; /* e\nf */ g()\n"
+
+fn ts() -> monacula.colors.Lang { monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN }
+
+fn repeated(line: str, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..n { b.push_str(line) }
+    b
+}
+
+fn finish(mut c: monacula.code.Code, mut e: monacula.colors.Engine, step: u64) { while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, step) {} }
+
+fn as_new(c: monacula.code.Code, mut e: monacula.colors.Engine) -> bool {
+    let b: Vec<u8> = []
+    c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut b)
+    let new = monacula.code.Code.of(c.lang(), move b)
+    finish(mut new, mut e, 1_000_000)
+    for i in 0..c.text().lines() { if !c.is_sure(i) || !std.slice.eq(c.tokens(i), new.tokens(i)) { return false } }
+    c.audit()
+}
+
+fn is_plain(c: monacula.code.Code) -> bool {
+    for i in 0..c.text().lines() { for t in c.tokens(i) { if t.kind() != monacula.colors.NONE { return false } } }
+    true
+}
+
+test "a text whose states take too much memory is plain, whatever the steps" {
+    let e = monacula.colors.Engine.new()
+    for step in [3000u64, 100_000, 10_000_000] {
+        let b = std.bytes.of_str(CODE)
+        b.push_bytes(repeated("{\n", 60_000))
+        b.push_str(CODE)
+        let c = monacula.code.Code.of(ts(), move b)
+        while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, step) { assert c.color_memory() < 160_000_000 }
+        assert c.fit == .Plain && is_plain(c) && as_new(c, mut e) && c.color_memory() < 1_000_000
+    }
+}
+
+test "colors come back when the text goes, and typing stays right" {
+    let e = monacula.colors.Engine.new()
+    for n in [20_000u64, 60_000] {
+        let c = monacula.code.Code.of(ts(), repeated("{\n", n))
+        finish(mut c, mut e, 100_000)
+        assert (c.fit == .Plain) == (n == 60_000)
+        let _ = c.edit(monacula.text.Range { from: 0, to: c.text().len() }, repeated(CODE, 70))
+        finish(mut c, mut e, 100_000)
+        assert c.fit == .Enough && !is_plain(c) && as_new(c, mut e) && c.color_memory() < 1_000_000
+        for i in 0..c.text().lines() {
+            let at = c.text().line(i).to
+            let _ = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(" "))
+            finish(mut c, mut e, 100_000)
+        }
+        assert as_new(c, mut e)
+    }
+}
+
+test "states of the text before an edit take no colors away" {
+    let e = monacula.colors.Engine.new()
+    let c = monacula.code.Code.of(ts(), repeated("{\n", 26_000))
+    finish(mut c, mut e, 100_000)
+    // Together with the old brackets the new ones do not fit. But now the old ones are in a comment.
+    let top = std.bytes.of_str("(\n")
+    top.push_bytes(repeated("{\n", 26_000))
+    top.push_bytes(repeated("}\n", 26_000))
+    top.push_str(")\n/*\n")
+    let _ = c.edit(monacula.text.Range {}, top)
+    let started_over = false
+    while !c.work(mut e, monacula.text.Range { from: 0, to: 50 }, 3000) { if c.fit == .Tried { started_over = true } }
+    assert started_over && c.fit == .Enough && !is_plain(c) && as_new(c, mut e)
+}

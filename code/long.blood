@@ -1,0 +1,165 @@
+/// Long lines whose lexer can rest inside them: an edit lexes from the last rest before it
+/// to the first one behind it that finds the same state. The tokens in between are replaced, all others stay.
+namespace monacula.code
+
+/// Shorter lines are lexed as a whole.
+const LONG_LINE: u64 = 16_384
+/// Bytes between two rests.
+const STRIDE: u64 = 8192
+/// Lines that keep their rests.
+const MOST_LONG: u64 = 16
+/// Bytes read first behind a rest. What a window cuts is read again with a larger one.
+const VIEW: u64 = 32_768
+/// Bytes read at once to look for a byte that ends a search.
+const LOOK: u64 = 512
+
+/// The first `sure` rests are right. The others stand behind byte `to`, up to which the text has changed:
+/// they were right before and may be so again. No change is open when `clean`.
+/// Without rests, the line has a part that only an engine can lex.
+struct Long { line: u64, before: monacula.colors.StateId, rests: Vec<monacula.colors.Rest>, sure: u64 = 1, to: u64 = 0, clean: bool = false }
+
+/// `after` is the state after the line, once it is done.
+struct Mended { left: u64, after: Option<monacula.colors.StateId> }
+
+fn Long.memory(l: Long) -> u64 {
+    let n = std.mem.size_of<Long>()
+    for r in l.rests { n += r.memory() }
+    n
+}
+
+/// Bytes `[from, to)` of the line that starts at `start`.
+priv fn Code.bytes(c: Code, start: u64, from: u64, to: u64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.with_capacity(to.saturating_sub(from) + 32)
+    c.text.read(monacula.text.Range { from: start + from, to: start + to }, mut b)
+    b
+}
+
+/// Follows a change inside one line; other changes to a line end its rests.
+@overflow(wrap)
+fn Code.follow(mut c: Code, x: monacula.text.Change, moved: bool) {
+    if c.long.is_empty() { return }
+    let inside = x.old_lines == 1 && x.new_lines == 1 && moved
+    if !inside { c.long.retain() { l => l.line < x.line || l.line >= x.line + x.old_lines } }
+    for i in 0..c.long.len() {
+        let line = c.long[i].line
+        if line == x.line { c.disturb(i, x) } else if line > x.line { c.long[i].line = line + x.new_lines - x.old_lines }
+    }
+}
+
+@overflow(wrap)
+priv fn Code.disturb(mut c: Code, i: u64, x: monacula.text.Change) {
+    if c.long[i].rests.is_empty() { return }
+    let start = c.text.line(x.line).from
+    let (a, b, end) = (x.from - start, x.old_to - start, x.new_to - start)
+    let sure = c.long[i].sure
+    // A rest is right if the lexer saw nothing of the change before it stopped there.
+    while sure > 1 {
+        let at = c.long[i].rests[sure - 1].at
+        if at < a && monacula.colors.is_out_of_sight(at, a, c.bytes(start, at + monacula.colors.STEP_OVER, std.num.min(a, at + monacula.colors.STEP_OVER + LOOK))) { break }
+        sure -= 1
+    }
+    let old = std.mem.take(mut c.long[i].rests)
+    let new: Vec<monacula.colors.Rest> = Vec.with_capacity(old.len())
+    let k: u64 = 0
+    for r in move old {
+        if k < sure { new.push(move r) } else if r.at >= b {
+            r.at += end - b
+            new.push(move r)
+        }
+        k += 1
+    }
+    let to = c.long[i].to
+    c.long[i].rests = move new
+    c.long[i].sure = sure
+    c.long[i].to = if c.long[i].clean || to < b { end } else if to == std.u64.MAX { to } else { to + end - b }
+    c.long[i].clean = false
+}
+
+/// The rests of the line in work. New ones if there are none or if the state before the line is another one now.
+priv fn Code.rests_of(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine) -> Option<u64> {
+    for i in 0..c.long.len() {
+        if c.long[i].line != line { continue }
+        if c.long[i].rests.is_empty() { return .None }
+        if c.long[i].before == before { return .Some(i) }
+        c.long.retain() { l => l.line != line }
+        break
+    }
+    let .Some(r) = e.line_start(c.states, c.lexed_as(), before) else { return .None }
+    if c.long.len() >= MOST_LONG { c.long = [] }
+    c.long.push(Long { line, before, rests: [move r], to: std.u64.MAX })
+    .Some(c.long.len() - 1)
+}
+
+/// Where a window for a lexer at `base` may start: no search from there on goes back further.
+priv fn Code.window_start(c: Code, start: u64, base: u64) -> u64 {
+    let size = LOOK
+    while base > size {
+        if monacula.colors.ends_search(c.bytes(start, base - size, base)) { return base - size }
+        size *= 4
+    }
+    0
+}
+
+/// Colors about `budget` bytes of a long line of `n` bytes, break included, that starts at byte `start`.
+/// `None` if the lexer cannot rest in this line: then nothing has changed.
+fn Code.mend(mut c: Code, line: u64, start: u64, n: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, budget: u64) -> Option<Mended> {
+    let .Some(i) = c.rests_of(line, before, mut e) else { return .None }
+    if c.long[i].clean { return .Some(Mended { left: budget, after: .Some(c.pages.after(line)) }) }
+    let ink = c.text.line(line).to - start
+    let later = cut_rests(mut c.long[i].rests, c.long[i].sure)
+    let r = c.long[i].rests[c.long[i].sure - 1].clone()
+    let from = r.done()
+    let begin = r.at
+    let next: u64 = 0
+    let tokens: Vec<monacula.colors.Token> = []
+    let size = VIEW
+    let after: Option<monacula.colors.StateId> = .None
+    let met = false
+    while !met && after.is_none() && r.at - begin < budget {
+        let lo = c.window_start(start, r.base())
+        let hi = std.num.min(n, r.at + size)
+        let b = c.bytes(start, lo, hi)
+        for _ in 0..32u64 { b.push(0) }
+        let moved = false
+        while !met && after.is_none() && r.at - begin < budget {
+            while next < later.len() && later[next].at <= r.at { next += 1 }
+            let goal = if next < later.len() { std.num.min(r.at + STRIDE, later[next].at) } else { r.at + STRIDE }
+            let try = r.clone()
+            let part: Vec<monacula.colors.Token> = []
+            let step = try.run(b, lo, hi == n, ink, goal, mut part)
+            if step == .Short { break }
+            if step == .Refused {
+                c.long[i].rests = []
+                return .None
+            }
+            join(mut tokens, part)
+            r = move try
+            moved = true
+            if step == .Ended { after = .Some(if line + 1 == c.text.lines() { monacula.colors.START } else { r.close(mut c.states) }) } else {
+                met = next < later.len() && r.at == later[next].at && r.same(later[next]) && c.is_behind(start, c.long[i].to, r.base())
+                c.long[i].rests.push(r.clone())
+            }
+        }
+        if !moved { size *= 4 }
+    }
+    c.pages.patch(line, from, if after.is_some() { std.u64.MAX } else { r.done() }, tokens)
+    c.long[i].sure = c.long[i].rests.len()
+    // What stands behind this place still belongs to the text before the change.
+    c.long[i].to = std.num.max(c.long[i].to, r.at)
+    if met { after = .Some(c.pages.after(line)); next += 1 }
+    c.long[i].clean = after.is_some()
+    if met || after.is_none() { for x in later.view_of()[next..later.len()] { c.long[i].rests.push(x.clone()) } }
+    if met { c.long[i].sure = c.long[i].rests.len() }
+    .Some(Mended { left: budget.saturating_sub(r.at - begin), after })
+}
+
+/// True if no search from `base` backwards reaches byte `to`, where the change ends.
+priv fn Code.is_behind(c: Code, start: u64, to: u64, base: u64) -> bool { base > to && monacula.colors.ends_search(c.bytes(start, std.num.max(to, base.saturating_sub(LOOK)), base)) }
+
+/// Takes the rests from index `at` on out.
+priv fn cut_rests(mut rests: Vec<monacula.colors.Rest>, at: u64) -> Vec<monacula.colors.Rest> {
+    let all = std.mem.take(mut rests)
+    let out: Vec<monacula.colors.Rest> = []
+    for r in move all { if rests.len() < at { rests.push(move r) } else { out.push(move r) } }
+    out
+}

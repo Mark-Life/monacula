@@ -15,7 +15,7 @@ fn many(part: str, n: u64) -> Vec<u8> {
 fn room(c: monacula.code.Code) -> u64 { if c.paused is .Some(p) { p.view().tokens.cap() } else { 0 } }
 
 test "the tokens of a long line are moved from pause to pause and into their page" {
-    let e = monacula.colors.Engine.new()
+    let e = monacula.colors.Engine.new_translated()
     let b = std.bytes.of_str("let a = 1\n")
     b.push_bytes(many("f(a, 1) + ", 60_000))
     b.push_str("\nlet z = 1\n")
@@ -33,7 +33,7 @@ test "the tokens of a long line are moved from pause to pause and into their pag
 }
 
 test "after a long line the engine is small again" {
-    let e = monacula.colors.Engine.new()
+    let e = monacula.colors.Engine.new_translated()
     let c = monacula.code.Code.of(ts(), many("a + ", 200_000))
     let most: u64 = 0
     while !c.work(mut e, lines_from(0), 65_536) { most = std.num.max(most, c.color_memory()) }
@@ -44,7 +44,7 @@ test "after a long line the engine is small again" {
 fn stairs(n: u64) -> Vec<u8> { many("{ (\n", n) }
 
 test "a waiting line keeps the state it began with, also when no other line has it" {
-    let e = monacula.colors.Engine.new()
+    let e = monacula.colors.Engine.new_translated()
     let b = std.bytes.of_str("((\n")
     b.push_bytes(many("f(a, 1) + ", 3000))
     b.push_str("\n")
@@ -66,4 +66,33 @@ test "a waiting line keeps the state it began with, also when no other line has 
         assert c.pages.after(249 + i) != old && c.pages.after(250 + i) != old
     }
     assert room(c) > 0
+}
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+test "the token at any byte of a long line is found through marks, also after edits" {
+    let e = monacula.colors.Engine.new_translated()
+    let c = monacula.code.Code.of(ts(), many("f(a, 1) + ", 10_000))
+    finish(mut c, mut e)
+    let seed: u64 = 2
+    for round in 0..60u64 {
+        let page = c.pages.pages[c.pages.at(0).item.d].clone()
+        assert page.marks.len() > 20
+        let tokens = c.tokens(0)
+        for _ in 0..20u64 {
+            let at = next(mut seed, c.text().len() + 3)
+            assert c.token_at(0, at) == monacula.code.find(tokens, monacula.code.Place {}, at, 0)
+        }
+        for m in page.marks { assert m.at == monacula.code.size(tokens[0..m.k]) }
+        let from = next(mut seed, c.text().len())
+        let _ = c.edit(monacula.text.Range { from, to: from + [0u64, 0, 1, 40, 20_000][next(mut seed, if round < 50 { 4 } else { 5 })] }, std.bytes.of_str(["x", " + 1", ""][next(mut seed, 3)]))
+    }
+    let _ = c.edit(monacula.text.Range { from: 50, to: 50 }, std.bytes.of_str("\n"))
+    assert c.token_at(1, 30_000).at <= 30_000 && c.audit()
+    finish(mut c, mut e)
+    assert c.audit()
 }

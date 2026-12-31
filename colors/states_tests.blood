@@ -1,0 +1,42 @@
+/// The packed store of states against a list of plain images.
+namespace monacula.colors
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+
+test "a stored state comes back byte for byte, also after others were dropped" {
+    let seed: u64 = 11
+    let s = States.new()
+    let kept: Vec<(StateId, Vec<u8>)> = []
+    let out = std.bytes.Bytes.new()
+    for round in 0..4000u64 {
+        let image: Vec<u8> = []
+        for _ in 0..1 + next(mut seed, [3u64, 40, 70, 300][next(mut seed, 4)]) {
+            image.push(if next(mut seed, 4) == 0 { (1 + next(mut seed, if round % 2 == 0 { 2 } else { 255 })).to_u8() } else { 0 })
+        }
+        let id = s.id_of(image)
+        assert id != START && s.id_of(image) == id
+        for (other, b) in kept { assert (other == id) == (b == image) }
+        kept.push((id, move image))
+        if kept.len() >= 40 {
+            let used = Vec.filled(s.bound(), false)
+            let left: Vec<(StateId, Vec<u8>)> = []
+            for (id, b) in move kept {
+                let twin = std.slice.any(left.view_of()) { x => x.0 == id }
+                if !twin && next(mut seed, 3) == 0 { used[id.index()] = true; left.push((id, move b)) }
+            }
+            kept = move left
+            s.keep(used)
+            assert s.count() == kept.len() + 1
+        }
+        for (id, b) in kept {
+            s.read(id, mut out)
+            assert out.view_of() == b.view_of()
+        }
+    }
+    s.read(START, mut out)
+    assert out.len() == 0
+}
