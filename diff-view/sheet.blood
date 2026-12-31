@@ -1,0 +1,159 @@
+/// One file of a review: both texts with their colors, and the rows that compare them.
+/// `Sheet.of` needs no window and no engine, so it can run outside the drawing thread.
+namespace monacula.diff_view
+
+@derive(Copy, Eq, Hash)
+pub enum Side { Old, New }
+
+pub struct Sheet {
+    /// What a patch says about the file, and the rows. Its texts are empty: they are in `old` and `new`.
+    file: monacula.diff.File
+    old: monacula.code.Code
+    new: monacula.code.Code
+    old_rulers: Vec<monacula.view.Ruler> = []
+    new_rulers: Vec<monacula.view.Ruler> = []
+    /// Parts of a patch whose start `old` and `new` know.
+    hunks: u64 = 0
+    /// More may still come.
+    grows: bool = false
+    open: bool = true
+}
+
+const NO_LINE: u64 = monacula.diff.NO_LINE
+
+pub fn path_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
+
+priv fn lang_of(name: [u8]) -> monacula.colors.Lang { monacula.colors.Lang.of_path(path_of(name)) ?? monacula.colors.PLAIN }
+
+/// Two whole texts. An empty name in `head` says that this side does not exist.
+pub fn Sheet.of(move head: monacula.diff.Head, move old: Vec<u8>, move new: Vec<u8>, options: monacula.diff.Options) -> Sheet {
+    let a = monacula.code.Code.of(lang_of(head.old_path), move old)
+    let b = monacula.code.Code.of(lang_of(head.new_path), move new)
+    let diff = monacula.diff.Diff.of(a.text(), b.text(), options)
+    Sheet { file: monacula.diff.File.of(move head, move diff), old: move a, new: move b }
+}
+
+/// The new text arrives in pieces, through `Review.grow`.
+pub fn Sheet.stream(move head: monacula.diff.Head, move old: Vec<u8>, options: monacula.diff.Options) -> Sheet {
+    let a = monacula.code.Code.of(lang_of(head.old_path), move old)
+    let b = monacula.code.Code.stream(lang_of(head.new_path))
+    let diff = monacula.diff.Diff.stream(a.text(), options)
+    Sheet { file: monacula.diff.File.of(move head, move diff), old: move a, new: move b, grows: true }
+}
+
+/// A file of a patch. `feed` gives it its lines.
+fn Sheet.of_file(move file: monacula.diff.File) -> Sheet {
+    let (a, b) = (monacula.code.Code.stream(lang_of(file.head.old_path)), monacula.code.Code.stream(lang_of(file.head.new_path)))
+    Sheet { file: move file, old: move a, new: move b, grows: true }
+}
+
+/// Moves the lines that the reader left in the file over to the colored texts.
+fn Sheet.feed(mut s: Sheet) {
+    if s.hunks == 0 {
+        // Lines after `diff --git` can still have told another name.
+        for x in [(lang_of(s.file.head.old_path), false), (lang_of(s.file.head.new_path), true)] {
+            let c = if x.1 { s.new.lang() } else { s.old.lang() }
+            if c != x.0 { if x.1 { s.new.relang(x.0) } else { s.old.relang(x.0) } }
+        }
+    }
+    for h in s.file.hunks.view_of()[s.hunks..] {
+        s.old.gap_before(h.old_at)
+        s.new.gap_before(h.new_at)
+    }
+    s.hunks = s.file.hunks.len()
+    let old = std.mem.replace(mut s.file.old, monacula.text.Text.new())
+    let new = std.mem.replace(mut s.file.new, monacula.text.Text.new())
+    pour(old, mut s.old, mut s.old_rulers)
+    pour(new, mut s.new, mut s.new_rulers)
+}
+
+priv fn pour(from: monacula.text.Text, mut to: monacula.code.Code, mut rulers: Vec<monacula.view.Ruler>) {
+    from.parts(monacula.text.Range { from: 0, to: from.len() }) { p =>
+        let x = to.push(p)
+        monacula.view.follow_rulers(mut rulers, to.text(), x)
+        true
+    }
+}
+
+/// Nothing more comes. The reader leaves out the last line break of its texts.
+fn Sheet.settle(mut s: Sheet) {
+    s.grows = false
+    let (old, new) = s.file.lines()
+    if old > 0 && !s.file.old_open { let _ = s.old.push([10u8]) }
+    if new > 0 && !s.file.new_open { let _ = s.new.push([10u8]) }
+    s.old.finish()
+    s.new.finish()
+}
+
+pub fn Sheet.head(s: Sheet) -> view monacula.diff.Head from { s } { s.file.head }
+pub fn Sheet.diff(s: Sheet) -> view monacula.diff.Diff from { s } { s.file.diff }
+pub fn Sheet.is_open(s: Sheet) -> bool { s.open }
+/// The text of a side. That of a patch has only the lines the patch shows.
+pub fn Sheet.code(s: Sheet, side: Side) -> view monacula.code.Code from { s } { if side is .Old { s.old } else { s.new } }
+
+fn Sheet.rulers(s: Sheet, side: Side) -> view Vec<monacula.view.Ruler> from { s } { if side is .Old { s.old_rulers } else { s.new_rulers } }
+
+/// Where line `line` of the file is in the text of a side.
+fn Sheet.line_in(s: Sheet, side: Side, line: u64) -> Option<u64> {
+    if line == NO_LINE { return .None }
+    if s.file.hunks.is_empty() { return .Some(line) }
+    if side is .Old { s.file.old_at(line) } else { s.file.new_at(line) }
+}
+
+/// The first line of the text of a side whose number in the file is `line` or more. It can be one past the last.
+fn Sheet.line_from(s: Sheet, side: Side, line: u64) -> u64 {
+    if s.line_in(side, line) is .Some(n) { return n }
+    let k = std.slice.partition_point(s.file.hunks.view_of()) { h => (if side is .Old { h.old } else { h.new }) <= line }
+    if k == s.file.hunks.len() { return s.code(side).text().lines() }
+    if side is .Old { s.file.hunks[k].old_at } else { s.file.hunks[k].new_at }
+}
+
+/// What to say behind a changed line about its line break, when it is not that of the other side.
+fn Sheet.break_note(s: Sheet, c: Cell, row: monacula.diff.Row) -> str {
+    if c.tone is .Plain { return "" }
+    let .Some(n) = s.line_in(c.side, c.line) else { return "" }
+    let t = s.code(c.side).text()
+    let l = t.line(n)
+    if l.next == l.to {
+        if s.grows || t.len() == 0 { return "" }
+        return if s.file.hunks.is_empty() && l.to == l.from { "line break at the end" } else { "no line break at the end" }
+    }
+    let other = if c.side is .Old { Side.New } else { Side.Old }
+    let .Some(m) = s.line_in(other, if !(row.kind is .Both) { row.mate } else if other is .Old { row.old } else { row.new }) else { return "" }
+    let o = s.code(other).text().line(m)
+    if o.next == o.to || o.next - o.to == l.next - l.to { "" } else if l.next - l.to == 2 { "CR LF" } else { "LF" }
+}
+
+/// The number in the file of a line of the text.
+fn Sheet.number_of(s: Sheet, side: Side, line: u64) -> u64 {
+    if s.file.hunks.is_empty() { return line }
+    let k = std.slice.partition_point(s.file.hunks.view_of()) { h => (if side is .Old { h.old_at } else { h.new_at }) <= line }
+    if k == 0 { return line }
+    if side is .Old { s.file.hunks[k - 1].old + line - s.file.hunks[k - 1].old_at } else { s.file.hunks[k - 1].new + line - s.file.hunks[k - 1].new_at }
+}
+
+/// What the last row says about a file whose lines are not all there. Empty: no such row.
+fn Sheet.note(s: Sheet) -> str {
+    match s.file.body {
+        .Binary => return "Binary file"
+        .Combined => return "A merge of several versions is not shown"
+        .Broken => return "The patch is damaged here"
+        .Lines => ()
+    }
+    if s.grows || s.file.diff.rows() > 0 { return "" }
+    match s.file.head.change {
+        .Rename => "Only the name changed"
+        .Copy => "A copy without changes"
+        .Add | .Delete => "Empty file"
+        .Edit => if s.file.head.old_mode != s.file.head.new_mode { "Only the mode changed" } else { "No line changed" }
+    }
+}
+
+/// Rows below the head.
+fn Sheet.rows(s: Sheet) -> u64 {
+    if !s.open { return 0 }
+    s.file.diff.rows() + (if s.note().is_empty() { 0 } else { 1 })
+}
+
+/// Bytes of texts, colors and rows.
+pub fn Sheet.memory(s: Sheet) -> u64 { s.old.memory() + s.new.memory() + s.file.diff.memory() }

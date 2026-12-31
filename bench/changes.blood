@@ -1,0 +1,43 @@
+/// The same with changes: VIEW=changes bench PLAN PATCH, or PLAN OLD NEW.
+namespace monacula.bench
+
+priv fn row_of(r: monacula.diff_view.Review) -> u64 { if r.here_rows() is .Some(h) { h.1.from + 1 } else { 0 } }
+
+/// As length the height of all, as caret the first row of the current change, as anchor the selected bytes.
+priv fn draw_changes(s: monacula.demo.Changes, mut v: ui.View<monacula.demo.DiffMsg>) needs { Probe } {
+    monacula.demo.draw_diff(s, mut v)
+    let r = s.review
+    let _ = Probe.drawn(milli(r.top), milli(r.left), r.height().to_u64(), row_of(r), r.select.range().to - r.select.range().from)
+}
+
+/// As editor and file the left edge of the text in both halves, as lines the number that was clicked last.
+priv fn place_changes(s: monacula.demo.Changes) needs { Probe } {
+    let h = s.review.halves()
+    let last = h[h.len() - 1]
+    let line = if s.clicked is .Some(.Line { file: _, side: _, line, extend: _ }) { line + 1 } else { 0 }
+    let _ = Probe.place(milli(s.look.cell.to_f64()), milli(s.look.row().to_f64()), milli((h[0].x + h[0].gutter).to_f64()), milli((last.x + last.gutter).to_f64()), line)
+}
+
+fn changes(files: [str], plain: bool) -> u8 needs { std.sys.Fs, ui.WindowHost, Probe, monacula.demo.Screen } fails { std.sys.IoError } {
+    let s = monacula.demo.Changes.open(files, monacula.colors.Theme.dark(), .Two)?
+    let r = ui.app.Runner.open<u64, monacula.demo.DiffMsg>()
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    for f in monacula.demo.faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let ready = false
+    let pace = monacula.demo.Pace.new(plain)
+    while pace.next(mut r, WINDOW, mut s, { s, mut sh =>
+        sh.window_with(WINDOW, "Monacula bench", ui.app.WindowSpec.standard(1440.0, 820.0))
+        sh.on_change() { w => .Window(w) }
+    }, { _, s, mut v => draw_changes(s, mut v) }, { mut s, move m, mut c => monacula.demo.on_diff(mut s, move m, mut c); place_changes(s) }) {
+        if ready { continue }
+        ready = true
+        let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
+        r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => c.focus(ui.key("changes").child("review")); monacula.demo.on_diff(mut s, move m, mut c) })
+        place_changes(s)
+        r.invalidate(WINDOW)
+        let _ = Probe.start()
+    }
+    0
+}

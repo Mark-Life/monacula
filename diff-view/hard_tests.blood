@@ -1,0 +1,155 @@
+/// Places between files, other line breaks and other cases that went wrong once.
+namespace monacula.diff_view.hard_tests
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
+
+fn sheet(old: str, new: str, options: monacula.diff.Options) -> monacula.diff_view.Sheet {
+    monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: std.bytes.of_str("a.ts"), new_path: std.bytes.of_str("a.ts") }, std.bytes.of_str(old), std.bytes.of_str(new), options)
+}
+
+fn empty(layout: monacula.diff.Layout, w: f32, h: f32) -> monacula.diff_view.Review {
+    let r = monacula.diff_view.Review.new(look(), monacula.diff.Options { layout })
+    r.apply(.Size(ui.Size { w, h }))
+    r
+}
+
+fn lines(word: str, n: u64) -> str {
+    let s = ""
+    for i in 0..n { s.push("$word $i\n") }
+    s
+}
+
+test "a head right below the one on top stays there when the layout or the file above changes" {
+    let r = empty(.One, 800.0, 200.0)
+    for _ in 0..9u64 { r.add(sheet(lines("old", 40), lines("new", 40), monacula.diff.Options {})) }
+    r.add(monacula.diff_view.Sheet.stream(monacula.diff.Head {}, std.bytes.of_str(lines("old", 4)), monacula.diff.Options {}))
+    r.add(sheet(lines("old", 40), lines("new", 40), monacula.diff.Options {}))
+    for far in [33.0f64, 40.0, 45.0] {
+        r.top = r.start_of(3) - far
+        r.set_layout(.Two)
+        assert r.head_y(3) == far
+        r.set_layout(.One)
+        assert r.head_y(3) == far
+        r.open_file(2, false)
+        r.top = r.start_of(3) - r.head() - 0.5
+        r.set_layout(.Two)
+        assert r.head_y(3) == r.head() + 0.5
+        r.set_layout(.One)
+        r.open_file(2, true)
+    }
+    r.top = r.start_of(10) - 40.0
+    r.grow(9, std.bytes.of_str(lines("new", 50)))
+    assert r.head_y(10) == 40.0
+}
+
+test "a file added while a patch arrives does not get its lines" {
+    let r = empty(.One, 800.0, 900.0)
+    r.push(std.bytes.of_str("--- a/x.ts\n+++ b/x.ts\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n"))
+    r.add(sheet("p q", "p Q", monacula.diff.Options {}))
+    r.follow = true
+    r.push(std.bytes.of_str(" three\n--- a/y.ts\n+++ b/y.ts\n@@ -1 +1 @@\n-y\n+z\n"))
+    r.finish()
+    let texts = ""
+    for i in 0..r.files() { for side in [monacula.diff_view.Side.Old, .New] {
+        r.select = monacula.diff_view.Select { file: i, side, anchor: 0, caret: 1000 }
+        texts.push("${r.selected()}|")
+    } }
+    assert texts == "one\ntwo\nthree\n|one\n2\nthree\n|p q|p Q|y\n|z\n|"
+    assert r.sheet(0).rows() == 4 && r.sheet(1).rows() == 2 && r.sheet(2).rows() == 2
+}
+
+test "a press on an empty half starts a selection in that half" {
+    let r = empty(.Two, 800.0, 400.0)
+    r.add(sheet("a\nb\nc\n", "a\nX1\nX2\nb\nc\n", monacula.diff.Options { layout: .Two }))
+    let h = r.halves()
+    let y = middle(r)
+    r.apply(.Down { x: h[1].x + h[1].gutter + 1.0, y: y, clicks: 2, extend: false })
+    r.apply(.Up)
+    assert r.selected() == "a"
+    r.apply(.Down { x: h[0].gutter + 1.0, y: y + 18.0, clicks: 1, extend: false })
+    assert r.selected() == ""
+    r.apply(.Drag { x: h[0].gutter + 9.0, y: y + 4.0 * 18.0 })
+    assert r.select.side is .Old && r.selected() == "b\nc"
+}
+
+/// The middle of the first row.
+fn middle(r: monacula.diff_view.Review) -> f32 { r.head().to_f32() + 9.0 }
+
+test "all of a deleted file is its old text" {
+    let r = empty(.One, 800.0, 400.0)
+    r.add(sheet("a\nb\n", "", monacula.diff.Options {}))
+    r.apply(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert r.selected() == "a\nb\n"
+}
+
+test "longer line numbers of a later file do not move the code" {
+    let r = empty(.One, 800.0, 400.0)
+    r.push(std.bytes.of_str("--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n"))
+    let was = r.halves()[0].gutter
+    r.push(std.bytes.of_str("--- a/y.ts\n+++ b/y.ts\n@@ -9000 +9000 @@\n-a\n+b\n"))
+    r.finish()
+    assert r.halves()[0].gutter == was
+}
+
+/// What stands behind each changed line on screen.
+fn notes(r: monacula.diff_view.Review) -> str {
+    let out = ""
+    for x in r.lines(0.0) { for side in [monacula.diff_view.Side.Old, .New] {
+        if r.layout() is .One && side is .Old { continue }
+        let .Some(c) = monacula.diff_view.cell_of(x.row, r.layout(), side) else { continue }
+        if c.tone is .Plain { continue }
+        out.push("${if c.side is .Old { "-" } else { "+" }}${r.sheet(x.file).break_note(c, x.row)}|")
+    } }
+    out
+}
+
+fn marked(r: monacula.diff_view.Review) -> u64 {
+    let n: u64 = 0
+    for k in r.known.keys_view() { if r.known.get_view(k) is .Some(m) { n += m.old.len() + m.new.len() } }
+    n
+}
+
+fn patched(patch: str, size: u64) -> monacula.diff_view.Review {
+    let r = empty(.One, 800.0, 900.0)
+    let at: u64 = 0
+    let e = monacula.colors.Engine.new()
+    while at < patch.len() {
+        r.push(std.bytes.of_str(patch[at..std.num.min(at + size, patch.len())]))
+        while !r.work(mut e, 65_536) {}
+        at += size
+    }
+    r.finish()
+    while !r.work(mut e, 65_536) {}
+    r
+}
+
+test "a change of line breaks alone says what changed" {
+    for size in [1u64, 7, 1000] {
+        let r = patched("--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n", size)
+        assert notes(r) == "-no line break at the end|+|"
+        r = patched("--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n-x\r\n-\r\n-y y\r\n+x\n+\n+y y\n", size)
+        assert notes(r) == "-CR LF|-CR LF|-CR LF|+LF|+LF|+LF|"
+        assert marked(r) == 0
+        r.set_layout(.Two)
+        assert notes(r) == "-CR LF|+LF|-CR LF|+LF|-CR LF|+LF|"
+        r = patched("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x y\r\n+x y\n@@ -9 +9 @@\n-z\r\n+z\n", size)
+        assert notes(r) == "-CR LF|+LF|-CR LF|+LF|" && marked(r) == 0
+        // Both sides have the same line breaks.
+        r = patched("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x y\r\n+x z\r\n", size)
+        assert notes(r) == "-|+|"
+    }
+    let r = empty(.One, 800.0, 900.0)
+    r.add(sheet("a\nb", "a\nb\n", monacula.diff.Options {}))
+    r.add(sheet("x\r\ny\r\n", "x\ny\n", monacula.diff.Options {}))
+    r.add(sheet("", "a\n", monacula.diff.Options {}))
+    assert notes(r) == "+line break at the end|-CR LF|-CR LF|+LF|+LF|+|"
+}
+
+test "a drag beside a million added lines finds the next line at once" {
+    let r = empty(.Two, 800.0, 400.0)
+    let options = monacula.diff.Options { layout: .Two }
+    r.add(sheet("a\nb\n", "a\n${lines("x", 1_000_000)}b\n", options))
+    let at = std.perf.now_ns()
+    for _ in 0..100u64 { assert r.place(0, .Old, 100.0, r.head().to_f32() + 30.0) == 2 }
+    assert std.perf.now_ns() - at < 100_000_000
+}

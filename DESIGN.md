@@ -11,7 +11,9 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
  │        └──> ui            ▲
  └──> themes, zed-theme ─────┘       (add-ons: nothing in the core knows them)
 
-diff ──> text                        (changes, rows, patches; no view uses it yet)
+diff ──> text                        (changes, rows, patches)
+
+diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
 ```
 
 | Folder | Package | May use | Never |
@@ -21,6 +23,7 @@ diff ──> text                        (changes, rows, patches; no view uses i
 | `diff` | `monacula.diff` | `std`, `text` | caps, FFI, a clock, `ui`, changing a text |
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
+| `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen | being used by another package but `bench` |
@@ -41,6 +44,8 @@ diff ──> text                        (changes, rows, patches; no view uses i
 | `diff.Block` | Old lines that became new lines. A list of them is a whole diff |
 | `diff.Diff` | The rows of a diff view, kept right under edits and streams |
 | `diff.Reader`, `File` | A patch as it arrives, and what it says about one file |
+| `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
+| `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret |
 | `view.Pane` | Scroll, size, selection, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
@@ -93,6 +98,8 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 It goes on only if the line and the state before it are still the same. Otherwise it is dropped. The proof failed without the second check.
 Exception: a chunk that only makes the paused line longer lets it finish the old length first (`outgrown`). Those colors show at once, and the line stays in `todo`.
 A line with rests needs no engine of its own: see "Long lines".
+
+**9a. A gap starts anew.** `Code.gap_before(line)` says that lines are missing in front of a line, as between two parts of a patch. The state before it is `START` for good. So a comment left open in one part does not color the next. Gaps move with edits.
 
 **10. No lexer runs for ever.** Every loop counts its rounds. A line may take 262,144 rounds plus 32 for each byte. At the limit the lexer leaves, the whole line becomes plain, its state after is `START` and the engine starts anew.
 - In the translated lexers only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
@@ -398,7 +405,86 @@ After opening, microseconds, median and slowest 1% (3,000 edits, highest of thre
 - Hostile patches, one run: 200,000 header lines without a hunk (3.6 MB) 85 ms and 177 MB; 200,000 files with one changed line each 0.7 s and 758 MB.
 - The largest real patch we made, Blood 0.0.20 to 0.0.28: 149 MB, 6,556 files, 2.9 million lines. Read whole or in pieces of 64 KB in 0.27 to 0.40 s, in pieces of 100 bytes in 0.62 to 0.79 s. Peak memory 373 MB whole, with the patch itself in it, and 403 MB in pieces. Added and removed lines equal git's own count.
 
-Not measured: Mac, memory of a `Diff`.
+Not measured: Mac. Memory of the rows and times on the Mac: see "Diff view".
+
+## Diff view
+
+```
+bytes of a patch ──> diff.Reader ──> Sheet: rows + old Code + new Code ──┐
+two texts ────────────────────────> Sheet ───────────────────────────────┴──> Review ──> show
+                                                       one tree: rows, files, points ──┘
+```
+
+- **Colors come from whole texts.** A `Sheet` holds the old and the new text as two `Code`s. A line gets its colors there, never from the row alone. A patch has only parts of the text: each part starts with fresh colors.
+- **One tree for the height.** One item for each file, with its rows and its points. So a frame, a scroll to anywhere and "next change" find their file without a look at the others.
+- **What moves stays put.** Before each change `Review` notes the line below the head of the file at the top, and puts it back after. In the free room behind a file it is the next head that stays. This holds for pieces of a patch, a growing text, folds, layouts and fonts. Closing a file keeps its head in place.
+- **Room for numbers.** While a text arrives, line numbers have room for four digits from the start. So the code moves to the right only when a file has 10,000 lines or more: once for each further digit.
+- **Heavy work in steps.** `Review.work(engine, bytes)` does rulers, marks inside lines, then colors, only for the screen and 400 points below it. The place of a line never depends on it. Reading a patch is cut by the size of the pieces the app gives.
+- **Comparing two texts is one step.** `Sheet.of` needs no window and no engine, so an app can run it in another thread (a test does). Below 10,000 lines it fits into a frame.
+- **The drawing is that of `view`:** runs, tabs, wide letters, long lines, selection and scroll thumb come from the same code (`Slot`, `Part`, `Ruler`, `listen`).
+- **Not only color says what changed:** a plus or minus sign and the numbers do too. Changed words have a ground one step further from the ground of the text. In the core themes text on it has 4.5 or more contrast. Themes of others: not checked.
+- **Line breaks.** When the break of a changed line is not that of its partner, `CR LF` or `LF` stands behind it. A changed last line without a break says so. From two whole texts a break added at the end is one more, empty line, as in `text`, with "line break at the end" behind it: counted as +1 -0, where git counts +1 -1.
+- **Selection** belongs to one side of one file. Copied text comes from that text, so it has no signs, numbers or lines of the other side. A click on a number gives `Wish.Line`, with Shift as the end of a range: for comments later.
+
+Taken from others, as ideas: fold bars that open from both ends and heads that stay on top (GitHub), one scroll view over all files with real editor lines (Zed), marks that join words and stay away from lines that are not alike (Pierre).
+
+| Not there | Now |
+|---|---|
+| Editing in the new side | Later. `Diff.edited` and `Code.edit` are ready; remembered marks of the file must go with an edit |
+| Lines hidden between two parts of a patch | Cannot be opened: the patch does not have them |
+| Soft wrap, moved blocks, the layout chosen by the width | Not built |
+| Scroll while a drag is outside the view | Not built, as in `view` |
+| Another layout | All files at once: 2 ms for 1,000 files on the M4, 6 ms on the EPYC |
+
+### Measured without a window
+
+Work, description and layout of a frame of 1440 x 900 points, no graphics. `bench/times changes`, three runs, the median of their medians and of their slowest, milliseconds. M4: MacBook on power, Low Power Mode off, 31 Dec 2026, before the last changes (line breaks, room for numbers, places between files). EPYC 9645 (shared) with other work on it, after them:
+
+| What | M4 | EPYC 9645 |
+|---|---:|---:|
+| 10,000 lines, a word more in each: two texts to the first picture | 1.1 / 1.1 | 2.1 / 3.1 |
+| 10,000 lines in turned order: the same | 2.0 / 2.2 | 4.2 / 5.1 |
+| The 30 frames after that, 30 lines further each time | 0.2 / 0.3 | 0.4 / 0.9 |
+| 1,000,000 lines, one of 20 changed, nothing folded: compare | 132 / 136 | 223 / 289 |
+| In it: a frame at a far place | 0.10 / 0.14 | 0.21 / 0.34 |
+| Patch of 1,000 files, 15 MB: first picture | 0.5 / 0.5 | 0.9 / 0.9 |
+| A frame that also reads 128 KB of it | 0.3 / 0.5 | 0.6 / 1.2 |
+| A frame at a far place in it | 0.2 / 0.3 | 0.5 / 0.7 |
+| Close or open one file | 0.07 / 0.08 | 0.1 / 0.2 |
+| The other layout for all of them | 2.0 / 2.1 | 5.8 / 6.2 |
+| A piece of 20 bytes, colors and frame, reader in the middle | 0.07 / 0.09 | 0.1 / 0.6 |
+
+The first two rows are side by side; "slowest" is of 15 openings. In 3,000 pieces of 20 bytes no line on screen moved.
+
+| Memory, as the packages count it | Bytes |
+|---|---:|
+| 1,000,000 lines, both texts 98.0 MB: all | 182.6 MB |
+| Of it the rows | 4.6 MB |
+| Patch of 1,000 files, 15.0 MB, read to its end with the reader at the top | 36.1 MB |
+
+### Measured with graphics
+
+MacBook with M4, on power, Low Power Mode off, 60 Hz. Before the last changes, as above.
+
+`demo --diff-time`, no window, each frame waits for the graphics system. Median / slowest 1% of 250 frames, milliseconds, middle one of three runs for the first column, one run for the second:
+
+| Frame | 10,825 lines, each changed | Patch of 1,974 files, 8.5 MB |
+|---|---:|---:|
+| Nothing changed | 2.5 / 3.1 | 2.2 / 2.8 |
+| 3 lines further | 2.7 / 3.3 | 2.2 / 3.0 |
+| A page further | 2.8 / 3.5 | 2.3 / 3.1 |
+| The other layout | 2.5 / 3.1 | 2.8 / 4.8 |
+
+Of these, 2.1 to 2.7 ms are the graphics system. The first frame of a new window took 10 to 28 ms, nearly all of it there too.
+
+In a window, `bench/run.sh` with `VIEW=changes`, 4 seconds each of steady, fling and page scrolling, twice, one run for each text:
+
+| Text | Refreshes missed | Main thread for a frame, median / slowest 1% |
+|---|---:|---:|
+| 1,006,725 lines, one of 20 changed | 1 of 1,404 | 1.9 to 2.6 / 3.2 to 9.5 ms |
+| Patch of 1,974 files | 1 of 1,404 | 1.6 to 2.1 / 2.1 to 3.8 ms |
+
+The 9.5 ms are in the first block of steady scrolling; its cause was not looked for. No refresh was missed there.
 
 ## Themes
 
@@ -412,7 +498,7 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **A theme needs only two colors.** `Theme.plain` mixes all parts from the ground and the text color. The themes of the core and of both add-ons start there and set what they know.
 - **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
-- The view does not use yet: marks for find, pairs of brackets, added and removed lines, errors and warnings. The theme has them, so themes need no second version later.
+- No view uses yet: marks for find, pairs of brackets, errors and warnings. The theme has them, so themes need no second version later.
 - **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower.
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
@@ -568,7 +654,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 8 packages
+sh tools/test.sh    # blood test, all 9 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -577,7 +663,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 180 pass on Linux. On the Mac 143 of them ran, on an earlier build |
+| `tools/test.sh` | 210 pass on Linux. On the Mac 196, all there were then |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -585,6 +671,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |
 | 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
+| `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
+| 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
@@ -592,6 +680,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
 `bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28 and the loop of the demo. Without that loop, and with both changed copies of `ui`, they passed before the work on very long lines came in, not run since. Copy and paste are not in it: they would change the clipboard of the user.
+With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass with the `ui` of 0.0.28.
 
 More runs by hand, after `tools/gate.sh`:
 
