@@ -20,28 +20,33 @@ enum Use { Read, Edit, Within }
 fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, how: Use, send: |move Event| -> Msg) {
     let gutter = p.gutter(c, look)
     let shown = p.shown(c, look)
+    let marked = !c.notes().is_empty()
     let ground = v.style(ui.Style { bg: .Some(color(theme.ground)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
     let side = v.style(ui.Style { bg: theme.gutter.map { move c => color(c) }, clip_children: true })
     v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
         v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
-            v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, shown, look, theme, gutter); if look.folds { signs(mut v, c, p, shown, look, theme, gutter) } }
-            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, how == .Edit); if how != .Within { thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) } }
+            v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, shown, look, theme, gutter); if marked { note_signs(mut v, c, p, shown, look, theme) }; if look.folds { signs(mut v, c, p, shown, look, theme, gutter) } }
+            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, how == .Edit); if how != .Within { thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme); if marked { note_bar(mut v, c, p, look, p.size.w - gutter, theme) } } }
         }
         v.decorative()
-        if how == .Edit { field(mut v, c, p); v.on_input() { move e => reply(move e, p, how, send) } } else if p.read_aloud { lines(mut v, c, p, shown, look) }
+        if how == .Edit { field(mut v, c, p); v.on_input() { move e => reply(move e, p, look, how, send) } } else if p.read_aloud { lines(mut v, c, p, shown, look) }
         if look.copy { button(mut v, p, theme, send) }
     }
     if how == .Edit { return }
     v.describe_label("${c.lang().name()}, ${counted(c.text().lines())}")
     v.describe(ui.READ_ONLY, "")
-    v.on_input() { move e => reply(move e, p, how, send) }
+    v.on_input() { move e => reply(move e, p, look, how, send) }
 }
 
 /// A turn of the wheel that is for the scroll view around a block.
 priv fn goes_on(e: ui.InputEvent) -> bool { if e.kind is .Wheel { dx, dy, .. } { std.num.max(dy, 0.0 - dy) >= std.num.max(dx, 0.0 - dx) } else { false } }
 
-priv fn reply<Msg>(move e: ui.InputEvent, p: Pane, how: Use, send: |move Event| -> Msg) -> ui.Reply<Msg> {
+priv fn reply<Msg>(move e: ui.InputEvent, p: Pane, look: Look, how: Use, send: |move Event| -> Msg) -> ui.Reply<Msg> {
+    if p.hovers && !p.drag.on && e.kind is .Move | .Leave {
+        let over: Option<(f32, f32)> = if e.kind is .Move { .Some((e.x, e.y)) } else { .None }
+        return if cell_of(look, over) == cell_of(look, p.over) { .Take } else { ui.Reply.Send(send(.Hover(over))) }
+    }
     if how == .Within && goes_on(e) { return .Pass }
     if e.kind is .Key { key: .Tab, .. } { if how != .Edit || p.tab_moves || p.act(.Tab, e.mods).0 == .Nothing { return .Pass } }
     if e.kind is .Down { button: .Left, clicks } { if e.mods.opt && how == .Edit { return ui.Reply.Send(send(if e.mods.shift { Event.Column { x: e.x, y: e.y } } else { Event.Add { x: e.x, y: e.y, clicks } })) } }
@@ -121,6 +126,8 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Ve
     let draft = p.composed(t)
     let chosen = color(if p.focused { theme.select } else { theme.select_idle })
     let all: Vec<Run> = []
+    let left = PARTS
+    let marked = !c.notes().is_empty()
     let pair = if caret && p.focused && p.draft is .None { p.pair(c) } else { Option<monacula.code.Pair>.None }
     if look.guides > 0 { guides(mut v, t, p, shown, look, theme) }
     for x in shown {
@@ -138,6 +145,7 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Ve
         for o in seen { part.band(mut v, x.y, look, slot, on_line(draft, own, o.at), chosen) }
         for m in marks { if m.here { part.band(mut v, x.y, look, slot, on_line(draft, own, m.at), color(theme.find_here)) } }
         if pair is .Some(two) { for at in [two.open, two.close] { part.band(mut v, x.y, look, slot, monacula.text.Range { from: at, to: at + 1 }, color(theme.bracket)) } }
+        if marked && !own { part.note_lines(mut v, c.notes(), x.y, look, slot, theme, mut left) }
         // Between CR and LF the caret stands at the end of the line.
         let byte = if draft is .Some(d) && own { d.caret } else { std.num.min(place, l.to).saturating_sub(l.from) }
         let bytes: Vec<u64> = if here { [byte] } else { [] }

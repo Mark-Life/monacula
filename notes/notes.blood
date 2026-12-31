@@ -128,6 +128,16 @@ pub fn Notes.next(n: Notes, at: u64, back: bool, least: Level) -> Option<Found> 
     best
 }
 
+/// The same round and round: past the last one it goes on from the start. None if there is none at all.
+pub fn Notes.around(n: Notes, at: u64, back: bool, least: Level) -> Option<Found> {
+    if n.next(at, back, least) is .Some(x) { return .Some(x) }
+    if back { return n.next(std.u64.MAX, true, least) }
+    // `next` looks behind a place, and there is none before 0.
+    let first: Option<Found> = .None
+    n.each(monacula.text.Range { from: 0, to: 1 }) { x => if x.level.rank() >= least.rank() { first = .Some(x) }; first is .None }
+    if first is .Some(x) { .Some(x) } else { n.next(0, false, least) }
+}
+
 /// The first note at `at` or behind it that has a mark in the scroll bar.
 pub fn Notes.next_mark(n: Notes, at: u64) -> Option<u64> {
     let best: Option<u64> = .None
@@ -145,17 +155,23 @@ pub fn Notes.worst_mark(n: Notes, r: monacula.text.Range) -> Option<Level> {
     level_of(most)
 }
 
-/// The worst note with a sign beside a line that has the bytes `r`.
-pub fn Notes.sign(n: Notes, r: monacula.text.Range) -> Option<Level> {
-    let most: u32 = 0
+/// The first four levels.
+pub fn Level.is_problem(l: Level) -> bool { l.rank() > 3 }
+
+/// What stands beside a line. Changes and coverage have a place of their own.
+@derive(Copy, Eq)
+pub struct Beside { pub problem: Option<Level> = .None, pub change: Option<Level> = .None }
+
+/// The worst notes with a sign beside a line that has the bytes `r`, one of each source.
+pub fn Notes.beside(n: Notes, r: monacula.text.Range) -> Beside {
+    let (problem, change): (u32, u32) = (0, 0)
     for l in n.layers {
-        match l.style.signs {
-            .None => ()
-            .First => most = std.num.max(most, l.worst_from(r))
-            .All => { let _ = l.each(r) { k => most = std.num.max(most, l.notes[k].level.rank()); most < 7 } }
-        }
+        let most: u32 = if l.style.signs == .None { 0 } else { l.worst_from(r) }
+        // Those that started before.
+        if l.style.signs == .All && most < 7 { let left = NEAR; let _ = l.each(monacula.text.Range { from: r.from, to: r.from }) { k => most = std.num.max(most, l.notes[k].level.rank()); left -= 1; left > 0 } }
+        if most > 3 { problem = std.num.max(problem, most) } else { change = std.num.max(change, most) }
     }
-    level_of(most)
+    Beside { problem: level_of(problem), change: level_of(change) }
 }
 
 /// How many there are of this level.

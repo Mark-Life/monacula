@@ -1,0 +1,162 @@
+/// Notes under the text, beside it and in the scroll bar. Each level has a form of its own, so none is told by its color alone.
+namespace monacula.view
+
+/// Notes that one row looks at, and lines that it draws: many can lie in one place.
+priv const LOOKED_AT: u64 = 256
+priv const LINES_OF_ROW: u64 = 32
+/// Parts of the lines of one screen. After that a line is drawn in one part.
+const PARTS: u64 = 6000
+
+fn note_color(l: monacula.notes.Level, theme: monacula.colors.Theme) -> ui.Color {
+    color(match l {
+        .Error => theme.error
+        .Warning => theme.warning
+        .Info | .Changed => theme.number_here
+        .Hint => theme.number
+        .Added => theme.ink(monacula.colors.Kind.named("diff.plus") ?? monacula.colors.NONE).color
+        .Removed => theme.ink(monacula.colors.Kind.named("diff.minus") ?? monacula.colors.NONE).color
+    })
+}
+
+/// How long a part of the line is, how far the next one starts, how high it is, and if each second one lies lower.
+priv fn form(l: monacula.notes.Level) -> (f32, f32, f32, bool) {
+    match l {
+        .Error => (2.0, 2.0, 1.5, true)
+        .Warning => (5.0, 8.0, 1.5, false)
+        .Info | .Hint => (1.5, 4.0, 1.5, false)
+        _ => (1.0, 0.0, 1.0, false)
+    }
+}
+
+/// The bytes of a line, and one more at the end of the text for a note there.
+fn with_end(l: monacula.text.Line, r: monacula.text.Range) -> monacula.text.Range { monacula.text.Range { from: r.from, to: if l.to == l.next && r.to >= l.to { l.to + 1 } else { r.to } } }
+
+/// The lines below one row, the worst on top. `left`: parts that this screen may still have.
+fn Part.note_lines<Msg>(p: Part, mut v: ui.View<Msg>, notes: monacula.notes.Notes, y: f32, look: Look, slot: Slot, theme: monacula.colors.Theme, mut left: u64) {
+    let seen = with_end(p.at, p.seen())
+    let own: Vec<(monacula.notes.Level, monacula.text.Range)> = []
+    let look_at = LOOKED_AT
+    notes.each(seen) { x =>
+        look_at -= 1
+        if notes.style(x).lines { own.push((x.level, x.at)) }
+        look_at > 0 && own.len() < LINES_OF_ROW
+    }
+    own.sort_by_key() { x => x.0.rank() }
+    for x in own {
+        let a = if x.1.from < p.at.from { p.at.from + std.num.min(p.blanks(), p.at.to - p.at.from) } else { x.1.from }
+        let from = p.column(a, look)
+        // One without text gets a cell.
+        let to = std.num.max(p.column(x.1.to, look), from + (if x.1.to <= p.at.to || a == p.at.to { 1 } else { 0 }))
+        placed(p.turns, monacula.text.Range { from, to }) { r => mark(mut v, x.0, std.num.max(slot.x(look, r.from), 0.0), std.num.min(slot.x(look, r.to), slot.width), y + look.row() - 3.5, note_color(x.0, theme), mut left) }
+    }
+}
+
+/// Bytes of the indent, if it can be seen.
+priv fn Part.blanks(p: Part) -> u64 {
+    if p.start.at > 0 { return 0 }
+    let k: u64 = 0
+    while k < p.text.len() && (p.text.byte(k) == ' ' || p.text.byte(k) == '\t') { k += 1 }
+    k
+}
+
+priv fn mark<Msg>(mut v: ui.View<Msg>, l: monacula.notes.Level, from: f32, to: f32, y: f32, ink: ui.Color, mut left: u64) {
+    let (long, step, high, low) = form(l)
+    let n = if step > 0.0 && to > from { whole(((to - from) / step).to_f64()) + 1 } else { 0 }
+    if n == 0 || n > left { rect(mut v, from, y + 1.0, to - from, high, ink, 0.0); return }
+    left -= n
+    for i in 0..n {
+        let x = from + i.to_f32() * step
+        rect(mut v, x, if low && i % 2 == 1 { y + 1.5 } else { y }, std.num.min(long, to - x), high, ink, 0.0)
+    }
+}
+
+/// The bytes that a row of numbers stands for: a line, with those folded away below it.
+fn Pane.bytes_beside(p: Pane, t: monacula.text.Text, line: u64) -> monacula.text.Range {
+    let last = t.line(match p.rows.fold_at(line) { .Some(f) => std.num.min(f.last, t.lines() - 1), .None => line })
+    with_end(last, monacula.text.Range { from: t.line(line).from, to: last.next })
+}
+
+/// One sign for the worst problem and one for the worst change beside each line on screen.
+fn note_signs<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Vec<Shown>, look: Look, theme: monacula.colors.Theme) {
+    for x in shown {
+        if x.k > 0 { continue }
+        let s = c.notes().beside(p.bytes_beside(c.text(), x.line))
+        if s.change is .Some(l) { change_sign(mut v, l, x.y, look.row(), note_color(l, theme)) }
+        if s.problem is .Some(l) { sign(mut v, l, 3.5, x.y + std.f32.round((look.row() - 7.0) / 2.0), note_color(l, theme)) }
+    }
+}
+
+/// A disc for an error, a triangle for a warning, a ring for an info, a dot for a hint: seven points wide. Also for a list of an app.
+pub fn sign<Msg>(mut v: ui.View<Msg>, l: monacula.notes.Level, x: f32, y: f32, ink: ui.Color) {
+    match l {
+        .Error => rect(mut v, x, y, 7.0, 7.0, ink, 3.5)
+        .Warning => for i in 0..7u64 { let w = 1.0 + i.to_f32(); rect(mut v, x + (7.0 - w) / 2.0, y + i.to_f32(), w, 1.0, ink, 0.0) }
+        .Info => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 7.0, h: 7.0 }, fill: ui.Color.clear(), radius: 3.5, border_w: 1.5, border_color: ink }) }
+        _ => rect(mut v, x + 2.0, y + 2.0, 3.0, 3.0, ink, 1.5)
+    }
+}
+
+/// A bar for new lines, a broken one for changed ones, a short one where lines are gone.
+priv fn change_sign<Msg>(mut v: ui.View<Msg>, l: monacula.notes.Level, y: f32, high: f32, ink: ui.Color) {
+    match l {
+        .Added => rect(mut v, 0.0, y, 2.5, high, ink, 0.0)
+        .Changed => for i in 0..3u64 { rect(mut v, 0.0, y + i.to_f32() * high / 3.0, 2.5, high / 3.0 - 2.0, ink, 0.0) }
+        _ => rect(mut v, 0.0, y - 1.5, 6.0, 3.0, ink, 0.0)
+    }
+}
+
+/// Points of the scroll bar that share one mark.
+priv const STEP: f64 = 3.0
+
+/// Marks in the scroll bar: the worse, the wider. Looks once for each mark that it draws.
+fn note_bar<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Look, right: f32, theme: monacula.colors.Theme) {
+    let (t, n) = (c.text(), c.notes())
+    let (row, high) = (look.row().to_f64(), p.size.h.to_f64())
+    let all = std.num.max(p.height(c, look), high)
+    let at: u64 = 0
+    for _ in 0..whole(high / STEP) + 1 {
+        let .Some(from) = n.next_mark(at) else { return }
+        let line = p.rows.shown_for(t, t.line_of(from))
+        let k = whole((p.rows.above(t, line).to_f64() * row + look.above()) / all * high / STEP)
+        let end = p.rows.at(t, whole(((k + 1).to_f64() * STEP / high * all - look.above()) / row)).line
+        let last = t.line(std.num.max(end, line + 1) - 1)
+        at = std.num.max(last.next, from) + (if last.next == last.to { 1 } else { 0 })
+        if n.worst_mark(monacula.text.Range { from, to: std.num.max(at, from + 1) }) is .Some(l) {
+            let w: f32 = if l == .Error { 8.0 } else if l == .Warning { 5.0 } else { 3.0 }
+            rect(mut v, right - 1.0 - w, (k.to_f64() * STEP).to_f32(), w, 2.0, note_color(l, theme), 0.0)
+        }
+        if at <= from { return }
+    }
+}
+
+/// To the next problem behind the caret, or the one before it, round and round. Hints do not count.
+fn Pane.to_problem(mut p: Pane, c: monacula.code.Code, look: Look, back: bool) {
+    let n = c.notes()
+    let .Some(x) = n.around(p.caret(), back, .Info) else { if p.read_aloud { p.words = "no problems" }; return }
+    p.show_range(c, look, monacula.text.Range { from: x.at.from, to: x.at.from })
+    if p.read_aloud { p.words = "${level_word(x.level)}: ${n.message(x)}, line ${c.text().line_of(x.at.from) + 1}" }
+}
+
+/// As a screen reader says it. Changes have none.
+pub fn level_word(l: monacula.notes.Level) -> str { match l { .Error => "error", .Warning => "warning", .Info => "info", .Hint => "hint", .Changed => "changed", .Removed => "removed", .Added => "added" } }
+
+/// What a line says about its notes, behind its text: `, error`.
+fn Pane.note_words(p: Pane, c: monacula.code.Code, line: u64) -> str {
+    if c.notes().is_empty() { return "" }
+    let s = c.notes().beside(p.bytes_beside(c.text(), line))
+    "${match s.problem { .Some(l) => ", ${level_word(l)}", .None => "" }}${match s.change { .Some(l) => ", ${level_word(l)}", .None => "" }}"
+}
+
+/// The character under the pointer. None beside the text and below it. Only with `Pane.hovers`.
+pub fn Pane.pointed(p: Pane, c: monacula.code.Code, look: Look) -> Option<u64> {
+    let .Some(o) = p.over else { return .None }
+    let t = c.text()
+    if o.0 < p.gutter(c, look) || o.1.to_f64() + p.scroll(true) >= p.height(c, look) - look.above() { return .None }
+    let (at, column) = p.row_under(c, look, o.0, o.1)
+    let place = p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(column))
+    let s = p.spot(c, look, place)
+    if place >= t.line(at.line).to || whole(column) >= s.column + 2 { .None } else { .Some(place) }
+}
+
+/// The cell of a point, to see if the pointer has left the one it was in.
+fn cell_of(look: Look, at: Option<(f32, f32)>) -> Option<(u64, u64)> { match at { .Some(p) => .Some((whole((p.0 / look.wide()).to_f64()), whole((p.1 / look.row()).to_f64()))), .None => .None } }

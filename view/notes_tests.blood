@@ -1,0 +1,100 @@
+namespace monacula.view.paint
+
+fn noted(s: str, notes: Vec<monacula.notes.Note>, style: monacula.notes.Style = monacula.notes.Style {}) -> Frame {
+    let f = frame(code(s, false), false)
+    f.c.set_notes("test", style, notes.clone())
+    f
+}
+
+fn on(from: u64, to: u64, level: monacula.notes.Level) -> monacula.notes.Note { monacula.notes.Note { at: monacula.text.Range { from, to }, level, message: "bad" } }
+
+const ONLY_LINES: monacula.notes.Style = monacula.notes.Style { signs: .None, bar: false }
+const ONLY_SIGNS: monacula.notes.Style = monacula.notes.Style { lines: false, bar: false }
+
+test "a line lies below the bytes of a note, for each level in a form of its own" {
+    let plain = rects(noted(TWO, []))
+    let seen: Vec<Vec<[f32; 4]>> = []
+    for level in monacula.notes.LEVELS {
+        // `if` in the second line, behind a tab of four cells.
+        let r = rects(noted(TWO, [on(13, 15, level)], ONLY_LINES))
+        let mine = r.slice(plain.len(), r.len())
+        assert !mine.is_empty() && std.slice.all(mine.view_of(), { x => x[0] >= 32.0 && x[0] + x[2] <= 48.0 && x[1] >= 32.0 && x[1] + x[3] <= 36.0 })
+        if level is .Error | .Warning | .Info { assert !seen.contains(mine); seen.push(move mine) }
+    }
+}
+
+test "a note without text gets a cell, one over two lines leaves out the indent" {
+    let none = rects(noted(TWO, [])).len()
+    let r = rects(noted(TWO, [on(15, 15, .Added)], ONLY_LINES))
+    assert r[none] == [48.0, 33.5, 8.0, 1.0]
+    let two = rects(noted(TWO, [on(8, 14, .Added)], ONLY_LINES))
+    assert two[none] == [64.0, 15.5, 24.0, 1.0] && two[none + 1] == [32.0, 33.5, 8.0, 1.0]
+}
+
+fn has_sign(f: Frame, y: f32) -> bool {
+    let gutter = f.pane.gutter(f.c, f.look)
+    std.slice.any(rects(f).view_of(), { x => x[0] + gutter == 3.5 && x[1] == y + 6.0 && x[2] == 7.0 })
+}
+
+test "signs stand beside the line, also of a note that is folded away" {
+    let s = "function f() {\n  a\n  b\n}\nc"
+    let f = noted(s, [on(17, 18, .Error)], ONLY_SIGNS)
+    f.c.set_notes("git", ONLY_SIGNS, [on(0, 1, .Added)])
+    let gutter = f.pane.gutter(f.c, f.look)
+    assert has_sign(f, 18.0) && !has_sign(f, 0.0)
+    f.pane.fold_all(f.c, f.look)
+    assert has_sign(f, 0.0)
+    assert std.slice.any(rects(f).view_of(), { x => x == [0.0 - gutter, 0.0, 2.5, 18.0] })
+}
+
+test "marks in the scroll bar stand where their lines are" {
+    let s = ""
+    for _ in 0..1000u64 { s.push("abc\n") }
+    let bar: monacula.notes.Style = monacula.notes.Style { lines: false, signs: .None }
+    let none = rects(noted(s, [])).len()
+    let r = rects(noted(s, [on(2000, 2001, .Error), on(2001, 2002, .Hint), on(4000, 4000, .Hint)], bar))
+    assert r.len() == none + 2
+    assert r[none][1] == 87.0 && r[none][2] == 8.0 && r[none + 1][1] > 175.0 && r[none + 1][2] == 3.0
+}
+
+test "very many notes in one place cost no more than some" {
+    let many: Vec<monacula.notes.Note> = []
+    for i in 0..20_000u64 { many.push(on(i % 9, 9 + i % 6, monacula.notes.LEVELS[i % 7])) }
+    let f = noted(TWO, many)
+    assert rects(f).len() < 2000
+}
+
+fn f8(mut f: Frame, shift: bool) -> u64 {
+    let look = f.look
+    f.pane.apply(f.c, look, .Key { key: .F { n: 8 }, mods: ui.Mods { shift } })
+    f.pane.caret()
+}
+
+test "F8 goes to the next problem and round, and a screen reader hears it" {
+    let f = noted("a\nb\nc\nd", [on(0, 1, .Error), on(2, 3, .Hint), on(4, 5, .Warning)])
+    f.pane.read_aloud = true
+    assert f8(mut f, false) == 4 && f.pane.take_words() == "warning: bad, line 3"
+    assert f8(mut f, false) == 0 && f.pane.take_words() == "error: bad, line 1"
+    assert f8(mut f, true) == 4 && f8(mut f, true) == 0
+    let look = f.look
+    let _ = f.pane.take_words()
+    f.pane.apply(f.c, look, .Key { key: .Down, mods: ui.Mods {} })
+    assert f.pane.take_words() == "b, line 2, hint"
+}
+
+fn under(mut f: Frame, x: f32, y: f32) -> Option<u64> {
+    let look = f.look
+    let gutter = f.pane.gutter(f.c, look)
+    f.pane.apply(f.c, look, .Hover(.Some((gutter + x, y))))
+    f.pane.pointed(f.c, look)
+}
+
+test "the pointer is over a character or none" {
+    let f = noted("abc\n\nd", [])
+    let look = f.look
+    assert under(mut f, 1.0, 1.0) == .Some(0) && under(mut f, 23.0, 17.0) == .Some(2)
+    assert under(mut f, 25.0, 1.0) is .None && under(mut f, 1.0, 19.0) is .None && under(mut f, 1.0, 37.0) == .Some(5)
+    assert under(mut f, 1.0, 60.0) is .None && under(mut f, -9.0, 1.0) is .None
+    f.pane.apply(f.c, look, .Hover(.None))
+    assert f.pane.pointed(f.c, look) is .None
+}
