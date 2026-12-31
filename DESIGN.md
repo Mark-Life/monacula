@@ -649,8 +649,11 @@ event ──> Review.on ──> Editor + Pane of the file ──> changes ──
 - **It is the editor.** With `Review.edits` each file whose texts are both there has a `Pane` and an `Editor`: many carets, undo, brackets, input methods and keys work as they do there. A point on screen becomes one in the pane by its line and row. `Brush` of `view` draws carets and selections in the rows of the diff.
 - **Rows without a new line** are passed over: the caret goes from new line to new line. Up and Down jump over a fold. A key, a hit or a caret in a fold shows that one line; the rest stays folded.
 - **Accept** puts the new lines into the old text, **reject** the old ones into the new text: one change, the selected lines, or a file. Each is one step of undo of the file, together with what was typed. `Reply.decisions` tells the app. In a patch the texts stay as they are, `applied` is false, and the app only hears of it.
+- **A deleted file** is read only, but reject puts it back: its text is there again, with colors, and can be edited. An undo deletes it again.
+- **The end of a text** has no line break. Lines that come behind it bring one, those that go take it along, CR and LF.
 - **Too large for a frame:** the rows are right at once, but show the lines as removed and added. `work` copies the texts in steps, `take_job` gives the comparison to the app, which runs it where it wants, and `took_job` puts the result in. The demo has one thread for it. A result for older texts is thrown away.
 - **Another writer,** such as an agent, uses `Review.change`: the steps of undo of the user stay, and so does the view.
+- **A draft** of an input method that a click in another file ends goes into its own file first: `Reply.settled` has that file and its changes. The click means what was on screen before.
 
 ### Heights: wrap and blocks
 
@@ -659,10 +662,11 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 - A pair is as high as its taller side. Both halves are cut at the same width, that of the narrower one.
 - A row that is not measured counts as one line. What is on screen, and a screen above and below, is measured before it is drawn; the rest in `work`, in steps. The byte at the top edge stays where it is meanwhile, also when the layout, the width or the font changes.
 - **Blocks.** `put_block(id, Anchor { file, side, line }, high)` gives room under a line, for a comment. The app draws in it (`show_with`). It goes with its line through edits, undo and layouts, and waits while a fold or a closed file hides the line. When the line is deleted it goes to the last line that took its place.
+- **Undo brings a block back.** Each byte of a text has a home, a place in memory that no edit changes and an undo uses again (`Text.home`). A block knows the home of the first byte of its line. When that byte goes, the block keeps the old home too (`Sheet.lost`, 4,096 at most in a file, the oldest go first). When the byte comes back, so does the block. Only what a change has touched is looked at.
 
 ### Find in a diff
 
-`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
+`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more tree of runs (`Runs`, the same as for heights), so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
 ## Copy with colors
 

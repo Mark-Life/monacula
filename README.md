@@ -298,7 +298,9 @@ r.edits = true
 r.buttons = true                                                          // Accept and Reject at each change; or only keys and `command`
 
 let reply = r.on(e, now)                                                  // for each event, in place of `wish` and `apply`
-for d in reply.decisions { tell_agent(d.file, d.accept, d.change) }       // d.change: old and new lines
+for d in reply.decisions { tell_agent(d.file, d.accept, d.change, d.applied) }   // d.change: old and new lines. Not applied: in a patch the texts stay, so the app has to do it
+if reply.settled is .Some(x) { save(x.0) }                                // a click ended an input method in another file
+if reply.changes.len() > 0 { save(reply.file) }
 match reply.need { .Copy(s) => clipboard = s, .Paste => { let _ = r.paste(clipboard) }, .Nothing => () }
 
 let _ = r.command(.RejectFile, now)                                       // from a menu; undo takes it back
@@ -309,7 +311,7 @@ r.tell_host(place, mut window)                                            // onc
 Room for a comment under a line, and find over all files:
 
 ```blood
-r.put_block(id, monacula.diff_view.Anchor { file, side: .New, line }, 80.0)   // it follows its line; `show_with` draws it
+r.put_block(id, monacula.diff_view.Anchor { file, side: .New, line }, 80.0)   // it follows its line, also through undo; `show_with` draws it
 let _ = r.look_for(monacula.find.Query { text: "limit" })
 r.find_next(false)                                                        // r.found(): how many, and if all is searched
 ```
