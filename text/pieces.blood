@@ -7,8 +7,11 @@ priv const CHUNK_SHIFT: u64 = 40
 priv const FIRST: u64 = 4096
 priv const LARGEST: u64 = 1_048_576
 
-/// Typed bytes never move: a full chunk stays as it is and the next one is opened.
-struct Chunk { bytes: Vec<u8>, marks: Marks }
+/// Up to here a chunk takes memory as it fills; a larger one takes all at once, so its bytes never move.
+priv const SMALL: u64 = 65_536
+
+/// A chunk takes `room` bytes and then stays as it is: the next one is opened.
+struct Chunk { bytes: Vec<u8>, room: u64, marks: Marks }
 
 @inline
 @overflow(wrap)
@@ -24,6 +27,16 @@ fn is_added(p: monacula.text.tree.Item) -> bool { p.d >= ADDED }
 @inline
 fn Text.source(t: Text, p: monacula.text.tree.Item) -> [u8] from { t } {
     if is_added(p) { t.chunks[chunk_of(p)].bytes.view_of() } else { t.orig.view_of() }
+}
+
+/// The piece with the counts of what this text holds there. `None` if it holds nothing there.
+fn Text.known(t: Text, p: monacula.text.tree.Item) -> Option<monacula.text.tree.Item> {
+    if is_added(p) && chunk_of(p) >= t.chunks.len() { return .None }
+    let held = t.source(p).len
+    if start_of(p) >= held { return .None }
+    let len = std.num.min(p.a, held - start_of(p))
+    let c = t.count_in(p, 0, len)
+    .Some(monacula.text.tree.Item { a: len, b: c.lines, c: c.units, d: p.d })
 }
 
 /// Newlines and units of bytes `[from, to)` of a piece.
@@ -51,9 +64,10 @@ fn Text.after_newline(t: Text, p: monacula.text.tree.Item, from: u64, nth: u64) 
 /// Stores `bytes`, which are not empty, and gives the piece that shows them.
 fn Text.keep(mut t: Text, bytes: [u8]) -> monacula.text.tree.Item {
     let n = t.chunks.len()
-    if n == 0 || t.chunks[n - 1].bytes.len() + bytes.len > t.chunks[n - 1].bytes.cap() {
-        let next = if n == 0 { FIRST } else { std.num.min(t.chunks[n - 1].bytes.cap() * 2, LARGEST) }
-        t.chunks.push(Chunk { bytes: Vec.with_capacity(std.num.max(next, bytes.len)), marks: Marks.index([]) })
+    if n == 0 || t.chunks[n - 1].bytes.len() + bytes.len > t.chunks[n - 1].room {
+        let next = if n == 0 { FIRST } else { std.num.min(t.chunks[n - 1].room * 2, LARGEST) }
+        let room = std.num.max(next, bytes.len)
+        t.chunks.push(Chunk { bytes: if room > SMALL { Vec.with_capacity(room) } else { [] }, room, marks: Marks.index([]) })
         n += 1
     }
     let at = t.chunks[n - 1].bytes.len()

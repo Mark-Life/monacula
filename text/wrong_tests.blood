@@ -1,0 +1,62 @@
+/// Wrong calls: any place, any bytes and an undo that is not for this text. None may trap or break the text.
+namespace monacula.text.wrong
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+
+fn any(mut seed: u64, len: u64) -> u64 { [0u64, 1, len, len + 1, std.u64.MAX, std.u64.MAX - 1, 0x8000_0000_0000_0000, next(mut seed, len + 2)][next(mut seed, 8)] }
+
+fn some(mut seed: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..next(mut seed, [2u64, 40, 6000][next(mut seed, 3)]) { b.push([10u8, 13, 0x80, 0xFF, 0xF0, 0xE2, 0, 97][next(mut seed, 8)]) }
+    b
+}
+
+/// All calls that only read, at any place.
+fn look(t: monacula.text.Text, mut seed: u64) {
+    let n = t.len()
+    let l = t.line(any(mut seed, t.lines()))
+    assert l.from <= l.to && l.to <= l.next && l.next <= n
+    assert t.line_of(any(mut seed, n)) < t.lines()
+    assert t.at_units(any(mut seed, n)) <= n
+    let _ = t.units_before(any(mut seed, n))
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: any(mut seed, n), to: any(mut seed, n) }, mut out)
+    assert out.len() <= n
+}
+
+/// The counts of the text are those of its bytes.
+fn is_whole(t: monacula.text.Text) -> bool {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: std.u64.MAX }, mut b)
+    b.len() == t.len() && std.bytes.count_byte(b, '\n') + 1 == t.lines()
+}
+
+test "no place and no foreign undo traps, and the text stays whole" {
+    let seed: u64 = 5
+    for _ in 0..40u64 {
+        let t = monacula.text.Text.of(some(mut seed))
+        let other = monacula.text.Text.new()
+        let undos: Vec<monacula.text.Undo> = []
+        for _ in 0..60u64 {
+            look(t, mut seed)
+            let at = monacula.text.Range { from: any(mut seed, t.len()), to: any(mut seed, t.len()) }
+            match next(mut seed, 4) {
+                0 => { let e = t.edit(at, some(mut seed)); undos.push(e.undo) }
+                1 => { let e = other.edit(at, some(mut seed)); undos.push(e.undo) }
+                2 => { let _ = t.push(some(mut seed)) }
+                _ => {
+                    let k = next(mut seed, undos.len() + 1)
+                    if undos.try_remove(k) is .Some(u) {
+                        let e = if next(mut seed, 2) == 0 { t.undo(move u) } else { other.undo(move u) }
+                        undos.push(e.undo)
+                    }
+                }
+            }
+            assert is_whole(t) && is_whole(other)
+        }
+    }
+}

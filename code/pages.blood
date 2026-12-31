@@ -20,7 +20,7 @@ struct Room { from: u64, to: u64, page: u64 }
 priv fn item(lines: u64, page: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, d: page } }
 
 fn Pages.of(lines: u64) -> Pages {
-    let p = Pages { tree: monacula.text.tree.Tree.new() }
+    let p = Pages { tree: monacula.text.tree.Tree.new(), pages: Vec.with_capacity(1) }
     p.tree.splice(.A, 0, 0, [item(lines, BLANK)])
     p
 }
@@ -43,6 +43,12 @@ fn Pages.tokens(p: Pages, line: u64) -> [monacula.colors.Token] from { p } {
     if h.item.d == BLANK || line >= h.before.a + h.item.a { return p.none.view_of() }
     let k = line - h.before.a
     p.pages[h.item.d].tokens.view_of()[p.pages[h.item.d].start(k)..p.pages[h.item.d].start(k + 1)]
+}
+
+fn Pages.token_at(p: Pages, line: u64, at: u64) -> Place {
+    let h = p.at(line)
+    if h.item.d == BLANK || line >= h.before.a + h.item.a { return Place {} }
+    p.pages[h.item.d].token_at(line - h.before.a, at)
 }
 
 fn Pages.after(p: Pages, line: u64) -> monacula.colors.StateId {
@@ -122,6 +128,7 @@ fn Pages.put(mut p: Pages, r: Room, line: u64, mut x: Page) {
     let n = x.lines()
     if n == 0 { return }
     let heavy = x.tokens.len() > HEAVY
+    x.mark()
     if r.page != BLANK && !heavy {
         p.pages[r.page].swap(line - r.from, line - r.from + n, x)
         return
@@ -146,6 +153,33 @@ fn Pages.put(mut p: Pages, r: Room, line: u64, mut x: Page) {
 fn Pages.retype(mut p: Pages, line: u64, col: u64, old: u64, new: u64) {
     let h = p.at(line)
     if h.item.d != BLANK { p.pages[h.item.d].retype(line - h.before.a, col, old, new) }
+}
+
+/// Bytes `[from, to)` of a long line have the tokens `mid` now. The line gets a page of its own.
+fn Pages.patch(mut p: Pages, line: u64, from: u64, to: u64, mid: [monacula.colors.Token]) {
+    p.isolate(line)
+    p.pages[p.at(line).item.d].patch(0, from, to, mid)
+}
+
+fn Pages.set_after(mut p: Pages, line: u64, after: monacula.colors.StateId) {
+    let h = p.at(line)
+    p.pages[h.item.d].after[line - h.before.a] = after
+}
+
+priv fn Pages.isolate(mut p: Pages, line: u64) {
+    let h = p.at(line)
+    if h.item.a == 1 && h.item.d != BLANK { return }
+    let (k, more) = (line - h.before.a, h.before.a + h.item.a - line - 1)
+    let (own, rest) = (Page {}, item(more, BLANK))
+    if h.item.d == BLANK { own.end_line(monacula.colors.START) } else {
+        rest.d = p.add(p.pages[h.item.d].split(k + 1))
+        own = p.pages[h.item.d].split(k)
+    }
+    let items: Vec<monacula.text.tree.Item> = []
+    if k > 0 { items.push(item(k, h.item.d)) } else if h.item.d != BLANK { p.drop_page(h.item.d) }
+    items.push(item(1, p.add(move own)))
+    if more > 0 { items.push(rest) } else if rest.d != BLANK { p.drop_page(rest.d) }
+    p.tree.splice(.A, h.before.a, h.before.a + h.item.a, items)
 }
 
 /// `old` lines from `line` on became `new` lines. The first takes the tokens `first`; the last takes `last`

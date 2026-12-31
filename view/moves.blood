@@ -13,11 +13,12 @@ priv fn class_of(b: u8) -> u8 { if is_word(b) { 2 } else if b == ' ' || b == '\t
 
 /// The bytes before `at` in its line. Starts on a character.
 priv fn before(t: monacula.text.Text, at: u64) -> str {
-    let from = std.num.max(t.line(t.line_of(at)).from, at.saturating_sub(AROUND))
+    let l = t.line(t.line_of(at))
+    let from = std.num.max(l.from, at.saturating_sub(AROUND))
     let b: Vec<u8> = []
     t.read(monacula.text.Range { from, to: at }, mut b)
     let k: u64 = 0
-    while k < b.len() && k < 4 && (b[k] & 0xC0u8) == 0x80u8 { k += 1 }
+    while from > l.from && k < b.len() && k < 4 && (b[k] & 0xC0u8) == 0x80u8 { k += 1 }
     lossy(b.slice(k, b.len()))
 }
 
@@ -27,42 +28,90 @@ priv fn behind(t: monacula.text.Text, at: u64) -> str {
     lossy(move b)
 }
 
-pub fn left_of(t: monacula.text.Text, at: u64) -> u64 {
-    let s = before(t, at)
-    if s.is_empty() { return if at == 0 { 0 } else { t.line(t.line_of(at) - 1).to } }
-    at - (s.len() - std.text.prev_grapheme(s, s.len()))
+/// The character at `at` alone decides if a border follows it, whatever stands before it:
+/// it is no accent, no joiner, no half of a flag and no link between two Indic letters.
+fn stands(s: str, at: u64) -> bool {
+    let c = std.text.decode_char(s, at)
+    if c.c < 0x300 { return c.c != 0x7F }
+    if std.text.char_width(c.c) == 0 || (c.c >= 0x1F1E6 && c.c <= 0x1F1FF) { return false }
+    let link = "\u{915}\u{94d}${s[at..at + c.len]}\u{937}"
+    std.text.next_grapheme(link, 0) < link.len()
 }
 
-pub fn right_of(t: monacula.text.Text, at: u64) -> u64 {
+/// The start of the last cell that starts before `end`, which is after the start of its line.
+/// It reads the text from the nearest sure border on. Only a long run of flags or of accents makes it walk the line.
+fn last_cell(t: monacula.text.Text, end: u64) -> u64 {
+    let l = t.line(t.line_of(end))
+    let from = std.num.max(l.from, end.saturating_sub(2 * AROUND))
+    let raw: Vec<u8> = []
+    t.read(monacula.text.Range { from, to: std.num.min(end + LONGEST_CELL, l.to) }, mut raw)
+    let s = lossy(move raw)
+    let b: [u8] = s
+    let stop = end - from
+    let q: u64 = 0
+    let sure = from == l.from
+    let k = std.text.floor_char_boundary(s, stop - 1)
+    while k > 0 {
+        let j = std.text.floor_char_boundary(s, k - 1)
+        if (j >= 4 || from == l.from) && stands(s, j) && cell_end(b, j) == k { q = k; sure = true; break }
+        k = j
+    }
+    if !sure { return l.from + seek(t, l, 1, end - l.from - 1, std.u64.MAX).at }
+    loop {
+        let next = cell_end(b, q)
+        if next >= stop { return from + q }
+        q = next
+    }
+}
+/// The nearest place at or before `at` that is between two cells.
+fn snap(t: monacula.text.Text, at: u64) -> u64 {
+    let l = t.line(t.line_of(at))
+    if at <= l.from || at >= l.to { at } else { last_cell(t, at + 1) }
+}
+
+pub fn left_of(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
+    if at == 0 { return 0 }
+    let n = t.line_of(at)
+    let l = t.line(n)
+    if at == l.from { t.line(n - 1).to } else if at > l.to { l.to } else { last_cell(t, at) }
+}
+
+pub fn right_of(t: monacula.text.Text, place: u64) -> u64 {
+    let at = snap(t, std.num.min(place, t.len()))
     let s = behind(t, at)
-    if s.is_empty() { t.line(t.line_of(at)).next } else { at + std.text.next_grapheme(s, 0) }
+    if s.is_empty() { t.line(t.line_of(at)).next } else { at + cell_end(s, 0) }
 }
 
 /// The start of the word before `at`; at the start of a line the end of the line above.
-pub fn word_left(t: monacula.text.Text, at: u64) -> u64 {
+pub fn word_left(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let s = before(t, at)
     let b: [u8] = s
     let k = b.len
     while k > 0 && (b[k - 1] == ' ' || b[k - 1] == '\t') { k -= 1 }
-    if k == 0 { return if b.len > 0 { at - b.len } else { left_of(t, at) } }
+    if k == 0 { return if b.len > 0 { snap(t, at - b.len) } else { left_of(t, at) } }
     let word = is_word(b[k - 1])
     while k > 0 && is_word(b[k - 1]) == word && b[k - 1] != ' ' && b[k - 1] != '\t' { k -= 1 }
-    at - (b.len - k)
+    snap(t, at - (b.len - k))
 }
 
-pub fn word_right(t: monacula.text.Text, at: u64) -> u64 {
+pub fn word_right(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let s = behind(t, at)
     let b: [u8] = s
     let k: u64 = 0
     while k < b.len && (b[k] == ' ' || b[k] == '\t') { k += 1 }
-    if k == b.len { return if k > 0 { at + k } else { right_of(t, at) } }
-    let word = is_word(b[k])
-    while k < b.len && is_word(b[k]) == word && b[k] != ' ' && b[k] != '\t' { k += 1 }
-    at + k
+    if k < b.len {
+        let word = is_word(b[k])
+        while k < b.len && is_word(b[k]) == word && b[k] != ' ' && b[k] != '\t' { k += 1 }
+    }
+    std.num.max(snap(t, at + k), right_of(t, at))
 }
 
 /// Letters, blanks or signs around the character at `at`; at the end of a line those before it.
-pub fn word_at(t: monacula.text.Text, at: u64) -> monacula.text.Range {
+pub fn word_at(t: monacula.text.Text, place: u64) -> monacula.text.Range {
+    let at = std.num.min(place, t.len())
     let l = t.line(t.line_of(at))
     if at >= l.to && l.to > l.from { return word_at(t, left_of(t, l.to)) }
     let (left, right) = (before(t, at), behind(t, at))
@@ -74,13 +123,14 @@ pub fn word_at(t: monacula.text.Text, at: u64) -> monacula.text.Range {
     while i > 0 && class_of(a[i - 1]) == class { i -= 1 }
     let k: u64 = 1
     while k < b.len && class_of(b[k]) == class { k += 1 }
-    monacula.text.Range { from: at - (a.len - i), to: at + k }
+    monacula.text.Range { from: snap(t, at - (a.len - i)), to: std.num.max(snap(t, at + k), right_of(t, at)) }
 }
 
 /// The first character of the line that is not blank; from there the start of the line.
-pub fn home(t: monacula.text.Text, at: u64) -> u64 {
+pub fn home(t: monacula.text.Text, place: u64) -> u64 {
+    let at = std.num.min(place, t.len())
     let l = t.line(t.line_of(at))
-    let ink = l.from + indent(t, l).len()
+    let ink = snap(t, l.from + indent(t, l).len())
     if at == ink { l.from } else { ink }
 }
 
@@ -98,7 +148,7 @@ pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, C
 /// The change that an event asks for, if the pane shows an editor.
 pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
     let t = c.text()
-    let at = p.select
+    let at = p.chosen(t)
     let empty = at.from == at.to
     match e {
         .Type(s) => Wish.Replace { at, text: s.clone() }
@@ -107,9 +157,9 @@ pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
             .Enter => {
                 let l = t.line(t.line_of(at.from))
                 let blank = indent(t, l)
-                Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from - l.from)]}" }
+                Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from.saturating_sub(l.from))]}" }
             }
-            .Tab => Wish.Replace { at, text: std.text.repeat(" ", look.tab) }
+            .Tab => Wish.Replace { at, text: std.text.repeat(" ", look.stop()) }
             .Backspace => {
                 let from = if mods.cmd { t.line(t.line_of(at.from)).from } else if mods.opt { word_left(t, at.from) } else { left_of(t, at.from) }
                 Wish.Replace { at: if empty { monacula.text.Range { from, to: at.to } } else { at }, text: "" }
@@ -127,6 +177,6 @@ pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
 /// The selected text, exactly as it is stored, but always UTF-8.
 pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str {
     let b: Vec<u8> = []
-    c.text().read(p.select, mut b)
+    c.text().read(p.chosen(c.text()), mut b)
     lossy(move b)
 }
