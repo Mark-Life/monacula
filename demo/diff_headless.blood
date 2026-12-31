@@ -45,3 +45,47 @@ priv fn ready(mut s: Changes, window: ui.Window) needs { ui.WindowHost } {
     while !s.work() {}
     let _ = s.review.go(false)
 }
+
+/// One step of work, and the frame: time to work, to describe and lay out, and to hand over.
+priv fn diff_frame(mut s: Changes, mut window: ui.Window, mut scene: ui.Scene<DiffMsg>) -> (u64, u64, u64) needs { ui.WindowHost } {
+    let a = std.perf.now_ns()
+    let _ = s.work()
+    let b = std.perf.now_ns()
+    scene.invalidate()
+    let kind = scene.step_host_with(s, mut window, { s, mut v => draw_diff(s, mut v) })
+    let c = std.perf.now_ns()
+    let _ = window.present_offscreen(mut scene, kind, false)
+    (b - a, c - b, std.perf.now_ns() - c)
+}
+
+/// Microseconds: work, describe and lay out, hand over; then median and p99 of the sum.
+fn diff_time(mut s: Changes) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let window = stage(s.size.w, s.size.h)
+    let scene = ui.Scene.open<DiffMsg>(256, s.size.w, s.size.h)
+    s.measure(window)
+    s.review.apply(.Size(s.size))
+    s.review.focused = true
+    std.sys.Stdio.eprintln("frame\twork\tlay out\thand over\tall p50\tall p99\tframes")
+    for case in ["the first 30 frames, a page each", "nothing changed", "scroll by 3 lines", "scroll by a page", "the other layout"] {
+        let (work, lay, give): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+        for _ in 0..(if case.starts_with("the first") || std.os.target_os() != 1 { 30u64 } else { 250 }) {
+            let from = std.perf.now_ns()
+            if case.contains("page") { s.review.apply(.Scroll { dx: 0.0, dy: 850.0 }) }
+            if case.contains("3 lines") { s.review.apply(.Scroll { dx: 0.0, dy: 54.0 }) }
+            if case.contains("layout") { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }) }
+            let moved = std.perf.now_ns() - from
+            let f = diff_frame(mut s, mut window, mut scene)
+            work.push(moved + f.0)
+            lay.push(f.1)
+            give.push(f.2)
+        }
+        if case.starts_with("the first") {
+            while !s.work() {}
+            for _ in 0..20u64 { let _ = diff_frame(mut s, mut window, mut scene) }
+        }
+        tell(case, mut work, mut lay, mut give)
+        s.review.apply(.Key { key: .Home, mods: ui.Mods {} })
+    }
+    window.close()
+    0
+}
