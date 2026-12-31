@@ -24,6 +24,8 @@ hints ──> view                       (add-on: a list for completion, a box f
 
 lsp-run ──> lsp ──> text, notes      (add-on: the process ──> the protocol of language servers)
 
+rich-copy ──> rich ──> code          (add-ons: the clipboard ──> code as HTML and RTF)
+
 diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
 ```
 
@@ -42,6 +44,8 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `hints` | `monacula.hints` | `text`, `notes`, `colors`, `view`, `ui` | own C code, a clock, `lsp`, being used by the core |
 | `lsp` | `monacula.lsp` | `std`, `text`, `notes` | caps, FFI, a clock, `ui`, being used by the core |
 | `lsp-run` | `monacula.lsp_run` | `std` with processes, threads, files and the environment, `lsp` | FFI, `ui`, being used by the core |
+| `rich` | `monacula.rich` | `std`, `text`, `colors`, `code` | caps, FFI, a clock, `ui`, being used by the core |
+| `rich-copy` | `monacula.rich_copy` | `rich`, own C code for the clipboard | `ui`, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
@@ -622,6 +626,37 @@ Taken from others, as ideas: fold bars that open from both ends and heads that s
 | Soft wrap | Not built. `Cuts` already cuts a line at any width, but a file here is a list of rows of one height: each sheet needs a second tree, screen rows for each row of the diff (side by side the higher of the two halves), kept right under `expand`, edits and streams, and `Review` needs heights and places from it |
 | Moved blocks, the layout chosen by the width | Not built |
 | Another layout | All files at once: 2 ms for 1,000 files on the M4 |
+
+## Copy with colors
+
+`ui` 0.0.28 writes only plain text, files and pictures to the clipboard, so this has own native code, in a package of its own.
+
+```
+Code, parts, theme ──> rich.each ──┬─> html ──┐
+                                   └─> rtf ───┴─> rich_copy.put ──> clipboard of macOS or Windows, all forms at once
+```
+
+- **Text stays text.** Only `&`, `<`, `>`, CR and zero need care in HTML, only `\`, `{`, `}` and what is not ASCII in RTF. The name of the font keeps letters, digits, blanks and `-`. A test reads random hostile texts back: equal letters, equal colors.
+- **What changes:** CR LF becomes one line break. A zero and broken bytes become U+FFFD. macOS reads no U+FFFD in RTF and shows `?`.
+- **Colors on macOS** need the second table of RTF, `expandedcolortbl`. With the first alone they come out brighter.
+- **macOS ends a `pre` with a line break** when it reads the HTML. The RTF has none.
+- **Many carets.** The plain text is letter by letter that of a plain copy. By it the editor knows its pieces when they come back.
+- **Too large:** a form over `most` is empty and not put. There is still the plain text.
+- **Colors are those of now.** Text that was never lexed is plain, so call `Code.work` with the lines first. The demo gives it 1 MB.
+- **Windows:** the owner is the active window of the thread, as with `ui`. `HTML Format` holds places in bytes, made in `windows_html`.
+- **Linux:** the program that owns the selection has to answer for it, and that is `ui`. It stays plain text.
+- **Web:** the page fills the `copy` event with both forms.
+- **Diff view:** `Sheet.code` gives the text of a side. The selection of a review is not public yet.
+
+All three forms, median of 400 runs, of 40 for the last line. TypeScript, colored before:
+
+| Copy | EPYC 9645 | Apple M4 |
+|---|---:|---:|
+| 50 lines, 1 KB | 0.04 ms | 0.07 ms |
+| 1,000 lines, 51 KB | 2.2 ms | 1.2 ms |
+| 10,826 lines, 529 KB | 19 ms | 12 ms |
+
+`.deps/times .deps/texts rich` prints them.
 
 ## For everyone
 
