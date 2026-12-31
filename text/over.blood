@@ -1,0 +1,111 @@
+/// An undo that goes past changes of others: a stream, an agent, another user. Only what the own change has put in goes out again,
+/// and what others wrote stays. Where nothing of the own change is left, the undo does nothing.
+namespace monacula.text
+
+/// What a change did to places: bytes `[from, to)` became `len` bytes.
+@derive(Copy, Eq)
+pub struct Shift { pub from: u64 = 0, pub to: u64 = 0, pub len: u64 = 0 }
+
+pub fn Shift.of(x: Change) -> Shift { Shift { from: x.from, to: x.old_to, len: x.new_to - x.from } }
+
+/// Where a place is after it. One inside goes to the end, one at the start stays.
+pub fn Shift.place(x: Shift, at: u64) -> u64 { if at <= x.from { at } else if at <= x.to { x.from + x.len } else { (at - x.to).saturating_add(x.from + x.len) } }
+
+/// Two changes, the second right behind or inside of what the first put in, are one.
+pub fn Shift.join(mut x: Shift, y: Shift) -> bool {
+    if y.from < x.from || y.to > x.from + x.len { return false }
+    x.len = x.len + y.len - (y.to - y.from)
+    true
+}
+
+/// This undo for the text after `x`, a change by others that came later. `x` becomes what it is for the text after the undo.
+@overflow(wrap)
+pub fn Undos.over(u: Undos, mut x: Shift) -> Undos {
+    let out = Undos { spots: Vec.with_capacity(u.spots.len() + 1), pieces: Vec.with_capacity(u.pieces.len()) }
+    let grown = x.from + x.len - x.to
+    // By how far the text before `x.from` and before `x.to` moves with the undo. `back`: how much of `x.to` lies in what goes.
+    let (first, last) = (x.from, x.to)
+    let (by, k): (u64, u64) = (0, 0)
+    for s in u.spots {
+        let size: u64 = 0
+        for i in k..s.end { size += u.pieces[i].a }
+        let old = monacula.text.tree.Item { a: k, b: s.end }
+        k = s.end
+        let start = s.from + by
+        by += size - (s.to - s.from)
+        if x.to <= s.from { out.keep(Spot { from: s.from + grown, to: s.to + grown, end: 0 }, u, old); continue }
+        if x.from >= s.to {
+            out.keep(s, u, old)
+            first = x.from + by
+            last = x.to + by
+            continue
+        }
+        let none = monacula.text.tree.Item {}
+        let right = x.to < s.to
+        if x.from > s.from {
+            out.keep(Spot { from: s.from, to: x.from, end: 0 }, u, old)
+            if right { out.keep(Spot { from: x.to + grown, to: s.to + grown, end: 0 }, u, none) }
+            first = start + size
+            last = if right { first } else { x.to + by }
+        } else if right {
+            out.keep(Spot { from: x.to + grown, to: s.to + grown, end: 0 }, u, old)
+            last = start
+        } else { last = x.to + by }
+    }
+    x = Shift { from: first, to: last, len: x.len }
+    out
+}
+
+/// Adds a spot with the pieces `[old.a, old.b)` of `u`.
+priv fn Undos.keep(mut out: Undos, s: Spot, u: Undos, old: monacula.text.tree.Item) {
+    for i in old.a..old.b { out.pieces.push(u.pieces[i]) }
+    out.spots.push(Spot { from: s.from, to: s.to, end: out.pieces.len() })
+}
+
+/// True if `next`, the undo of a change right after this one, went into it. Only for typing: each place goes on where the one before ended.
+@overflow(wrap)
+pub fn Undos.join(mut u: Undos, next: Undos) -> bool {
+    if next.pieces.len() > 0 || next.spots.len() != u.spots.len() { return false }
+    let by: u64 = 0
+    for i in 0..u.spots.len() {
+        let (a, b) = (u.spots[i], next.spots[i])
+        if a.to + by != b.from { return false }
+        by += b.to - b.from
+    }
+    by = 0
+    for i in 0..u.spots.len() {
+        let b = next.spots[i]
+        u.spots[i].from += by
+        u.spots[i].to = b.to
+        by += b.to - b.from
+    }
+    true
+}
+
+pub fn Undos.memory(u: Undos) -> u64 { u.spots.cap() * std.mem.size_of<Spot>() + u.pieces.cap() * std.mem.size_of<monacula.text.tree.Item>() }
+
+pub fn Undos.is_empty(u: Undos) -> bool { u.spots.is_empty() }
+
+pub fn Undos.of(move u: Undo) -> Undos { Undos { spots: [Spot { from: u.at, to: u.at + u.ins, end: u.pieces.len() }], pieces: move u.pieces } }
+
+/// Those of single edits, made one after another, last place first.
+@overflow(wrap)
+pub fn Undos.of_all(move list: Vec<Undo>) -> Undos {
+    let out = Undos { spots: Vec.with_capacity(list.len()) }
+    let by: u64 = 0
+    loop {
+        let .Some(u) = list.try_pop() else { return out }
+        let old: u64 = 0
+        for p in u.pieces { old += p.a; out.pieces.push(p) }
+        out.spots.push(Spot { from: u.at + by, to: u.at + by + u.ins, end: out.pieces.len() })
+        by += u.ins - old
+    }
+}
+
+/// One undo for each place, to be used from the last to the first.
+pub fn Undos.each(u: Undos) -> Vec<Undo> {
+    let out: Vec<Undo> = Vec.with_capacity(u.spots.len())
+    let k: u64 = 0
+    for s in u.spots { out.push(Undo { at: s.from, ins: s.to - s.from, pieces: u.pieces.slice(k, s.end) }); k = s.end }
+    out
+}

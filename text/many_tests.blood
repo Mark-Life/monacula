@@ -1,0 +1,138 @@
+namespace monacula.text.many_tests
+
+@overflow(wrap)
+priv fn next(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    if n == 0 { 0 } else { (seed >> 33) % n }
+}
+
+priv fn all(t: monacula.text.Text) -> str { let out: Vec<u8> = []; t.read(monacula.text.Range { from: 0, to: t.len() }, mut out); std.text.from_utf8_lossy(out).clone() }
+
+priv fn letters(mut seed: u64, first: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(if first != '0' && next(mut seed, 6) == 0 { '\n' } else { first + next(mut seed, 10).to_u8() }) }
+    out
+}
+
+/// Places in order in a text of `len` bytes, some without a length, some that touch.
+priv fn places(mut seed: u64, len: u64, most: u64) -> Vec<monacula.text.Range> {
+    let (out, at): (Vec<monacula.text.Range>, u64) = ([], 0)
+    for _ in 0..1 + next(mut seed, most) {
+        let from = std.num.min(at + next(mut seed, 1 + 2 * len / most), len)
+        at = std.num.min(from + [0u64, 0, 1, 3, 9][next(mut seed, 5)], len)
+        out.push(monacula.text.Range { from, to: at })
+    }
+    out
+}
+
+/// The same edits one by one, last place first.
+priv fn one_by_one(mut t: monacula.text.Text, cuts: Vec<monacula.text.Cut>, b: [u8]) -> Vec<monacula.text.Change> {
+    let out: Vec<monacula.text.Change> = []
+    for i in 0..cuts.len() { let c = cuts[cuts.len() - 1 - i]; out.push(t.edit(c.at, b[c.from..c.to]).change) }
+    out
+}
+
+test "many places at once: text, changes and lines are those of single edits, and undo and redo bring back both" (start: u64) {
+    let seed = start * 31 + 7
+    let first = letters(mut seed, 'a', next(mut seed, 400))
+    let (t, slow) = (monacula.text.Text.of(first.clone()), monacula.text.Text.of(move first))
+    for _ in 0..30u64 {
+        let b = letters(mut seed, 'A', next(mut seed, 5))
+        let cuts: Vec<monacula.text.Cut> = []
+        for r in places(mut seed, t.len(), 12) {
+            let from = if next(mut seed, 3) == 0 { next(mut seed, b.len() + 1) } else { 0 }
+            cuts.push(monacula.text.Cut { at: r, from, to: b.len() })
+        }
+        let was = all(t)
+        let e = t.edit_all(cuts, b)
+        let (base, other) = (t.rev().n, slow.rev().n + cuts.len())
+        assert without_rev(e.changes, base) == without_rev(one_by_one(mut slow, cuts, b), other)
+        assert all(t) == all(slow) && t.lines() == slow.lines() && t.pieces.audit()
+        let now = all(t)
+        let back = t.undo_all(move e.undo)
+        assert all(t) == was && back.changes.len() == cuts.len() && t.pieces.audit()
+        let again = t.undo_all(move back.undo)
+        assert all(t) == now && t.pieces.audit()
+        if next(mut seed, 2) == 0 { let _ = t.undo_all(move again.undo); let _ = slow.edit(monacula.text.Range { from: 0, to: slow.len() }, std.bytes.of_str(was)); assert all(t) == all(slow); t = monacula.text.Text.of(std.bytes.of_str(was)); slow = monacula.text.Text.of(std.bytes.of_str(was)) }
+    }
+}
+
+test "typing at many places keeps one piece for each, and its undos become one" {
+    let t = monacula.text.Text.of(std.bytes.of_str(std.text.repeat("line\n", 100)))
+    let places: Vec<u64> = []
+    for i in 0..100u64 { places.push(i * 5 + 4) }
+    let whole: Vec<monacula.text.Undos> = []
+    for key in 0..20u64 {
+        let cuts: Vec<monacula.text.Cut> = []
+        for i in 0..100u64 { let at = places[i] + i * key + key; cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at, to: at }, from: 0, to: 1 }) }
+        let e = t.edit_all(cuts, std.bytes.of_str("x"))
+        if key == 0 { whole.push(move e.undo) } else { assert whole[0].join(e.undo) }
+    }
+    assert all(t).starts_with("linexxxxxxxxxxxxxxxxxxxx\nline") && t.memory() < 60_000
+    let last = whole[0].clone()
+    let _ = t.undo_all(move last)
+    assert all(t) == std.text.repeat("line\n", 100)
+}
+
+/// Digits are ours, capital letters are of others.
+priv fn session(start: u64, only_put_in: bool) {
+    let seed = start * 53 + 3
+    let first = letters(mut seed, 'a', 5 + next(mut seed, 60))
+    let t = monacula.text.Text.of(first.clone())
+    let own: Vec<monacula.text.Undos> = []
+    // For each own change the changes of others that came after it.
+    let later: Vec<Vec<monacula.text.Shift>> = []
+    let others: u64 = 0
+    for _ in 0..12u64 {
+        if next(mut seed, 2) == 0 {
+            let b = letters(mut seed, '0', next(mut seed, 4))
+            let cuts: Vec<monacula.text.Cut> = []
+            for r in places(mut seed, t.len(), 4) { cuts.push(monacula.text.Cut { at: r, from: 0, to: b.len() }) }
+            let e = t.edit_all(cuts, b)
+            own.push(move e.undo)
+            later.push([])
+        } else {
+            let b = letters(mut seed, 'A', next(mut seed, 4))
+            let r = places(mut seed, t.len(), 1)[0]
+            let x = t.edit(if only_put_in { monacula.text.Range { from: r.from, to: r.from } } else { r }, b).change
+            others += b.len()
+            if later.len() > 0 { let n = later.len() - 1; later[n].push(monacula.text.Shift.of(x)) }
+        }
+    }
+    let before = all(t)
+    let redo: Vec<monacula.text.Undos> = []
+    let shifts: Vec<monacula.text.Shift> = []
+    loop {
+        let .Some(u) = own.try_pop() else { break }
+        let mine = later.try_pop() ?? []
+        mine.append_copy(shifts)
+        for x in mut mine { u = u.over(mut x) }
+        let e = t.undo_all(move u)
+        redo.push(move e.undo)
+        shifts = move mine
+    }
+    let left = std.bytes.of_str(all(t))
+    for c in left { assert c < '0' || c > '9' }
+    let (kept, theirs): (Vec<u8>, u64) = ([], 0)
+    for c in left { if c >= 'A' && c <= 'Z' { theirs += 1 } else { kept.push(c) } }
+    if only_put_in { assert theirs + std.bytes.count_byte(kept, '\n') >= others && without_breaks(kept) == without_breaks(first) }
+    loop { let .Some(u) = redo.try_pop() else { break }; let _ = t.undo_all(move u) }
+    assert all(t) == before && t.pieces.audit()
+}
+
+priv fn without_breaks(b: [u8]) -> Vec<u8> { let out: Vec<u8> = []; for c in b { if c != '\n' { out.push(c) } }; out }
+
+test "undo past insertions of others gives the first text and theirs" (seed: u64) { session(seed, true) }
+
+test "undo past any changes of others leaves nothing of ours, and redo gives the text as it was" (seed: u64) { session(seed, false) }
+
+test "undo inside of a part that others have changed" {
+    let t = monacula.text.Text.of(std.bytes.of_str("one two"))
+    let u = t.edit_all([monacula.text.Cut { at: monacula.text.Range { from: 0, to: 3 }, from: 0, to: 5 }], std.bytes.of_str("abcde")).undo
+    let x = monacula.text.Shift.of(t.edit(monacula.text.Range { from: 2, to: 3 }, std.bytes.of_str("XY")).change)
+    let _ = t.undo_all(u.over(mut x))
+    assert all(t) == "oneXY two" && x == (monacula.text.Shift { from: 3, to: 3, len: 2 })
+}
+
+/// The number of a version, counted back from the last one.
+priv fn without_rev(list: Vec<monacula.text.Change>, last: u64) -> Vec<monacula.text.Change> { let out = list.clone(); for x in mut out { x.rev = monacula.text.Rev { n: last - x.rev.n } }; out }

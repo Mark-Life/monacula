@@ -1,0 +1,61 @@
+/// Many places at once: some one by one, so that their old colors move along; very many in one pass over text and pages.
+namespace monacula.code
+
+/// Above this many places old tokens are not moved: work on the screen comes first anyway.
+const MANY: u64 = 256
+/// Above this many places that add or take lines, all lines between the first and the last place are colored anew: to move their colors would take longer than a frame.
+const CROWDED: u64 = 10_000
+
+/// `cuts` are in order and use offsets from before the call. The changes come as if made one by one, last place first.
+pub fn Code.edit_all(mut c: Code, cuts: [monacula.text.Cut], bytes: [u8]) -> monacula.text.Edits {
+    if cuts.len > MANY { return c.heard_all(move c.text.edit_all(cuts, bytes)) }
+    let changes: Vec<monacula.text.Change> = Vec.with_capacity(cuts.len)
+    let undos: Vec<monacula.text.Undo> = Vec.with_capacity(cuts.len)
+    let (i, most) = (cuts.len, c.text.len())
+    while i > 0 {
+        i -= 1
+        let (end, to) = (std.num.min(cuts[i].at.to, most), std.num.min(cuts[i].to, bytes.len))
+        most = std.num.min(cuts[i].at.from, end)
+        let e = c.edit(monacula.text.Range { from: most, to: end }, bytes[std.num.min(cuts[i].from, to)..to])
+        changes.push(e.change)
+        undos.push(move e.undo)
+    }
+    monacula.text.Edits { changes: move changes, undo: monacula.text.Undos.of_all(move undos) }
+}
+
+pub fn Code.undo_all(mut c: Code, move u: monacula.text.Undos) -> monacula.text.Edits {
+    let list = u.each()
+    if list.len() > MANY { return c.heard_all(move c.text.undo_all(move u)) }
+    let changes: Vec<monacula.text.Change> = Vec.with_capacity(list.len())
+    let undos: Vec<monacula.text.Undo> = Vec.with_capacity(list.len())
+    loop {
+        let .Some(x) = list.try_pop() else { break }
+        let e = c.undo(move x)
+        changes.push(e.change)
+        undos.push(move e.undo)
+    }
+    monacula.text.Edits { changes: move changes, undo: monacula.text.Undos.of_all(move undos) }
+}
+
+/// The text has all changes already.
+priv fn Code.heard_all(mut c: Code, move e: monacula.text.Edits) -> monacula.text.Edits {
+    c.long = []
+    let by: u64 = 0
+    let lines = false
+    for x in e.changes {
+        c.move_gaps(x)
+        lines = lines || x.old_lines + x.new_lines > 2
+        by = by.wrapping_add(x.new_lines.wrapping_sub(x.old_lines))
+    }
+    if !lines { for x in e.changes { c.mark(x) }; return move e }
+    if e.changes.len() <= CROWDED {
+        for x in e.changes { c.mark(x); if x.old_lines + x.new_lines > 2 { c.pages.change(x.line, x.old_lines, x.new_lines, c.pages.tokens(x.line).to_vec(), []) } }
+        return move e
+    }
+    let (last, first) = (e.changes[0], e.changes[e.changes.len() - 1])
+    let old = last.line + last.old_lines - first.line
+    let all = monacula.text.Change { from: first.from, old_to: last.old_to, line: first.line, old_lines: old, new_lines: old.wrapping_add(by) }
+    c.mark(all)
+    c.pages.change(all.line, all.old_lines, all.new_lines, c.pages.tokens(all.line).to_vec(), [])
+    move e
+}
