@@ -45,6 +45,17 @@ priv fn number(s: str) -> u64 { try { std.num.parse_u64(s)? } catch { _ => 0 } }
 /// No single call may take longer.
 const SLOWEST: u64 = 2_000_000_000
 
+/// Commands with many carets can make a text a thousand times longer. Then the test's own model takes seconds: a new text comes in its place.
+const LARGEST: u64 = 32_000_000
+
+/// Known limit: a key with ten thousands of carets in long wrapped lines takes 0.4 ms for each. No other step gets more time.
+priv fn known_slow(d: Doc) -> u64 {
+    if !d.look.wrap { return 0 }
+    let t = d.c.text()
+    for n in 0..t.lines() { let l = t.line(n); if l.to - l.from > 8192 { return d.pane.count_carets() * 600_000 } }
+    0
+}
+
 /// What `turn` does in a mixed session, by the numbers there: edits, undo, sizes, folds and work, and now and then the rest.
 priv const MIXED: [u64; 16] = [0, 2, 2, 3, 5, 5, 6, 7, 7, 7, 8, 12, 12, 12, 14, 17]
 
@@ -61,8 +72,8 @@ fn session(start: u64, mut e: monacula.languages.Engine, mut checker: monacula.l
         let i = next(mut seed, 3)
         let at = std.perf.now_ns()
         let wrong = if one_in(mut seed, 8) { people_turn(mut docs[i], theme, mut seed) } else if one_in(mut seed, if mixed { 3 } else { 8 }) { editor_turn(mut docs[i], mut seed) } else { let what = if mixed { MIXED[next(mut seed, 16)] } else { next(mut seed, 18) }; turn(mut docs[i], what, mut e, mut checker, mut seed) }
-        // Known limit: a key with ten thousands of carets in wrapped lines of 30 kB takes 0.4 ms for each.
-        if std.perf.now_ns() - at > SLOWEST + docs[i].pane.count_carets() * 600_000 { return .Some("step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms, ${docs[i].c.lang().name()}") }
+        let took = std.perf.now_ns() - at
+        if took > SLOWEST && took > SLOWEST + known_slow(docs[i]) { return .Some("step $step took ${took / 1_000_000} ms, ${docs[i].c.lang().name()}") }
         if wrong is .None { wrong = folds_are_wrong(docs[i]) }
         if wrong is .None { wrong = pane_is_wrong(docs[i], mut seed) }
         if wrong is .None { wrong = place_is_wrong(docs[i].c, mut seed) }
@@ -71,6 +82,7 @@ fn session(start: u64, mut e: monacula.languages.Engine, mut checker: monacula.l
         if wrong is .None && one_in(mut seed, 12) { wrong = colors_are_wrong(docs[i].c, docs[i].bytes, mut checker) }
         if wrong is .None && one_in(mut seed, 12) { wrong = hits_are_wrong(mut docs[i], mut seed) }
         if wrong is .Some(w) { return .Some("step $step of $count, ${docs[i].c.lang().name()}, ${docs[i].bytes.len()} bytes: $w") }
+        if docs[i].bytes.len() > LARGEST { docs[i] = open(mut seed, mixed) }
     }
     for d in mut docs {
         while !d.work(mut e, 1 + next(mut seed, 60_000)) {}

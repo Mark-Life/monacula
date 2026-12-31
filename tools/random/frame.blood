@@ -86,6 +86,16 @@ fn unmirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
     at
 }
 
+/// The other way round: where a caret `wide` columns wide is painted. A bar has none and stands at the right edge of a letter from right to left.
+priv fn mirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
+    for x in turns {
+        if at < x.from || at >= x.to { continue }
+        for n in x.numbers { if at >= n.from && at < n.to { return x.from + x.to - n.to + at - n.from } }
+        return x.from + x.to - at - std.num.min(wide, x.to - at)
+    }
+    at
+}
+
 priv fn kind_at(d: Doc, line: u64, at: u64) -> monacula.colors.Kind {
     if d.c.text().line(line).from + at >= d.c.hold() { return monacula.colors.NONE }
     let end: u64 = 0
@@ -117,7 +127,10 @@ priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown:
     let .Some(i) = std.slice.find_index(shown.view_of()) { r => r.line == line && r.slot.from.at <= byte && (byte < r.slot.to || r.ends) } else { return true }
     if !d.pane.focused { return true }
     let bar = d.look.caret == .Bar
-    let x = column(d, caret).to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
+    let t = d.c.text()
+    let wide = if bar { 0 } else { std.num.max(column(d, monacula.view.right_of(t, caret)).saturating_sub(column(d, caret)), 1) }
+    let at = mirrored(monacula.view.turns_in(t, t.line(line), d.look, shown[i].slot.from, shown[i].slot.to), column(d, caret), wide)
+    let x = at.to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
     if x < gutter.to_f64() || x + d.look.cell.to_f64() > d.size.w.to_f64() { return true }
     let y = shown[i].y.to_f64() + 1.0
     std.slice.any(fb.quads.view_of()) { q =>
