@@ -1,0 +1,156 @@
+/// At most one new frame for each refresh of the screen, with all input that came until its start.
+/// `ui` 0.0.28 draws after each batch of input. When input is faster than the screen, up to three finished frames wait for it.
+/// `Pace.next` is `ui.app.Runner.next` with one more step: after a frame, `rest` sleeps until the last moment at which the next one is still in time. Only then is the input read.
+/// So a frame after a pause starts at once. So does one that takes a whole refresh of CPU time. Where the refreshes of the screen are not known it draws as `ui` does.
+namespace monacula.demo
+
+pub shareable extern service Refresh {
+    fn after(ns: u64) -> u64 = "refresh_after";
+    fn every() -> u64 = "refresh_every";
+    fn sleep(until: u64) = "refresh_sleep";
+    fn work() -> u64 = "refresh_work";
+}
+
+/// What the loop knows of the screen. Times are nanoseconds of the host clock.
+pub service Screen {
+    /// The number of the last frame of a window, 0 for none.
+    fn sent(window: u64) -> u64
+    fn now() -> u64
+    /// The first refresh at or after a time, 0 when not known.
+    fn after(ns: u64) -> u64
+    fn every() -> u64
+    /// CPU time of this thread. Waiting is not in it.
+    fn work() -> u64
+    fn sleep(until: u64) -> ()
+}
+
+pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
+    fn sent(window: u64) -> u64 { if window == 0 { 0 } else { ui.WindowHost.gpu_fence(window, 0) } }
+    fn now() -> u64 { ui.WindowHost.now_ns() }
+    fn after(ns: u64) -> u64 { Refresh.after(ns) }
+    fn every() -> u64 { Refresh.every() }
+    fn work() -> u64 { Refresh.work() }
+    fn sleep(until: u64) -> () { Refresh.sleep(until) }
+}
+
+pub struct Pace {
+    priv off: bool
+    priv sent: u64 = 0
+    /// The CPU time when the input was read.
+    priv read: u64 = 0
+    /// The window changed size. `ui` then hands its frame over together with the window, at another time.
+    priv resized: bool = false
+}
+
+/// With `off` it draws as `ui` does.
+pub fn Pace.new(off: bool = false) -> Pace { Pace { off } }
+
+/// How long before a refresh `ui` 0.0.28 has to send a frame. Later, and the next refresh takes it. Measured at 60 Hz.
+fn ahead(every: u64) -> u64 { every * 40 / 100 }
+
+/// A frame that took `work` was sent at `now`, and the refresh `taken` takes it. When should the next one start, to be sent in time for the refresh after that?
+/// `work` can differ from frame to frame, so it starts 15% of a refresh earlier.
+fn next_start(now: u64, work: u64, taken: u64, every: u64) -> u64 {
+    if work > every * 9 / 10 { return now }
+    std.num.max(now, taken + every - ahead(every) - every * 15 / 100 - work)
+}
+
+fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
+    let sent = Screen.sent(window)
+    if p.off || sent == p.sent { return }
+    p.sent = sent
+    if std.mem.replace(mut p.resized, false) { return }
+    let (now, every) = (Screen.now(), Screen.every())
+    let taken = Screen.after(now + ahead(every))
+    if taken != 0 { Screen.sleep(next_start(now, Screen.work() - p.read, taken, every)) }
+}
+
+/// See `ui.app.Runner.next`.
+@inline
+pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut p: Pace,
+    mut r: ui.app.Runner<Id, Msg>,
+    id: Id,
+    mut state: S,
+    shell: |S, mut ui.app.Shell<Id, Msg>| -> (),
+    draw: |Id, S, mut ui.View<Msg>| -> (),
+    update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool from {} needs { ui.WindowHost, Screen } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let tries: u8 = 0
+    let ask: u8 = 1
+    let probe: u64 = 0
+    let seen = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<Msg>.Done
+    loop {
+        if ask != 0 {
+            let how = ask
+            ask = 0
+            if how == 3 { r.sh.begin_change_probe(r.slot_id(probe), seen) } else { r.sh.clear() }
+            shell(state, mut r.sh)
+            if how == 1 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else { pump = r.finish_shell_change(probe, seen) }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if tries < 4 {
+                        tries += 1
+                        ask = 1
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let step = r.begin_step()
+                    if !(step is .Done) {
+                        pump = move step
+                        continue
+                    }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let quit = r.maybe_queue_quit()
+                if !(quit is .Done) {
+                    pump = move quit
+                    continue
+                }
+                p.rest(r.window_handle(id))
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+                p.read = Screen.work()
+            }
+            .Draw { slot } => {
+                let name = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(w) {
+                    defer r.restore_slot(slot, move w)
+                    draw(name, state, mut w.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                update(mut state, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => {
+                p.resized = true
+                probe = slot
+                seen = info
+                ask = 3
+                pump = .Done
+            }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}

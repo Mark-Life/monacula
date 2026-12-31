@@ -190,6 +190,8 @@ In the window, Command and T gives the next theme, with Shift the one before. Co
 
 Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression.
 
+On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
+
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
@@ -244,7 +246,8 @@ bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
-- `FILE` and `STREAM` name the texts. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier.
+- `FILE` and `STREAM` name the texts. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
 - `VIEW=changes FILE=old STREAM=new` shows a diff, `VIEW=changes FILE=patch` a patch. Its `check` needs `docs/sample/before/queue.ts` and `docs/sample/queue.ts`.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.
 - Eight blocks of `fling` or `page` try eight places between two refreshes. One block alone says little.
