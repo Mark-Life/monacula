@@ -112,9 +112,11 @@ let rust = monacula.colors.Lang.named("rust") ?? monacula.colors.PLAIN
 theme.wear(rust, monacula.colors.Style { name: "Mine", rows: [monacula.colors.Row { kind: "keyword", dark: red, light: dark_red }] })
 ```
 
-The next frame shows it, and no line is lexed again. It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`.
+The next frame shows it, and no line is lexed again. It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`. Both `wear` and `refit` keep the contrast that `theme.sharpen` asked for.
 
-`sh colors/tools/roles.sh` compares the kinds with the compiler's own highlighter on 6,416 files of the Blood repository, and prints each difference with its reason.
+The signs and comments of the website are grey on purpose: contrast 3.5 on your ground, 2.1 or more on a selection or a match. For more, choose another style or call `theme.sharpen`.
+
+`sh colors/tools/roles.sh` compares the kinds with the compiler's own highlighter on 6,416 files of the Blood repository, and fails if a difference or its count is not in [differences.txt](colors/tools/roles/differences.txt).
 
 ## Reading
 

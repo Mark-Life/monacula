@@ -196,13 +196,15 @@ Engine ──> hand.blood ──> json.blood     JSON family
 
 ### Blood
 
-The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 words are keywords in one place and names in another. `blood_words.blood` gives each a rule, taken from the parser: what stands before the word and what follows it. A rule looks no further than the next word.
+The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 words are keywords in one place and names in another. `blood_words.blood` gives each a rule, taken from the parser: what stands before the word and what follows it. A rule looks no further than the next word. Not covered, all rare: a variable with the name `in`, `try` or `fail` at some places, as in `1 + try`, is a keyword, and `str` in `str + 1` a type.
 
 - **Kinds** that Pierre does not have: `keyword.effect` (`needs`, `fails`, `fail`), `keyword.control.effect` (`try`, `catch`, `provide`), `keyword.declaration.effect` (`service`, `layer`, `bundle`) and `keyword.wildcard` (`_`). A theme that does not know them uses the parent.
 - **A capital behind a dot:** `.Some` and `Option.Some` are enum cases, `std.sys.Fs` a type, `std.u64.MAX` a constant, `Kind.U64` a case because it ends in a digit. In the body of an `enum` the names are cases, their contents types.
+- **Code that is not finished** must not color what follows it. A declaration ends an open `enum`. A word that is never a name, such as `let`, stays a keyword when the line before ends in a dot or in `fn`.
+- **`$name` in a string** ends before a letter that is not ASCII, as in `"$deg°"`.
 - **`std.sys` in front of a type is a module path.** In front of a function, as in `std.bytes.find`, it stays a variable: the text does not tell a module from a value.
 
-`colors/tools/roles.sh` builds a program with the compiler's own highlighter inside the Blood sources and compares each word and sign of 6,416 files: 4.6 million lines, 62.9 million words and signs. A difference that is not in `roles/accepted.blood` fails the gate. What differs, on purpose:
+`colors/tools/roles.sh` builds a program with the compiler's own highlighter inside the Blood sources and compares each word and sign of 6,416 files: 4.6 million lines, 62.9 million words and signs. Each kind of difference has its reason in `roles/accepted.blood`. The sources are pinned, so the counts are exact: `roles/differences.txt` holds them, with each word where a keyword is part of it, and the gate fails at any other number. After a change of the rules `roles.sh --update` writes the file; read its diff. What differs, on purpose:
 
 | Compiler | Here | Why |
 |---|---|---|
@@ -785,7 +787,7 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 
 ### Contrast
 
-`Theme.sharpen(least)` moves the text, all kinds, the caret and the line numbers away from the ground until they reach a contrast (WCAG). The demo uses 7 when the user asks macOS for more contrast. Of the 71 themes of the add-on 2 have text below 4.5 on the ground, 10 a caret below 3, and 4 text on the selection below 4.5. After `sharpen(7.0)` a test finds text and caret at 6.9 or more in all of them, text on the selection at 4.4 or more.
+`Theme.sharpen(least)` moves the text, all kinds, the caret and the line numbers away from the ground until they reach a contrast (WCAG). The demo uses 7 when the user asks macOS for more contrast. Of the 71 themes of the add-on 2 have text below 4.5 on the ground, 10 a caret below 3, and 4 text on the selection below 4.5. The theme remembers `least`, so a later `wear` or `refit` keeps it. After `sharpen(7.0)` a test finds text and caret at 6.9 or more in all of them, text on the selection at 4.4 or more.
 
 ### Text from right to left
 
@@ -812,9 +814,9 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
 - `error` and `warning` are for notes. Info and hint take the colors of the line numbers, changes those of the kinds `diff.plus` and `diff.minus`.
-- **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
+- **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. This does not hold for Blood in a style: see below. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
 - **A style** (`style.blood`) is a list of inks for the kinds of one language. `Theme.wear` works it out once for that theme; a frame asks for the ink of a language and a kind (`ink_in`). So one theme paints a diff with files of many languages. `Code.lang_at` gives the language of a line, also in a fence.
-- **Blood wears a style in every theme,** as `Theme.plain` puts it on. On its own ground a style has its exact colors. On another one an ink keeps the contrast it had at home, at most 4.5, and 0.7 of that on the line of the caret and on the lines of a diff. The grey signs of the website have 3.55 at home, on purpose lower than our own themes.
+- **Blood wears a style in every theme,** as `Theme.plain` puts it on. `Style.theme` has its exact colors, on its own ground. In another theme an ink keeps the contrast it had at home, at most 4.5; 0.7 of that on the line of the caret and on the lines of a diff; 0.6 on a selection, a match and a bracket. The grey signs and comments of the website have 3.55 at home, on purpose lower than our own themes. A test holds the first style to 3.5 on the ground, 2.4 on those lines and 2.1 on a selection or a match, in all 71 themes. More would turn the red into pink and the signs into text. Who needs more: `Theme.sharpen`, which `wear` and `refit` keep.
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 95 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
 - **`vscode-theme`** gives each kind up to three scopes that VS Code has for such text (`scopes.blood`), as long as they are there: many themes have rules such as `markup.inserted.diff`. The rule with the longest scope counts, of equal ones the last, for color and font apart. Rules for text inside other text (`source.js string`, `a - b`) are left out: a kind does not know what it is in. The color of the text is that of a rule for `source`, then `editor.foreground`; one from a rule without a scope only if both are missing. Colors of semantic tokens go on top if the theme turns them on, for names only. A theme that takes colors from another file is refused, and the error names that file.
@@ -881,7 +883,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 528 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 544 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
