@@ -12,8 +12,6 @@ pub enum Msg {
 
 /// Work for the loop.
 pub enum Todo {
-    Copy(str)
-    Paste(u64)
     /// The panel of the system for a path.
     AskOpen(u64), AskSave(u64)
     Save { id: u64, path: str, over: bool }
@@ -32,6 +30,8 @@ pub struct State {
     /// The window that the user works in.
     pub front: u64 = FIRST
     pub todo: Vec<Todo> = []
+    /// What the last message wants from the clipboard: `on` asks at once.
+    need: monacula.editor.Need = .Nothing
     pub asks: Vec<Ask> = []
     /// Their texts are closed: the drafts can go.
     gone: Vec<monacula.files.Guard> = []
@@ -267,7 +267,19 @@ priv fn pull(mut d: Doc, look: monacula.view.Look) {
     if d.compare.is_empty() { d.pane.pull(d.code, look, 0.016) } else { d.compare[0].pull(0.016) }
 }
 
-pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+/// Behind the message that asked for it, before the next key.
+priv fn State.settle(mut s: State, i: u64, look: monacula.view.Look, board: |monacula.editor.Need| -> Option<str>) {
+    if board(std.mem.replace(mut s.need, .Nothing)) is .Some(text) { paste(mut s.docs[i], look, text) }
+}
+
+priv fn paste(mut d: Doc, look: monacula.view.Look, text: str) {
+    if !d.keyed && d.aimed != .Text { d.add_words(ui.field_single_line(text)); return }
+    let r = d.editor.paste(mut d.code, mut d.pane, look, text)
+    let _ = d.told(r, std.perf.now_ns())
+}
+
+/// `board` does the work with the clipboard, and gives the text of a paste.
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> Option<str>) {
     let look = s.look
     let sizing = m is .Size(_, _)
     let of: Option<u64> = match m {
@@ -281,6 +293,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         m => if of is .Some(id) && s.place(id) is .Some(i) { s.on_doc(i, move m) }
     }
     if of is .Some(id) && s.place(id) is .Some(i) {
+        s.settle(i, look, board)
         fit(mut s.docs[i], look)
         let front = id == s.front
         // The next key can be in the same batch.
@@ -309,9 +322,9 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
             if e is .Key { key, mods } {
                 if monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, e); s.act(id, a); return }
                 if key == .Escape && s.docs[i].box.is_empty() && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
-                if !s.docs[i].keyed && s.docs[i].aimed != .Text { s.early(i, key); return }
+                if !s.docs[i].keyed && s.docs[i].aimed != .Text { s.early(i, key, mods); return }
             }
-            match event(mut s.docs[i], look, move e) { .Copy(text) => s.todo.push(.Copy(text.clone())), .Paste => s.todo.push(.Paste(id)), .Nothing => () }
+            s.need = event(mut s.docs[i], look, move e)
         }
         .Pull(_) => pull(mut s.docs[i], look)
         .Blink(_) => s.docs[i].blinking = false
@@ -330,13 +343,13 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
 }
 
 /// A key for a field that is not there yet.
-priv fn State.early(mut s: State, i: u64, key: ui.KeyIn) {
+priv fn State.early(mut s: State, i: u64, key: ui.KeyIn, mods: ui.Mods) {
     let id = s.docs[i].id
     match key {
         .Escape => s.on_box(i, .Cancel(id))
         .Enter => if s.docs[i].box.is_empty() { s.act(id, .Next) } else { s.on_box(i, .Enter(id)) }
         .Backspace => cut_letter(mut s.docs[i])
-        _ => ()
+        _ => if s.docs[i].pane.act(key, mods).0 == .Paste { s.need = .Paste }
     }
 }
 priv fn cut_letter(mut d: Doc) { d.cut_letter() }

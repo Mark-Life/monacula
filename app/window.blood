@@ -11,11 +11,12 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     let fonts = ui.app.FontSet.new()
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
-    let pace = monacula.host.Pace.new()
+    let (pace, board) = (monacula.host.Pace.new(), monacula.host.Board.new())
     // The first turn only makes the window. It must not wait for a key.
     r.wake_now()
     let code = loop {
         let front = s.front
+        board.turn(r.window_handle(front))
         let more = pace.next(mut r, front, mut s, { s, mut sh =>
             if s.waiting { sh.window_with(FIRST, NAME, spec(s, false)) }
             for d in s.docs {
@@ -25,7 +26,7 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
                 sh.on_close(.Act(id, .Close))
             }
             sh.on_quit(.Quit)
-        }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) { x => clipboard(mut board, x) } })
         if !more { break if s.measured { 0u8 } else { 2 } }
         if !s.measured && r.open_count() == 0 { std.sys.Stdio.eprintln("$COMMAND: no window can be opened here"); break 2u8 }
         if !s.measured {
@@ -39,7 +40,7 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
         if s.done || (!asked && s.docs.is_empty()) { break 0u8 }
         for (id, at) in s.fresh() {
             if !r.is_open(id) { continue }
-            r.send(mut s, id, .Fresh(id), { mut s, move m, mut c => { c.focus(at); on(mut s, move m, mut c) } })
+            r.send(mut s, id, .Fresh(id), { mut s, move m, mut c => { c.focus(at); on(mut s, move m, mut c) { _ => .None } } })
             r.invalidate(id)
         }
         let _ = r.with_window(s.front) { mut sh => s.tell(mut sh) }
@@ -48,6 +49,14 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     r.close()
     s.shut(move x)
     code
+}
+
+priv fn clipboard(mut b: monacula.host.Board, need: monacula.editor.Need) -> Option<str> needs { ui.WindowHost } {
+    match need {
+        .Copy(text) => { b.write(text); .None }
+        .Paste => b.read()
+        .Nothing => .None
+    }
 }
 
 /// What the system asks for since the last turn: a double click, "Open With", a click in the Dock.
@@ -65,22 +74,11 @@ priv fn State.take_names(mut s: State) needs { Files, Times } {
 priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels } {
     let now = std.perf.now_ns()
     match move t {
-        .Copy(text) => { let _ = r.with_window(s.front) { mut sh => { let _ = sh.clipboard_write(text) } } }
-        .Paste(id) => {
-            let got: Option<str> = .None
-            let _ = r.with_window(id) { mut sh => got = sh.clipboard_read() }
-            if got is .Some(text) && s.place(id) is .Some(i) { let look = s.look; paste(mut s.docs[i], look, text, now); r.invalidate(id) }
-        }
         .Save { id, path, over } => { s.start_save(x, id, path, over, now); r.invalidate(id) }
         .Front(id) => if r.is_open(id) { let _ = ui.WindowHost.set_visible(r.window_handle(id), 1) }
         .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id); r.invalidate(id) }
         .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id); r.invalidate(id) }
     }
-}
-
-priv fn paste(mut d: Doc, look: monacula.view.Look, text: str, now: u64) {
-    let r = d.editor.paste(mut d.code, mut d.pane, look, text)
-    let _ = d.told(r, now)
 }
 
 /// The loop stands still while a panel of the system is open, so the drafts go out first.
