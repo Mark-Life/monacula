@@ -187,6 +187,47 @@ test "a save that hangs stops no draft, and takes no newer one away" {
     }
 }
 
+/// A disk that hangs for all that is in `far`, until the file `go` is there.
+layer FarExtras: Extras needs { std.sys.Fs, std.sys.Clock } {
+    fn copy(from: str, _to: str) -> bool {
+        if from.contains("far") {
+            let go = "${from[0..from.find("far") ?? 0]}go"
+            while !(std.sys.Fs.exists(go) catch { _ => true }) { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+        }
+        true
+    }
+}
+
+test "a save that hangs holds up no save of another file, and those of its own file keep their order" {
+    provide { std.sys.Host, std.sys.Threads.Live, FarExtras } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (far, near) = (t.join("far")?, t.join("near")?)
+        let go = t.join("go")?
+        std.sys.Fs.write_atomic(far, b"0")?
+        std.sys.Fs.write_atomic(near, b"0")?
+        let (k, _) = start(t.join("drafts")?)
+        let (a, b) = (monacula.text.Text.new(), monacula.text.Text.new())
+        let (g, h) = (k.guard(Header { path: .Some(far.clone()) }, a), k.guard(Header { path: .Some(near.clone()) }, b))
+        for i in 1..4u64 {
+            put_in(mut a, mut g, "$i", 0)
+            k.save(mut g, a, Order { path: far.clone(), over: true }, 0)
+        }
+        for i in 1..4u64 {
+            put_in(mut b, mut h, "$i", 0)
+            k.save(mut h, b, Order { path: near.clone(), over: true }, 0)
+            let own = h.key.clone()
+            let hit = wait_for(k, mut h) { n => n is .Saved { key, .. } && key == own }
+            assert hit is .Some(_)
+        }
+        let held = text_of(near) == "123" && text_of(far) == "0"
+        let _ = try std.sys.Fs.write_atomic(go, b"")
+        let revs: Vec<u64> = []
+        for n in k.finish() { if n is .Saved { rev, .. } { revs.push(rev) } }
+        assert held && revs.len() == 3 && revs[0] < revs[1] && revs[1] < revs[2] && text_of(far) == "123"
+    }
+}
+
 test "a name from the folder of the process becomes a whole one" {
     provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
         let t = std.r#test.TempDir.with_prefix("files")?

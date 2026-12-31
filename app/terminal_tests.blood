@@ -1,0 +1,89 @@
+/// The command for the terminal: where it goes, and what waits for a window.
+namespace monacula.app
+
+test "the command: made once, moved with the app, never over a file of somebody else" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let bin = t.join("bin")?
+        let link = join(bin, COMMAND)
+        assert !put_command("", bin, "/h").0
+        assert put_command("/A.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/A.app$HELPER"
+        assert put_command("/B.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/B.app$HELPER"
+        std.sys.Fs.remove(link)?
+        put_file(link, "mine")
+        assert !put_command("/A.app", bin, "/h").0 && file_of(link) == "mine"
+        std.sys.Fs.remove(link)?
+        std.sys.Fs.symlink("/somewhere/monacula", link)?
+        assert !put_command("/A.app", bin, "/h").0 && std.sys.Fs.read_link(link)? == "/somewhere/monacula"
+    }
+}
+
+test "a command that waits hears of the end of each of its files" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, b, none) = (t.join("a.ts")?, t.join("b.ts")?, t.join("none")?)
+        put_file(a, TEXT)
+        put_file(b, "b")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        for (path, visit) in [("$a:2", 1u64), (b, 1), (none, 2)] { s.visits.push((path.clone(), visit)); s.ask_open(path) }
+        assert until(mut s, mut x, { s => s.awaited.is_empty() })
+        assert !s.left_open()
+        assert s.docs.len() == 2 && s.docs[0].visits == [1] && s.docs[1].visits == [1] && s.left == [(2, false)] && s.visits.is_empty()
+        s.left = []
+        does(mut s, .Act(FIRST, .Close))
+        assert s.left == [(1, true)]
+        assert quit(mut s, move x)
+    }
+}
+
+test "--wait without a door: a text that is not in its file, or was not read, is an error" {
+    let s = with([("/a.ts", TEXT)])
+    s.docs[0].visits = [0]
+    assert !s.left_open()
+    kind(mut s, FIRST, "x")
+    assert s.left_open()
+    does(mut s, .Act(FIRST, .Close))
+    does(mut s, .Pick(FIRST, .Discard))
+    assert s.docs.is_empty() && !s.left_open()
+    s.visits.push(("/b.ts", 0))
+    assert s.left_open()
+}
+
+test "a file is called a:5: the longest name that is there counts" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        let name = join(dir, "a:5")
+        put_file(name, "five")
+        for both in [false, true] {
+            if both { put_file(join(dir, "a"), "a") }
+            assert open("$name:12", .None) is .Opened { path, spot: .Some(at), file: .Ok(_), .. } && path == name && at == Spot { line: 12 }
+            assert open(name, .None) is .Opened { path: p2, spot: .None, file: .Ok(_), .. } && p2 == name
+        }
+        assert open(join(dir, "a:7:2"), .None) is .Opened { path: p3, spot: .Some(at), file: .Ok(_), .. } && p3 == join(dir, "a") && at == Spot { line: 7, column: 2 }
+    }
+}
+
+test "a text from a pipe is in no file, so it is in a draft" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let drafts = t.join("drafts")?
+        let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+        let _ = s.put(Doc.of_pipe(s.look, b"one\r\ntwo\r\n".to_vec()))
+        assert s.docs[0].changed && s.docs[0].form.ending == .CrLf && text_of(s.docs[0]) == "one\ntwo\n"
+        x.start(drafts)
+        assert quit(mut s, move x)
+        let (s2, x2) = start([], drafts)
+        assert until(mut s2, mut x2, { s => text_of(s.docs[0]) == "one\ntwo\n" })
+        does(mut s2, .Act(s2.front, .Close))
+        assert !s2.docs[0].box.is_empty()
+        assert quit(mut s2, move x2)
+        assert !Doc.of_pipe(s.look, []).changed
+    }
+}

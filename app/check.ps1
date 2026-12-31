@@ -52,6 +52,17 @@ Open "`"${file}:2:3`"" 'a.txt'
 Keys 'X', '^s'; Start-Sleep 1
 Want 'a file with a line and a column' ("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") (OnDisk)
 [void]$app.CloseMainWindow(); Want 'and it ends' 'ended with 0' (Ended)
+$before = OnDisk
+Open "--wait `"$file`"" 'a.txt'
+Keys 'W', '^q'
+Want 'a command that waits: quit without a save is an error' "ended with 1, $before" "$(Ended), $(OnDisk)"
+Open "--wait `"$file`"" 'a.txt'
+Keys '^s'; Start-Sleep 1; Keys '^q'
+Want 'and none with a save' "ended with 0, W$before" "$(Ended), $(OnDisk)"
+Open "`"$file`"" 'a.txt'
+Keys '^,'; Start-Sleep 2; Keys '^a', '{{}', ' "size": 20 ', '^s'; Start-Sleep 1
+Want 'the settings, in a window of their own' '{ "size": 20 }' ([IO.File]::ReadAllText("$work\state\settings.json"))
+Keys '^q'; Want 'and it ends' 'ended with 0' (Ended)
 "$($script:steps - $script:bad) of $($script:steps) right"
 if ($script:bad) { exit 1 }
 Remove-Item -Recurse -Force $work

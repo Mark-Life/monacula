@@ -1,8 +1,11 @@
 /// monacula [--theme THEME] [FILE[:LINE[:COLUMN]]]...   a window for each file; none: an empty text
+/// monacula --wait FILE...                              the same: for `git commit`. It ends with its last window, with 1 if a text was not saved or not read
+/// monacula -                                           what comes through a pipe
 /// monacula --shot PNG FILE                             a picture, no window
 /// monacula --defaults [ENDING]...                      which app opens .md, .txt and so on
 /// monacula --default-for ENDING...                     this app from now on, only if you say so here
 /// monacula --default-back [ENDING]...                  the app of before again
+/// monacula --install-command [FOLDER]                  macOS: the command for the terminal, see mac/monacula.c
 /// monacula --version | --help
 /// MONACULA_TIMES=FILE: when each step of the start was done. See native/times.m and mac/times.ts.
 namespace monacula.app
@@ -20,6 +23,8 @@ pub extern service Panels {
 
 pub extern service Times { fn mark(point: u64) = "times_mark"; }
 
+/// No pipe gives more.
+const PIPED: u64 = 268_435_456
 const MAIN: u64 = 1
 const FILE: u64 = 2
 const FONTS: u64 = 3
@@ -28,12 +33,12 @@ const FONTS: u64 = 3
 const PROMPT: u64 = 200_000_000
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times, Menus, Dress, Door } {
         Times.mark(MAIN)
         let args = std.os.args()
-        let theme = monacula.colors.Theme.dark()
+        let (theme, fixed) = (monacula.colors.Theme.dark(), false)
         if args.len() > 1 && args[0] == "--theme" {
-            if named(args[1]) is .Some(t) { theme = t.clone() } else { std.sys.Stdio.eprintln("$COMMAND: no theme named ${args[1]}"); return 2 }
+            if theme_named(args[1]) is .Some(t) { theme = t.clone(); fixed = true } else { std.sys.Stdio.eprintln("$COMMAND: no theme named ${args[1]}"); return 2 }
             args = args.slice(2, args.len())
         }
         if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("$NAME $VERSION\n")?; return 0 }
@@ -45,32 +50,57 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if code == 0 { std.sys.Stdio.write_out(words)? } else { std.sys.Stdio.eprintln(words) }
             return code
         }
+        if args.len() > 0 && args[0] == "--install-command" {
+            let (ok, words) = put_command(bundle(), args.get(1) ?? "", std.sys.Env.var("HOME") ?? "")
+            std.sys.Stdio.eprintln(words)
+            return if ok { 0 } else { 1 }
+        }
+        let waits = args.len() > 1 && args[0] == "--wait"
+        if waits { args = args.slice(1, args.len()) }
         let s = State.new(theme)
-        s.home = std.sys.Env.var("HOME") ?? ""
+        if waits { for a in args { if a != "-" { s.visits.push((a.clone(), 0)) } } }
+        s.home = std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? ""
         let picture = args.len() == 3 && args[0] == "--shot"
-        if !picture && args.len() > 0 && args[0].starts_with("-") { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
+        if !picture && args.len() > 0 && args[0].starts_with("-") && args[0] != "-" { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
+        let piped: Option<Vec<u8>> = if args.contains("-") { .Some(std.sys.Stdio.read_all_bytes(PIPED)?.view_of().to_vec()) } else { .None }
         let x = Store.new()
-        let wrong = s.open_all(mut x, if picture { args.slice(2, 3) } else { args.slice(0, args.len()) }, if picture { std.u64.MAX } else { PROMPT })
+        if !picture {
+            s.fixed = fixed
+            s.wants = monacula.host.Wants.now()
+            s.dress()
+            let config = config_folder(std.os.target_os())
+            let flavor = std.path.host_flavor()
+            // As the paths of files are: whole.
+            if !config.is_empty() { s.config = std.path.anchor_in(flavor, if std.path.is_abs_in(flavor, config) { "" } else { std.sys.Fs.resolve(".") catch { _ => "" } }, join(config, "settings.json")) }
+            if !own.is_empty() { s.recent = join(own, "recent.json") }
+            s.ask_own()
+        }
+        let wrong = s.open_all(mut x, if picture { args.slice(2, 3) } else { args.filter({ a => a != "-" }) }, if picture { std.u64.MAX } else { PROMPT })
         if wrong { Rights.leave_within(0); s.shut(move x); return 1 }
+        if piped is .Some(b) { let d = Doc.of_pipe(s.look, b.clone()); if waits { d.visits.push(0) }; let _ = s.put(move d) }
         if picture { s.shut(move x); return shot(mut s, args[1]) }
         if !s.docs.is_empty() { Times.mark(FILE) }
         window(mut s, move x, own)
     }
 }
 
-const HELP: str = "usage: $COMMAND [--theme THEME] [FILE[:LINE[:COLUMN]]]...\n       $COMMAND --defaults [ENDING]... | --default-for ENDING... | --default-back [ENDING]..."
-
-priv fn named(name: str) -> Option<monacula.colors.Theme> { if name == "dark" { .Some(monacula.colors.Theme.dark()) } else if name == "light" { .Some(monacula.colors.Theme.light()) } else { monacula.themes.named(name) } }
+const HELP: str = "usage: $COMMAND [--theme THEME] [--wait] [FILE[:LINE[:COLUMN]]]... | -\n       $COMMAND --defaults [ENDING]... | --default-for ENDING... | --default-back [ENDING]...\n       $COMMAND --install-command [FOLDER]"
 
 /// The files of the command line, in their order. A file that takes long gets its window without the text. True when one cannot be opened: the reason is on the error output.
 fn State.open_all(mut s: State, mut x: Store, paths: Vec<str>, patience: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Rights } {
     let (end, wrong) = (std.perf.now_ns().saturating_add(patience), false)
+    let asked = paths.len() + s.asks.len()
+    std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     for p in paths { x.disk.ask(.Open { path: p.clone() }) }
     let here: Vec<Answer> = []
-    while here.len() < paths.len() && std.perf.now_ns() < end {
+    while here.len() < asked && std.perf.now_ns() < end {
         x.disk.answers().drain_with() { move a => here.push(move a) }
-        if here.len() < paths.len() { std.sys.Clock.sleep(std.time.nanos(50_000)) }
+        if here.len() < asked { std.sys.Clock.sleep(std.time.nanos(50_000)) }
     }
+    // The settings first: they say how a text looks.
+    let rest: Vec<Answer> = []
+    here.drain_with() { move a => if a is .Opened { .. } { rest.push(move a) } else { let _ = s.hear(move a, std.perf.now_ns()) } }
+    here = move rest
     for p in paths {
         let place: Option<u64> = .None
         for i in 0..here.len() { if place is .None && here[i] is .Opened { asked, .. } && asked == p { place = .Some(i) } }
@@ -79,5 +109,6 @@ fn State.open_all(mut s: State, mut x: Store, paths: Vec<str>, patience: u64) ->
         if (move try here.remove(i)) is .Ok(a) { let _ = s.hear(move a, std.perf.now_ns()) }
     }
     s.todo = []
+    s.font = s.settings.font.clone()
     wrong
 }

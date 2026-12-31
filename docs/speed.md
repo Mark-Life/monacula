@@ -294,7 +294,18 @@ Where the time goes, small file, first run:
 
 The app waits for the system itself now, where `ui.app.Runner` looks for events each 16 ms. In the first minute after a key the caret blinks: 120 ms with one window, 180 to 190 ms with two, before 110 to 120 and 450 to 570 ms.
 
-The start did not change with saving, old and new in turns, two rounds of 6 each, medians: the program itself 149 and 156 ms before, 152 and 146 now; through `open` 218 and 216 before, 231 and 216 now; a second file 102 and 98 before, 104 and 95 now.
+**With the menu bar, settings, icon and terminal command** a start through `open` takes about 13 ms longer, all else the same. Main before it and the branch in turns, blocks of 6 starts, median and range of the blocks in ms, 31 Dec 2026:
+
+| Until it is on the screen | Before | After |
+|---|---:|---:|
+| The program itself | 140 (125 to 154) | 142 (137 to 155) |
+| Through `open`, from the call | 224 (214 to 246) | 237 (225 to 245) |
+| A second file, from the call | 105 (93 to 123) | 107 (80 to 120) |
+| The same, from the moment when macOS asks the app | 48 (42 to 52) | 54 (48 to 66) |
+
+9 of the 13 ms go by before the first line of our program. The new icon and the kind "any file" of the bundle are the likely cause, not proven. Blocks: 10 before and 13 after, for the second file 7 and 10. CPU at rest is the same: 20 ms in 15 s with one window, 20 to 30 with two.
+
+**Quick open** on the EPYC 9645, all files already in memory: the recent files stand there after 0.3 ms, 31,852 files are read in 53 and 55 ms, and each letter is answered in 0.15 to 1.8 ms, on its own thread.
 
 How to run it: [app/README](../app/README.md#how-long-the-start-takes).
 
