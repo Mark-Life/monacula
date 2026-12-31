@@ -33,6 +33,18 @@ gh release create v0.1.0 --verify-tag --title "Monacula 0.1.0" --notes-file CHAN
 
 The README itself keeps `branch: "main"`: its program and its packages are then always of the same commit, and the checks build them at the commit under test. A tag that is out is never moved: a mistake gets a new version.
 
+## The app
+
+[app.yml](../.github/workflows/app.yml) builds the files for macOS, Windows and Linux, unpacks each one, types, saves and compares the bytes. By hand under Actions, or by a push that changes how they are made: then the files stay with the run as "downloads", for 90 days.
+
+The version is in `app/name.blood` and `app/package.blood`. For a release only the owner pushes a tag of its own:
+
+```sh
+git tag -a app-v0.1.0 -m "Monacula, the app, 0.1.0" && git push origin app-v0.1.0
+```
+
+The job then makes a **draft** with the three files and `SHA256SUMS`. Nobody else sees it until the owner publishes it. This last part has not run yet. The files are not signed.
+
 ## For those who use it
 
 ```sh

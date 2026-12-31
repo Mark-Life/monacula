@@ -5,13 +5,28 @@ A light native text editor on the packages of this repo. One window for each fil
 ![A file in the app](../docs/app.png)
 
 ```sh
-blood build monacula.app.main -o .deps/monacula    # Blood 0.0.28
-.deps/monacula FILE...                 # no file: an empty text
-.deps/monacula FILE:12:5               # line 12, column 5
-.deps/monacula -                       # what a pipe gives
-.deps/monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood
-.deps/monacula --shot PNG FILE         # a picture, no window
+monacula FILE...                 # no file: an empty text
+monacula FILE:12:5               # line 12, column 5
+monacula -                       # what a pipe gives
+monacula --wait FILE             # ends when the window closes, with 1 if you quit without a save
+monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood
+monacula --shot PNG FILE         # a picture, no window
+monacula --version               # with the commit
 ```
+
+There is one app for each user: a second start hands its files to the one that runs.
+
+## Get it
+
+There is no release yet. [Each run of this job](https://github.com/Mark-Life/monacula/actions/workflows/app.yml) with a green mark has the files under "downloads", if you are signed in to GitHub. `SHA256SUMS` is with them. Nothing is signed, so the first start needs a word from you:
+
+| | First start |
+|---|---|
+| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, open it. macOS refuses. Then System Settings, Privacy & Security, at the bottom **Open Anyway**, and your password. Once for each version. Control and click does not help any more. Without a browser there may be no question: `gh run download -n downloads -R Mark-Life/monacula` (not tried) |
+| **Windows** 10 or 11. `Monacula-windows-x64.zip` | "Windows protected your PC": **More info**, **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
+| **Linux**, x86-64, Debian 13, Ubuntu 24.04 or newer. `Monacula-linux-x64.tar.gz` | Nothing asks. `tar xzf`, then `./monacula` in the folder. If a library or the Vulkan driver is missing, it says which, and how to install it |
+
+Windows and Linux need a processor with AVX2, from about 2013 on. An older one gets a message.
 
 - **Quit asks nothing.** Unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
@@ -55,10 +70,11 @@ macOS 15 or newer, arm64. It needs Blood 0.0.28 and Clang.
 
 ```sh
 sh app/mac/bundle.sh              # Monacula.app in .deps/app
+sh app/mac/bundle.sh --zip        # a file for others
 sh app/mac/bundle.sh --install    # puts it into /Applications instead
 ```
 
-The number in brackets under "About Monacula" is the count of commits it was built from. The signature is made on your Mac and holds only there. For others the app needs a real one.
+"About Monacula" shows the commit it was built from, and in brackets the count of commits. The signature is made on your Mac and holds only there. For others the app needs a real one.
 
 **From the terminal.** "Install the Terminal Command" in the menu Monacula puts `monacula` into the first of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` that you may write to. It never does so by itself. `--install-command FOLDER` takes another folder.
 
@@ -83,12 +99,37 @@ The app stays when its last window closes, so the next file is there sooner. Com
 
 ## Linux and Windows
 
-They build and run in the same way; what Linux needs: [docs/demo.md](../docs/demo.md#linux). Files come from the command line only, and each start is a program of its own. It ends with its last window.
+The folder can lie anywhere, and nothing is installed. The app ends with its last window.
+
+**Open With.** `monacula --register`, or "Add to Open With" in the list of commands, puts it there for you alone. `--unregister` takes it out. No default changes. On Linux it is an entry among your apps without kinds of files, because a desktop could take the app as the default for a kind that has no other: you find it behind "Other application".
+
+**From the terminal.** On Windows the command is `bin\monacula.exe`, on Linux `monacula` in the folder. A link to it in a folder of your `PATH` works too.
 
 ```sh
-sh app/check.sh .deps/monacula    # Linux: type, save, compare the bytes, kill the app, start again
-pwsh app/check.ps1 monacula.exe   # the same on Windows
+git config --global core.editor "monacula --wait"
 ```
+
+**Dialogs.** On Linux those of the desktop, through its portal. Without one a box asks for the path.
+
+**Not there yet.** Linux: files dropped on a window, and under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for both.
+
+## Build it
+
+It needs Blood 0.0.28 and Clang. For Linux also [these packages](../docs/demo.md#linux); for Windows Git Bash and the Windows SDK.
+
+```sh
+sh app/mac/bundle.sh --zip                                   # macOS
+sudo sh tools/wgpu.sh --static && sh app/linux/package.sh    # Linux
+bash app/windows/package.sh                                  # Windows
+```
+
+`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it.
+
+| Check | |
+|---|---|
+| `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands |
+| `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With" |
+| `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
 
 ## How long the start takes
 
@@ -102,6 +143,6 @@ Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).
 
 ## The name and the icon
 
-`name.blood` holds the name, the command, the id and the version. The script reads them from there.
+`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build.
 
 The icon is drawn by `bun app/icon/draw.ts`.

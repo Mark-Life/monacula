@@ -126,9 +126,9 @@ try {
   Keys '^w'; Want 'saved and closed, the others stay' 'ended with 0, new old, True' "$(Ended $p), $(Disk 'wait.txt'), $((Titles).Count -gt 9)"
   Push-Location $work; git init -q repo; git -C repo -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m 'old words'
   $editor = "'" + ($command -replace '\\', '/') + "' --wait"
-  $p = Start-Process git -ArgumentList '-C', 'repo', '-c', 'user.name=a', '-c', 'user.email=a@example.com', '-c', "core.editor=`"$editor`"", 'commit', '-q', '--allow-empty', '--amend' -PassThru -WindowStyle Hidden; $null = $p.Handle
+  $p = Start-Process git -ArgumentList '-C', 'repo', '-c', 'user.name=a', '-c', 'user.email=a@example.com', '-c', "core.editor=`"$editor`"", 'commit', '-q', '--allow-empty', '--amend' -PassThru -WindowStyle Hidden -RedirectStandardError "$work\git.txt"; $null = $p.Handle
   To 'COMMIT_EDITMSG'; Keys 'mine: ', '^s'; Start-Sleep 1; Keys '^w'
-  Want 'git commit with it' 'ended with 0, mine: old words' "$(Ended $p), $(git -C repo log -1 --format=%s)"; Pop-Location
+  Want 'git commit with it' 'ended with 0, mine: old words' "$(Ended $p), $(git -C repo log -1 --format=%s)$(Disk 'git.txt')"; Pop-Location
   'through a pipe' | & $command -; Soon { (Front) -like '*Untitled' }
   Want 'a pipe' ([char]0x2022 + ' Untitled') (Front); Keys '^w', '{DOWN}', '{ENTER}'; Start-Sleep 1
   $p = Start-Command "--wait `"$work\wait.txt`""; To 'wait.txt'; Keys 'lost '; Quit
