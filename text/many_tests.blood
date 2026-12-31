@@ -96,7 +96,7 @@ priv fn session(start: u64, only_put_in: bool) {
             let r = places(mut seed, t.len(), 1)[0]
             let x = t.edit(if only_put_in { monacula.text.Range { from: r.from, to: r.from } } else { r }, b).change
             others += b.len()
-            if later.len() > 0 { let n = later.len() - 1; later[n].push(monacula.text.Shift.of(x)) }
+            if later.len() > 0 { let n = later.len() - 1; later[n] = monacula.text.both(later[n], monacula.text.shifts_of([x])) }
         }
     }
     let before = all(t)
@@ -105,11 +105,9 @@ priv fn session(start: u64, only_put_in: bool) {
     loop {
         let .Some(u) = own.try_pop() else { break }
         let mine = later.try_pop() ?? []
-        mine.append_copy(shifts)
-        for x in mut mine { u = u.over(mut x) }
-        let e = t.undo_all(move u)
+        shifts = monacula.text.both(mine, shifts)
+        let e = t.undo_all(u.over(mut shifts))
         redo.push(move e.undo)
-        shifts = move mine
     }
     let left = std.bytes.of_str(all(t))
     for c in left { assert c < '0' || c > '9' }
@@ -129,9 +127,67 @@ test "undo past any changes of others leaves nothing of ours, and redo gives the
 test "undo inside of a part that others have changed" {
     let t = monacula.text.Text.of(std.bytes.of_str("one two"))
     let u = t.edit_all([monacula.text.Cut { at: monacula.text.Range { from: 0, to: 3 }, from: 0, to: 5 }], std.bytes.of_str("abcde")).undo
-    let x = monacula.text.Shift.of(t.edit(monacula.text.Range { from: 2, to: 3 }, std.bytes.of_str("XY")).change)
-    let _ = t.undo_all(u.over(mut x))
-    assert all(t) == "oneXY two" && x == (monacula.text.Shift { from: 3, to: 3, len: 2 })
+    let xs = monacula.text.shifts_of([t.edit(monacula.text.Range { from: 2, to: 3 }, std.bytes.of_str("XY")).change])
+    let _ = t.undo_all(u.over(mut xs))
+    assert all(t) == "oneXY two" && xs == [monacula.text.Shift { from: 3, to: 3, len: 2 }]
+}
+
+/// `new` is `old` with other bytes at `xs`. Gives those bytes. The list has to be in order.
+priv fn put_in(old: str, new: str, xs: Vec<monacula.text.Shift>) -> Vec<str> {
+    let (out, at, to): (Vec<str>, u64, u64) = ([], 0, 0)
+    for x in xs {
+        assert x.from >= at && x.to >= x.from && old[at..x.from] == new[to..to + x.from - at]
+        to += x.from - at
+        out.push(new[to..to + x.len].clone())
+        to += x.len
+        at = x.to
+    }
+    assert old[at..old.len()] == new[to..new.len()]
+    out
+}
+
+test "changes of others as one list lead from text to text, before the undo and after it" (start: u64) {
+    let seed = start * 17 + 5
+    let first = letters(mut seed, 'a', 5 + next(mut seed, 40))
+    let t = monacula.text.Text.of(first.clone())
+    let zero = all(t)
+    let b = letters(mut seed, '0', next(mut seed, 4))
+    let cuts: Vec<monacula.text.Cut> = []
+    for r in places(mut seed, t.len(), 5) { cuts.push(monacula.text.Cut { at: r, from: 0, to: b.len() }) }
+    let u = t.edit_all(cuts, b).undo
+    let one = all(t)
+    let xs: Vec<monacula.text.Shift> = []
+    for _ in 0..next(mut seed, 9) {
+        let new = letters(mut seed, 'A', next(mut seed, 4))
+        let more: Vec<monacula.text.Cut> = []
+        for r in places(mut seed, t.len(), 1 + next(mut seed, 3)) { more.push(monacula.text.Cut { at: r, from: 0, to: new.len() }) }
+        xs = monacula.text.both(xs, monacula.text.shifts_of(t.edit_all(more, new).changes))
+    }
+    let theirs = put_in(one, all(t), xs)
+    let _ = t.undo_all(u.over(mut xs))
+    assert put_in(zero, all(t), xs) == theirs
+}
+
+test "deleting to one side becomes one undo, from the left and from the right" {
+    let t = monacula.text.Text.of(std.bytes.of_str("abcdef-ghijkl"))
+    let whole: Vec<monacula.text.Undos> = []
+    // Behind `c` and `i`: two to the left, one to the right, one to the left.
+    for r in [(2u64, 9u64), (1, 7), (1, 6), (0, 4)] {
+        let cut = [monacula.text.Cut { at: monacula.text.Range { from: r.0, to: r.0 + 1 } }, monacula.text.Cut { at: monacula.text.Range { from: r.1, to: r.1 + 1 } }]
+        let e = t.edit_all(cut, [])
+        if whole.is_empty() { whole.push(move e.undo) } else { assert whole[0].join(e.undo) }
+    }
+    assert all(t) == "ef-kl" && whole[0].count() == 2
+    let far = t.edit_all([monacula.text.Cut { at: monacula.text.Range { from: 1, to: 2 } }, monacula.text.Cut { at: monacula.text.Range { from: 3, to: 4 } }], []).undo
+    assert !whole[0].join(far)
+    let _ = t.undo_all(move far)
+    let _ = t.undo_all(whole[0].clone())
+    assert all(t) == "abcdef-ghijkl"
+    // Pieces of two places whose bytes lie side by side stay two.
+    let two = t.edit_all([monacula.text.Cut { at: monacula.text.Range { from: 1, to: 2 } }, monacula.text.Cut { at: monacula.text.Range { from: 3, to: 4 } }], []).undo
+    assert two.join(t.edit_all([monacula.text.Cut { at: monacula.text.Range { from: 0, to: 1 } }, monacula.text.Cut { at: monacula.text.Range { from: 1, to: 2 } }], []).undo)
+    let _ = t.undo_all(move two)
+    assert all(t) == "abcdef-ghijkl"
 }
 
 /// The number of a version, counted back from the last one.

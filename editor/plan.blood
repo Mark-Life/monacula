@@ -6,7 +6,9 @@ struct Plan {
     bytes: Vec<u8> = []
     carets: Vec<monacula.view.Caret> = []
     /// Brackets and quotes that this puts in by itself, in the new text.
-    closers: Vec<u64> = []
+    closers: Vec<Pair> = []
+    /// The number of the main caret, if it is another one than before.
+    main: Option<u64> = .None
     /// How far the new text runs ahead behind the last cut, and the end of that.
     by: u64 = 0
     least: u64 = 0
@@ -52,16 +54,27 @@ fn Plan.place(p: Plan, at: u64) -> u64 { std.num.max(at, p.least) + p.by }
 
 fn Plan.stand(mut p: Plan, at: u64) { p.carets.push(monacula.view.Caret.of(at, at)) }
 
-/// Places that move with the text around them: one right behind new bytes goes on, one in bytes that go is lost.
-@overflow(wrap)
-fn follow(places: Vec<u64>, cuts: [monacula.text.Cut]) -> Vec<u64> {
-    let out: Vec<u64> = Vec.with_capacity(places.len())
-    let (k, by) = (0u64, 0u64)
-    for at in places {
-        while k < cuts.len && cuts[k].at.to <= at { by += cuts[k].to - cuts[k].from - (cuts[k].at.to - cuts[k].at.from); k += 1 }
-        if k >= cuts.len || at < cuts[k].at.from { out.push(at + by) }
-    }
+/// The places of an opening sign and of the closing one that came with it.
+@derive(Copy, Eq)
+struct Pair { open: u64, close: u64 }
+
+/// Pairs move with the text around them. One that loses a sign is gone.
+fn follow(pairs: Vec<Pair>, cuts: [monacula.text.Cut]) -> Vec<Pair> {
+    let out: Vec<Pair> = Vec.with_capacity(pairs.len())
+    // One walk for each side: pairs in pairs have their opening signs the other way round.
+    let (a, b) = (Walk {}, Walk {})
+    for x in pairs { if a.byte(cuts, x.open) is .Some(open) { if b.byte(cuts, x.close) is .Some(close) { out.push(Pair { open, close }) } } }
     out
+}
+
+/// Pairs without a caret in them are left for good.
+fn Editor.leave(mut e: Editor, p: monacula.view.Pane) {
+    if e.closers.is_empty() { return }
+    let all = p.carets().list
+    e.closers.retain() { x =>
+        let k = std.slice.partition_point(all.view_of()) { y => y.at.to <= x.open }
+        k < all.len() && all[k].at.from <= x.close
+    }
 }
 
 /// Carets through cuts at the same places or elsewhere, as `Pane.moved` does it: one at the start of a cut stays, one in it goes to its end.
@@ -76,6 +89,14 @@ fn Plan.carry(mut p: Plan, carets: Vec<monacula.view.Caret>) {
 
 @derive(Copy)
 priv struct Walk { k: u64 = 0, by: u64 = 0 }
+
+/// Where a byte is after the cuts. None if one of them took it.
+@overflow(wrap)
+priv fn Walk.byte(mut w: Walk, cuts: [monacula.text.Cut], at: u64) -> Option<u64> {
+    while w.k < cuts.len && cuts[w.k].at.to <= at { let x = cuts[w.k]; w.by += x.to - x.from - (x.at.to - x.at.from); w.k += 1 }
+    while w.k > 0 && cuts[w.k - 1].at.to > at { let x = cuts[w.k - 1]; w.by -= x.to - x.from - (x.at.to - x.at.from); w.k -= 1 }
+    if w.k < cuts.len && cuts[w.k].at.from <= at { .None } else { .Some(at + w.by) }
+}
 
 @overflow(wrap)
 priv fn Walk.place(mut w: Walk, cuts: [monacula.text.Cut], at: u64) -> u64 {

@@ -31,10 +31,11 @@ pub struct Editor {
     /// Moves and copies, but changes nothing.
     pub read_only: bool = false
     history: History = History {}
-    /// Closing brackets and quotes that came by themselves, in order. Only these are typed over.
-    closers: Vec<u64> = []
-    /// What `Act.Kill` took last.
-    killed: str = ""
+    /// Pairs whose closing sign came by itself, in the order of these signs, as long as a caret stands in them. Only these are typed over.
+    closers: Vec<Pair> = []
+    /// What was copied last with more than one selection, and what `Act.Kill` took last.
+    copied: Clip = Clip {}
+    killed: Clip = Clip {}
     /// `Act.AddNext` began with a caret in a word, so it looks for whole words.
     whole: bool = false
     found_indent: Option<Indent> = .None
@@ -61,8 +62,9 @@ pub fn Editor.on(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.
         .Do { act, extend } => e.act(mut c, mut p, look, act, extend, now, mut out)
         .Compose { .. } if e.read_only => ()
         _ => {
-            if x is .Down { .. } | .Add { .. } | .Column { .. } { e.closers.clear(); e.whole = false }
+            if x is .Down { .. } | .Add { .. } | .Column { .. } { e.whole = false }
             p.apply(c, look, x)
+            e.leave(p)
         }
     }
     out
@@ -81,22 +83,23 @@ pub fn Editor.run(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view
     e.on(mut c, mut p, look, .Do { act, extend: false }, now)
 }
 
-priv fn Editor.act(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act, extend: bool, now: u64, mut out: Reply) {
+priv fn Editor.act(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, asked: monacula.view.Act, extend: bool, now: u64, mut out: Reply) {
+    let act = if e.read_only && asked == .Cut { monacula.view.Act.Copy } else { asked }
     if act is .Copy | .CopyAll | .Paste {
         if act == .Paste { if !e.read_only { out.need = .Paste }; return }
-        let s = if act == .CopyAll { monacula.view.whole_text(c) } else { p.selected(c) }
+        let s = if act == .CopyAll { monacula.view.whole_text(c) } else { e.selected(c, p) }
         if act == .CopyAll || !s.is_empty() { out.need = .Copy(move s) }
         return
     }
-    if act is .AddNext | .AddAll { e.closers.clear(); e.add_same(c, mut p, look, act == .AddAll); return }
+    if act is .AddNext | .AddAll { e.add_same(c, mut p, look, act == .AddAll); e.leave(p); return }
     e.whole = false
-    if !changes(act) { if act != .Nothing { e.closers.clear() }; p.apply(c, look, .Do { act, extend }); return }
+    if !changes(act) { p.apply(c, look, .Do { act, extend }); e.leave(p); return }
     if e.read_only { return }
     if act is .Undo | .Redo { e.turn(mut c, mut p, look, act == .Redo, mut out) } else if act == .Space { e.write(mut c, mut p, look, " ", now, mut out) } else if act == .Yank {
-        let s = e.killed.clone()
-        e.put_pieces(mut c, mut p, look, s, mut out)
+        let x = e.killed.clone()
+        e.put_pieces(mut c, mut p, look, x, mut out)
     } else {
-        if act == .Cut { let s = p.selected(c); if s.is_empty() { return }; out.need = .Copy(move s) }
+        if act == .Cut { let s = e.selected(c, p); if s.is_empty() { return }; out.need = .Copy(move s) }
         let plan = e.plan(c, mut p, look, act)
         e.make(mut c, mut p, look, move plan, if erases(act) { .Erase } else { .Alone }, [], now, mut out)
     }
@@ -124,7 +127,7 @@ priv fn Editor.plan(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.P
         .LinesUp | .LinesDown => move_lines(c.text(), all, act == .LinesUp)
         .CopyLinesUp | .CopyLinesDown => copy_lines(c.text(), all, act == .CopyLinesUp)
         .JoinLines => join_lines(c.text(), all)
-        .DeleteLines => delete_lines(c.text(), all)
+        .DeleteLines => delete_lines(c.text(), all, p.carets().main)
         .TrimBlanks => trim_blanks(c.text(), all)
         .EndWithBreak => end_with_break(c.text(), all)
         _ => e.erase(c, mut p, look, all, act)
@@ -134,9 +137,9 @@ priv fn Editor.plan(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.P
 /// Carries out a plan as one change, or as a part of the group of undo before it.
 fn Editor.make(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, move plan: Plan, how: How, typed: [u8], now: u64, mut out: Reply) {
     let before = p.carets()
-    let after = monacula.view.Carets { list: std.mem.take(mut plan.carets), main: before.main }
-    if e.closers.len() > 0 && how != .Alone { e.closers = follow(e.closers, plan.cuts) } else { e.closers.clear() }
-    if plan.closers.len() > 0 { e.closers.append_copy(plan.closers); e.closers.sort() }
+    let after = monacula.view.Carets { list: std.mem.take(mut plan.carets), main: plan.main ?? before.main }
+    if e.closers.len() > 0 { e.closers = follow(e.closers, plan.cuts) }
+    if plan.closers.len() > 0 { e.closers.append_copy(plan.closers); e.closers.sort_by_key() { x => x.close } }
     if plan.cuts.is_empty() {
         p.set_carets(move after)
         e.history.went(before, p.carets())
@@ -145,6 +148,7 @@ fn Editor.make(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pa
     let rev = c.text().rev()
     let undo = e.change(mut c, mut p, look, plan.cuts, plan.bytes, mut out)
     p.set_carets(move after)
+    if how != .Type { e.leave(p) }
     e.history.did(move undo, rev, c.text().rev(), move before, p.carets(), how, typed, now, e.options.pause)
     e.history.fit(e.options.memory)
 }
@@ -165,8 +169,7 @@ priv fn Editor.change(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.
 
 priv fn Editor.turn(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, again: bool, mut out: Reply) {
     e.closers.clear()
-    let .Some(r) = e.history.turn(mut c, again) else { return }
-    p.moved_all(c, look, r.0)
+    let .Some(r) = e.history.turn(mut c, mut p, look, again) else { return }
     p.set_carets(r.1.clone())
     out.changes.append_copy(r.0)
 }
@@ -180,17 +183,22 @@ pub fn Editor.memory(e: Editor) -> u64 { e.history.memory() }
 
 /// Call after each change that did not come from this editor: a stream, an agent, a formatter. It calls `Pane.moved`.
 /// Own steps stay: an undo takes back what the user did and leaves what others wrote.
-pub fn Editor.heard(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.text.Change) {
-    e.history.heard(x)
-    if e.closers.len() > 0 { e.closers = follow(e.closers, [monacula.text.Cut { at: monacula.text.Range { from: x.from, to: x.old_to }, from: 0, to: x.new_to - x.from }]) }
-    p.moved(c, look, x)
+pub fn Editor.heard(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.text.Change) { e.heard_all(c, mut p, look, [x]) }
+
+/// The same for all changes of one `Code.edit_all`, right after it. One pass, where `heard` would work for each.
+pub fn Editor.heard_all(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, xs: [monacula.text.Change]) {
+    if xs.len == 0 { return }
+    e.history.heard(xs)
+    if e.closers.len() > 0 { e.closers = follow(e.closers, cuts_of(monacula.text.shifts_of(xs))) }
+    p.moved_all(c, look, xs)
 }
 
-/// Text from the clipboard, as one step. Its line breaks become those of the file. Each caret gets a line of it if there are as many lines as carets, else each gets all.
+/// Text from the clipboard, as one step. Its line breaks become those of the file. Each caret gets a piece of it if it was copied here from as many selections, or a line if there are as many lines as carets, else all.
 pub fn Editor.paste(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, text: str) -> Reply {
     let out = Reply {}
     if e.read_only || text.is_empty() { return out }
-    e.put_pieces(mut c, mut p, look, text, mut out)
+    let x = if e.copied.text == text { e.copied.clone() } else { Clip { text: text.clone() } }
+    e.put_pieces(mut c, mut p, look, x, mut out)
     p.reveal(c, look)
     out
 }

@@ -69,6 +69,50 @@ test "what others write stays through undo and redo, wherever it is" {
     assert b.shows() == "ONE\ntwoXY|\nend" || b.shows() == "ONE\ntwo|XY\nend"
 }
 
+test "a group of many steps at many carets: folds come back too" {
+    let block = "if (x) {\n  y\n}\nz\n"
+    let folded = [monacula.view.Fold { line: 200, last: 201 }]
+    for letters in ["f(a)", "[(x", "a b"] {
+        let b = monacula.editor.box.box("ts", "${std.text.repeat("a|\n", 200)}$block")
+        let was = b.shows()
+        b.p.toggle_fold(b.c, monacula.editor.box.look(), 200)
+        assert b.p.folds() == folded
+        b.type_in(letters)
+        b.act(.Enter)
+        b.act(.DeleteLeft)
+        b.act(.DeleteLeft)
+        while b.e.can_undo() { b.act(.Undo); assert b.p.folds().len == 1 }
+        assert b.shows() == was && b.p.folds() == folded
+        while b.e.can_redo() { b.act(.Redo) }
+        while b.e.can_undo() { b.act(.Undo) }
+        assert b.shows() == was && b.p.folds() == folded
+    }
+    // Backspace at one caret, 300 lines away.
+    let b = monacula.editor.box.box("ts", "${std.text.repeat("\n", 400)}|zz\n$block")
+    for _ in 0..300u64 { b.act(.DeleteLeft) }
+    b.p.toggle_fold(b.c, monacula.editor.box.look(), 101)
+    assert b.p.folds() == [monacula.view.Fold { line: 101, last: 102 }]
+    b.act(.Undo)
+    assert b.p.folds() == [monacula.view.Fold { line: 401, last: 402 }] && !b.e.can_undo()
+}
+
+test "very many changes of others at many carets, one by one and all at once" {
+    for once in [false, true] {
+        let b = monacula.editor.box.box("ts", std.text.repeat("abc|\n", 400))
+        b.type_in("x")
+        let cuts: Vec<monacula.text.Cut> = []
+        for i in 0..400u64 { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: i * 5, to: i * 5 + 1 }, from: 0, to: 2 }) }
+        if once {
+            let x = b.c.edit_all(cuts, std.bytes.of_str("AB"))
+            b.e.heard_all(b.c, mut b.p, monacula.editor.box.look(), x.changes)
+        } else { for i in 0..400u64 { b.other((399 - i) * 5, (399 - i) * 5 + 1, "AB") } }
+        b.act(.Undo)
+        assert b.shows() == std.text.repeat("ABbc|\n", 400)
+        b.act(.Redo)
+        assert b.shows() == std.text.repeat("ABbcx|\n", 400)
+    }
+}
+
 test "a step that others have deleted is passed over" {
     let b = monacula.editor.box.box("ts", "a\n|")
     b.type_in("x")

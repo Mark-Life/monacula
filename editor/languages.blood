@@ -69,15 +69,18 @@ fn raises_by_colon(lang: monacula.colors.Lang) -> bool { holds("python gdscript 
 
 /// Follows a text from its start and knows which language each line is in, for those that hold others: a script or a style in a page, a fence in Markdown.
 /// It looks at the letters, not at the states of the lexer, which has only a number for some of them.
-struct Hosts { own: monacula.colors.Lang, kind: Host, inner: monacula.colors.Lang = monacula.colors.PLAIN, end: str = "", line: u64 = 0 }
+struct Hosts { own: monacula.colors.Lang, kind: Host, inner: monacula.colors.Lang = monacula.colors.PLAIN, end: str = "", front: bool = false, line: u64 = 0 }
 
 @derive(Copy, Eq)
 enum Host { None, Page, Fences }
 
 fn Hosts.of(lang: monacula.colors.Lang) -> Hosts {
     let name = lang.name()
-    Hosts { own: lang, kind: if holds("html vue svelte astro angular-html marko", name) { .Page } else if holds("markdown mdx", name) { .Fences } else { .None } }
+    Hosts { own: lang, kind: if holds("html vue svelte astro angular-html marko", name) { .Page } else if holds("markdown mdx", name) { .Fences } else { .None }, front: name == "astro" }
 }
+
+/// What a page holds: how a part starts and ends, and its language, if it is another one.
+priv const PARTS: [(str, str, str); 3] = [("<!--", "-->", ""), ("<script", "</script", "javascript"), ("<style", "</style", "css")]
 
 priv fn named(s: str) -> monacula.colors.Lang { monacula.colors.Lang.named(s) ?? monacula.colors.PLAIN }
 
@@ -89,7 +92,7 @@ fn Hosts.at(mut h: Hosts, t: monacula.text.Text, n: u64) -> monacula.colors.Lang
     while h.line <= n {
         let l = t.line(h.line)
         b.clear()
-        t.read(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + 1024) }, mut b)
+        t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
         before = h.end.is_empty()
         h.pass(b)
         h.line += 1
@@ -113,14 +116,28 @@ priv fn Hosts.pass(mut h: Hosts, b: [u8]) {
         } else if word.is_empty() && s[k..n].starts_with(h.end) { h.end = "" }
         return
     }
-    if std.bytes.find_byte(b, 0, b.len, '<') == b.len { return }
+    // Astro: code between two lines `---` at the top.
+    if h.front && k < b.len {
+        let bar = std.text.trim(std.text.from_utf8_lossy(b)) == "---"
+        if h.end == "---" { if bar { h.end = ""; h.front = false }; return }
+        h.front = bar
+        if bar { h.end = "---"; h.inner = named("typescript"); return }
+    }
+    if std.bytes.find_byte(b, 0, b.len, if h.end == "-->" { '>' } else { '<' }) == b.len { return }
     let s = std.text.ascii_lower_str(std.text.from_utf8_lossy(b))
-    if !h.end.is_empty() { if std.text.contains(s, h.end) { h.end = "" }; return }
-    for x in [("<script", "</script", "javascript"), ("<style", "</style", "css")] {
-        let at = std.text.find(s, x.0) catch { _ => continue }
-        if std.text.contains(s[at..s.len()], x.1) { continue }
-        h.end = x.1.clone()
-        h.inner = monacula.colors.Lang.named(x.2) ?? monacula.colors.PLAIN
-        for lang in ["typescript", "ts", "tsx", "jsx", "scss", "sass", "less", "stylus"] { if std.text.contains(s, "lang=\"$lang\"") || std.text.contains(s, "lang='$lang'") { h.inner = named(lang) } }
+    let at: u64 = 0
+    while at < s.len() {
+        if !h.end.is_empty() {
+            at = (std.text.find_from(s, h.end, at) catch { _ => return }) + h.end.len()
+            h.end = ""
+            continue
+        }
+        let first = s.len()
+        for x in PARTS { let k = std.text.find_from(s, x.0, at) catch { _ => continue }; if k < first { first = k; h.end = x.1.clone(); h.inner = if x.2.is_empty() { h.own } else { named(x.2) } } }
+        if first == s.len() { return }
+        at = first + 4
+        if h.end == "-->" { continue }
+        let tag = s[first..std.text.find_from(s, ">", first) catch { _ => s.len() }]
+        for lang in ["typescript", "ts", "tsx", "jsx", "scss", "sass", "less", "stylus"] { if std.text.contains(tag, "lang=\"$lang\"") || std.text.contains(tag, "lang='$lang'") { h.inner = named(lang) } }
     }
 }

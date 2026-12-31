@@ -4,7 +4,7 @@ namespace monacula.editor
 @derive(Copy)
 priv struct Row { from: u64, to: u64, own: u64, signs: Signs, on: bool, group: u64 }
 
-/// If each line with text is a comment, the signs go. Else each gets them, at the smallest indent of its block.
+/// If each line that can be one is a comment, the signs go. Else each gets them, at the smallest indent of its block.
 fn comment(c: monacula.code.Code, all: Vec<monacula.view.Caret>) -> Plan {
     let t = c.text()
     let hosts = Hosts.of(c.lang())
@@ -25,7 +25,6 @@ fn comment(c: monacula.code.Code, all: Vec<monacula.view.Caret>) -> Plan {
             if own == l.to - l.from { continue }
             let (open, close) = (s.from(), s.to())
             let to = if s.is_line() { l.to } else { trimmed(t, l) }
-            low = std.num.min(low, own)
             b.clear()
             t.read(monacula.text.Range { from: l.from + own, to: std.num.min(to, l.from + own + open.len()) }, mut b)
             let on = b.view_of() == std.bytes.of_str(open)
@@ -33,7 +32,11 @@ fn comment(c: monacula.code.Code, all: Vec<monacula.view.Caret>) -> Plan {
                 b.clear()
                 t.read(monacula.text.Range { from: std.num.max(l.from + own, to.saturating_sub(close.len())), to }, mut b)
                 on = on && b.view_of() == std.bytes.of_str(close) && to - l.from - own >= open.len() + close.len()
+                // A comment in the line would end the new one too early: such a line stays as it is and has no say.
+                let inner = bytes_of(t, if on { l.from + own + open.len() } else { l.from }, if on { to - close.len() } else { to })
+                if std.text.contains(std.text.from_utf8_lossy(inner), close) { continue }
             }
+            low = std.num.min(low, own)
             rows.push(Row { from: l.from, to, own, signs: s, on, group: lowest.len() })
         }
         lowest.push(low)
@@ -54,8 +57,6 @@ priv fn trimmed(t: monacula.text.Text, l: monacula.text.Line) -> u64 {
 priv fn Plan.cover(mut p: Plan, t: monacula.text.Text, x: Row, at: u64) {
     let (open, close) = ("${x.signs.from()} ", " ${x.signs.to()}")
     if x.signs.is_line() { let _ = p.put(monacula.text.Range { from: at, to: at }, std.bytes.of_str(open)); return }
-    // A comment in the line would end the new one too early.
-    if std.text.contains(std.text.from_utf8_lossy(bytes_of(t, x.from, x.to)), x.signs.to()) { return }
     let _ = p.put(monacula.text.Range { from: at, to: at }, std.bytes.of_str(open))
     let _ = p.put(monacula.text.Range { from: x.to, to: x.to }, std.bytes.of_str(close))
 }

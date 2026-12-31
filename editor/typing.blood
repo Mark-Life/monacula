@@ -67,6 +67,11 @@ priv fn is_words(k: monacula.colors.Kind) -> bool { k.is_string() || k.is_commen
 fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
 priv fn starts_words(t: monacula.text.Text, at: u64) -> bool { let b = byte_at(t, at); is_quote(b) || b == '/' || b == '#' || b == '<' }
 
+/// Is this place in a string or a comment? None if the colors there are not ready.
+priv fn Editor.is_quiet(e: Editor, c: monacula.code.Code, at: u64) -> Option<bool> {
+    if c.is_sure(c.text().line_of(at)) { .Some(in_words(c, at)) } else if holds_place(e.closers, at) && is_quote(byte_at(c.text(), at)) { .Some(true) } else { .None }
+}
+
 /// Text from the keyboard or an input method, at all carets.
 fn Editor.write(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, s: str, now: u64, mut out: Reply) {
     e.whole = false
@@ -77,7 +82,7 @@ fn Editor.write(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.P
     let quote = is_quote(b)
     let pairs = s.len() == 1 && ((opens(b) && (o.close_brackets || o.wrap)) || (quote && (o.close_quotes || o.wrap) && is_quote_in(c.lang(), b)))
     let over = s.len() == 1 && o.type_over && e.closers.len() > 0 && (closes(b) || quote)
-    let plan = if pairs || over || (s.len() == 1 && closes(b) && o.indent_lines) { e.write_signs(c, look, all, b, pairs, over) } else {
+    let plan = if pairs || over || (s.len() == 1 && closes(b) && o.indent_lines) { e.write_signs(c, look, p.carets(), b, pairs, over) } else {
         let plan = Plan {}
         plan.cuts.reserve(all.len())
         plan.carets.reserve(all.len())
@@ -88,45 +93,47 @@ fn Editor.write(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.P
     e.make(mut c, mut p, look, move plan, .Type, std.bytes.of_str(s), now, mut out)
 }
 
-/// One bracket or quote.
-priv fn Editor.write_signs(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>, b: u8, pairs: bool, over: bool) -> Plan {
+/// One bracket or quote. Where the colors are not ready, the main caret decides, so that all carets do the same.
+priv fn Editor.write_signs(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: monacula.view.Carets, b: u8, pairs: bool, over: bool) -> Plan {
     let t = c.text()
     let o = e.options
     let plan = Plan {}
     let (one, two) = ([b], [b, closer_of(b)])
-    let used: Vec<u64> = []
-    for x in all {
+    let used: Vec<Pair> = []
+    let here = all.list[all.main].at.from
+    let main_in_words = e.is_quiet(c, here) ?? in_words(c, here)
+    for x in all.list {
         let at = x.at.to
         if over && x.is_empty() && holds_place(e.closers, at) && byte_at(t, at) == b {
-            used.push(at)
+            used.push(Pair { open: at, close: at })
             plan.stand(plan.place(at + 1))
             continue
         }
-        let quiet = pairs && !in_words(c, x.at.from)
-        if quiet && !x.is_empty() && o.wrap {
+        let code = !(e.is_quiet(c, x.at.from) ?? main_in_words)
+        if pairs && code && !x.is_empty() && o.wrap {
             let from = plan.put(monacula.text.Range { from: x.at.from, to: x.at.from }, one) + 1
             let to = plan.put(monacula.text.Range { from: at, to: at }, [closer_of(b)])
             plan.carets.push(if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) })
             continue
         }
         let (left, right) = (if x.at.from > 0 { byte_at(t, x.at.from - 1) } else { 0 }, byte_at(t, at))
-        let closed = if opens(b) { o.close_brackets && (quiet || (left == '$' && b == '{' && pairs)) } else { quiet && o.close_quotes && !is_word(left) && left != b && !is_word(right) }
+        let closed = if opens(b) { pairs && o.close_brackets && (code || (left == '$' && b == '{')) } else { pairs && code && o.close_quotes && !is_word(left) && left != b && !is_word(right) }
         if closed && is_free(right) {
             let from = plan.put(x.at, two)
             plan.stand(from + 1)
-            plan.closers.push(from + 1)
+            plan.closers.push(Pair { open: from, close: from + 1 })
             continue
         }
-        let start = if closes(b) && x.is_empty() && o.indent_lines { e.closing_line(c, look, at) ?? x.at.from } else { x.at.from }
+        let start = if closes(b) && x.is_empty() && o.indent_lines && code { e.closing_line(c, look, at) ?? x.at.from } else { x.at.from }
         let from = plan.put(monacula.text.Range { from: start, to: at }, one)
         plan.stand(from + 1)
     }
-    if used.len() > 0 { e.closers.retain() { at => !holds_place(used, at) } }
+    if used.len() > 0 { e.closers.retain() { x => !holds_place(used, x.close) } }
     plan
 }
 
-/// `places` are in order.
-priv fn holds_place(places: Vec<u64>, at: u64) -> bool { let k = std.slice.partition_point(places.view_of()) { x => x < at }; k < places.len() && places[k] == at }
+/// Is there a closing sign at `at`?
+priv fn holds_place(pairs: Vec<Pair>, at: u64) -> bool { let k = std.slice.partition_point(pairs.view_of()) { x => x.close < at }; k < pairs.len() && pairs[k].close == at }
 
 /// May a closing sign come before this byte? Not before a word: the user puts a bracket around it by hand.
 priv fn is_free(b: u8) -> bool { b <= ' ' || closes(b) || b == ',' || b == ';' || b == ':' || b == '>' || b == '<' || is_quote(b) }
@@ -181,14 +188,14 @@ fn cut_out(all: Vec<monacula.view.Caret>) -> Plan {
 fn Editor.erase(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, all: Vec<monacula.view.Caret>, act: monacula.view.Act) -> Plan {
     let t = c.text()
     let plan = Plan {}
-    let gone: Vec<u8> = []
+    let gone = Clip {}
     for x in all {
         let r = if x.is_empty() { e.taken(c, look, x.at.from, act) } else { x.at }
-        if act == .Kill { if plan.carets.len() > 0 { gone.push('\n') }; t.read(r, mut gone) }
+        if act == .Kill { gone.add(t, r) }
         if all.len() == 1 { p.deletes(c, r) }
         plan.stand(plan.put(r, []))
     }
-    if act == .Kill { e.killed = std.text.from_utf8_lossy(gone) }
+    if act == .Kill { e.killed = move gone }
     plan
 }
 
@@ -212,43 +219,4 @@ priv fn Editor.taken(mut e: Editor, c: monacula.code.Code, look: monacula.view.L
         _ => if at < l.to { l.to } else { monacula.view.right_of(t, at) }
     }
     monacula.text.Range { from: std.num.min(at, to), to: std.num.max(at, to) }
-}
-
-/// Pieces of the clipboard.
-fn Editor.put_pieces(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, s: str, mut out: Reply) {
-    if s.is_empty() { return }
-    let all = p.carets().list
-    let plan = Plan {}
-    let lines = plan.keep_lines(std.bytes.of_str(s), line_break(c.text()))
-    let whole = monacula.text.Range { from: 0, to: plan.bytes.len() }
-    let each = all.len() > 1 && lines.len() == all.len()
-    for i in 0..all.len() {
-        let r = if each { lines[i] } else { whole }
-        let _ = plan.cut(all[i].at, r.from, r.to)
-        plan.stand(plan.place(all[i].at.to))
-    }
-    e.make(mut c, mut p, look, move plan, .Alone, [], 0, mut out)
-}
-
-/// Keeps the text with `breaks` for its line breaks, and gives its lines. A break at the very end starts no line. Without `breaks` all stays as it is.
-priv fn Plan.keep_lines(mut p: Plan, b: [u8], breaks: Option<str>) -> Vec<monacula.text.Range> {
-    let lines: Vec<monacula.text.Range> = []
-    let i: u64 = 0
-    while i < b.len {
-        let k = std.bytes.find_byte(b, i, b.len, '\n')
-        let end = if k > i && k < b.len && b[k - 1] == '\r' { k - 1 } else { k }
-        let from = p.keep(b[i..end])
-        lines.push(monacula.text.Range { from, to: p.bytes.len() })
-        if k >= b.len { break }
-        if breaks is .Some(s) { p.bytes.push_bytes(std.bytes.of_str(s)) } else { p.bytes.push_bytes(b[end..k + 1]) }
-        i = k + 1
-    }
-    lines
-}
-
-/// How the file breaks its lines: as its first one. None if it has one line.
-fn line_break(t: monacula.text.Text) -> Option<str> {
-    if t.lines() < 2 { return .None }
-    let l = t.line(0)
-    .Some(if l.next - l.to == 2 { "\r\n" } else { "\n" })
 }

@@ -31,6 +31,14 @@ test "brackets and quotes close, are typed over, go around a selection and go aw
     b.act(.Right)
     b.type_in(")")
     assert b.shows() == "()|)"
+    // Moves inside of the pair change nothing.
+    let d = monacula.editor.box.box("ts", "|\n|")
+    d.type_in("f([ab")
+    d.act(.Left)
+    d.act(.DeleteLeft)
+    d.act(.Right)
+    d.type_in("])")
+    assert d.shows() == "f([b])|\nf([b])|"
 }
 
 test "in strings and comments, by the colors, nothing closes" {
@@ -38,7 +46,25 @@ test "in strings and comments, by the colors, nothing closes" {
         ("ts", "// a |", "(", "// a (|"), ("ts", "x = \"a |\"", "(", "x = \"a (|\""), ("ts", "x = \"a\"|", "(", "x = \"a\"(|)"), ("ts", "/* a */|", "(", "/* a */(|)"), ("ts", "/*\n|\n*/", "(", "/*\n(|\n*/")
         ("ts", "/*\n a |", "'", "/*\n a '|"), ("ts", "x = `a $$|`", "{", "x = `a $${|}`"), ("ts", "x = \"|", "[", "x = \"[|"), ("rust", "&|", "'", "&'|"), ("python", "|", "'", "'|'"), ("python", "\"\"|", "\"", "\"\"\"|")
         ("plain", "it|", "'", "it'|"), ("plain", "|", "(", "(|)"), ("css", "a { b: c; /* | */ }", "(", "a { b: c; /* (| */ }")
+        // And a closing one takes no indent away.
+        ("ts", "x = `\n    a\n    |\n`", "}", "x = `\n    a\n    }|\n`"), ("ts", "\t/* a\n\t|\n*/", "}", "\t/* a\n\t}|\n*/")
     ] { assert monacula.editor.box.typed(x.0, x.1, x.2) == x.3 }
+}
+
+test "where the colors are not ready, all carets do the same" {
+    for (s, letters) in [("a = ", "\"("), ("a = ", "\"x["), ("a ", "//("), ("", "('{")] {
+        for step in [0u64, 100, 3000] {
+            let b = monacula.editor.box.box("ts", std.text.repeat("$s|\n", 1000))
+            let e = monacula.languages.Engine.new()
+            let look = monacula.editor.box.look()
+            for i in 0..letters.len() {
+                let _ = b.e.on(mut b.c, mut b.p, look, .Type(letters[i..i + 1].clone()), 1)
+                if step > 0 { let _ = b.p.work(mut b.c, look, mut e, step) }
+            }
+            let lines = std.text.lines(monacula.view.whole_text(b.c))
+            for i in 0..1000u64 { assert lines[i] == lines[0] }
+        }
+    }
 }
 
 test "each part can be turned off" {
@@ -76,6 +102,21 @@ test "a paste gives each caret a line if the counts match, else all, and takes t
     d.copied = "1\r\n2"
     d.act(.Paste)
     assert d.shows() == "a1\r\n2|"
+    // Copied here, a piece may have line breaks.
+    let f = monacula.editor.box.box("ts", "<<a\nb>> <<c>>")
+    f.act(.Copy)
+    f.act(.Paste)
+    assert f.shows() == "a\nb| c|"
+    f.act(.Left)
+    f.act(.Paste)
+    assert f.shows() == "a\na\nb|b c|c"
+    f.copied = "x\ny"
+    f.act(.Paste)
+    assert f.shows() == "a\na\nbx|b cy|c"
+    let g = monacula.editor.box.box("ts", "a|\nb\nc|d")
+    g.act(.Kill)
+    g.act(.Yank)
+    assert g.shows() == "a\n|b\ncd|"
     let e = monacula.editor.box.box("ts", "a<<b>>c<<d>>|")
     e.act(.Cut)
     assert e.shows() == "a|c|" && e.copied == "b\nd"
@@ -110,6 +151,13 @@ test "a read-only editor moves and copies, and changes nothing with any key" {
             assert b.changes == 0 && b.c.text().rev().n == 0 && b.c.text().len() == s.len() - 1
         }
     }
+}
+
+test "Cut in a read-only editor copies" {
+    let b = monacula.editor.box.box("ts", "a <<b>>")
+    b.e.read_only = true
+    b.act(.Cut)
+    assert b.copied == "b" && b.shows() == "a <<b>>"
 }
 
 test "the next word, then all of them" {
