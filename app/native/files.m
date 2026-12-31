@@ -1,0 +1,57 @@
+// Files that the system asks for: a double click, "Open With", the Dock. Main thread only.
+// `ui` 0.0.28 has an application delegate without these two methods, so they are added to it before it is made.
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+static NSMutableArray<NSData *> *waiting;
+static int bell[2] = { -1, -1 };
+
+void times_mark(uint64_t point);
+
+static void ask(const char *path) {
+    [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
+    (void)!write(bell[1], "", 1);
+}
+
+static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *urls) {
+    (void)self, (void)cmd, (void)app;
+    times_mark(0);
+    for (NSURL *u in urls) if (u.isFileURL) ask(u.fileSystemRepresentation);
+}
+
+static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
+    (void)self, (void)cmd, (void)app;
+    ask("");
+    return YES;
+}
+
+// Gives a file descriptor that can be read when a path waits, -1 when the system never asks.
+int32_t files_start(void) {
+    Class delegate = NSClassFromString(@"UiAppDelegate");
+    if (!delegate || pipe(bell)) return -1;
+    for (int i = 0; i < 2; i++) { fcntl(bell[i], F_SETFL, O_NONBLOCK); fcntl(bell[i], F_SETFD, FD_CLOEXEC); }
+    waiting = [NSMutableArray new];
+    class_addMethod(delegate, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
+    class_addMethod(delegate, @selector(applicationOpenUntitledFile:), (IMP)open_untitled, "B@:@");
+    // The program reads its own arguments: without this AppKit would open them a second time.
+    @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO" }]; }
+    return bell[0];
+}
+
+// Puts the next path into `into`. Gives its length and 1 more, so that 1 is a text without a file and 0 is nothing.
+uint64_t files_next(uint8_t *into, size_t room) {
+    char rung[64];
+    while (read(bell[0], rung, sizeof rung) > 0) {}
+    while (waiting.count) {
+        NSData *path = waiting.firstObject;
+        [waiting removeObjectAtIndex:0];
+        if (path.length > room) continue;
+        memcpy(into, path.bytes, path.length);
+        return path.length + 1;
+    }
+    return 0;
+}

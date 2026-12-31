@@ -1,0 +1,142 @@
+/// monacula [--theme THEME] [FILE]...     a window for each file; none: an empty text
+/// monacula --shot PNG FILE               a picture, no window
+/// monacula --version | --help
+/// MONACULA_TIMES=FILE: when each step of the start was done. See native/times.m and mac/times.sh.
+namespace monacula.app
+
+pub extern service Files {
+    fn start() -> i32 = "files_start";
+    fn next(mut into: [u8]) -> u64 = "files_next";
+}
+
+pub extern service Times { fn mark(point: u64) = "times_mark"; }
+
+const MAIN: u64 = 1
+const WINDOW: u64 = 2
+const FILE: u64 = 3
+const FONTS: u64 = 4
+const DRAWN: u64 = 5
+
+const MAC: bool = std.os.target_os() == 1
+/// macOS names the file right after the start. When it says nothing for so long, there is none.
+const LATE: u64 = 1_000_000_000
+/// Bytes of a path. macOS has 1024.
+const LONGEST: u64 = 4096
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost, monacula.demo.Refresh, monacula.demo.User, monacula.demo.Screen.Real, Files, Times } {
+        Times.mark(MAIN)
+        let args = std.os.args()
+        let theme = monacula.colors.Theme.dark()
+        if args.len() > 1 && args[0] == "--theme" {
+            if named(args[1]) is .Some(t) { theme = t.clone() } else { std.sys.Stdio.eprintln("$COMMAND: no theme named ${args[1]}"); return 2 }
+            args = args.slice(2, args.len())
+        }
+        if args.len() == 1 && args[0] == "--version" { std.sys.Stdio.write_out("$NAME $VERSION\n")?; return 0 }
+        let s = State.new(theme)
+        if args.len() == 3 && args[0] == "--shot" {
+            if !s.open(args[2]) { return 1 }
+            return shot(mut s, args[1])
+        }
+        if args.len() > 0 && args[0].starts_with("-") { std.sys.Stdio.eprintln(HELP); return if args[0] == "--help" { 0 } else { 2 } }
+        // A wrong name on the command line ends the program, before a window comes.
+        for path in args { if !s.open(path) { return 1 } }
+        if !s.docs.is_empty() { Times.mark(FILE) }
+        window(mut s)
+    }
+}
+
+const HELP: str = "usage: $COMMAND [--theme THEME] [FILE]...\nThis version shows files. It cannot save yet, so it does not let you change them."
+
+priv fn named(name: str) -> Option<monacula.colors.Theme> { if name == "dark" { .Some(monacula.colors.Theme.dark()) } else if name == "light" { .Some(monacula.colors.Theme.light()) } else { monacula.themes.named(name) } }
+
+/// False: it cannot be read. The reason is on the error output.
+fn State.open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path) catch { e => { std.sys.Stdio.eprintln("$COMMAND: $path: $e"); return false } }
+    let _ = s.add(std.sys.Fs.resolve(path) catch { _ => path.clone() }, move bytes, "")
+    true
+}
+
+/// A file that the system asks for. Gives a window that is there already.
+fn State.answer(mut s: State, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if path.is_empty() { if s.docs.is_empty() { let _ = s.add("", [], "") }; return .None }
+    let whole = std.sys.Fs.resolve(path) catch { _ => path.clone() }
+    if s.shows(whole) is .Some(id) { s.front = id; return .Some(id) }
+    let note = ""
+    let bytes = std.sys.Fs.read(whole) catch { _ => { note = "This file cannot be read"; [] } }
+    let _ = s.add(whole, move bytes, note)
+    .None
+}
+
+fn window(mut s: State) -> u8 needs { ui.WindowHost, monacula.demo.Refresh, monacula.demo.User, monacula.demo.Screen, std.sys.Fs, Files, Times } {
+    let bell = Files.start()
+    if bell < 0 && s.waiting { let _ = s.add("", [], "") }
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    // On a Mac an app stays when its last window closes: the next file is there at once.
+    if bell >= 0 { r.set_quit_policy(.Explicit) }
+    let fonts = ui.app.FontSet.new()
+    for f in monacula.demo.faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let pace = monacula.demo.Pace.new()
+    let late = std.perf.now_ns() + LATE
+    let drawn: u64 = 0
+    // The first turn only makes the window. It must not wait for a key.
+    r.wake_now()
+    loop {
+        let front = s.front
+        let more = pace.next(mut r, front, mut s, { s, mut sh =>
+            if s.waiting { sh.window_with(FIRST, NAME, spec(s, false)); if bell >= 0 { sh.at("late", late, .Late) } }
+            for d in s.docs {
+                sh.window_with(d.id, d.title(), spec(s, s.measured || !MAC))
+                let id = d.id
+                sh.on_change() { w => .Size(id, w) }
+                sh.on_close(.Closed(id))
+            }
+            if bell >= 0 { sh.fd(bell, .Asked) }
+        }, { id, s, mut v => draw(id, s, mut v) }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        if !more { return if s.measured { 0 } else { 2 } }
+        if r.quit_requested() { return 0 }
+        if s.measured && drawn != s.front && r.is_open(s.front) { drawn = s.front; Times.mark(DRAWN) }
+        if !s.measured {
+            Times.mark(WINDOW)
+            let _ = r.with_window(FIRST) { mut sh => s.set_look(monacula.demo.with_faces(s.look, sh)) }
+            s.measured = true
+            Times.mark(FONTS)
+        }
+        let path = Vec.filled<u8>(LONGEST, 0)
+        loop {
+            let n = Files.next(mut path.items.slice_mut(0, LONGEST))
+            if n == 0 { break }
+            if s.answer(std.text.from_utf8_lossy(path.view_of()[0..n - 1])) is .Some(id) { let _ = ui.WindowHost.set_visible(r.window_handle(id), 1) }
+            Times.mark(FILE)
+        }
+        if s.heed(monacula.demo.Wants.now()) { r.invalidate_all() }
+        for id in s.fresh() {
+            if !r.is_open(id) { continue }
+            r.send(mut s, id, .Fresh(id), { mut s, move m, mut c =>
+                c.focus(monacula.view.focus_id(ui.key("root").child(PANE)))
+                on(mut s, move m, mut c)
+            })
+            r.invalidate(id)
+        }
+        let _ = r.with_window(s.front) { mut sh => s.tell(mut sh) }
+        if std.mem.take(mut s.copied) is .Some(text) { let _ = r.with_window(s.front) { mut sh => { let _ = sh.clipboard_write(text) } } }
+    }
+}
+
+priv fn spec(s: State, visible: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: SIZE, min: .Some(ui.Size { w: 320.0, h: 160.0 }), visible }, theme: if s.theme.dark { .Dark } else { .Light } }
+}
+
+/// Once a turn: the caret for input methods, and words for a screen reader.
+fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let look = s.look
+    if s.place(s.front) is .Some(i) { tell(mut s.docs[i], look, mut sh) }
+}
+
+priv fn tell(mut d: Doc, look: monacula.view.Look, mut sh: ui.Window) needs { ui.WindowHost } {
+    let place = ui.Rect { x: 0.0, y: HEAD, w: d.size.w, h: d.size.h - HEAD }
+    d.pane.tell_host(d.code, look, place, mut sh)
+    monacula.demo.announce(sh, d.pane.take_words())
+}

@@ -1,6 +1,6 @@
 name: Windows
 
-# Builds, tests and tries the demo on Windows. By hand, or when a push changes this file or the window check.
+# Builds, tests and tries the demo and the app on Windows. By hand, or when a push changes this file or the window check.
 on:
   workflow_dispatch:
   push:
@@ -50,6 +50,7 @@ jobs:
           cp "$lib/libvcruntime.lib" vcruntime.lib
           cp "$(ls "/c/Program Files (x86)/Windows Kits/10/Lib"/*/ucrt/x64/ucrt.lib | sort -V | tail -1)" libucrt.lib
           blood build monacula.demo.main -o out/monacula-demo.exe
+          blood build monacula.app.main -o out/monacula.exe
           objdump -p out/monacula-demo.exe | grep 'DLL Name' | tee dlls.txt
           grep -qi kernel32 dlls.txt
           ! grep -iE 'vcruntime|msvcp' dlls.txt
@@ -70,6 +71,21 @@ jobs:
         if: always()
         shell: pwsh
         run: tools/window.ps1 out/monacula-demo.exe out/window.png
+      - name: The app shows a file, and ends when its window closes
+        if: always()
+        shell: pwsh
+        run: |
+          out/monacula.exe --shot out/app.png docs/sample/queue.ts
+          if ($LASTEXITCODE) { throw 'no picture' }
+          $app = Start-Process out/monacula.exe -ArgumentList docs/sample/queue.ts -PassThru
+          $null = $app.Handle
+          1..100 | ForEach-Object { if ($app.MainWindowTitle -ne 'queue.ts') { Start-Sleep -Milliseconds 200; $app.Refresh() } }
+          "title: '$($app.MainWindowTitle)'"
+          if ($app.MainWindowTitle -ne 'queue.ts') { $app.Kill(); throw 'wrong title' }
+          Start-Sleep 2
+          [void]$app.CloseMainWindow()
+          if (-not $app.WaitForExit(10000)) { $app.Kill(); throw 'it does not end' }
+          if ($app.ExitCode) { throw "ended with $($app.ExitCode)" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
