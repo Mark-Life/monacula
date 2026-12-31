@@ -16,11 +16,12 @@ struct Json {
     /// Quote and kind of a string that an escaped line break leaves open.
     quote: u8 = 0
     kind: u8 = 0
-    /// For each open container: is it an object.
-    stack: Vec<bool> = []
+    /// For each open container: 1 for an object, 0 for a list.
+    stack: Vec<u8> = []
 }
 
 priv const JSON_IMAGE: u32 = 0xf100_0001
+priv const JSON_HEAD: u64 = 16
 /// Deeper containers are counted, not stored.
 priv const DEEPEST: u64 = 1024
 
@@ -34,25 +35,26 @@ fn Json.start(mut s: Json, dialect: Dialect) {
     s.stack.clear()
 }
 
+fn Json.rest(mut s: Json) {
+    s.at = 0
+    s.begun = false
+}
+
 fn Json.save(s: Json, mut image: std.bytes.Bytes) {
-    image.push_u32_le(JSON_IMAGE)
-    image.push_u32_le(s.depth)
-    image.push_byte(if s.key { 1 } else { 0 })
-    image.push_byte(if s.comment { 1 } else { 0 })
-    image.push_byte(s.quote)
-    image.push_byte(s.kind)
-    for x in s.stack { image.push_byte(if x { 1 } else { 0 }) }
+    image.push_u64_le(pair(JSON_IMAGE, s.depth))
+    image.push_u64_le((bit(s.key, 0) | bit(s.comment, 1)).to_u64() | (s.quote.to_u64() << 8) | (s.kind.to_u64() << 16))
+    image.push_bytes(s.stack)
 }
 
 fn Json.load(mut s: Json, dialect: Dialect, image: [u8]) {
     s.start(dialect)
-    if image.len < 12 || std.bytes.load_u32_le(image, 0) != JSON_IMAGE { return }
+    if image.len < JSON_HEAD || std.bytes.load_u32_le(image, 0) != JSON_IMAGE { return }
     s.depth = std.bytes.load_u32_le(image, 4)
-    s.key = image[8] != 0
-    s.comment = image[9] != 0
-    s.quote = image[10]
-    s.kind = image[11]
-    for x in image[12..] { s.stack.push(x != 0) }
+    s.key = image[8] & 1 != 0
+    s.comment = image[8] & 2 != 0
+    s.quote = image[9]
+    s.kind = image[10]
+    s.stack.push_bytes(image[JSON_HEAD..])
 }
 
 /// Lexes to the first token at or after `until`. True at the end of the line.
@@ -89,7 +91,7 @@ fn Json.run(mut s: Json, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
                 key = false
             }
             ',' => {
-                key = s.depth.to_u64() == s.stack.len() && s.depth > 0 && s.stack[s.stack.len() - 1]
+                key = s.depth.to_u64() == s.stack.len() && s.depth > 0 && s.stack[s.stack.len() - 1] != 0
                 at += 1
                 pen.emit(b, monacula.colors.kind.PUNCTUATION_DELIMITER, at, mut out)
             }
@@ -100,7 +102,7 @@ fn Json.run(mut s: Json, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
             }
             '{' | '[' => {
                 key = c == '{'
-                if s.stack.len() < DEEPEST { s.stack.push(key) }
+                if s.stack.len() < DEEPEST { s.stack.push(if key { 1 } else { 0 }) }
                 s.depth += 1
                 at += 1
                 pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, at, mut out)

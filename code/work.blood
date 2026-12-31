@@ -104,19 +104,15 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
                     }
                 } else if !c.long.is_empty() { c.long.retain() { l => l.line != i } }
             }
-            let resumed = c.resume(i, before, mut e, mut rows.tokens)
+            let resumed = c.waits(i) && c.resume(before, mut e, mut rows.tokens)
             if !resumed {
                 if follows { e.next(n) } else { e.open(c.states, c.lexed_as(), before, n) }
                 if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
             }
             if !e.run_as<E>(std.num.max(left, SHORT), mut rows.tokens) {
-                let fresh = e.fresh()
-                let engine = std.mem.replace(mut e, move fresh)
-                let tokens = std.mem.replace(mut rows.tokens, [])
                 // Room for the rest of the line, so that the list does not move as it grows.
-                if !resumed { tokens.reserve(tokens.len() * (n / std.num.max(left, SHORT) + 1) * 11 / 10) }
-                c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: move tokens }))
-                c.paused_line = i
+                if !resumed { rows.tokens.reserve(rows.tokens.len() * (n / std.num.max(left, SHORT) + 1) * 11 / 10) }
+                c.pause(i, before, mut e, mut rows.tokens)
                 c.outgrown = resumed && c.outgrown
                 left = 0
                 halt = true
@@ -154,9 +150,18 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
 /// This line waits with an engine of its own.
 priv fn Code.waits(c: Code, line: u64) -> bool { c.paused_line == line && c.paused.is_some() }
 
-/// Goes on with the paused line if this is the one and nothing changed for it. `out` is empty.
-priv fn Code.resume(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) -> bool {
-    if c.paused_line != line { return false }
+/// Not inlined, like `resume`: with an engine on its stack the loop over the lines would clear 2 KB for each one.
+@inline(never)
+priv fn Code.pause(mut c: Code, line: u64, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) {
+    let fresh = e.fresh()
+    let engine = std.mem.replace(mut e, move fresh)
+    c.paused = .Some(Box.new(Paused { before, engine: move engine, tokens: std.mem.replace(mut out, []) }))
+    c.paused_line = line
+}
+
+/// Goes on with the paused line if nothing changed for it. `out` is empty.
+@inline(never)
+priv fn Code.resume(mut c: Code, before: monacula.colors.StateId, mut e: monacula.colors.Engine, mut out: Vec<monacula.colors.Token>) -> bool {
     let .Some(b) = std.mem.replace(mut c.paused, .None) else { return false }
     let p = Box.into_inner(move b)
     if p.before != before { return false }

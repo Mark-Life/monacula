@@ -116,3 +116,34 @@ fn past_tail(b: [u8], from: u64, n: u64) -> u64 {
 
 /// The bytes before `at` do not close the comment that starts at `from`.
 fn comment_open(b: [u8], from: u64, at: u64, least: u64) -> bool { at - from < least || b[at - 2] != '*' || b[at - 1] != '/' }
+
+/// Copies a piece of a line to `at`. Writes up to 15 zeros behind a very short one.
+@inline(always)
+fn copy_piece(b: [u8], mut m: [u8], at: u64) {
+    if b.len < 16 { std.simd.u8x16.store(std.simd.u8x16.load_tail(b, 0, 0), mut m, at); return }
+    if b.len > 512 { let _ = std.slice.copy_from(mut m[at..at + b.len], b); return }
+    if b.len <= 32 {
+        std.simd.u8x16.store(std.simd.u8x16.load(b, 0), mut m, at)
+        std.simd.u8x16.store(std.simd.u8x16.load(b, b.len - 16), mut m, at + b.len - 16)
+        return
+    }
+    let i: u64 = 0
+    while i + 32 < b.len {
+        std.simd.u8x32.store(std.simd.u8x32.load(b, i), mut m, at + i)
+        i += 32
+    }
+    std.simd.u8x32.store(std.simd.u8x32.load(b, b.len - 32), mut m, at + b.len - 32)
+}
+
+/// `a == b`, for texts that are mostly 16 bytes or a little more.
+@inline(always)
+fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    if a.len < 16 { return a == b }
+    let i: u64 = 0
+    while i + 16 < a.len {
+        if (std.simd.u8x16.load(a, i) != std.simd.u8x16.load(b, i)).any() { return false }
+        i += 16
+    }
+    !(std.simd.u8x16.load(a, a.len - 16) != std.simd.u8x16.load(b, b.len - 16)).any()
+}
