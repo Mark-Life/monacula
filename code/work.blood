@@ -37,24 +37,36 @@ pub fn Code.work<E: monacula.colors.Lexer>(mut c: Code, mut e: E, lines: monacul
 
 /// The same for a screen with parts of the text far from each other, as around a fold.
 pub fn Code.work_on<E: monacula.colors.Lexer>(mut c: Code, mut e: E, seen: [monacula.text.Range], bytes: u64) -> bool {
-    monacula.colors.Lexer.lend<E>(mut e) { mut core => c.work_in<E>(mut core, seen, bytes) }
+    monacula.colors.Lexer.lend<E>(mut e) { mut core => c.work_in<E>(mut core, seen, std.u64.MAX, bytes) }
 }
 
-priv fn Code.work_in<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, seen: [monacula.text.Range], bytes: u64) -> bool {
+/// Lexes about `bytes` bytes, but only what these parts of the text need, as for a copy: first their lines, then those above that are not done yet.
+/// True when the parts have the colors that they keep. Until then theirs can be those of a guess.
+pub fn Code.color<E: monacula.colors.Lexer>(mut c: Code, mut e: E, parts: [monacula.text.Range], bytes: u64) -> bool {
+    let (from, to): (u64, u64) = (std.u64.MAX, 0)
+    for x in parts { from = std.num.min(from, x.from); to = std.num.max(to, x.to) }
+    if from >= to { return true }
+    let lines = monacula.text.Range { from: c.text.line_of(from), to: c.text.line_of(to) + 1 }
+    monacula.colors.Lexer.lend<E>(mut e) { mut core => c.work_in<E>(mut core, [lines], lines.to, bytes) }
+}
+
+/// Lines from `end` on are left alone.
+priv fn Code.work_in<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, seen: [monacula.text.Range], end: u64, bytes: u64) -> bool {
     let left = bytes
     if c.fit == .Plain && c.gone > c.text.len() / 8 {
         c.fit = .Enough
         c.start_over()
     }
-    while !c.todo.is_empty() && left > 0 {
-        let lines = monacula.text.Range {}
+    while c.todo.first() < end && left > 0 {
+        let lines = monacula.text.Range { from: 0, to: end }
         for x in seen { if c.todo.has(x) { lines = x; break } }
         let pass = c.todo.take(lines)
+        pass.until = std.num.min(pass.until, end)
         left = c.lex<E>(mut e, pass, left)
         if e.memory() > BIG_ENGINE { e = e.fresh() }
     }
     if c.todo.is_empty() && c.fit == .Tried { c.fit = .Enough }
-    c.todo.is_empty()
+    c.todo.first() >= end
 }
 
 fn Code.lexed_as(c: Code) -> monacula.colors.Lang { if c.fit == .Plain { monacula.colors.PLAIN } else { c.lang } }
