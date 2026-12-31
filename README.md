@@ -39,7 +39,7 @@ The add-on has the rest. Use its engine in place of `monacula.colors.Engine`:
 let engine = monacula.languages.Engine.new()
 ```
 
-The highlighter alone, core against all: a program of 0.96 MB, not 1.9, built in 9 s, not 16: [DESIGN.md](DESIGN.md#core-and-add-on-for-languages).
+The highlighter alone, core against all: a program of 0.96 MB, not 1.9, built in about 9 s, not 17: [DESIGN.md](DESIGN.md#core-and-add-on-for-languages).
 
 ## Themes
 

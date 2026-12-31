@@ -1,11 +1,10 @@
 /// The state of a translated lexer between two lines, as bytes. Holds what `$lvCaptureBlob` in `src/live.wat` of
 /// @pierre/highlights (Apache-2.0, see NOTICE) saves, without the zeros: a state is nearly all zeros, and one is made for each line.
 ///
-///     length of the stack | bits: which words are not zero | these words | stacks | memory of the lexers
+///     length of the stack, language above 16 bits | bits: which words are not zero | these words | stacks | memory of the lexers
 namespace monacula.colors
 
 priv const HEAD: u64 = 16
-priv const NOTHING: [u8; 16] = [0; 16]
 /// Most bytes of a stack, of a list of open tags, and of the memory where lexers keep their variables.
 priv const STACK: u64 = 1024
 priv const TAGS: u64 = 4096
@@ -24,7 +23,7 @@ fn Engine.capture(mut e: Engine) {
     let bits: [u32; 3] = [0; 3]
     e.image.clear()
     e.image.reserve(HEAD + 4 * monacula.colors.gen.WORDS)
-    e.image.push_u32_le(stack)
+    e.image.push_u32_le(stack | e.lang.id << 16)
     for i in 0..10u64 { bits[i / 4] |= (load(w, 8 * i) != std.simd.u32x8.splat(0)).bitmask() << (i % 4 * 8).to_u32() }
     for x in bits { e.image.push_u32_le(x) }
     for i in 0..3u64 {
@@ -75,12 +74,18 @@ priv fn Engine.capture_locals(mut e: Engine) {
     }
 }
 
-/// Puts the lexer in a state. An image of a lexer written by hand gives an empty one: an id of another `States` can lead to it.
-fn Engine.restore(mut e: Engine, saved: [u8]) {
-    let image = if saved.len < HEAD || std.bytes.load_u32_le(saved, 0) >= HAND_IMAGES { NOTHING[0..HEAD] } else { saved }
+/// True if the translated lexer of `lang` made this image. An id of another `States` can lead to one of another lexer, whose stacks have other lengths.
+fn is_image_of(image: [u8], lang: Lang) -> bool { image.len >= HEAD && std.bytes.load_u32_le(image, 0) >> 16 == lang.id }
+
+/// Puts the lexer in a state. The image of another lexer gives that of a new text.
+fn Engine.restore(mut e: Engine, image: [u8]) {
+    if !is_image_of(image, e.lang) {
+        monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g)
+        return
+    }
     let w: [u32; 80] = [0; 80]
     let from: u64 = 0
-    let stack = word(image, mut from)
+    let stack = word(image, mut from) & 0xffff
     let bits = [word(image, mut from), word(image, mut from), word(image, mut from)]
     for i in 0..3u64 {
         let left = bits[i]

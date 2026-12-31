@@ -106,7 +106,7 @@ A line with rests needs no engine of its own: see "Long lines".
 
 **10. No lexer runs for ever.** Every loop counts its rounds. A line may take 262,144 rounds plus 32 for each byte. At the limit the lexer leaves, the whole line becomes plain, its state after is `START` and the engine starts anew.
 - In the translated lexers only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
-- In the lexers written by hand each turn of the main loop is a round. It takes a token or leaves a bracket, a tag or a mode behind. The scans inside it only move forward in the line. Looks ahead for type arguments stop after 256 bytes.
+- In the lexers written by hand each turn of the main loop is a round. It takes a token or leaves a bracket, a tag or a mode behind. The scans inside it only move forward in the line. Looks ahead for type arguments stop after 256 bytes. In CSS, SCSS and Less the look ahead for the end of a statement takes one more round for each byte: it can reach the end of the line. Natural CSS, 1 MB in one line, takes 1.1% of the limit.
 - Natural text stays far below: at most 1.9% of the limit in our 21,042 test texts, 4.4% in large files joined to one line (HTML read as MDX).
 - Cost: lexing alone 1 to 4% (Markdown up to 11%). A whole file in `code` takes 2 to 7% longer than before this work. Taking the checks out did not win that back, so the cause of the rest is not known.
 - It also ends lines whose time grows with the square of their length. See "Long lines".
@@ -128,14 +128,14 @@ with add-on:  languages.Engine ───> lexers of the core ── not there �
 - A language that is not there is plain, also inside another: a Haskell fence in Markdown, for example. The text around it keeps its colors. `languages/contract_tests.blood` runs all languages through both engines.
 - An engine must stay with its texts. If you change from one to the other, open the texts anew.
 
-A program with only the highlighter, stripped. Cold build from an empty cache, AMD EPYC 9645 (shared), 3 runs taking turns, median:
+A program with only the highlighter, stripped. Cold build from an empty cache, AMD EPYC 9645 (shared), 3 runs taking turns, 6 for "core only", median. Other work on the machine doubled some of the build times, not the CPU times:
 
 | App | Program | Build | CPU time of the build |
 |---|---:|---:|---:|
 | No highlighter | 133,880 B | 0.65 s | 0.9 s |
-| All languages in one package, as before | 1,760,976 B | 15.5 s | 31.1 s |
-| Core only | 959,272 B | 8.9 s | 17.4 s |
-| Core and add-on | 1,911,272 B | 16.3 s | 33.5 s |
+| All languages in one package, as before | 1,760,976 B | 15.8 s | 32.6 s |
+| Core only | 959,016 B | 9.5 s | 17.2 s |
+| Core and add-on | 1,911,016 B | 16.9 s | 33.9 s |
 
 Generated lines: 33,387 in the core, 58,778 in the add-on. The lexers written by hand are in these numbers: before Python, shell and CSS the core-only app had 827,696 B.
 
@@ -158,13 +158,13 @@ Engine ──> hand.blood ──> json.blood     JSON family
 
 - They give the same tokens as the translated ones on every text tested. No difference to Pierre is known, so there is no list of exceptions.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
-- **State.** One image a line, as before. It starts with a number that no translated image can start with, so an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
+- **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts, styles and fences** are guests: `guest.blood`. A `<script>` or `<style>` in HTML, Vue or Svelte, and a fence in Markdown or MDX, is a text of its own for Pierre too: its state starts clean and is dropped at the end. So from the line after the opening one a lexer by hand takes the whole lines. The state of the host waits in the image beside that of the guest.
 - **Not guests,** so lexed as before: a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
 - **A guest can make the states of a host finer** in rare cases: 98 states in 1,130,411 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown and HTML themselves are translated.** In our chat text about half of the time goes to the lexers of its fences.
-- `Engine.new_translated()` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
+- `Engine.new().translated()` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
 
 One pass over all lines with states, AMD EPYC 9645 (shared), both builds taking turns, 7 rounds of 80 passes. Microseconds:
 
@@ -189,17 +189,19 @@ Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4
 
 | File | Before | Now | Times |
 |---|---:|---:|---:|
-| Python, standard library | 87 | 234 | 2.7 |
-| Shell | 108 | 264 | 2.5 |
-| CSS, large / small | 57 / 47 | 182 / 149 | 3.2 / 3.1 |
-| Markdown: chat with fences | 59 | 126 | 2.2 |
-| Markdown: a TypeScript fence | 49 | 113 | 2.3 |
-| Markdown: Pierre's docs / a readme / Blood's docs | 231 / 152 / 228 | 432 / 231 / 276 | 1.9 / 1.5 / 1.2 |
-| HTML, large / small | 175 / 148 | 301 / 238 | 1.7 / 1.6 |
-| HTML around one TypeScript file / one CSS file | 55 / 56 | 125 / 138 | 2.3 / 2.5 |
-| Rust, translated | 85 | 135 | 1.6 |
-| Blood, translated | 94 | 120 | 1.3 |
-| TypeScript, not changed, 15 rounds | | | 0.97 |
+| Python, standard library | 89 | 233 | 2.6 |
+| Shell | 105 | 269 | 2.6 |
+| CSS, large / small | 57 / 46 | 192 / 165 | 3.4 / 3.6 |
+| Markdown: chat with fences | 61 | 128 | 2.1 |
+| Markdown: a TypeScript fence | 46 | 99 | 2.1 |
+| Markdown: Pierre's docs / a readme / Blood's docs | 234 / 141 / 195 | 458 / 231 / 286 | 2.0 / 1.7 / 1.5 |
+| HTML, large / small | 161 / 142 | 294 / 228 | 1.8 / 1.6 |
+| HTML around one TypeScript file / one CSS file | 42 / 49 | 107 / 129 | 2.6 / 2.6 |
+| Rust, translated, 15 rounds | 83 | 109 | 1.3 |
+| Blood, translated, 15 rounds | 94 | 118 | 1.3 |
+| TypeScript, lexer not changed: 5, 15 and 15 rounds | | | 0.90, 0.97, 0.94 |
+
+Two programs with the same lexers but other code around them differed by 10% in Rust: 1.3 and 1.5 times the speed before. So a difference of this size, as in TypeScript, can come from where the code lies in the program. Not proven.
 
 Against the translated lexers with the same small images, the ones by hand are 1.6 to 1.8 times as fast in Python, 1.7 in shell, 1.7 to 1.8 in CSS.
 
@@ -207,9 +209,9 @@ Through `Code`, microseconds, median of each of 2 runs, `bench/times`, part `fil
 
 | File | 20-byte chunk to colors, before | Now | Key at a random place, before | Now |
 |---|---:|---:|---:|---:|
-| Markdown, 60 KB chat with fences | 1.82, 1.75 | 1.32, 1.33 | 3.36, 3.11 | 2.64, 2.88 |
-| Python | 1.67, 1.58 | 1.01, 1.03 | 3.44, 3.29 | 2.48, 2.40 |
-| Shell | 1.72, 1.68 | 0.93, 0.93 | 2.76, 2.85 | 2.12, 2.02 |
+| Markdown, 60 KB chat with fences | 1.78, 2.24 | 1.43, 1.32 | 2.99, 3.86 | 2.53, 2.61 |
+| Python | 1.57, 1.55 | 0.95, 1.13 | 3.29, 3.21 | 2.35, 2.39 |
+| Shell | 1.72, 1.63 | 1.11, 0.95 | 2.69, 2.77 | 2.03, 2.19 |
 
 ## Long lines
 
@@ -248,7 +250,7 @@ Other rules:
 - A script in the line of its tag, and a fence of a translated language, cannot pause. One 1 MB script line took 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
 - A character of more than 128 bytes, a letter under a heap of accents, is cut there.
-- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
+- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Less with many `;` in parentheses, Stylus after `{`, Hack with many `${`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 8 ms. `check slope` looks for more: in 96,500 random parts none is left, 39 were given up, the slowest 128 KB take 19 ms. It also puts 1 MB of letters behind the part: the slowest takes 56 ms. Timings on a busy machine give false alarms: run it alone.
 
 One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests, before the last changes to the states. Two runs on Linux since then gave numbers of the same size. `bench/times`, part `lines`. "Accents": one letter in five has one.
 
@@ -296,7 +298,7 @@ A trap ends the whole app, so nothing that comes from outside may cause one. "An
 | An undo of another text, or out of turn | Puts in some bytes of this text. The counts stay right |
 | A line over 16 MB, a token over 16 MB | Plain; split |
 | A lexer that stands still | Rule 10 |
-| A state id of another `States` | Some state |
+| A state id of another `States`, or of a text in another language | Some state or that of a new text |
 | A file where each line opens a bracket | A text that needs over 64 MB of states gets no colors: it is plain. See below |
 | A window or look with sizes that are zero, below it, huge or no number | The nearest size that can be drawn |
 | A pane that missed a change, or has a change of another text | Selection and scroll place are cut to the text |
@@ -739,9 +741,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 228 pass on Linux. Not run on the Mac since the add-on for languages |
+| `tools/test.sh` | 230 pass on Linux. Not run on the Mac since the add-on for languages |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
-| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
+| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
 | Patches of real changes, by a program that is not in this repo | 2,496 changed files from Pierre's history and 1,974 from Blood's: `git apply` gives the right file for all |
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |
@@ -761,7 +763,7 @@ With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a num
 More runs by hand, after `tools/gate.sh`:
 
 ```sh
-.deps/build/check/check slope 1 100    # time of n against 2n bytes
+.deps/build/check/check slope 1 100    # time of n against 2n bytes, and with 1 MB behind; the gate prints a short run
 bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers: over 3 minutes on 5 to 6 cores
 ```
 

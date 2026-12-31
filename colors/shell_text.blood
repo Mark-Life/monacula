@@ -122,6 +122,7 @@ priv fn Shell.resume_here(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: 
         at = after_break(b, n, line_end(b, n, at))
     }
     s.at = n
+    s.unchanged = true
     pen.emit_some(b, monacula.colors.kind.STRING, from, n, mut out)
 }
 
@@ -293,12 +294,13 @@ priv fn Shell.substitution(mut s: Shell, b: [u8], n: u64, open: u32, mut pen: Pe
     let from = s.at
     let at = from
     let depth = open & 255
-    let quote = (open >> 8).to_u8()
+    // More than 255 open parentheses reach into these bits, as in `bash.wat`.
+    let quote = open >> 8
     while true {
         if quote == 0 {
             at = find4(b, n, at, '(', ')', '"', '\'')
             if at >= n { break }
-            quote = b[at]
+            quote = b[at].to_u32()
             if quote == '(' { depth += 1 }
             if quote == ')' {
                 depth -= 1
@@ -307,9 +309,10 @@ priv fn Shell.substitution(mut s: Shell, b: [u8], n: u64, open: u32, mut pen: Pe
             at += 1
         }
         if quote < '(' {
-            at = find4(b, n, at, quote, if quote == '"' { '\\' } else { quote }, quote, quote)
+            let c = quote.to_u8()
+            at = find4(b, n, at, c, if c == '"' { '\\' } else { c }, c, c)
             if at >= n {
-                depth |= quote.to_u32() << 8
+                depth |= quote << 8
                 break
             }
             at += 1
