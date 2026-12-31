@@ -8,8 +8,16 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 sh tools/test.sh   # unit tests of all packages
 sh tools/gate.sh   # colors and code against Pierre, Blood against its compiler, patches against git
 sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
+sh tools/examples.sh  # builds the examples and uses each one in a window: Linux with Xvfb, elsewhere only `print`
+sh tools/outside.sh main    # fresh projects outside of the repo that take the packages from GitHub
+bun tools/surface.ts  # the public names of each package, and those without a line that explains them
+bun tools/release.ts  # is each package complete for others, and does each link lead somewhere?
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
+
+[This job](../.github/workflows/linux.yml) runs the four before the last one on a fresh Ubuntu 24.04. The examples there:
+
+![Four of the examples in windows under Linux](examples.png)
 
 `sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
 

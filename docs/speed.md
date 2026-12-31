@@ -360,6 +360,16 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
 
+A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
+
+| Project | Packages fetched, with those of `ui` | Program |
+|---|---:|---:|
+| [show](../examples/show/README.md) | 21 | 3,335,048 bytes |
+| The same; `languages`, `themes`, `lsp` and `diff` are in `package.blood` and not used | 25 | the same file, byte for byte |
+| The same, with all 192 languages | 22 | 4,351,560 bytes |
+| The same, with all 71 themes to choose from | 22 | 3,376,392 bytes |
+| [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,291,088 bytes |
+
 ## How it is measured
 
 - Each number in the first tables is the middle one of three runs. A run gives the median and the slowest 1% of 20 to 4,000 single times, but fewer for work on whole files: 9 for 100,000 lines, 5 for a search, 3 for the compare of a million lines, 1 for all colors of a million lines and for the patch.
