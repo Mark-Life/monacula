@@ -95,7 +95,7 @@ sh tools/gate.sh   # colors and code against Pierre, patches against git
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
 
-The random test edits, undoes, streams, scrolls and selects, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
+The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
 The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
 

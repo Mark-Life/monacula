@@ -71,7 +71,7 @@ Cost: against Pierre's whole-file run, 0.037% of the non-space bytes in 3,472 te
 **5. An engine holds nothing but the last state.** One engine per thread serves all texts. Call `open`, not `next`, when the text changes.
 `check twin` and `check cases` run texts that end inside a string through the engine between two others.
 
-**6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `count`, the states in use, has doubled since the last time and is over 1,024. `bound` also counts free places: with it the store grew without end.
+**6. A state id belongs to one `States`,** and a `States` to one `Code`. It dies with the text. `Code` calls `States.keep` when `count`, the states in use, has doubled since the last time and is over 1,024. It also does so when the store is full (64 MB), or when more bytes were taken out of the text than are left. `bound` also counts free places: with it the store grew without end.
 
 **7. The state after the last line is not stored.** Its place holds `START`, and `close` is not called. Else nearly every chunk of a stream leaves a state behind. The prototype did that: 50 states a block after 100 chunks.
 
@@ -120,7 +120,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 ```
 
 - They give the same tokens as the translated ones on every text tested. No difference to Pierre is known, so there is no list of exceptions.
-- **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 60 bytes and its open brackets, not 312 bytes or more.
+- **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more.
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, so an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts inside other languages** (HTML, Vue, Svelte, Markdown, TSRX and others) still use the translated lexers, and are not faster. There one lexer calls the other in the middle of a line, on one memory.
@@ -155,7 +155,7 @@ A line of 1 to 16 MB costs what is on screen, not its length. Three things do th
 | Rests: the lexer state each 8 KB | `code/long.blood`, `colors/rest.blood` | Lexing the whole line again after a key |
 | Token marks: each 1,024 tokens | `code/moved.blood`, in the page | Walking all tokens to find those on screen |
 
-**Rulers.** A tab makes the width of all text after it depend on its place. So a part holds two numbers: the columns before its first tab, and those after it. Parts end only between two characters as the reader sees them. Lines from 16 KB on get a ruler when they first come on screen: that costs one walk over the line. The pane must hear of each change (`Pane.moved`); if it missed one, it measures again.
+**Rulers.** A tab makes the width of all text after it depend on its place. So a part holds two numbers: the columns before its first tab, and those after it. Parts end only between two characters as the reader sees them. Lines from 16 KB on get a ruler when they first come on screen: that costs one walk over the line. The pane must hear of each change (`Pane.moved`); if it missed one, it measures again. After many changes at once (`Code.edit_all`) it hears of each, and measures the line once, at the last one.
 
 **Rests.** Only the lexers written by hand can rest: JSON, JSONC, JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX. Why this is safe:
 
@@ -172,6 +172,8 @@ Tests break each of the rules 2 to 4 on purpose: then `code/rest_tests.blood` fa
 - The first look at a line: one walk for the ruler.
 - Many flags or accents in a row with no plain letter between them: the caret walks to the nearest letter.
 - Enter in the middle: the two halves get new pages.
+- **Many changes in one line at once,** such as typing with many carets: one walk for the ruler. 200 places in a line of 1 MB, Linux: 0.3 ms plain, 0.6 ms with accents, 6.5 ms of joined emoji.
+- **One very long token,** such as data in a string. A lexer rests only between tokens and does not cut one, so a key inside lexes all of it in one step. A string of 15 MB, Linux, median of 9: 3.2 ms in JSON, 5.1 ms in TypeScript. A string of 1 MB: 0.1 to 0.3 ms.
 
 Other rules:
 
@@ -182,7 +184,7 @@ Other rules:
 - A character of more than 128 bytes, a letter under a heap of accents, is cut there.
 - **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
-One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests. `bench/times`, part `lines`. "Accents": one letter in five has one.
+One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests, before the last changes to the states. Two runs on Linux since then gave numbers of the same size. `bench/times`, part `lines`. "Accents": one letter in five has one.
 
 | Line | Key Left, Linux | Mac | Click, Linux | Mac | Letter to colors, Linux | Mac | Frame, Linux | Mac |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -212,7 +214,7 @@ Bytes that the packages count, with colors, before and after this work:
 | Colors a line, 1,000,001 lines | 39.3 | 39.7 |
 
 - A tree of one item has no nodes. A short text is one item in both trees, and a node takes 528 bytes.
-- `States` holds the images packed: the bits of the bytes that are not zero, then these bytes.
+- `States` holds images of up to 64 bytes as they are, for speed. Longer ones are packed: the bits of the bytes that are not zero, then these bytes.
 - Typed bytes take room as they come, not 4 KB at once.
 - In a large file nearly all of it is tokens: 4 bytes each, about 8 a line. The text itself comes on top, once.
 - One engine takes 158 KB. All blocks share it.
@@ -229,9 +231,18 @@ A trap ends the whole app, so nothing that comes from outside may cause one. "An
 | A line over 16 MB, a token over 16 MB | Plain; split |
 | A lexer that stands still | Rule 10 |
 | A state id of another `States` | Some state |
-| A file where each line opens a bracket | At most 64 MB of states, then new states count as `START`. 300 KB of `{` lines took 273 MB before |
+| A file where each line opens a bracket | A text that needs over 64 MB of states gets no colors: it is plain. See below |
 | A window or look with sizes that are zero, below it, huge or no number | The nearest size that can be drawn |
 | A pane that missed a change, or has a change of another text | Selection and scroll place are cut to the text |
+
+**When the states do not fit.** The colors are right or there are none, never wrong ones.
+
+1. The store reaches 64 MB: `Code` stops and drops the states that no line uses.
+2. Over 48 MB are still in use: the text starts over, without the states of what stood there before.
+3. The same again: the text is lexed as plain text, and all its states are dropped.
+4. An eighth of the text is taken out: it is tried in colors again.
+
+So size and order of the steps do not change the colors. Only between 48 and 64 MB can they decide whether a text is plain. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep. Dropping states at that size may take longer than a frame: not measured.
 
 What is left:
 
@@ -433,30 +444,30 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median, TypeScript, the build before rulers, rests and packed states and the one with them taking turns, 3 runs each, 31 Dec 2026. Linux: AMD EPYC 9645, shared, with other work on it. Mac: MacBook Air M4, AC power, Low Power Mode off, macOS 27.0.1. Blood 0.0.28. The program is `bench/times`.
+Microseconds, median, TypeScript, the build before rulers, rests and the new store of states and the one with them taking turns, 31 Dec 2026. Linux: AMD EPYC 9645, shared, with other work on it, 11 runs each. Mac: MacBook Air M4, AC power, Low Power Mode off, macOS 27.0.1, 3 runs each, **with an earlier store of states that was slower on Linux; not measured again since.** Blood 0.0.28. The program is `bench/times`.
 
 | What | Linux, before | Now | Mac, before | Now |
 |---|---:|---:|---:|---:|
-| Chunk of 20 bytes to colors, 100k lines | 1.12 | 1.46 | 0.58 | 0.62 |
-| Key at a random place to colors, 10k lines | 3.05 | 3.47 | 1.7 | 1.79 |
-| The same, 100k lines | 4.17 | 3.96 | 1.95 | 2.04 |
-| Open and color all, 10k lines | 3,480 | 3,334 | 1,736 | 1,750 |
-| The same, 100k lines | 31,348 | 36,525 | 16,865 | 17,383 |
-| The same, 1M lines | 320,784 | 336,784 | 160,377 | 166,205 |
-| 1M lines: open only | 1,798 | 1,937 | 1,526 | 1,526 |
-| 1M lines: first colors of a far screen | 347 | 333 | 8.83 | 9.62 |
-| Backtick in line 3 of 100k: screen right | 226 | 245 | 147 | 145 |
-| The same: slowest step | 398 | 429 | 175 | 173 |
-| The same: whole file | 30,795 | 34,484 | 16,518 | 16,947 |
-| 10k lines: the pane follows one scroll event | 0.04 | 0.99 | 0.00 | 0.7 |
-| 10k lines: a key, text and pane without colors | 1.97 | 3.66 | 1.16 | 2.75 |
-| 10k lines: describe a frame of one pane | 65.3 | 65.4 | 38.1 | 38.5 |
-| 1 MB line: open and color | 4,212 | 5,688 | 2,531 | 3,067 |
-| 1 MB line: key in the middle | 4,375 | 68.3 | 2,496 | 32 |
-| 1 MB line: slowest step | 550 | 50.5 | 266 | 28.8 |
-| 100 KB line streamed: one chunk | 127 | 16.9 | 82.2 | 11.4 |
+| Chunk of 20 bytes to colors, 100k lines | 1.38 | 1.38 | 0.58 | 0.62 |
+| Key at a random place to colors, 10k lines | 3.45 | 3.63 | 1.7 | 1.79 |
+| The same, 100k lines | 4.37 | 4.51 | 1.95 | 2.04 |
+| Open and color all, 10k lines | 3,495 | 3,537 | 1,736 | 1,750 |
+| The same, 100k lines | 34,561 | 34,262 | 16,865 | 17,383 |
+| The same, 1M lines | 329,881 | 345,666 | 160,377 | 166,205 |
+| 1M lines: open only | 1,985 | 1,956 | 1,526 | 1,526 |
+| 1M lines: first colors of a far screen | 368 | 349 | 8.83 | 9.62 |
+| Backtick in line 3 of 100k: screen right | 229 | 232 | 147 | 145 |
+| The same: slowest step | 436 | 453 | 175 | 173 |
+| The same: whole file | 31,676 | 34,819 | 16,518 | 16,947 |
+| 10k lines: the pane follows one scroll event | 0.04 | 1.05 | 0.00 | 0.7 |
+| 10k lines: a key, text and pane without colors | 2.13 | 3.85 | 1.16 | 2.75 |
+| 10k lines: describe a frame of one pane | 68.1 | 69 | 38.1 | 38.5 |
+| 1 MB line: open and color | 4,810 | 5,873 | 2,531 | 3,067 |
+| 1 MB line: key in the middle | 4,909 | 77.9 | 2,496 | 32 |
+| 1 MB line: slowest step | 709 | 55 | 266 | 28.8 |
+| 100 KB line streamed: one chunk | 134 | 18.6 | 82.2 | 11.4 |
 
-What got slower: a whole file, by 1 to 4% on the Mac, for the packed states. On Linux the runs differ by more: -4 to +17%. The pane checks its numbers and its place on each event, which takes up to 2 us. A 1 MB line takes a fifth to a third longer to open, for the rests.
+What got slower: the pane checks its numbers and its place on each event, also in files without a long line. That takes up to 2 us, against 65 to 95 us for a frame. A 1 MB line takes a fifth to a third longer to open, for the rests. A whole file on Linux: no difference that can be told from noise. 10,000 and 100,000 lines, 400 runs in each round: the fastest runs differ by -3 to +2%. A million lines, one run a round: 292 and 293 ms in the last 5 rounds, with the machine calmer, 5% apart over all 11. The Mac numbers show 1 to 4%, from the earlier store.
 
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.7 to 4.6 ms. Describe and lay out is 0.06 to 0.11 ms of it.
 
@@ -558,14 +569,16 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 143 pass, on Linux and on the Mac |
+| `tools/test.sh` | 178 pass on Linux. On the Mac 143 of them ran, on an earlier build |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
 | Patches of real changes, by a program that is not in this repo | 2,496 changed files from Pierre's history and 1,974 from Blood's: `git apply` gives the right file for all |
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |
 | 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
-| `tools/random`: edits, undo, streams, scroll, clicks, selection in all languages, three texts at a time with one engine, against a list of bytes and a lexer that goes line by line | 744,355 sessions, 51,740,259 steps in 1,500 s: nothing wrong. Before the themes were merged in: 1,800 s, 898,765 sessions, nothing wrong. Earlier, after 259,635 sessions, it found one bug in new code, now fixed |
+| `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
+| The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
+| 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
