@@ -1,0 +1,35 @@
+/// Which program runs. Only one that the app names: an opened folder can hold a program with the name of a server.
+namespace monacula.lsp_run
+
+/// `program`: a full path, or a bare name that is looked up in `PATH`. `folder`: the project, where the server starts.
+@derive(Eq)
+pub struct Spec { pub program: str, pub args: Vec<str> = [], pub folder: str = "" }
+
+/// Full paths outside of the project.
+priv fn trusted(dirs: str, folder: str) -> Vec<str> {
+    let f = std.path.host_flavor()
+    let out: Vec<str> = []
+    for d in std.path.split_paths_in(f, dirs) { if std.path.is_abs_in(f, d) && (folder.is_empty() || !std.path.is_under_in(f, std.path.normalize_in(f, d), std.path.normalize_in(f, folder))) { out.push(d.clone()) } }
+    out
+}
+
+/// The program with its full path. Never one from the project, and never one whose place depends on the folder the app runs in.
+fn Spec.found(s: Spec) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let f = std.path.host_flavor()
+    if std.path.is_abs_in(f, s.program) { return std.sys.which(s.program, .BinaryOnly) }
+    if s.program.is_empty() || std.slice.any(std.bytes.of_str(s.program).view_of(), { b => std.path.is_sep_in(f, b) || b == ':' }) { return .None }
+    for dir in trusted(std.sys.Env.var("PATH") ?? "", s.folder) {
+        let path = std.path.join_in(f, dir, s.program)
+        if std.sys.which(path, .BinaryOnly) is .Some(p) { return .Some(p) }
+        if f == .Windows && std.sys.which("$path.exe", .BinaryOnly) is .Some(p) { return .Some(p) }
+    }
+    .None
+}
+
+/// The environment of the app, with a `PATH` that leaves the project out: a server is often a script that looks for its own runner.
+fn Spec.env(s: Spec) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let sep = if std.path.host_flavor() == .Windows { ";" } else { ":" }
+    for v in std.sys.Env.vars() { out.push(if std.text.eq_ignore_ascii_case(v.0, "PATH") { "${v.0}=${std.text.join(trusted(v.1, s.folder), sep)}" } else { "${v.0}=${v.1}" }) }
+    out
+}

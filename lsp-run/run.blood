@@ -1,0 +1,124 @@
+/// A server for a client: starts it, moves the bytes, starts it again when it ends.
+namespace monacula.lsp_run
+
+/// Must be closed. The app keeps it beside its window loop, and the `Client` with its texts.
+pub linear struct Server {
+    spec: Spec
+    options: Options
+    line: Option<Line> = .None
+    /// Messages that were taken from the thread, the first one last.
+    heard: Vec<monacula.lsp.Message> = []
+    /// Ends in a row, each soon after a start.
+    fails: u64 = 0
+    since: u64 = 0
+    /// When to start again.
+    again: Option<u64> = .None
+}
+
+linear struct Line { out: std.sync.Sink<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>>, thread: std.sys.Thread<()> }
+
+@derive(Copy)
+pub struct Options {
+    /// A message longer than this is not read.
+    pub longest: u64 = monacula.lsp.LONGEST
+    /// After so many ends in a row it stays ended. The first wait is a second, each next one twice as long.
+    pub most_fails: u64 = 5
+    pub first_wait: u64 = 1_000_000_000
+}
+
+@derive(Eq)
+pub enum Turn {
+    Fine
+    /// It ended: why, and the last it said at the side. `again`: it will be started once more.
+    Ended { why: str, tail: str, again: bool }
+}
+
+/// A server that ran so long starts with a clean slate.
+priv const STEADY: u64 = 60_000_000_000
+
+/// Starts with the first `turn`.
+pub fn Server.new(move spec: Spec, options: Options, now: u64) -> Server { Server { spec: move spec, options, again: .Some(now) } }
+
+priv fn Spec.launch(s: Spec, longest: u64) -> Option<Line> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let .Some(path) = s.found() else { return .None }
+    let out = std.sync.Channel.unbounded<Vec<u8>>()
+    let sink = out.sink()
+    let got = std.sync.Shared.new_mutex(Got {})
+    let mine = got.share()
+    let job = Work { path, args: s.args.clone(), folder: s.folder.clone(), env: s.env(), longest, out: move out, got: move got }
+    match move std.sys.Thread.spawn(move job, std.sys.Thread.Options { stack_bytes: .Some(8_388_608) }, { move w => work(move w) }) {
+        .Ok(thread) => .Some(Line { out: move sink, got: move mine, thread: move thread })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let Work { out, got, .. } = move arg
+            std.sync.Channel.release(move out)
+            std.sync.Shared.release_mutex(move got)
+            std.sync.Sink.release(move sink)
+            std.sync.Shared.release_mutex(move mine)
+            .None
+        }
+    }
+}
+
+priv fn Line.close(move l: Line) {
+    let Line { out, got, thread } = move l
+    std.sync.Sink.close(out)
+    std.sync.Sink.release(move out)
+    std.sys.Thread.join(move thread)
+    std.sync.Shared.release_mutex(move got)
+}
+
+/// Messages for one turn: more wait for the next one.
+priv const SOME: u64 = 32
+
+/// Once a turn of the app, about 50 times a second while `Client.is_busy`, else less. Waits for nothing.
+pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    if s.again is .Some(at) {
+        if now < at || c.state() == .Stopping { return .Fine }
+        s.again = .None
+        if s.since > 0 { c.restart(now) }
+        s.since = std.num.max(now, 1)
+        let next = s.spec.launch(s.options.longest)
+        match std.mem.replace(mut s.line, move next) { .Some(l) => l.close(), .None => () }
+        if s.line is .None { c.ended(); return .Ended { why: "there is no program ${s.spec.program}", tail: "", again: false } }
+    }
+    let over: Option<str> = .None
+    let heard = std.mem.take(mut s.heard)
+    match s.line {
+        .Some(l) => {
+            let bytes = c.take_out()
+            if bytes.len() > 0 { let _ = l.out.send(move bytes) }
+            std.sync.Shared.with_mutex(l.got) { mut g =>
+                if heard.is_empty() { heard = std.mem.take(mut g.messages); heard.reverse(); g.bytes = 0 }
+                if heard.is_empty() && g.over is .Some(why) { over = .Some(why.clone()) }
+            }
+        }
+        .None => return .Fine
+    }
+    for _ in 0..SOME { let .Some(m) = heard.try_pop() else { break }; c.hear(move m) }
+    s.heard = move heard
+    let alive = c.tick(now)
+    let why = if over is .Some(w) { w.clone() } else if !alive { "it does not answer" } else { return .Fine }
+    let tail = s.hang_up()
+    s.heard = []
+    let asked = c.state() == .Stopping
+    c.ended()
+    s.fails = if now.saturating_sub(s.since) > STEADY { 1 } else { s.fails + 1 }
+    let again = !asked && s.fails < s.options.most_fails
+    if again { s.again = .Some(now + s.options.first_wait * (1u64 << (s.fails - 1))) }
+    .Ended { why, tail, again }
+}
+
+/// Gives the last it said at the side.
+priv fn Server.hang_up(mut s: Server) -> str {
+    let .Some(l) = std.mem.take(mut s.line) else { return "" }
+    let tail = std.sync.Shared.with_mutex(l.got) { mut g => std.text.from_utf8_lossy(g.tail) }
+    l.close()
+    tail
+}
+
+/// Stops it at once, with all that it has started. To let it end by itself call `Client.stop` and take turns until `Client.is_over`.
+pub fn Server.close(move s: Server) {
+    let Server { spec: _, options: _, line, heard: _, fails: _, since: _, again: _ } = move s
+    match move line { .Some(l) => l.close(), .None => () }
+}

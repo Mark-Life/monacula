@@ -1,0 +1,238 @@
+/// The body of a message as plain data. What is missing or of the wrong type is left out, and nothing here traps.
+namespace monacula.lsp
+
+/// Longer texts for people are cut.
+priv const WORDS: u64 = 65_536
+
+pub fn read(body: [u8]) -> Message {
+    let doc = std.json.Doc.parse_bytes(body) catch { _ => return .Junk }
+    let m = doc.root()
+    let id = m.get("id")
+    if m.get("method") is .Some(name) {
+        let .Some(method) = name.as_str() else { return .Junk }
+        let params = m.get("params")
+        if id is .Some(i) && !i.is_null() { return .Question { id: raw(i), what: question(method, params) } }
+        return match params { .Some(p) => notice(method, p), .None => .Other }
+    }
+    let .Some(i) = id else { return .Junk }
+    let .Some(n) = i.as_u64() else { return .Other }
+    if m.get("error") is .Some(e) && !e.is_null() { return .Refused { id: n, why: words(e, "message") } }
+    let .Some(r) = m.get("result") else { return .Refused { id: n, why: "" } }
+    if Kind.of(n) == .Start { return .Started(can(r)) }
+    .Answer { id: n, what: answer(Kind.of(n), r) }
+}
+
+fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_slice(n.raw_bytes()) catch { _ => "null" } }
+priv fn text(n: std.json.DocNode, key: str) -> str { match n.get(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+priv fn words(n: std.json.DocNode, key: str) -> str { cut(text(n, key)) }
+priv fn cut(s: str) -> str { if s.len() <= WORDS { s.clone() } else { s[0..s.floor_char_boundary(WORDS)].clone() } }
+priv fn flag(n: std.json.DocNode, key: str) -> bool { match n.get(key) { .Some(x) => x.as_bool() ?? false, .None => false } }
+priv fn number(n: std.json.DocNode, key: str) -> Option<u64> { match n.get(key) { .Some(x) => x.as_u64(), .None => .None } }
+
+/// `f` for each element of an array. Anything else has none.
+priv fn each(n: std.json.DocNode, f: |std.json.DocNode| -> ()) {
+    if !n.is_array() { return }
+    let it = n.elems()
+    while it.next(n) is .Some(x) { f(x) }
+}
+
+priv fn each_in(n: std.json.DocNode, key: str, f: |std.json.DocNode| -> ()) { if n.get(key) is .Some(x) { each(x, f) } }
+
+priv fn place(n: std.json.DocNode) -> Option<Place> {
+    let .Some(line) = number(n, "line") else { return .None }
+    let .Some(unit) = number(n, "character") else { return .None }
+    .Some(Place { line, unit })
+}
+
+priv fn span(n: Option<std.json.DocNode>) -> Option<Span> {
+    let .Some(r) = n else { return .None }
+    let .Some(a) = r.get("start") else { return .None }
+    let .Some(b) = r.get("end") else { return .None }
+    let .Some(from) = place(a) else { return .None }
+    let .Some(to) = place(b) else { return .None }
+    .Some(Span { from, to })
+}
+
+priv fn swaps(n: std.json.DocNode) -> Vec<Swap> {
+    let out: Vec<Swap> = []
+    each(n) { x => if span(x.get("range")) is .Some(at) { out.push(Swap { at, text: text(x, "newText") }) } }
+    out
+}
+
+priv fn notice(method: str, p: std.json.DocNode) -> Message {
+    if method == "textDocument/publishDiagnostics" {
+        let list: Vec<Problem> = []
+        each_in(p, "diagnostics") { x => if problem(x) is .Some(one) { list.push(move one) } }
+        return .Problems { uri: text(p, "uri"), version: match p.get("version") { .Some(v) => v.as_i64(), .None => .None }, list: move list }
+    }
+    if method == "window/showMessage" || method == "window/logMessage" { return .Said { level: level(number(p, "type")), text: words(p, "message"), log: method == "window/logMessage" } }
+    .Other
+}
+
+priv fn level(n: Option<u64>) -> monacula.notes.Level { match n ?? 1 { 2 => .Warning, 3 => .Info, 4 | 5 => .Hint, _ => .Error } }
+
+priv fn problem(n: std.json.DocNode) -> Option<Problem> {
+    let .Some(at) = span(n.get("range")) else { return .None }
+    let code = match n.get("code") { .Some(c) => if c.is_number() { raw(c) } else { c.as_str() ?? "" }, .None => "" }
+    .Some(Problem { at, level: level(number(n, "severity")), message: words(n, "message"), code: move code })
+}
+
+priv fn question(method: str, p: Option<std.json.DocNode>) -> Question {
+    if method == "workspace/configuration" { return .Settings(match p { .Some(x) => match x.get("items") { .Some(i) => i.len(), .None => 0 }, .None => 0 }) }
+    if method == "workspace/applyEdit" { return .Apply(match p { .Some(x) => match x.get("edit") { .Some(e) => files(e), .None => [] }, .None => [] }) }
+    if method is "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" { return .Nothing }
+    .Unknown
+}
+
+priv fn answer(k: Kind, r: std.json.DocNode) -> Answer {
+    match k {
+        .Items => {
+            let list: Vec<Item> = []
+            each(if r.is_array() { r } else { r.get("items") ?? r }) { x => if item(x) is .Some(one) { list.push(move one) } }
+            .Items { list: move list, partial: flag(r, "isIncomplete") }
+        }
+        .Rest => match item(r) { .Some(x) => .Rest(move x), .None => .Done }
+        .Hover => .Hover { text: match r.get("contents") { .Some(c) => marked(c), .None => "" }, at: span(r.get("range")) }
+        .Signatures => signatures(r)
+        .Definition | .References => {
+            let list: Vec<Target> = []
+            if r.is_array() { each(r) { x => if target(x) is .Some(one) { list.push(move one) } } } else if target(r) is .Some(one) { list.push(move one) }
+            .Places(move list)
+        }
+        .Rename => .Edits(files(r))
+        .Format => .Edits([FileEdit { uri: "", swaps: swaps(r) }])
+        .Actions => {
+            let list: Vec<Action> = []
+            each(r) { x => if action(x) is .Some(one) { list.push(move one) } }
+            .Actions(move list)
+        }
+        _ => .Done
+    }
+}
+
+priv fn item(n: std.json.DocNode) -> Option<Item> {
+    let label = text(n, "label")
+    if label.is_empty() { return .None }
+    let edit = n.get("textEdit")
+    let old = flag(n, "deprecated")
+    each_in(n, "tags") { t => old = old || t.as_u64() == .Some(1) }
+    .Some(Item {
+        kind: std.num.min(number(n, "kind") ?? 0, 255).to_u8()
+        detail: words(n, "detail"), docs: match n.get("documentation") { .Some(d) => marked(d), .None => "" }
+        filter: or(text(n, "filterText"), label), sort: or(text(n, "sortText"), label)
+        text: match edit { .Some(e) => text(e, "newText"), .None => or(text(n, "insertText"), label) }
+        snippet: number(n, "insertTextFormat") == .Some(2)
+        at: match edit { .Some(e) => span(if e.get("range") is .Some(r) { .Some(r) } else { e.get("insert") }), .None => .None }
+        more: match n.get("additionalTextEdits") { .Some(m) => swaps(m), .None => [] }
+        old, raw: raw(n), label: move label
+    })
+}
+
+priv fn or(s: str, other: str) -> str { if s.is_empty() { other.clone() } else { s.clone() } }
+
+/// Text, `{ language, value }`, `{ kind, value }` or a list of these.
+priv fn marked(n: std.json.DocNode) -> str {
+    if n.is_array() {
+        let out = ""
+        each(n) { x => let one = marked_one(x); if !one.is_empty() && out.len() < WORDS { if !out.is_empty() { out.push("\n\n") }; out.push(one) } }
+        return cut(out)
+    }
+    marked_one(n)
+}
+
+priv fn marked_one(n: std.json.DocNode) -> str {
+    if n.as_str() is .Some(s) { return cut(s) }
+    let (lang, value) = (text(n, "language"), words(n, "value"))
+    if lang.is_empty() { value } else { "```$lang\n$value\n```" }
+}
+
+priv fn signatures(r: std.json.DocNode) -> Answer {
+    let list: Vec<Signature> = []
+    let one = number(r, "activeSignature") ?? 0
+    let param = number(r, "activeParameter") ?? 0
+    each_in(r, "signatures") { s =>
+        if list.len() == one && number(s, "activeParameter") is .Some(p) { param = p }
+        let label = words(s, "label")
+        let params: Vec<monacula.text.Range> = []
+        let from: u64 = 0
+        each_in(s, "parameters") { p =>
+            let at = match p.get("label") { .Some(l) => part_of(label, l, from), .None => monacula.text.Range {} }
+            from = std.num.max(from, at.to)
+            params.push(at)
+        }
+        list.push(Signature { docs: match s.get("documentation") { .Some(d) => marked(d), .None => "" }, params: move params, label: move label })
+    }
+    .Signatures { one: if one < list.len() { one } else { 0 }, param, list: move list }
+}
+
+/// A parameter in the text of its signature: two numbers in UTF-16 units, or the words themselves.
+priv fn part_of(label: str, n: std.json.DocNode, from: u64) -> monacula.text.Range {
+    if n.as_str() is .Some(s) { let at = label.find_from(s, from) catch { _ => return monacula.text.Range {} }; return monacula.text.Range { from: at, to: at + s.len() } }
+    let .Some(a) = n.at(0) else { return monacula.text.Range {} }
+    let .Some(b) = n.at(1) else { return monacula.text.Range {} }
+    let t = monacula.text.Text.of(std.bytes.of_str(label))
+    let to = t.at_units(b.as_u64() ?? 0)
+    monacula.text.Range { from: std.num.min(t.at_units(a.as_u64() ?? 0), to), to }
+}
+
+priv fn target(n: std.json.DocNode) -> Option<Target> {
+    if n.get("targetUri") is .Some(u) { let .Some(at) = span(n.get("targetSelectionRange")) else { return .None }; return .Some(Target { uri: u.as_str() ?? "", at }) }
+    let .Some(at) = span(n.get("range")) else { return .None }
+    .Some(Target { uri: text(n, "uri"), at })
+}
+
+/// The changes of a `WorkspaceEdit`. New, renamed and deleted files are left out: the client says that it cannot do these.
+priv fn files(n: std.json.DocNode) -> Vec<FileEdit> {
+    let out: Vec<FileEdit> = []
+    if n.get("documentChanges") is .Some(all) {
+        each(all) { x =>
+            if x.get("textDocument") is .Some(d) { out.push(FileEdit { uri: text(d, "uri"), version: match d.get("version") { .Some(v) => v.as_i64(), .None => .None }, swaps: match x.get("edits") { .Some(e) => swaps(e), .None => [] } }) }
+        }
+        return out
+    }
+    if n.get("changes") is .Some(all) && all.is_object() {
+        let it = all.fields()
+        while it.next(all) is .Some(f) { out.push(FileEdit { uri: f.key_str(), swaps: swaps(f.value) }) }
+    }
+    out
+}
+
+priv fn command(n: std.json.DocNode) -> Option<Command> {
+    let name = text(n, "command")
+    if name.is_empty() { return .None }
+    .Some(Command { name: move name, args: match n.get("arguments") { .Some(a) => raw(a), .None => "[]" } })
+}
+
+priv fn action(n: std.json.DocNode) -> Option<Action> {
+    let title = words(n, "title")
+    if title.is_empty() || n.get("disabled").is_some() { return .None }
+    let own: Option<Command> = match n.get("command") { .Some(c) => if c.is_str() { command(n) } else { command(c) }, .None => .None }
+    .Some(Action { title: move title, kind: text(n, "kind"), best: flag(n, "isPreferred"), edits: match n.get("edit") { .Some(e) => files(e), .None => [] }, command: move own, raw: raw(n) })
+}
+
+priv fn has(n: std.json.DocNode, key: str) -> bool { match n.get(key) { .Some(x) => x.as_bool() ?? x.is_object(), .None => false } }
+
+priv fn can(r: std.json.DocNode) -> Can {
+    let c = Can { name: match r.get("serverInfo") { .Some(s) => words(s, "name"), .None => "" } }
+    let .Some(all) = r.get("capabilities") else { return c }
+    if text(all, "positionEncoding") == "utf-8" { c.units = .Utf8 }
+    if all.get("textDocumentSync") is .Some(s) {
+        c.sync = match s.as_u64() ?? number(s, "change") ?? 0 { 1 => .Whole, 2 => .Changes, _ => .Nothing }
+        if s.get("save") is .Some(x) { c.saves = x.as_bool() ?? x.is_object() }
+    }
+    c.hover = has(all, "hoverProvider")
+    c.definition = has(all, "definitionProvider")
+    c.references = has(all, "referencesProvider")
+    c.rename = has(all, "renameProvider")
+    c.format = has(all, "documentFormattingProvider")
+    c.actions = has(all, "codeActionProvider")
+    if all.get("completionProvider") is .Some(x) { c.complete = true; c.rest = flag(x, "resolveProvider"); c.complete_signs = signs(x) }
+    if all.get("signatureHelpProvider") is .Some(x) { c.signature = true; c.signature_signs = signs(x) }
+    c
+}
+
+priv fn signs(n: std.json.DocNode) -> str {
+    let out = ""
+    each_in(n, "triggerCharacters") { x => if x.as_str() is .Some(s) && s.len() <= 4 && out.len() < 256 { out.push(s) } }
+    out
+}

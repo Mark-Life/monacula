@@ -1,0 +1,83 @@
+/// Questions to a server as messages, and what to do with its edits.
+namespace monacula.lsp
+
+fn Can.has(c: Can, k: Kind) -> bool {
+    match k {
+        .Items => c.complete, .Rest => c.rest, .Hover => c.hover, .Signatures => c.signature, .Definition => c.definition, .References => c.references,
+        .Rename => c.rename, .Format => c.format, .Actions => c.actions, .Start | .Stop | .Run => true
+    }
+}
+
+fn Ask.kind(a: Ask) -> Kind {
+    match a {
+        .Items { .. } => .Items, .Rest { .. } => .Rest, .Hover { .. } => .Hover, .Signatures { .. } => .Signatures, .Definition { .. } => .Definition, .References { .. } => .References,
+        .Rename { .. } => .Rename, .Format { .. } => .Format, .Actions { .. } => .Actions, .Run(_) => .Run
+    }
+}
+
+/// Changes behind this byte leave an answer about words right.
+fn Ask.place(a: Ask) -> u64 {
+    match a {
+        .Items { at, .. } | .Hover { at } | .Signatures { at, .. } | .Definition { at } | .References { at } | .Rename { at, .. } => at
+        .Actions { at } => at.from
+        .Rest { .. } | .Format { .. } | .Run(_) => 0
+    }
+}
+
+fn Ask.message(a: Ask, t: monacula.text.Text, u: Units, uri: str) -> (str, std.bytes.Bytes) {
+    let at = "{\"textDocument\":{\"uri\":$uri},\"position\":${place_json(u.place(t, a.place()))}"
+    match a {
+        .Items { sign, .. } => ("textDocument/completion", json("$at,\"context\":${called(sign, "")}}"))
+        .Rest { raw } => ("completionItem/resolve", json(raw))
+        .Hover { .. } => ("textDocument/hover", json("$at}"))
+        .Signatures { sign, .. } => ("textDocument/signatureHelp", json("$at,\"context\":${called(sign, ",\"isRetrigger\":false")}}"))
+        .Definition { .. } => ("textDocument/definition", json("$at}"))
+        .References { .. } => ("textDocument/references", json("$at,\"context\":{\"includeDeclaration\":true}}"))
+        .Rename { name, .. } => ("textDocument/rename", json("$at,\"newName\":${quoted(name)}}"))
+        .Format { tab, blanks } => ("textDocument/formatting", json("{\"textDocument\":{\"uri\":$uri},\"options\":{\"tabSize\":$tab,\"insertSpaces\":$blanks}}"))
+        .Actions { at } => ("textDocument/codeAction", json("{\"textDocument\":{\"uri\":$uri},\"range\":${span_json(u.span(t, at))},\"context\":{\"diagnostics\":[]}}"))
+        .Run(c) => ("workspace/executeCommand", json("{\"command\":${quoted(c.name)},\"arguments\":${c.args}}"))
+    }
+}
+
+priv fn called(sign: str, more: str) -> str { if sign.is_empty() { "{\"triggerKind\":1$more}" } else { "{\"triggerKind\":2,\"triggerCharacter\":${quoted(sign)}$more}" } }
+
+/// Edits of a server as one change of a text: for `monacula.editor.Editor.replace`, so one undo takes all of them back.
+/// They must be for the text as it is now: see `Client.fits`. None if two of them overlap: then none is made.
+pub fn cuts_of(u: Units, t: monacula.text.Text, swaps: [Swap]) -> Option<(Vec<monacula.text.Cut>, Vec<u8>)> {
+    let list: Vec<(monacula.text.Range, u64)> = []
+    for i in 0..swaps.len { list.push((u.range(t, swaps[i].at), i)) }
+    list.sort_by_key() { x => x.0.from }
+    let cuts: Vec<monacula.text.Cut> = []
+    let bytes: Vec<u8> = []
+    for x in list {
+        let n = cuts.len()
+        if n > 0 && x.0.from < cuts[n - 1].at.to { return .None }
+        let from = bytes.len()
+        bytes.push_str(swaps[x.1].text)
+        // Text put in twice at one place, or in front of a part that changes: one cut.
+        if n > 0 && cuts[n - 1].at.to == x.0.from && (x.0.from == cuts[n - 1].at.from || x.0.from == x.0.to) { cuts[n - 1] = monacula.text.Cut { at: monacula.text.Range { from: cuts[n - 1].at.from, to: x.0.to }, from: cuts[n - 1].from, to: bytes.len() }; continue }
+        cuts.push(monacula.text.Cut { at: x.0, from, to: bytes.len() })
+    }
+    .Some((move cuts, move bytes))
+}
+
+/// Which bytes a chosen item replaces. `asked` is the byte of the question, `caret` where the caret is now: letters may have been typed between them.
+/// Without a word from the server: the letters, digits, `_` and `$` before the caret.
+pub fn Item.range(x: Item, u: Units, t: monacula.text.Text, asked: u64, caret: u64) -> monacula.text.Range {
+    let .Some(at) = x.at else { return monacula.text.Range { from: word_start(t, caret), to: caret } }
+    let was = u.place(t, asked)
+    let from = std.num.min(u.byte(t, at.from), asked)
+    let behind = if at.to.line == was.line { at.to.unit.saturating_sub(was.unit) } else { 0 }
+    let here = u.place(t, caret)
+    monacula.text.Range { from, to: if behind == 0 { caret } else { std.num.max(u.byte(t, Place { line: here.line, unit: here.unit.saturating_add(behind) }), caret) } }
+}
+
+/// Where the word before `at` starts. Looks at 256 bytes.
+pub fn word_start(t: monacula.text.Text, at: u64) -> u64 {
+    let low = start_of_char(t, at.saturating_sub(256))
+    let b = bytes_of(t, low, at)
+    let i = b.len()
+    while i > 0 && (std.text.is_ascii_alnum(b[i - 1]) || b[i - 1] is '_' | '$' || b[i - 1] >= 0x80u8) { i -= 1 }
+    low + i
+}
