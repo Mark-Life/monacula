@@ -4,20 +4,18 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
-#include <unistd.h>
 
 static NSMutableArray<NSData *> *waiting;
 static IMP fronted;
-static int bell[2] = { -1, -1 };
 
 void times_mark(uint64_t point);
 
 static void ask(const char *path) {
     [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
-    (void)!write(bell[1], "", 1);
+    // The loop waits for events, so it gets one.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 
 static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *urls) {
@@ -46,11 +44,10 @@ static void to_front(id self, SEL cmd, id sender) {
     [CATransaction flush];
 }
 
-// Gives a file descriptor that can be read when a path waits, -1 when the system never asks.
+// Gives 1 when the system will ask, 0 when it never does.
 int32_t files_start(void) {
     Class delegate = NSClassFromString(@"UiAppDelegate");
-    if (!delegate || pipe(bell)) return -1;
-    for (int i = 0; i < 2; i++) { fcntl(bell[i], F_SETFL, O_NONBLOCK); fcntl(bell[i], F_SETFD, FD_CLOEXEC); }
+    if (!delegate) return 0;
     waiting = [NSMutableArray new];
     class_addMethod(delegate, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
     class_addMethod(delegate, @selector(applicationOpenUntitledFile:), (IMP)open_untitled, "B@:@");
@@ -61,13 +58,11 @@ int32_t files_start(void) {
     fronted = method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)to_front);
     // The driver of the graphics card and the font system load while AppKit starts.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ warm(); });
-    return bell[0];
+    return 1;
 }
 
 // Puts the next path into `into`. Gives its length and 1 more, so that 1 is a text without a file and 0 is nothing.
 uint64_t files_next(uint8_t *into, size_t room) {
-    char rung[64];
-    while (read(bell[0], rung, sizeof rung) > 0) {}
     while (waiting.count) {
         NSData *path = waiting.firstObject;
         [waiting removeObjectAtIndex:0];

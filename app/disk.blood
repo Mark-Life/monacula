@@ -1,0 +1,104 @@
+/// All that reads a file of the user, but for the drafts. Each question has a thread of its own: a disk that hangs holds up nothing but its own file.
+namespace monacula.app
+
+pub shareable service Rights {
+    /// Can this user write the file? Asks only for the rights: to open it for writing would wake all that watch it.
+    fn may_write(path: str) -> bool
+    /// The program ends after so long, whatever still waits for a disk.
+    fn leave_within(ms: u64) -> ()
+}
+
+pub enum Ask {
+    /// `path` as it was given; `NAME:12` and `NAME:12:5` too. `encoding`: picked by the user.
+    Open { path: str, encoding: Option<monacula.files.Encoding> = .None }
+    Look { id: u64, turn: u64, was: monacula.files.Was, form: monacula.files.Form }
+}
+
+pub enum Answer {
+    Opened { asked: str, path: str, spot: Option<Spot>, file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool }
+    Looked { id: u64, turn: u64, was: monacula.files.Was, now: Result<Seen, monacula.files.Trouble> }
+}
+
+pub enum Seen { Same, Gone, Changed(monacula.files.Opened) }
+
+/// Both count from 1.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub line: u64, pub column: u64 = 1 }
+
+pub linear struct Disk { threads: Vec<std.sys.Thread<Answer>>, ready: Vec<Answer> }
+
+pub fn Disk.new() -> Disk { Disk { threads: Vec.new_linear(), ready: [] } }
+
+pub fn Disk.ask(mut d: Disk, move q: Ask) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Rights } {
+    match move std.sys.Thread.spawn(move q, std.sys.Thread.Options {}, { move q => q.answer() }) {
+        .Ok(t) => d.threads.push_linear(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; d.ready.push(arg.answer()) }
+    }
+}
+
+pub fn Disk.is_idle(d: Disk) -> bool { d.threads.len_linear() == 0 && d.ready.is_empty() }
+
+/// What came back since the last call.
+pub fn Disk.answers(mut d: Disk) -> Vec<Answer> {
+    let out = std.mem.take(mut d.ready)
+    let rest: Vec<std.sys.Thread<Answer>> = Vec.new_linear()
+    loop {
+        let t = d.threads.pop_linear() catch { _ => break }
+        if t.is_finished() { out.push(std.sys.Thread.join(move t)) } else { rest.push_linear(move t) }
+    }
+    rest.drain_with() { move t => d.threads.push_linear(move t) }
+    out
+}
+
+/// Waits for all that is left.
+pub fn Disk.close(move d: Disk) {
+    let Disk { threads, .. } = move d
+    threads.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
+}
+
+fn Ask.answer(move q: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights } {
+    match move q {
+        .Open { path, encoding } => open(path, encoding)
+        .Look { id, turn, was, form } => { let now = seen(mut was, form); .Looked { id, turn, was: move was, now: move now } }
+    }
+}
+
+priv fn seen(mut was: monacula.files.Was, form: monacula.files.Form) -> Result<Seen, monacula.files.Trouble> from {} needs { std.sys.Fs, std.sys.Clock } {
+    match move monacula.files.look(mut was) {
+        .Ok(x) => if x != .Changed { return .Ok(if x == .Same { .Same } else { .Gone }) }
+        .Err(t) => return .Err(move t)
+    }
+    // An encoding that nobody can guess was picked for it.
+    let picked: Option<monacula.files.Encoding> = if form.encoding is .Latin1 | .Windows1252 { .Some(form.encoding) } else { .None }
+    match move monacula.files.open(was.path, monacula.files.Wish { encoding: picked }) {
+        .Ok(o) => .Ok(.Changed(move o))
+        .Err(t) => if t == .Missing { .Ok(.Gone) } else { .Err(move t) }
+    }
+}
+
+fn open(asked: str, encoding: Option<monacula.files.Encoding>) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights } {
+    let wish = monacula.files.Wish { encoding }
+    let (path, spot, file) = (asked.clone(), Option<Spot>.None, monacula.files.open(asked, wish))
+    // A file may be called `a:12`: its whole name comes first.
+    if file is .Err(.Missing) && split_spot(asked) is .Some((name, at)) {
+        let second = monacula.files.open(name, wish)
+        if !(second is .Err(.Missing)) { path = name.clone(); spot = .Some(at); file = move second }
+    }
+    let whole = std.sys.Fs.resolve(path) catch { _ => path.clone() }
+    let writable = file is .Ok(_) && Rights.may_write(whole)
+    .Opened { asked: asked.clone(), path: whole, spot, file: move file, writable }
+}
+
+/// `NAME:LINE` or `NAME:LINE:COLUMN`
+fn split_spot(s: str) -> Option<(str, Spot)> {
+    let (rest, last) = number_at_end(s)?
+    if number_at_end(rest) is .Some((name, line)) { return .Some((name.clone(), Spot { line, column: last })) }
+    .Some((rest, Spot { line: last }))
+}
+
+fn number_at_end(s: str) -> Option<(str, u64)> {
+    let at = std.text.rfind(s, ":") catch { _ => return .None }
+    let n = std.num.parse_u64(s[at + 1..s.len()]) catch { _ => return .None }
+    if at == 0 || n == 0 { return .None }
+    .Some((s[0..at].clone(), n))
+}

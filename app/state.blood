@@ -1,23 +1,23 @@
-/// The open files and how they are drawn. Opens no window and reads no file.
+/// The open texts and what the user does with them. Opens no window, reads no file and waits for nothing: what the disk and the system have to do goes into `todo` and `asks`.
 namespace monacula.app
 
-pub enum Msg { Size(u64, ui.WindowInfo), At(u64, monacula.view.Event), Work, Pull(u64), Blink(u64), Closed(u64), Fresh(u64), Asked }
+pub enum Msg {
+    Size(u64, ui.WindowInfo), At(u64, monacula.view.Event), Work, Pull(u64), Blink(u64), Fresh(u64), Asked, Quit
+    Act(u64, Do)
+    /// An answer of the box, or of the strip above the text.
+    Pick(u64, Does), PickStrip(u64, Does), Cancel(u64), Enter(u64), Step(u64, bool)
+    /// The words of a field: that of the box, of the search, and of the replacement.
+    Words(u64, str), Seek(u64, str), With(u64, str)
+}
 
-pub struct Doc {
-    /// The number of its window.
-    pub id: u64
-    /// Empty for a text without a file.
-    pub path: str
-    pub note: str
-    pub code: monacula.code.Code
-    pub pane: monacula.view.Pane = monacula.view.Pane.new()
-    /// Nothing can be saved yet, so nothing can be changed either: no text gets lost.
-    pub editor: monacula.editor.Editor = monacula.editor.Editor { read_only: true }
-    priv size: ui.Size = SIZE
-    /// Its window has given it the keys.
-    priv keyed: bool = false
-    priv pulling: bool = false
-    priv blinking: bool = false
+/// Work for the loop.
+pub enum Todo {
+    Copy(str)
+    Paste(u64)
+    /// The panel of the system for a path.
+    AskOpen(u64), AskSave(u64)
+    Save { id: u64, path: str, over: bool }
+    Front(u64)
 }
 
 pub struct State {
@@ -29,75 +29,126 @@ pub struct State {
     pub waiting: bool = true
     pub measured: bool = false
     pub wants: monacula.host.Wants = monacula.host.Wants {}
-    pub copied: Option<str> = .None
     /// The window that the user works in.
     pub front: u64 = FIRST
+    pub todo: Vec<Todo> = []
+    pub asks: Vec<Ask> = []
+    /// Their texts are closed: the drafts can go.
+    gone: Vec<monacula.files.Guard> = []
+    /// News for which no window was free.
+    notices: Vec<Box> = []
+    /// Since then the app wants to end, as soon as all drafts are on the disk.
+    pub quitting: Option<u64> = .None
+    pub done: bool = false
+    /// The last time that the disk was asked for something.
+    stirred: u64 = 0
+    /// Files that were asked for and are not here yet.
+    awaited: Vec<str> = []
+    /// Whose `~` it is.
+    pub home: str = ""
     priv next: u64 = FIRST
     priv working: bool = false
 }
 
 pub const FIRST: u64 = 1
 pub const SIZE: ui.Size = ui.Size { w: 960.0, h: 760.0 }
-pub const HEAD: f32 = 34.0
-/// The window buttons of macOS lie on the bar.
-const BUTTONS: f32 = 78.0
 const STEP: u64 = 65_536
 /// How long coloring may hold back a frame, in nanoseconds.
 const PATIENCE: u64 = 4_000_000
 
 pub fn State.new(theme: monacula.colors.Theme) -> State { State { theme: theme.clone() } }
 
-pub fn Doc.title(d: Doc) -> str { if d.path.is_empty() { "Untitled" } else { std.path.file_name_in(std.path.host_flavor(), d.path) ?? d.path.clone() } }
-
 /// The window that shows this file already.
 pub fn State.shows(s: State, path: str) -> Option<u64> {
-    for d in s.docs { if !path.is_empty() && d.path == path { return .Some(d.id) } }
+    for d in s.docs { if !path.is_empty() && d.path == path && !d.loading { return .Some(d.id) } }
     .None
 }
 
-/// `path` empty: a text without a file. Gives the number of its window.
-pub fn State.add(mut s: State, path: str, move bytes: Vec<u8>, note: str) -> u64 {
-    let id = s.next
-    s.next += 1
-    s.waiting = false
-    s.front = id
-    let d = Doc { id, path: path.clone(), note: note.clone(), code: monacula.code.Code.of(monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN, move bytes) }
+/// A text gets a window: that of an empty one in front, or its own. Gives the number of it.
+pub fn State.put(mut s: State, move d: Doc) -> u64 {
+    let old = s.place(s.front)
+    let takes = old is .Some(i) && (s.docs[i].is_blank() || (s.docs[i].loading && !d.loading && s.docs[i].path == d.path)) && !(d.is_blank())
     d.pane.read_aloud = s.wants.read_aloud
     d.pane.focused = true
-    d.pane.apply(d.code, s.look, .Size(room(d.size)))
-    s.docs.push(move d)
+    s.waiting = false
+    let id = if takes { s.front } else { let n = s.next; s.next += 1; n }
+    d.id = id
+    if takes && old is .Some(i) {
+        d.size = s.docs[i].size
+        s.let_go(i)
+        s.docs[i] = move d
+    } else { s.docs.push(move d) }
+    s.front = id
+    if s.place(id) is .Some(i) { let look = s.look; fit(mut s.docs[i], look) }
     let _ = s.color(PATIENCE)
     id
 }
 
-pub const NO_READ: str = "This file cannot be read now"
-
-/// What the file has now, `.None` when it cannot be read. Between the first and the last difference all is new. Around it caret and scroll stay with their text.
-fn State.renew(mut s: State, id: u64, now: Option<Vec<u8>>) {
-    let look = s.look
-    if s.place(id) is .Some(i) { renew(mut s.docs[i], look, now) }
+/// The draft of this text is not needed any more, unless only the draft is sure to stay.
+fn State.let_go(mut s: State, i: u64) {
+    if s.docs[i].unsure && !s.docs[i].changed { return }
+    if take_guard(mut s.docs[i]) is .Some(g) { s.gone.push(g) }
 }
 
-priv fn renew(mut d: Doc, look: monacula.view.Look, now: Option<Vec<u8>>) {
-    let .Some(new) = now else { d.note = NO_READ; return }
-    d.note = ""
-    let old: Vec<u8> = []
-    d.code.text().read(monacula.text.Range { from: 0, to: d.code.text().len() }, mut old)
-    if old == new { return }
-    let least = std.num.min(old.len(), new.len())
-    let (from, tail) = (0u64, 0u64)
-    while from < least && old[from] == new[from] { from += 1 }
-    while tail < least - from && old[old.len() - 1 - tail] == new[new.len() - 1 - tail] { tail += 1 }
-    let done = d.code.edit(monacula.text.Range { from, to: old.len() - tail }, new.view_of()[from..new.len() - tail])
-    d.pane.moved(d.code, look, done.change)
+priv fn take_guard(mut d: Doc) -> Option<monacula.files.Guard> { d.guard.try_pop() }
+
+fn State.close(mut s: State, id: u64) {
+    if s.place(id) is .Some(i) { s.let_go(i); let _ = try s.docs.remove(i) }
+    if s.front == id && !s.docs.is_empty() { s.front = s.docs[s.docs.len() - 1].id }
 }
 
-fn room(all: ui.Size) -> ui.Size { ui.Size { w: all.w, h: std.num.max(all.h - HEAD, 0.0) } }
+fn State.ask_to_close(mut s: State, i: u64) {
+    let id = s.docs[i].id
+    if !s.docs[i].changed { s.close(id); return }
+    // Saved a moment ago: it closes when the disk has it. Asked twice, the disk may hang.
+    if s.docs[i].saving is .Some(_) && !s.docs[i].closing { s.docs[i].closing = true; return }
+    s.docs[i].box = [ask_close(s.docs[i].title())]
+    aim(mut s.docs[i], .Box)
+}
 
-fn State.fresh(s: State) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for d in s.docs { if !d.keyed { out.push(d.id) } }
-    out
+/// Under its own name.
+fn State.save(mut s: State, i: u64) {
+    let (id, path) = (s.docs[i].id, s.docs[i].path.clone())
+    if path.is_empty() { s.todo.push(.AskSave(id)); return }
+    if s.docs[i].theirs is .Changed(_) { s.docs[i].closing = false; s.docs[i].note = "Not saved. First pick one of the three above"; return }
+    if !s.docs[i].changed && !s.docs[i].unsure { s.docs[i].note = "Saved already"; return }
+    s.todo.push(.Save { id, path, over: false })
+}
+
+fn State.save_as(mut s: State, i: u64, path: str, over: bool) {
+    let id = s.docs[i].id
+    if path == s.docs[i].path && !over { s.save(i); return }
+    if s.shows(path) is .Some(other) && other != id { s.docs[i].closing = false; s.docs[i].strip = [notice("Not saved: this file is open in another window.")]; return }
+    s.todo.push(.Save { id, path: path.clone(), over })
+}
+
+/// No question here: the texts come back at the next start.
+fn State.quit(mut s: State, now: u64) {
+    if s.quitting is .Some(_) { return }
+    s.quitting = .Some(now)
+    for i in 0..s.docs.len() { s.docs[i].unkept = .None; s.docs[i].box = [] }
+}
+
+fn State.at_home(s: State, path: str) -> str { if path.starts_with("~/") && !s.home.is_empty() { "${s.home}${path[1..path.len()]}" } else { path.clone() } }
+
+fn State.ask_open(mut s: State, path: str) {
+    s.awaited.push(path.clone())
+    s.asks.push(.Open { path: path.clone() })
+}
+
+/// A file did not come at once: a window says so.
+pub fn State.expect(mut s: State, path: str) {
+    let d = Doc.blank()
+    d.path = path.clone()
+    d.loading = true
+    d.editor.read_only = true
+    d.note = "Opening"
+    let _ = s.put(move d)
+}
+
+/// Words for the user, in a window where there is room.
+fn State.tell_user(mut s: State, move b: Box) {
+    if s.place(s.front) is .Some(i) && s.docs[i].strip.is_empty() { s.docs[i].strip = [move b] } else { s.notices.push(move b) }
 }
 
 fn State.place(s: State, id: u64) -> Option<u64> {
@@ -116,7 +167,10 @@ pub fn State.color(mut s: State, patience: u64) -> bool {
     true
 }
 
-priv fn work(mut d: Doc, look: monacula.view.Look, mut e: monacula.languages.Engine) -> bool { d.pane.work(mut d.code, look, mut e, STEP) }
+priv fn work(mut d: Doc, look: monacula.view.Look, mut e: monacula.languages.Engine) -> bool {
+    let colored = if d.compare.is_empty() { d.pane.work(mut d.code, look, mut e, STEP) } else { d.compare[0].work(mut e, STEP) }
+    colored && d.hunt(look, std.perf.now_ns())
+}
 
 pub fn State.set_look(mut s: State, now: monacula.view.Look) {
     let was = s.look
@@ -124,7 +178,10 @@ pub fn State.set_look(mut s: State, now: monacula.view.Look) {
     for i in 0..s.docs.len() { restyle(mut s.docs[i], was, now) }
 }
 
-priv fn restyle(mut d: Doc, was: monacula.view.Look, now: monacula.view.Look) { d.pane.restyle(d.code, was, now) }
+priv fn restyle(mut d: Doc, was: monacula.view.Look, now: monacula.view.Look) {
+    d.pane.restyle(d.code, was, now)
+    if !d.compare.is_empty() { d.compare[0].restyle(now) }
+}
 
 /// Call when they may have changed. True if they have.
 pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
@@ -135,41 +192,72 @@ pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
     true
 }
 
-priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> Option<str> {
-    match d.editor.on(mut d.code, mut d.pane, look, e, std.perf.now_ns()).need { .Copy(s) => .Some(s.clone()), _ => .None }
+/// What the user does with the text, or beside that of the file.
+priv fn event(mut d: Doc, look: monacula.view.Look, move e: monacula.view.Event) -> monacula.editor.Need {
+    let now = std.perf.now_ns()
+    if !d.compare.is_empty() { return d.compare[0].on(e, now).need.clone() }
+    // Its field is not there yet, but the letters are for it.
+    if e is .Type(letters) && !d.keyed && d.aimed != .Text { d.add_words(letters); return .Nothing }
+    let r = d.editor.on(mut d.code, mut d.pane, look, e, now)
+    d.told(r, now)
 }
 
-priv fn resize(mut d: Doc, look: monacula.view.Look, size: ui.Size) {
-    d.size = size
-    d.pane.apply(d.code, look, .Size(room(size)))
+priv fn Doc.add_words(mut d: Doc, letters: str) {
+    match d.aimed {
+        .Find => { let q = d.search.query(); q.text = "${q.text}$letters"; d.look_for(move q) }
+        .With => d.search.with = "${d.search.with}$letters"
+        _ => if !d.box.is_empty() && !d.box[0].label.is_empty() { let words = "${d.box[0].words}$letters"; type_on(mut d.box[0], move words) }
+    }
+}
+
+priv fn type_on(mut b: Box, move words: str) { b.type_on(move words) }
+
+/// Text of an input method goes in before a command.
+priv fn settle(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) {
+    let now = std.perf.now_ns()
+    let r = d.editor.settle(mut d.code, mut d.pane, look, e, now)
+    let _ = d.told(r, now)
+}
+
+/// Bars come and go.
+priv fn fit(mut d: Doc, look: monacula.view.Look) {
+    let room = d.room()
+    if room == d.fitted { return }
+    d.fitted = room
+    d.pane.apply(d.code, look, .Size(room))
+    if !d.compare.is_empty() { d.compare[0].apply(.Size(room)) }
 }
 
 /// What has to go on by itself: a drag held outside, the caret of the window in front. `ui` draws all windows for each message, so the others stay still.
 priv fn tick(mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
-    if !d.pulling && d.pane.pulls(d.code, look) { d.pulling = true; cmds.after(std.time.millis(16), .Pull(d.id)) }
+    let pulls = if d.compare.is_empty() { d.pane.pulls(d.code, look) } else { d.compare[0].pulls() }
+    if !d.pulling && pulls { d.pulling = true; cmds.after(std.time.millis(16), .Pull(d.id)) }
     if front && !d.blinking && d.pane.beat(std.perf.now_ns(), beat) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
 }
 
-priv fn pull(mut d: Doc, look: monacula.view.Look) { d.pulling = false; d.pane.pull(d.code, look, 0.016) }
+priv fn pull(mut d: Doc, look: monacula.view.Look) {
+    d.pulling = false
+    if d.compare.is_empty() { d.pane.pull(d.code, look, 0.016) } else { d.compare[0].pull(0.016) }
+}
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     let look = s.look
     let sizing = m is .Size(_, _)
-    let of: Option<u64> = match m { .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) => s.place(id), _ => .None }
-    match move m {
-        .Size(_, w) => if of is .Some(i) { if w.focused { s.front = s.docs[i].id }; resize(mut s.docs[i], look, ui.Size { w: w.w, h: w.h }) }
-        .At(id, e) => if of is .Some(i) {
-            if !(e is .Focus(false)) { s.front = id }
-            if event(mut s.docs[i], look, e) is .Some(text) { s.copied = .Some(text) }
-        }
-        .Pull(_) => if of is .Some(i) { pull(mut s.docs[i], look) }
-        .Blink(_) => if of is .Some(i) { s.docs[i].blinking = false }
-        .Fresh(_) => if of is .Some(i) { s.docs[i].keyed = true }
-        .Work => s.working = false
-        .Closed(id) => s.close(id)
-        .Asked => ()
+    let of: Option<u64> = match m {
+        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .Words(id, _) | .Seek(id, _) | .With(id, _) => .Some(id)
+        _ => .None
     }
-    if of is .Some(i) { let front = s.docs[i].id == s.front; tick(mut s.docs[i], look, s.wants.beat, front, mut cmds) }
+    match move m {
+        .Work => s.working = false
+        .Quit => s.quit(std.perf.now_ns())
+        .Asked => ()
+        m => if of is .Some(id) && s.place(id) is .Some(i) { s.on_doc(i, move m) }
+    }
+    if of is .Some(id) && s.place(id) is .Some(i) {
+        fit(mut s.docs[i], look)
+        let front = id == s.front
+        tick(mut s.docs[i], look, s.wants.beat, front, mut cmds)
+    }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let done = !sizing && s.color(PATIENCE)
     if !done && !s.working {
@@ -178,34 +266,59 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-fn State.close(mut s: State, id: u64) {
-    if s.place(id) is .Some(i) { let _ = try s.docs.remove(i) }
-    if s.front == id && !s.docs.is_empty() { s.front = s.docs[s.docs.len() - 1].id }
-}
-
-pub const PANE: str = "pane"
-
-pub fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
-    let ground = v.style(ui.Style { bg: .Some(monacula.view.color(s.theme.ground)) })
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-        if s.place(id) is .Some(i) {
-            bar(mut v, s.theme, s.docs[i])
-            monacula.view.edit(mut v, PANE, s.docs[i].code, s.docs[i].pane, s.look, s.theme) { move e => .At(id, move e) }
+priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
+    let (look, id) = (s.look, s.docs[i].id)
+    match move m {
+        .Size(_, w) => {
+            // It comes to the front: look at the file at once.
+            if w.focused { if s.front != id || !s.docs[i].focused { s.docs[i].looked = 0 }; s.front = id }
+            s.docs[i].focused = w.focused
+            s.docs[i].size = ui.Size { w: w.w, h: w.h }
         }
+        .At(_, e) => {
+            if !(e is .Focus(false)) { s.front = id }
+            if e is .Key { key, mods } {
+                if monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, e); s.act(id, a); return }
+                if key == .Escape && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
+            }
+            match event(mut s.docs[i], look, move e) { .Copy(text) => s.todo.push(.Copy(text.clone())), .Paste => s.todo.push(.Paste(id)), .Nothing => () }
+        }
+        .Pull(_) => pull(mut s.docs[i], look)
+        .Blink(_) => s.docs[i].blinking = false
+        .Fresh(_) => s.docs[i].keyed = true
+        .Act(_, a) => s.act(id, a)
+        .Seek(_, words) => { let q = s.docs[i].search.query(); q.text = move words; seek(mut s.docs[i], move q) }
+        .With(_, words) => s.docs[i].search.with = move words
+        .PickStrip(_, x) => {
+            let b = s.docs[i].strip.try_pop()
+            aim(mut s.docs[i], .Text)
+            s.does(i, x, match b { .Some(b) => b.path.clone(), .None => "" }, "")
+        }
+        m => s.on_box(i, move m)
     }
 }
 
-pub const READ_ONLY: str = "Read only: saving is not built yet"
+priv fn seek(mut d: Doc, move q: monacula.find.Query) { d.look_for(move q) }
 
-priv fn bar(mut v: ui.View<Msg>, theme: monacula.colors.Theme, d: Doc) {
-    let (ground, text) = (monacula.view.color(theme.ground), monacula.view.color(theme.text()))
-    let left: f32 = if std.os.target_os() == 1 { BUTTONS } else { 12.0 }
-    let box = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(ground, text, 0.05)), pad: ui.Insets { left, right: 12.0, top: 8.0, bottom: 8.0 } })
-    let strong = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.85)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-    let weak = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.6)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    v.row("bar", ui.Box { h: .Fixed(HEAD), w: .Fill, gap: 12.0, style: box }) { mut v =>
-        v.text("title", d.title(), strong)
-        v.text("about", if d.note.is_empty() { "${d.code.lang().name()}, ${d.code.text().lines()} lines" } else { d.note.clone() }, weak)
-        v.text("state", READ_ONLY, weak)
+/// What Escape ends, when nothing is asked.
+priv fn Doc.escapes(d: Doc) -> Option<Do> { if !d.compare.is_empty() { .Some(.EndCompare) } else if d.search.open && d.count() == 1 { .Some(.EndFind) } else { .None } }
+
+/// Escape makes one caret of many first.
+priv fn Doc.count(d: Doc) -> u64 { d.pane.count_carets() }
+
+priv fn State.on_box(mut s: State, i: u64, move m: Msg) {
+    if s.docs[i].box.is_empty() { return }
+    let does: Option<Does> = match move m {
+        .Words(_, words) => { type_on(mut s.docs[i].box[0], move words); return }
+        .Step(_, up) => { step(mut s.docs[i].box[0], up); return }
+        .Pick(_, x) => .Some(x)
+        .Enter(_) => { let x = s.docs[i].box[0].chosen(); if x is .None { return }; x }
+        _ => .Some(.Nothing)
     }
+    let .Some(b) = s.docs[i].box.try_pop() else { return }
+    aim(mut s.docs[i], .Text)
+    s.docs[i].closing = false
+    if does is .Some(x) { s.does(i, x, b.path, b.words) }
 }
+
+priv fn step(mut b: Box, up: bool) { b.step(up) }

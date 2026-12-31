@@ -1,0 +1,308 @@
+/// Between the texts and the disk: drafts, saves, and what others do to the files. Nothing here waits for a disk.
+namespace monacula.app
+
+pub linear struct Store {
+    disk: Disk
+    /// None until the first frame, or when the system gives no thread.
+    keeper: Option<monacula.files.Keeper>
+    tried: bool = false
+}
+
+pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None } }
+
+/// A file is looked at so often.
+const LOOK_EACH: u64 = 2_000_000_000
+/// So long the app waits for the drafts before it asks whether to quit without them.
+const QUIT_AFTER: u64 = 5_000_000_000
+/// While the disk works: soon after a question, then less often.
+priv const SOON: u64 = 10_000_000
+priv const LATER: u64 = 250_000_000
+
+/// After the first frame. `dir` is None when there is no place for it.
+pub fn Store.start(mut x: Store, dir: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, monacula.files.Extras } {
+    if x.keeper is .Some(_) || x.tried || dir.is_empty() { return }
+    x.tried = true
+    match move std.mem.replace(mut x.keeper, monacula.files.Keeper.start(dir, monacula.files.Pace {})) { .Some(k) => { let _ = k.finish() }, .None => () }
+}
+
+/// Once a turn. True when something has changed that a window shows.
+pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    let changed = false
+    x.disk.answers().drain_with() { move a => if s.hear(move a, now) { changed = true } }
+    if x.keeper is .Some(k) {
+        for n in k.news() { if s.learn(k, n, now) { changed = true } }
+        for i in 0..s.docs.len() { guard(mut s.docs[i], k, now, s.quitting is .Some(_)) }
+        loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
+    }
+    for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
+    if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
+    std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
+    if s.leave(now) { changed = true }
+    changed
+}
+
+priv fn guard(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool) needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    if d.loading { return }
+    if d.guard.is_empty() { d.give_guard(k.guard(d.header(), d.code.text()), now) }
+    k.keep(mut d.guard[0], d.code.text(), now, all && (d.changed || d.unsure))
+}
+
+priv fn look(mut d: Doc, now: u64) -> Option<Ask> {
+    if d.looking || d.loading || d.saving is .Some(_) || now < d.looked + LOOK_EACH { return .None }
+    let was = if d.theirs is .Changed(o) { o.was.clone() } else { d.was.clone()? }
+    d.looking = true
+    .Some(.Look { id: d.id, turn: d.turn, was, form: d.form })
+}
+
+/// The save goes to its thread, with the text of now.
+pub fn State.start_save(mut s: State, x: Store, id: u64, path: str, over: bool, now: u64) needs { std.sys.Fs } {
+    s.stirred = now
+    let .Some(i) = s.place(id) else { return }
+    if x.keeper is .Some(k) { start_save(mut s.docs[i], k, path, over, now) } else {
+        s.docs[i].closing = false
+        s.docs[i].strip = [notice("Not saved: the system gives no thread for it. Close some programs and try again.")]
+    }
+}
+
+priv fn start_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, now: u64) needs { std.sys.Fs } {
+    if d.guard.is_empty() { return }
+    if d.saving is .Some(x) { if x.path == path { d.again = true } else { d.note = "Still saving. Ask again in a moment" }; return }
+    let was = if path != d.path || d.theirs is .Gone { Option<monacula.files.Was>.None } else { d.was.clone() }
+    k.save(mut d.guard[0], d.code.text(), monacula.files.Order { path: path.clone(), form: d.form, was, over }, now)
+    d.saving = .Some(Saving { path: path.clone(), clean: d.as_now() })
+    d.note = "Saving"
+}
+
+/// News of the drafts and the saves. True when a window shows it.
+fn State.learn(mut s: State, k: monacula.files.Keeper, n: monacula.files.News, now: u64) -> bool {
+    match n {
+        .Found(f) => { s.restore(k, f); return true }
+        .Broken { path } => { s.tell_user(notice("A draft of before cannot be read. It stays in $path")); return true }
+        .Mended(.Finished { path }) => { s.tell_user(notice("A save that was cut off is done now: $path")); return true }
+        .Mended(.Left { path, copy }) => { s.tell_user(notice("A save of ${if path.is_empty() { "a file" } else { path.clone() }} was cut off. Both texts are in $copy")); return true }
+        .Ready => return false
+        _ => ()
+    }
+    let key = match n { .Kept { key, .. } | .NotKept { key, .. } | .Saved { key, .. } | .NotSaved { key, .. } => key.clone(), _ => return false }
+    for i in 0..s.docs.len() { if s.docs[i].guard.len() > 0 && s.docs[i].guard[0].key == key { return s.heard(i, n, now) } }
+    false
+}
+
+priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> bool {
+    hear(mut s.docs[i], n, now)
+    match n {
+        .Kept { .. } => { let had = s.docs[i].unkept.is_some(); s.docs[i].unkept = .None; return had }
+        .NotKept { trouble, .. } => s.docs[i].unkept = .Some(trouble.clone())
+        .Saved { .. } => {
+            let again = std.mem.replace(mut s.docs[i].again, false)
+            if s.docs[i].closing { s.docs[i].closing = false; s.ask_to_close(i) } else if again && s.docs[i].changed { s.save(i) }
+        }
+        .NotSaved { trouble, .. } => {
+            let path = match std.mem.replace(mut s.docs[i].saving, .None) { .Some(x) => x.path.clone(), .None => "" }
+            s.docs[i].closing = false
+            s.docs[i].again = false
+            s.docs[i].looked = 0
+            s.docs[i].note = "Not saved"
+            s.docs[i].strip = match trouble {
+                // The look that comes now tells what it has become.
+                .Changed => []
+                .Exists => [ask_over(path)]
+                _ => [cannot_save(trouble, if path.is_empty() { s.docs[i].title() } else { name_in(path) })]
+            }
+        }
+        _ => ()
+    }
+    true
+}
+
+priv fn hear(mut d: Doc, n: monacula.files.News, now: u64) {
+    d.guard[0].heard(n, now)
+    if n is .Saved { saved, path, form, .. } { d.saved(saved, path, form) }
+}
+
+/// The disk has it. What was typed meanwhile is still unsaved.
+priv fn Doc.saved(mut d: Doc, s: monacula.files.Saved, path: str, form: monacula.files.Form) {
+    if std.mem.replace(mut d.saving, .None) is .Some(x) {
+        if d.form == x.clean.form { d.form = form }
+        d.clean = .Some(Clean { form, ..x.clean })
+    }
+    if path != d.path {
+        d.path = path.clone()
+        d.editor.read_only = false
+        if d.by_name { d.code.relang(lang_of(path)) }
+    }
+    d.was = .Some(s.was.clone())
+    d.unsure = !s.sure
+    d.theirs = .Same
+    d.compare = []
+    d.strip = []
+    d.turn += 1
+    d.recheck()
+    d.note = "Saved"
+}
+
+/// A text of before. Its file may be open already: then it goes in there, but never over unsaved text.
+priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.Found) {
+    let (front, empty) = (s.front, s.place(s.front) is .Some(i) && s.docs[i].is_blank())
+    let d = Doc.of_draft(f)
+    let g = k.guard_of(f, d.code.text())
+    d.guard = [move g]
+    let there: Option<u64> = match s.shows(d.path) { .Some(id) => s.place(id), .None => .None }
+    if there is .Some(i) && !s.docs[i].changed && s.docs[i].saving is .None {
+        d.id = s.docs[i].id
+        d.size = s.docs[i].size
+        d.pane.read_aloud = s.wants.read_aloud
+        s.let_go(i)
+        s.docs[i] = move d
+        refit(mut s.docs[i], s.look)
+        return
+    }
+    let _ = s.put(move d)
+    if !empty { s.front = front; s.todo.push(.Front(front)) }
+}
+
+priv fn refit(mut d: Doc, look: monacula.view.Look) { d.fitted = d.room(); d.pane.apply(d.code, look, .Size(d.room())) }
+
+/// What came back from reading files. True when a window shows it.
+pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
+    match move a {
+        .Opened { asked, path, spot, file, writable } => s.opened(asked, path, spot, move file, writable)
+        .Looked { id, turn, was, now: seen } => if s.place(id) is .Some(i) {
+            s.docs[i].looking = false
+            s.docs[i].looked = now
+            if s.docs[i].turn == turn && s.docs[i].saving is .None { let look = s.look; return seen_now(mut s.docs[i], look, move was, move seen, now) }
+            return false
+        } else { return false }
+    }
+    true
+}
+
+priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: monacula.files.Was, move seen: Result<Seen, monacula.files.Trouble>, now: u64) -> bool {
+    match move seen {
+        .Ok(.Same) => {
+            if d.theirs is .Changed(_) { return false }
+            let back = std.mem.replace(mut d.theirs, .Same) is .Gone
+            d.was = .Some(move was)
+            if back { d.retell(now) }
+            back
+        }
+        .Ok(.Gone) => {
+            if d.theirs is .Gone { return false }
+            d.theirs = .Gone
+            d.compare = []
+            d.retell(now)
+            true
+        }
+        .Ok(.Changed(o)) => {
+            if o.form == d.form && o.text == d.bytes() { d.now_is(o.form, o.was.clone()); d.retell(now) } else if !d.has_own() { d.load(look, move o, now); d.retell(now) } else {
+                d.theirs = .Changed(move o)
+                d.compare = []
+                d.recheck()
+            }
+            true
+        }
+        .Err(t) => {
+            let words = "The file cannot be read now. ${t.say()}"
+            if d.note == words { return false }
+            d.note = move words
+            true
+        }
+    }
+}
+
+priv fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool) {
+    for i in 0..s.awaited.len() { if s.awaited[i] == asked { let _ = try s.awaited.remove(i); break } }
+    let look = s.look
+    for i in 0..s.docs.len() { if s.docs[i].reread && s.docs[i].path == asked { reread(mut s.docs[i], look, move file); return } }
+    if s.shows(path) is .Some(id) && s.place(id) is .Some(i) {
+        // Its own text stays. The next look tells if the file has another one.
+        s.front = id
+        s.docs[i].looked = 0
+        s.todo.push(.Front(id))
+        if spot is .Some(at) { show_spot(mut s.docs[i], look, at) }
+        return
+    }
+    match move file {
+        .Ok(o) => {
+            // The window that waits for it knows only the name that was asked for.
+            for i in 0..s.docs.len() { if s.docs[i].loading && s.docs[i].path == asked { s.docs[i].path = path.clone(); s.front = s.docs[i].id; break } }
+            let id = s.put(Doc.of(path, move o, writable))
+            if spot is .Some(at) && s.place(id) is .Some(i) { show_spot(mut s.docs[i], look, at) }
+        }
+        .Err(t) => {
+            let b = notice("\"${name_in(path)}\" is not open. ${t.say()}")
+            for i in 0..s.docs.len() { if s.docs[i].loading && s.docs[i].path == asked { s.docs[i].path = ""; s.docs[i].loading = false; s.docs[i].editor.read_only = false; s.docs[i].note = ""; s.front = s.docs[i].id } }
+            if s.docs.is_empty() { let _ = s.put(Doc.blank()) }
+            s.tell_user(move b)
+        }
+    }
+}
+
+priv fn show_spot(mut d: Doc, look: monacula.view.Look, at: Spot) { d.show_spot(look, at) }
+
+/// The same file, read in the encoding that the user has picked. Only while there is no own text.
+priv fn reread(mut d: Doc, look: monacula.view.Look, move file: Result<monacula.files.Opened, monacula.files.Trouble>) {
+    d.reread = false
+    match move file {
+        .Ok(o) => if d.has_own() { d.note = "Not read again: you have changed the text" } else { d.load(look, move o, std.perf.now_ns()); d.note = "Read again" }
+        .Err(t) => d.strip = [notice(t.say())]
+    }
+}
+
+/// The app ends when all that is not in a file is in a draft. If that does not work, it asks. True when it has asked.
+fn State.leave(mut s: State, now: u64) -> bool {
+    let .Some(since) = s.quitting else { return false }
+    let late = now > since + QUIT_AFTER
+    let open = false
+    for i in 0..s.docs.len() {
+        if s.docs[i].saving is .Some(_) && !late { open = true }
+        if !s.docs[i].changed && !s.docs[i].unsure { continue }
+        let kept = s.docs[i].guard.len() > 0 && !s.docs[i].guard[0].is_open()
+        if kept { continue }
+        open = true
+        let why: Option<str> = match s.docs[i].unkept { .Some(t) => .Some(t.say()), .None => if late { .Some("The disk does not answer.") } else { .None } }
+        if why is .Some(why) && now > since + SOON {
+            s.quitting = .None
+            s.front = s.docs[i].id
+            s.docs[i].box = [ask_quit(s.docs[i].title(), why)]
+            aim(mut s.docs[i], .Box)
+            s.todo.push(.Front(s.front))
+            return true
+        }
+    }
+    if !open { s.done = true }
+    false
+}
+
+/// How long nothing has to be done, in nanoseconds.
+pub fn State.due(s: State, x: Store, now: u64) -> u64 {
+    let at = now + monacula.host.LONGEST
+    let busy = !x.disk.is_idle() || s.quitting.is_some() || !s.todo.is_empty() || !s.asks.is_empty()
+    for d in s.docs {
+        if d.guard.len() > 0 {
+            if d.guard[0].due() is .Some(t) { at = std.num.min(at, t) } else if d.guard[0].is_open() { busy = true }
+        } else if x.keeper is .Some(_) && !d.loading { busy = true }
+        if d.saving is .Some(_) { busy = true }
+        if d.path.len() > 0 && !d.looking && d.saving is .None { at = std.num.min(at, d.looked + LOOK_EACH) }
+    }
+    if busy { at = std.num.min(at, now + s.wait_for(now)) }
+    std.num.max(at.saturating_sub(now), 1_000_000)
+}
+
+/// A disk that hangs must not cost anything.
+priv fn State.wait_for(s: State, now: u64) -> u64 { if now < s.stirred + 500_000_000 { SOON } else { LATER } }
+
+/// Behind the last window. The threads end by themselves, or the end of the program ends them.
+pub fn State.shut(mut s: State, move x: Store) needs { Rights } {
+    let Store { disk, keeper, .. } = move x
+    Rights.leave_within(2000)
+    match move keeper {
+        .Some(k) => {
+            for i in 0..s.docs.len() { if !s.docs[i].changed { s.let_go(i) } }
+            loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
+            let _ = k.finish()
+        }
+        .None => ()
+    }
+    disk.close()
+}

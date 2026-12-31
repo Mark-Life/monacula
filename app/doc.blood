@@ -1,0 +1,253 @@
+/// One text: what is open, what of it is not in its file, and what the file has become meanwhile.
+namespace monacula.app
+
+pub struct Doc {
+    /// The number of its window.
+    pub id: u64
+    /// Empty for a text without a file.
+    pub path: str = ""
+    pub code: monacula.code.Code
+    pub pane: monacula.view.Pane = monacula.view.Pane.new()
+    pub editor: monacula.editor.Editor = monacula.editor.Editor.new()
+    pub form: monacula.files.Form = monacula.files.Form {}
+    /// The file when it was read or saved last. None: there is none.
+    pub was: Option<monacula.files.Was> = .None
+    pub theirs: Theirs = .Same
+    /// A few words for the status bar, until the next key.
+    pub note: str = ""
+    /// Why the text is only in memory.
+    pub unkept: Option<monacula.files.Trouble> = .None
+    pub search: Search = Search {}
+    /// None or one: a question over the text, that the user has asked for.
+    pub box: Vec<Box> = []
+    /// None or one: news with answers to pick. It stands above the text and takes no key, because it may come while the user types.
+    pub strip: Vec<Box> = []
+    /// Where the keys should go.
+    pub aimed: Aim = .Text
+    /// None or one: the text beside that of the file.
+    pub compare: Vec<monacula.diff_view.Review> = []
+    /// Its file is still being read.
+    pub loading: bool = false
+    pub saving: Option<Saving> = .None
+    /// Asked to save again while a save was under way.
+    again: bool = false
+    /// It closes when it is saved.
+    closing: bool = false
+    /// The user has picked an encoding, and the file is on its way again.
+    reread: bool = false
+    /// None or one: it keeps the draft.
+    guard: Vec<monacula.files.Guard> = []
+    /// The last change that the guard was not told, because there was none yet.
+    early: Option<monacula.text.Change> = .None
+    clean: Option<Clean> = .None
+    changed: bool = false
+    /// The disk has not promised that the last save stays: then the draft stays too.
+    unsure: bool = false
+    /// The language is that of the name, not one that the user has picked.
+    by_name: bool = true
+    /// Goes up when the file is read or saved: an answer about an older one means nothing.
+    turn: u64 = 0
+    looking: bool = false
+    looked: u64 = 0
+    size: ui.Size = SIZE
+    /// The place of the text when the pane was told last.
+    fitted: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// Tabs or spaces, for the status bar.
+    shown_indent: monacula.editor.Indent = .Spaces(4)
+    focused: bool = false
+    /// Its window has given the keys to the right place.
+    keyed: bool = false
+    pulling: bool = false
+    blinking: bool = false
+}
+
+/// What somebody else did to the file, when there is own text that a load would replace.
+pub enum Theirs { Same, Gone, Changed(monacula.files.Opened) }
+
+@derive(Copy, Eq, Show)
+pub enum Aim { Text, Find, With, Box }
+
+/// The text that is on its way to the disk.
+pub struct Saving { path: str, clean: Clean }
+
+/// The text as it is in the file.
+@derive(Copy)
+struct Clean { rev: u64, len: u64, sum: Option<u64>, form: monacula.files.Form }
+
+/// A text of at most so many bytes is compared with that of its file after a change, so an undo can make it saved again.
+const SUMMED: u64 = 1_048_576
+
+pub fn Doc.title(d: Doc) -> str { if d.path.is_empty() { "Untitled" } else { name_in(d.path) } }
+
+fn name_in(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone() }
+
+/// With a mark when something is not in the file.
+pub fn Doc.marked(d: Doc) -> str { if d.changed { "• ${d.title()}" } else { d.title() } }
+
+/// A user would lose something if this text went away.
+pub fn Doc.is_changed(d: Doc) -> bool { d.changed }
+
+/// Nothing is in it and nobody has touched it: it can give its window to a file.
+fn Doc.is_blank(d: Doc) -> bool { d.path.is_empty() && !d.changed && d.code.text().len() == 0 && !d.loading && d.box.is_empty() && d.saving is .None }
+
+pub fn Doc.blank() -> Doc { Doc { id: 0, code: monacula.code.Code.of(monacula.colors.PLAIN, []) } }
+
+/// A text that was read from its file.
+fn Doc.of(path: str, move o: monacula.files.Opened, writable: bool) -> Doc {
+    let monacula.files.Opened { text, form, was } = move o
+    let d = Doc { id: 0, path: path.clone(), code: monacula.code.Code.of(lang_of(path), move text), form, was: .Some(move was) }
+    d.editor.read_only = !writable
+    d.clean = .Some(d.as_now())
+    d
+}
+
+/// The text of a draft. What its file has now, the next look tells.
+fn Doc.of_draft(f: monacula.files.Found) -> Doc {
+    let path = f.header.path ?? ""
+    let d = Doc { id: 0, path: path.clone(), code: monacula.code.Code.of(lang_of(path), f.text.clone()), form: f.header.form, was: f.header.was.clone(), changed: true }
+    d.note = if f.hurt { "The disk has damaged this draft: something of its end may be missing" } else { "Unsaved text from before" }
+    d
+}
+
+fn lang_of(path: str) -> monacula.colors.Lang { monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN }
+
+fn Doc.aim(mut d: Doc, a: Aim) { d.aimed = a; d.keyed = false }
+
+fn Doc.indent(d: Doc) -> monacula.editor.Indent { d.editor.options.indent ?? monacula.editor.Indent.of(d.code.text()) ?? .Spaces(4) }
+
+fn Doc.bytes(d: Doc) -> Vec<u8> {
+    let t = d.code.text()
+    let b: Vec<u8> = Vec.with_capacity(t.len())
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    b
+}
+
+fn sum_of(t: monacula.text.Text) -> Option<u64> {
+    if t.len() > SUMMED { return .None }
+    let b: Vec<u8> = Vec.with_capacity(t.len())
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    .Some(std.hash.xxh64(b, 0))
+}
+
+fn Doc.as_now(d: Doc) -> Clean {
+    let t = d.code.text()
+    Clean { rev: t.rev().n, len: t.len(), sum: sum_of(t), form: d.form }
+}
+
+/// The text is not that of the file as it was read or saved last.
+fn Doc.has_own(d: Doc) -> bool {
+    let t = d.code.text()
+    match d.clean {
+        .None => t.len() > 0 || !d.path.is_empty()
+        .Some(c) => c.form != d.form || (c.rev != t.rev().n && (c.len != t.len() || c.sum is .None || sum_of(t) != c.sum))
+    }
+}
+
+fn Doc.recheck(mut d: Doc) { d.changed = d.theirs is .Gone || d.has_own() }
+
+fn Doc.header(d: Doc) -> monacula.files.Header { monacula.files.Header { path: if d.path.is_empty() { .None } else { .Some(d.path.clone()) }, form: d.form, was: d.was.clone() } }
+
+/// After something other than the text has changed that a draft has to know.
+fn Doc.retell(mut d: Doc, now: u64) {
+    d.recheck()
+    let h = d.header()
+    if !d.guard.is_empty() { d.guard[0].tell(h, now) }
+}
+
+/// What has changed in the text, for all that follow it. Gives work for the clipboard.
+fn Doc.told(mut d: Doc, r: monacula.editor.Reply, now: u64) -> monacula.editor.Need {
+    d.heard(r.changes, now)
+    match r.need { .Nothing => .Nothing, .Copy(s) => .Copy(s.clone()), .Paste => .Paste }
+}
+
+fn Doc.heard(mut d: Doc, xs: [monacula.text.Change], now: u64) {
+    if xs.len == 0 { return }
+    d.search.find.moved_all(d.code.text(), xs)
+    if d.guard.is_empty() { d.early = .Some(xs[xs.len - 1]) } else { for x in xs { d.guard[0].changed(x, now) } }
+    d.note = ""
+    d.recheck()
+}
+
+/// The first guard may come after the first key.
+fn Doc.give_guard(mut d: Doc, move g: monacula.files.Guard, now: u64) {
+    if std.mem.take(mut d.early) is .Some(x) { g.changed(x, now) }
+    d.guard = [move g]
+}
+
+/// The text of the file takes the place of this one. What the user did stays in the history, and the caret at its word.
+fn Doc.load(mut d: Doc, look: monacula.view.Look, move o: monacula.files.Opened, now: u64) {
+    let monacula.files.Opened { text, form, was } = move o
+    let (cuts, bytes) = turned(d.code.text(), text)
+    let e = d.code.edit_all(cuts, bytes)
+    d.editor.heard_all(d.code, mut d.pane, look, e.changes)
+    d.heard(e.changes, now)
+    d.now_is(form, move was)
+    d.note = "Loaded again: another program has changed the file"
+}
+
+/// The user wants their text. One step of undo brings the own one back.
+fn Doc.take_theirs(mut d: Doc, look: monacula.view.Look, now: u64) {
+    let .Changed(o) = move std.mem.replace(mut d.theirs, .Same) else { return }
+    let monacula.files.Opened { text, form, was } = move o
+    let (cuts, bytes) = turned(d.code.text(), text)
+    let r = d.editor.replace(mut d.code, mut d.pane, look, move cuts, move bytes)
+    let _ = d.told(r, now)
+    d.compare = []
+    d.now_is(form, move was)
+    d.retell(now)
+}
+
+/// The user wants the own text: the next save may replace what the file has now.
+fn Doc.keep_mine(mut d: Doc, now: u64) {
+    if move std.mem.replace(mut d.theirs, .Same) is .Changed(o) { d.was = .Some(o.was.clone()); d.turn += 1 }
+    d.clean = .None
+    d.compare = []
+    d.retell(now)
+}
+
+/// The file has this text now.
+fn Doc.now_is(mut d: Doc, form: monacula.files.Form, move was: monacula.files.Was) {
+    d.form = form
+    d.was = .Some(move was)
+    d.theirs = .Same
+    d.turn += 1
+    d.clean = .Some(d.as_now())
+    d.recheck()
+}
+
+/// What has to be replaced so that `t` becomes `new`: whole lines, or all between the first and the last difference in a large text.
+fn turned(t: monacula.text.Text, new: Vec<u8>) -> (Vec<monacula.text.Cut>, Vec<u8>) {
+    let old: Vec<u8> = Vec.with_capacity(t.len())
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut old)
+    if old == new { return ([], []) }
+    if old.len() + new.len() > COMPARED {
+        let from = std.bytes.common_prefix_len(old, new)
+        let (tail, least) = (0u64, std.num.min(old.len(), new.len()) - from)
+        while tail < least && old[old.len() - 1 - tail] == new[new.len() - 1 - tail] { tail += 1 }
+        return ([monacula.text.Cut { at: monacula.text.Range { from, to: old.len() - tail }, from: 0, to: new.len() - tail - from }], new.view_of()[from..new.len() - tail].to_vec())
+    }
+    let (a, b) = (starts(old), starts(new))
+    let (cuts, bytes): (Vec<monacula.text.Cut>, Vec<u8>) = ([], [])
+    for x in monacula.diff.compare(old, new, .Exact) {
+        let ends = x.old_end() == a.len() || x.new_end() == b.len()
+        // At the end the line break before goes along: the last line has none behind it.
+        let back = if ends && x.old > 0 && x.new > 0 { 1u64 } else { 0 }
+        let at = monacula.text.Range { from: from_of(a, x.old, old.len()) - back, to: if ends { old.len() } else { a[x.old_end()] } }
+        let put = new.view_of()[from_of(b, x.new, new.len()) - back..if ends { new.len() } else { b[x.new_end()] }]
+        cuts.push(monacula.text.Cut { at, from: bytes.len(), to: bytes.len() + put.len })
+        bytes.push_bytes(put)
+    }
+    (move cuts, move bytes)
+}
+
+/// Two texts of together so many bytes are compared line by line.
+const COMPARED: u64 = 16_777_216
+
+fn starts(b: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..b.len { if b[i] == '\n' { out.push(i + 1) } }
+    out
+}
+
+/// Behind the last line: as if one more line break stood there.
+fn from_of(all: [u64], line: u64, len: u64) -> u64 { if line < all.len { all[line] } else { len + 1 } }

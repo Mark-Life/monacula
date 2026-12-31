@@ -1,0 +1,82 @@
+/// Which app opens a double click on a file. The app never changes that by itself: only these commands do, when the user calls them.
+namespace monacula.app
+
+pub extern service DefaultsC {
+    fn kind(ending: [u8], mut into: [u8]) -> u64 = "defaults_kind";
+    fn app(ending: [u8], mut into: [u8]) -> u64 = "defaults_app";
+    fn own(mut into: [u8]) -> u64 = "defaults_self";
+    fn set(ending: [u8], app: [u8]) -> u32 = "defaults_set";
+}
+
+/// What the system says about endings. A test has a system of its own.
+pub service Defaults {
+    fn kind(ending: str) -> str
+    fn app(ending: str) -> str
+    /// This app. Empty: the program runs outside of one, or the system has no such setting.
+    fn own() -> str
+    fn set(ending: str, app: str) -> bool
+}
+
+pub layer Defaults.Real: Defaults needs { DefaultsC } {
+    fn kind(ending: str) -> str { let b = Vec.filled<u8>(PATH_ROOM, 0); let n = DefaultsC.kind(std.bytes.of_str(ending), mut b.items.slice_mut(0, PATH_ROOM)); std.text.from_utf8_lossy(b.view_of()[0..n]) }
+    fn app(ending: str) -> str { let b = Vec.filled<u8>(PATH_ROOM, 0); let n = DefaultsC.app(std.bytes.of_str(ending), mut b.items.slice_mut(0, PATH_ROOM)); std.text.from_utf8_lossy(b.view_of()[0..n]) }
+    fn own() -> str { let b = Vec.filled<u8>(PATH_ROOM, 0); let n = DefaultsC.own(mut b.items.slice_mut(0, PATH_ROOM)); std.text.from_utf8_lossy(b.view_of()[0..n]) }
+    fn set(ending: str, app: str) -> bool { DefaultsC.set(std.bytes.of_str(ending), std.bytes.of_str(app)) == 1 }
+}
+
+/// Bytes of a path. macOS has 1024.
+const PATH_ROOM: u64 = 4096
+const ENDINGS: [str; 12] = [".md", ".txt", ".json", ".ts", ".tsx", ".js", ".css", ".py", ".go", ".rs", ".sh", ".blood"]
+
+/// The commands `--defaults`, `--default-for` and `--default-back`. `note`: the file that remembers which apps it was before. `out`: the words for the user.
+fn defaults(args: [str], note: str, mut out: str) -> u8 needs { Defaults, std.sys.Fs } {
+    if Defaults.own().is_empty() { say(mut out, "$COMMAND: this works only in the app on a Mac, as $NAME.app/Contents/MacOS/$COMMAND"); return 2 }
+    let list: Vec<str> = []
+    for a in args[1..args.len] { if a.len() < 2 || !a.starts_with(".") || a.contains("/") { say(mut out, "$COMMAND: $a: write endings as .md"); return 2 }; list.push(a[1..a.len()].clone()) }
+    if args[0] == "--defaults" {
+        if list.is_empty() { for e in ENDINGS { list.push(e[1..e.len()].clone()) } }
+        for e in list { say(mut out, ".$e\t${Defaults.kind(e)}\t${Defaults.app(e)}") }
+        return 0
+    }
+    if args[0] == "--default-back" { return back(list, note, mut out) }
+    if list.is_empty() { say(mut out, "$COMMAND: name the endings, as in --default-for .md .txt"); return 2 }
+    let (own, before, bad) = (Defaults.own(), remembered(note), false)
+    for e in list {
+        let old = Defaults.app(e)
+        if old == own { say(mut out, ".$e\topens in $NAME already"); continue }
+        // Written first: whatever happens then, there is a way back.
+        if !has(before, e) { before.push((e.clone(), old.clone())); if !remember(note, before) { say(mut out, "$COMMAND: $note cannot be written, so nothing is changed"); return 1 } }
+        if Defaults.set(e, own) { say(mut out, ".$e\t${Defaults.kind(e)}: opens in $NAME now") } else { bad = true; say(mut out, ".$e\tnot changed") }
+    }
+    if bad { 1 } else { 0 }
+}
+
+/// To the apps of before. Without endings: all.
+priv fn back(list: Vec<str>, note: str, mut out: str) -> u8 needs { Defaults, std.sys.Fs } {
+    let (rest, bad): (Vec<(str, str)>, bool) = ([], false)
+    for (e, app) in remembered(note) {
+        if !list.is_empty() && !list.contains(e) { rest.push((e.clone(), app.clone())); continue }
+        if app.is_empty() || !Defaults.set(e, app) { bad = true; rest.push((e.clone(), app.clone())); say(mut out, ".$e\tnot changed: no app is known from before. Finder can do it: Get Info, Open with") } else { say(mut out, ".$e\topens in $app again") }
+    }
+    if !remember(note, rest) { say(mut out, "$COMMAND: $note cannot be written") ; return 1 }
+    if bad { 1 } else { 0 }
+}
+
+priv fn say(mut out: str, words: str) { out = "$out$words
+" }
+
+priv fn has(list: Vec<(str, str)>, e: str) -> bool { for x in list { if x.0 == e { return true } }; false }
+
+priv fn remembered(note: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let text = std.sys.Fs.read_text(note) catch { _ => return out }
+    for l in std.text.split(text, "\n") { if (try std.text.split_once(l, "\t")) is .Ok(x) { out.push((x.before.clone(), x.after.clone())) } }
+    out
+}
+
+priv fn remember(note: str, list: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
+    let text = ""
+    for x in list { text = "$text${x.0}\t${x.1}\n" }
+    let ok = try std.sys.Fs.write_atomic(note, std.bytes.of_str(text))
+    ok is .Ok(_)
+}

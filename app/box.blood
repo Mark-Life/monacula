@@ -1,0 +1,139 @@
+/// A question over the text: a title, maybe a field, and answers to pick. The same on all systems.
+namespace monacula.app
+
+pub struct Box {
+    pub title: str
+    /// What the field is called. Empty: there is no field.
+    pub label: str = ""
+    pub words: str = ""
+    pub picks: Vec<Pick> = []
+    pub at: u64 = 0
+    /// Enter in the field does this. `Nothing`: the words choose among the answers.
+    pub enter: Does = .Nothing
+    /// The file that it is about.
+    pub path: str = ""
+}
+
+pub struct Pick { pub label: str, pub does: Does = .Nothing }
+
+@derive(Copy, Eq)
+pub enum Does {
+    Nothing
+    Save
+    Discard
+    SaveAs
+    /// The words of the field are a path.
+    OpenWords
+    SaveWords
+    Over
+    AsUtf8
+    ToLine
+    Show(u64)
+    Lang(monacula.colors.Lang)
+    Write(monacula.files.Encoding)
+    Read(monacula.files.Encoding)
+    End(monacula.files.Ending)
+    Indent(Option<monacula.editor.Indent>)
+    QuitAnyway
+    Act(Do)
+}
+
+/// So many answers are shown at once.
+const ROWS: u64 = 12
+
+/// The places of the answers that fit the words.
+pub fn Box.fits(b: Box) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let low = if b.enter == .Nothing { std.text.ascii_lower_str(b.words).clone() } else { "" }
+    for i in 0..b.picks.len() { if std.text.ascii_lower_str(b.picks[i].label).contains(low) { out.push(i) } }
+    out
+}
+
+/// The first and the last one that is on the screen.
+fn Box.shown(b: Box, count: u64) -> (u64, u64) {
+    let from = std.num.min(b.at.saturating_sub(ROWS / 2), count.saturating_sub(ROWS))
+    (from, std.num.min(from + ROWS, count))
+}
+
+fn Box.type_on(mut b: Box, move words: str) { b.words = move words; b.at = 0 }
+
+fn Box.step(mut b: Box, up: bool) {
+    let n = b.fits().len()
+    if n > 0 { b.at = (b.at + (if up { n - 1 } else { 1 })) % n }
+}
+
+/// What Enter does. None: nothing fits, so the box stays.
+fn Box.chosen(b: Box) -> Option<Does> {
+    if b.enter != .Nothing { return .Some(b.enter) }
+    let list = b.fits()
+    if b.at < list.len() { .Some(b.picks[list[b.at]].does) } else { .None }
+}
+
+fn cancel() -> Pick { Pick { label: "Cancel" } }
+
+/// Words that only ask to be read.
+fn notice(title: str) -> Box { Box { title: title.clone(), picks: [Pick { label: "OK" }] } }
+
+fn ask_close(name: str) -> Box { Box { title: "Save \"$name\" before it closes?", picks: [Pick { label: "Save", does: .Save }, Pick { label: "Discard", does: .Discard }, cancel()] } }
+
+fn ask_line(lines: u64) -> Box { Box { title: "Go to line", label: "Line, or line:column (1 to $lines)", enter: .ToLine } }
+
+fn ask_path(saves: bool, start: str) -> Box { Box { title: if saves { "Save as" } else { "Open a file" }, label: "Path of the file", words: start.clone(), enter: if saves { .SaveWords } else { .OpenWords } } }
+
+fn ask_over(path: str) -> Box { Box { title: "There is a file with this name already. Replace it?", path: path.clone(), picks: [cancel(), Pick { label: "Replace it", does: .Over }] } }
+
+/// A save that did not work: why, and what helps. Nothing is lost, the text stays here.
+fn cannot_save(t: monacula.files.Trouble, name: str) -> Box {
+    let picks: Vec<Pick> = match t {
+        .Letter { misfit } => if misfit.letter is .Some(_) { [Pick { label: "Save as UTF-8", does: .AsUtf8 }, Pick { label: "Show it", does: .Show(misfit.at) }] } else { [Pick { label: "Show it", does: .Show(misfit.at) }] }
+        _ => [Pick { label: "Save as another file", does: .SaveAs }]
+    }
+    picks.push(cancel())
+    Box { title: "\"$name\" is not saved. ${t.say()}", picks: move picks }
+}
+
+/// The file is no longer what it was when it was read.
+fn outside(gone: bool) -> Box {
+    if gone { return Box { title: "The file is gone. Your text is still here.", picks: [Pick { label: "Save it again", does: .Act(.Save) }, Pick { label: "Save as another file", does: .Act(.SaveAs) }] } }
+    Box { title: "Another program has changed the file, and you have unsaved text.", picks: [Pick { label: "Keep mine", does: .Act(.KeepMine) }, Pick { label: "Load theirs", does: .Act(.LoadTheirs) }, Pick { label: "Compare", does: .Act(.Compare) }] }
+}
+
+fn read_only() -> Box { Box { title: "You have no right to change this file.", picks: [Pick { label: "Edit it anyway, and save it as another file", does: .Act(.Allow) }] } }
+
+fn ask_quit(name: str, why: str) -> Box { Box { title: "Quit now, and the unsaved text of \"$name\" is lost. $why", picks: [cancel(), Pick { label: "Quit and lose it", does: .QuitAnyway }] } }
+
+fn pick_lang(now: monacula.colors.Lang) -> Box {
+    let b = Box { title: "Language: ${now.name()}", label: "Name" }
+    for name in monacula.colors.gen.LANGS { if monacula.colors.Lang.named(name) is .Some(l) { b.picks.push(Pick { label: name.clone(), does: .Lang(l) }) } }
+    b
+}
+
+const ENCODINGS: [monacula.files.Encoding; 6] = [.Utf8, .Utf8Bom, .Utf16Le, .Utf16Be, .Latin1, .Windows1252]
+
+fn name_of(e: monacula.files.Encoding) -> str { match e { .Utf8 => "UTF-8", .Utf8Bom => "UTF-8 with BOM", .Utf16Le => "UTF-16 LE", .Utf16Be => "UTF-16 BE", .Latin1 => "Latin-1", .Windows1252 => "Windows-1252" } }
+
+/// `again`: the file can be read anew, no own text would go.
+fn pick_encoding(now: monacula.files.Encoding, again: bool) -> Box {
+    let b = Box { title: "Encoding: ${name_of(now)}" }
+    if again { for e in [monacula.files.Encoding.Utf8, .Latin1, .Windows1252] { if e != now { b.picks.push(Pick { label: "Read the file as ${name_of(e)}", does: .Read(e) }) } } }
+    for e in ENCODINGS { if e != now { b.picks.push(Pick { label: "Save as ${name_of(e)}", does: .Write(e) }) } }
+    b.picks.push(cancel())
+    b
+}
+
+fn end_name(e: monacula.files.Ending) -> str { match e { .Lf => "LF", .CrLf => "CR LF", .Cr => "CR", .Mixed => "Mixed" } }
+
+fn pick_ending(now: monacula.files.Ending) -> Box {
+    let b = Box { title: if now == .Mixed { "The line breaks differ. Make all equal?" } else { "Line breaks: ${end_name(now)}" } }
+    for (e, about) in [(monacula.files.Ending.Lf, "LF: macOS, Linux"), (.CrLf, "CR LF: Windows"), (.Cr, "CR: old Mac")] { if e != now { b.picks.push(Pick { label: about.clone(), does: .End(e) }) } }
+    b.picks.push(cancel())
+    b
+}
+
+fn indent_name(i: monacula.editor.Indent) -> str { match i { .Tabs => "Tabs", .Spaces(n) => "Spaces: $n" } }
+
+fn pick_indent(now: monacula.editor.Indent) -> Box {
+    let b = Box { title: "Tab and new lines: ${indent_name(now)}", picks: [Pick { label: "As the file does it", does: .Indent(.None) }] }
+    for i in [monacula.editor.Indent.Spaces(2), .Spaces(4), .Spaces(8), .Tabs] { b.picks.push(Pick { label: indent_name(i), does: .Indent(.Some(i)) }) }
+    b
+}

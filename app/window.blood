@@ -1,0 +1,150 @@
+/// The loop of the windows. All else waits elsewhere: files on threads, drafts and saves in `monacula.files`.
+namespace monacula.app
+
+
+fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, ui.desktop.Host, Files, Times } {
+    // On a Mac the system names files after the start, and the app stays when its last window closes.
+    let asked = Files.start() == 1
+    if !asked && s.waiting { let _ = s.put(Doc.blank()) }
+    let r = ui.app.Runner.open<u64, Msg>()
+    r.set_quit_policy(.Explicit)
+    let fonts = ui.app.FontSet.new()
+    for f in monacula.host.faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let pace = monacula.host.Pace.new()
+    // The first turn only makes the window. It must not wait for a key.
+    r.wake_now()
+    let code = loop {
+        let front = s.front
+        let more = pace.next(mut r, front, mut s, { s, mut sh =>
+            if s.waiting { sh.window_with(FIRST, NAME, spec(s, false)) }
+            for d in s.docs {
+                sh.window_with(d.id, d.marked(), spec(s, true))
+                let id = d.id
+                sh.on_change() { w => .Size(id, w) }
+                sh.on_close(.Act(id, .Close))
+            }
+            sh.on_quit(.Quit)
+        }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) })
+        if !more { break if s.measured { 0u8 } else { 2 } }
+        if !s.measured && r.open_count() == 0 { std.sys.Stdio.eprintln("$COMMAND: no window can be opened here"); break 2u8 }
+        if !s.measured {
+            let _ = r.with_window(FIRST) { mut sh => s.set_look(monacula.host.with_faces(s.look, sh)) }
+            s.measured = true
+        } else { x.start(if own.is_empty() { "" } else { "$own/drafts" }) }
+        s.take_names()
+        let now = std.perf.now_ns()
+        if s.keep(mut x, now) || s.heed(monacula.host.Wants.now()) { r.invalidate_all() }
+        std.mem.take(mut s.todo).drain_with() { move t => s.carry(mut r, mut x, move t) }
+        if s.done || (!asked && s.docs.is_empty()) { break 0u8 }
+        for (id, at) in s.fresh() {
+            if !r.is_open(id) { continue }
+            r.send(mut s, id, .Fresh(id), { mut s, move m, mut c => { c.focus(at); on(mut s, move m, mut c) } })
+            r.invalidate(id)
+        }
+        let _ = r.with_window(s.front) { mut sh => s.tell(mut sh) }
+        pace.due = s.due(x, std.perf.now_ns())
+    }
+    r.close()
+    s.shut(move x)
+    code
+}
+
+/// What the system asks for since the last turn: a double click, "Open With", a click in the Dock.
+priv fn State.take_names(mut s: State) needs { Files, Times } {
+    let path = Vec.filled<u8>(PATH_ROOM, 0)
+    loop {
+        let n = Files.next(mut path.items.slice_mut(0, PATH_ROOM))
+        if n == 0 { return }
+        if n == 1 { if s.docs.is_empty() { let _ = s.put(Doc.blank()) } } else { s.ask_open(std.text.from_utf8_lossy(path.view_of()[0..n - 1])) }
+        Times.mark(FILE)
+    }
+}
+
+/// Work that needs the window or the system.
+priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, ui.desktop.Host } {
+    let now = std.perf.now_ns()
+    match move t {
+        .Copy(text) => { let _ = r.with_window(s.front) { mut sh => { let _ = sh.clipboard_write(text) } } }
+        .Paste(id) => {
+            let got: Option<str> = .None
+            let _ = r.with_window(id) { mut sh => got = sh.clipboard_read() }
+            if got is .Some(text) && s.place(id) is .Some(i) { let look = s.look; paste(mut s.docs[i], look, text, now); r.invalidate(id) }
+        }
+        .Save { id, path, over } => { s.start_save(x, id, path, over, now); r.invalidate(id) }
+        .Front(id) => if r.is_open(id) { let _ = ui.WindowHost.set_visible(r.window_handle(id), 1) }
+        .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id); r.invalidate(id) }
+        .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id); r.invalidate(id) }
+    }
+}
+
+priv fn paste(mut d: Doc, look: monacula.view.Look, text: str, now: u64) {
+    let r = d.editor.paste(mut d.code, mut d.pane, look, text)
+    let _ = d.told(r, now)
+}
+
+/// The loop stands still while a panel of the system is open, so the drafts go out first.
+priv fn State.before_panel(mut s: State, mut x: Store, now: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    if x.keeper is .Some(k) { for i in 0..s.docs.len() { guard(mut s.docs[i], k, now, true) } }
+}
+
+/// The folder of the file, or home.
+priv fn State.folder(s: State, id: u64) -> str {
+    let path = if s.place(id) is .Some(i) { s.docs[i].path.clone() } else { "" }
+    if path.is_empty() { s.home.clone() } else { std.path.parent_in(std.path.host_flavor(), path) ?? s.home }
+}
+
+priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+/// The panel of the system. Where there is none, a box with a field.
+priv fn State.pick_open(mut s: State, id: u64) needs { ui.desktop.Host } {
+    match try ui.desktop.open_files(ui.desktop.OpenFileOptions { directory: some(s.folder(id)), allows_multiple: true }) {
+        .Ok(list) => for p in list ?? [] { s.ask_open(p) }
+        .Err(_) => s.ask_for_path(id, false)
+    }
+}
+
+priv fn State.pick_save(mut s: State, id: u64) needs { ui.desktop.Host } {
+    let .Some(i) = s.place(id) else { return }
+    let name = if s.docs[i].path.is_empty() { "Untitled.txt" } else { s.docs[i].title() }
+    match try ui.desktop.save_file(ui.desktop.SaveFileOptions { directory: some(s.folder(id)), default_name: .Some(name) }) {
+        // The panel has asked already whether it may replace a file.
+        .Ok(.Some(path)) => s.save_as(i, path, true)
+        .Ok(.None) => s.docs[i].closing = false
+        .Err(_) => s.ask_for_path(id, true)
+    }
+}
+
+priv fn State.ask_for_path(mut s: State, id: u64, saves: bool) {
+    let .Some(i) = s.place(id) else { return }
+    let sep = if std.os.windows() { "\\" } else { "/" }
+    let folder = s.folder(id)
+    let start = if saves && !s.docs[i].path.is_empty() { s.docs[i].path.clone() } else if folder.is_empty() { "" } else { "$folder$sep" }
+    let closes = s.docs[i].closing
+    s.docs[i].box = [ask_path(saves, start)]
+    s.docs[i].closing = closes
+    aim(mut s.docs[i], .Box)
+}
+
+/// The windows whose keys have to go to another place, and that place.
+fn State.fresh(s: State) -> Vec<(u64, ui.Id)> {
+    let out: Vec<(u64, ui.Id)> = []
+    for d in s.docs { if !d.keyed { out.push((d.id, d.target())) } }
+    out
+}
+
+priv fn spec(s: State, visible: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: SIZE, min: .Some(ui.Size { w: 320.0, h: 200.0 }), visible }, theme: if s.theme.dark { .Dark } else { .Light } }
+}
+
+/// Once a turn: the caret for input methods, and words for a screen reader.
+priv fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let look = s.look
+    if s.place(s.front) is .Some(i) { tell(mut s.docs[i], look, mut sh) }
+}
+
+priv fn tell(mut d: Doc, look: monacula.view.Look, mut sh: ui.Window) needs { ui.WindowHost } {
+    let place = ui.Rect { x: 0.0, y: d.above(), w: d.size.w, h: d.room().h }
+    if d.compare.is_empty() && d.aimed == .Text { d.pane.tell_host(d.code, look, place, mut sh) }
+    monacula.host.announce(sh, if d.compare.is_empty() { d.pane.take_words() } else { d.compare[0].take_words() })
+}

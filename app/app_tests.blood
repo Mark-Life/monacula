@@ -1,86 +1,130 @@
 /// What must hold before a window comes.
 namespace monacula.app
 
-const TEXT: str = "const a = 1\nconst b = 2\n"
-
-fn act(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    on(mut s, move m, mut cmds)
-    move cmds
-}
-
-fn text_of(d: Doc) -> str {
-    let b: Vec<u8> = []
-    d.code.text().read(monacula.text.Range { from: 0, to: d.code.text().len() }, mut b)
-    b.to_str() ?? ""
-}
-
 fn with(files: [(str, str)]) -> State {
     let s = State.new(monacula.colors.Theme.dark())
-    for f in files { let _ = s.add(f.0, std.bytes.of_str(f.1), "") }
+    for f in files {
+        let d = Doc { id: 0, path: f.0.clone(), code: monacula.code.Code.of(lang_of(f.0), std.bytes.of_str(f.1)) }
+        d.clean = .Some(d.as_now())
+        let _ = s.put(move d)
+    }
     s
 }
 
-fn show(s: State, mut v: ui.View<Msg>) { draw(FIRST, s, mut v) }
+fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, .Key { key, mods }, show, step_on)
+}
 
-test "no key changes the text, and copying works" {
+test "keys of the app work in the text, and letters reach the right place" {
     let s = with([("/a.ts", TEXT)])
-    let w = ui.Scene.open<Msg>(256, SIZE.w, SIZE.h)
+    let w = ui.Scene.open<Msg>(1024, SIZE.w, SIZE.h)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
-    w.input_with(mut s, .Down { x: 300.0, y: 300.0 }, show, act)
-    w.input_with(mut s, .Up { x: 300.0, y: 300.0 }, show, act)
-    assert s.docs[0].pane.caret() == TEXT.len()
-    w.input_with(mut s, .Commit { text: "x" }, show, act)
+    w.input_with(mut s, .Down { x: 300.0, y: 300.0 }, show, step_on)
+    w.input_with(mut s, .Up { x: 300.0, y: 300.0 }, show, step_on)
+    w.input_with(mut s, .Commit { text: "x" }, show, step_on)
+    assert text_of(s.docs[0]) == "${TEXT}x" && s.docs[0].changed
     let cmd = ui.Mods { cmd: true }
-    for key in [ui.KeyIn.Enter, .Backspace, .Delete, .Tab] { w.input_with(mut s, .Key { key, mods: ui.Mods {} }, show, act) }
-    let keys: Vec<u32> = ['a', 'x', 'v', 'z', '/']
-    for ch in keys { w.input_with(mut s, .Key { key: .Char { ch }, mods: cmd }, show, act) }
-    for a in monacula.view.ACTS { s.docs[0].pane.go(0, TEXT.len()); on(mut s, .At(FIRST, .Do { act: a, extend: false }), mut ui.Cmds.new<Msg>()) }
-    assert text_of(s.docs[0]) == TEXT
-    s.docs[0].pane.go(0, 5)
-    w.input_with(mut s, .Key { key: .Char { ch: 'c' }, mods: cmd }, show, act)
-    assert s.copied == .Some("const")
+    press(mut w, mut s, .Char { ch: 's' }, cmd)
+    assert s.todo.len() == 1 && s.todo[0] is .Save { path, .. } && path == "/a.ts"
+    press(mut w, mut s, .Char { ch: 'z' }, cmd)
+    assert text_of(s.docs[0]) == TEXT && !s.docs[0].changed
+    press(mut w, mut s, .Char { ch: 'n' }, cmd)
+    assert s.docs.len() == 2 && s.front == FIRST + 1
+    s.front = FIRST
+    // The field of the search is not there yet: the letters are for it all the same.
+    press(mut w, mut s, .Char { ch: 'f' }, cmd)
+    w.input_with(mut s, .Commit { text: "const" }, show, step_on)
+    assert s.docs[0].search.find.query().text == "const" && text_of(s.docs[0]) == TEXT
+    assert s.color(1_000_000_000) && s.docs[0].pane.select == (monacula.text.Range { from: 0, to: 5 }) && s.docs[0].found() == "1 of 2"
+    does(mut s, .Act(FIRST, .Next))
+    assert s.color(1_000_000_000) && s.docs[0].found() == "2 of 2"
+    does(mut s, .With(FIRST, "let"))
+    does(mut s, .Act(FIRST, .SwapOne))
+    assert text_of(s.docs[0]) == "const a = 1\nlet b = 2\n"
+    does(mut s, .Act(FIRST, .SwapAll))
+    assert s.color(1_000_000_000) && text_of(s.docs[0]) == "let a = 1\nlet b = 2\n"
+    does(mut s, .Act(FIRST, .EndFind))
+    assert !s.docs[0].search.open && s.docs[0].aimed == .Text
 }
 
-test "a file has one window, a text without a file comes only when nothing is open" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.write("/a.ts", std.bytes.of_str(TEXT))?
-        let s = with([])
-        assert s.waiting && s.answer("/a.ts") is .None && !s.waiting
-        assert s.docs[0].id == FIRST && text_of(s.docs[0]) == TEXT && s.docs[0].title() == "a.ts"
-        let _ = s.answer("")
-        assert s.answer("/a.ts") == .Some(FIRST) && s.docs.len() == 1
-        assert s.answer("/none.md") is .None && s.docs[1].note == NO_READ
-        std.sys.Fs.write("/none.md", std.bytes.of_str("now"))?
-        assert s.answer("/none.md") == .Some(FIRST + 1) && s.docs[1].note.is_empty() && text_of(s.docs[1]) == "now"
-        for id in [FIRST, FIRST + 1] { s.close(id) }
-        let _ = s.answer("")
-        assert s.docs.len() == 1 && s.docs[0].title() == "Untitled"
+test "line and column" {
+    let s = with([("/a.ts", "a\nбв\tc\n\n")])
+    for (line, column, at) in [(1u64, 1u64, 0u64), (2, 1, 2), (2, 3, 6), (2, 99, 8), (3, 1, 9), (99, 1, 10)] {
+        does(mut s, .Act(FIRST, .GoTo))
+        assert s.docs[0].aimed == .Box
+        does(mut s, .Words(FIRST, "$line:$column"))
+        does(mut s, .Enter(FIRST))
+        assert s.docs[0].pane.caret() == at && s.docs[0].box.is_empty()
+    }
+    s.docs[0].pane.go(6, 6)
+    assert s.docs[0].where_is() == "Line 2, column 3"
+    assert split_spot("a.ts") is .None && split_spot("C:\\a.ts") is .None && split_spot(":12") is .None && split_spot("a:0") is .None
+    assert split_spot("a.ts:12") == .Some(("a.ts", Spot { line: 12 })) && split_spot("a.ts:12:5") == .Some(("a.ts", Spot { line: 12, column: 5 }))
+}
+
+test "the status bar: a click changes what it says" {
+    let s = with([("/a.ts", "if a:\n  b\n")])
+    assert s.docs[0].indent() == .Spaces(2)
+    for (a, x) in [(Do.Lang, Does.Lang(monacula.colors.Lang.named("python") ?? monacula.colors.PLAIN)), (.Ending, .End(.CrLf)), (.Indent, .Indent(.Some(.Tabs))), (.Encoding, .Write(.Utf16Le))] {
+        does(mut s, .Act(FIRST, a))
+        assert s.docs[0].box[0].picks.any({ p => p.does == x })
+        does(mut s, .Pick(FIRST, x))
+    }
+    let d = s.docs[0]
+    assert d.code.lang().name() == "python" && d.form.ending == .CrLf && d.form.encoding == .Utf16Le && d.indent() == .Tabs && d.changed
+    // Words choose among the languages.
+    does(mut s, .Act(FIRST, .Lang))
+    does(mut s, .Words(FIRST, "rus"))
+    does(mut s, .Enter(FIRST))
+    assert s.docs[0].code.lang().name() == "rust"
+}
+
+test "every trouble has short words and a way out" {
+    let all: Vec<monacula.files.Trouble> = [.Missing, .NoFolder, .Folder, .NoFile, .Denied, .TooBig { size: 1 << 32, most: 1 << 30 }, .BadName, .Full, .Changed, .Exists, .Torn { copy: "/x" }, .Open, .Disk { code: 5 }]
+    for t in all {
+        let b = cannot_save(t, "a.ts")
+        assert b.title.len() > 20 && b.title.len() < 120 && b.picks[0].does == .SaveAs && b.picks[1].label == "Cancel"
     }
 }
 
-test "asked again, a file shows what it has now, and the caret stays at its word" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.write("/a.ts", std.bytes.of_str(TEXT))?
-        let s = with([])
-        let _ = s.answer("/a.ts")
-        s.docs[0].pane.go(12, 17)
-        for new in ["// new\n$TEXT", "// new\n${TEXT}end", "// é\n${TEXT}end", "// é\n$TEXT", TEXT, TEXT] {
-            std.sys.Fs.write("/a.ts", std.bytes.of_str(new))?
-            assert s.answer("/a.ts") == .Some(FIRST) && text_of(s.docs[0]) == new
-            assert s.docs[0].pane.selected(s.docs[0].code) == "const" && s.docs[0].pane.caret() == new.find("const b")? + 5
-        }
-        std.sys.Fs.remove("/a.ts")?
-        assert s.answer("/a.ts") == .Some(FIRST) && s.docs[0].note == NO_READ && text_of(s.docs[0]) == TEXT
-    }
+test "a file that may not be changed says so, and can be saved under another name" {
+    let s = with([("/a.ts", TEXT)])
+    s.docs[0].editor.read_only = true
+    kind(mut s, FIRST, "x")
+    assert text_of(s.docs[0]) == TEXT && said(s.docs[0]).starts_with("You have no right")
+    does(mut s, .PickStrip(FIRST, .Act(.Allow)))
+    kind(mut s, FIRST, "x")
+    assert text_of(s.docs[0]) == "x$TEXT"
 }
 
 test "the next window in front after one closes, and a late event of it does nothing" {
     let s = with([("/a.ts", TEXT), ("/b.ts", "b")])
     assert s.front == FIRST + 1
-    on(mut s, .Closed(FIRST + 1), mut ui.Cmds.new<Msg>())
-    on(mut s, .At(FIRST + 1, .Type("x")), mut ui.Cmds.new<Msg>())
+    does(mut s, .Act(FIRST + 1, .Close))
+    does(mut s, .At(FIRST + 1, .Type("x")))
     assert s.front == FIRST && s.docs.len() == 1
-    on(mut s, .Closed(FIRST), mut ui.Cmds.new<Msg>())
+    does(mut s, .Act(FIRST, .Close))
     assert s.docs.is_empty() && s.color(0)
+}
+
+test "one text becomes another, whatever they are" {
+    let r = std.rand.seeded(7)
+    for _ in 0..3000 {
+        let of = [("a", 3u64), ("b\n", 3), ("\n", 2)]
+        let (old, new): (Vec<u8>, Vec<u8>) = ([], [])
+        for _ in 0..r.below(12) { let x = of[r.below(3)].0; old.push_bytes(x); if r.below(4) > 0 { new.push_bytes(x) } else { new.push_bytes(of[r.below(3)].0) } }
+        let t = monacula.text.Text.of(old.clone())
+        let (cuts, bytes) = turned(t, new)
+        let _ = t.edit_all(cuts, bytes)
+        let out: Vec<u8> = []
+        t.read(monacula.text.Range { from: 0, to: t.len() }, mut out)
+        assert out == new
+    }
+}
+
+test "where the drafts live" {
+    for (os, vars, want) in [(0u8, [("HOME", "/h")], "/h/.local/state/monacula"), (0, [("XDG_STATE_HOME", "/s")], "/s/monacula"), (1, [("HOME", "/h")], "/h/Library/Application Support/Monacula"), (1, [("MONACULA_STATE", "/t")], "/t"), (0, [("XDG_STATE_HOME", "s")], ""), (2, [("LOCALAPPDATA", "C:\\l")], "C:\\l\\Monacula")] {
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } { assert state_folder(os) == want }
+    }
 }
