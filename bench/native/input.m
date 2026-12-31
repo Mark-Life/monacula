@@ -232,7 +232,7 @@ static void edit_changes(double top) {
     uint64_t high = seen.len, n = seen.anchor, at = seen.caret;
     printf("C\t%s\ta click puts the caret into the new text\tbyte %llu of %llu\n", n > 300 && at > 5 ? "ok" : "BAD", at, n); bad += !(n > 300 && at > 5);
     key(7, @"x", 0, false); expect("a letter", high, n + 1, at + 1);
-    compose(@"\u304b"); nap(0.05); expect_place("the list of an input method", places.file + 6 * places.cell, top + places.row);
+    compose(@"\u304b"); nap(0.05); expect_place("the list of an input method", places.file + 8 * places.cell, top + places.row);
     commit(@"\u304b"); expect("its text", high, n + 4, at + 4);
     key(36, @"\r", 0, false); expect("a new line is a new row", high + (uint64_t)places.row, n + 5, at + 5);
     for (int i = 0; i < 4 && seen.anchor != n; i++) { key(6, @"z", cmd, false); nap(0.12); }
