@@ -111,3 +111,64 @@ test "any mix of directions: parts of a selection never overlap and have its wid
         }
     }
 }
+
+test "a stretch wider than the pane is drawn where it stands, wherever the pane is scrolled to" {
+    let parts = ["\u{5d0}\u{5d1}", "\u{633}\u{644}\u{627}", " ", " ", "123", "a", ".", ";", "\u{65e5}", "\u{5d2}\u{5b8}\u{5d3}"]
+    let seed: u64 = 5
+    for round in 0..60u64 {
+        let s = "- ${std.text.repeat("$HEB 12 ", 30)}; end"
+        if round > 0 {
+            s = ""
+            // Few signs that end a stretch in some, many in others.
+            for _ in 0..150u64 { s.push(parts[std.num.min(monacula.view.tests.next(mut seed, parts.len), if round % 2 == 0 { 4 } else { 9 })]) }
+        }
+        let whole = frame(s, 0, 0)
+        whole.pane.size = ui.Size { w: 4000.0, h: 90.0 }
+        let all = monacula.view.paint.inks(whole, false)
+        for left in [0u64, 7, 60, 200, 240] {
+            let f = frame(s, 0, 0)
+            f.pane.left = left.to_f64() * 8.0
+            let some = monacula.view.paint.inks(f, false)
+            let cols = f.pane.size.w / 8.0
+            for i in all {
+                let column = i.column - left.to_f32()
+                if column < 1.0 || column > cols - 2.0 { continue }
+                assert std.slice.any(some.view_of()) { x => i.text.starts_with(x.text) && x.column - column < 0.01 && column - x.column < 0.01 }
+            }
+            // Few letters beyond the edges: the rest of a word at each.
+            assert some.len().to_f32() < cols + 8.0 + 32.0 && (round > 0 || some.len() > 10)
+            // Selected is what is under the pointer, and the caret is beside it.
+            let x = f.pane.gutter(f.c, f.look) + 20.0 * 8.0 + 2.0
+            let at = f.pane.at(f.c, f.look, x, 5.0)
+            f.pane.go(at, at)
+            let r = f.pane.caret_rect(f.c, f.look)
+            // At the border of a stretch or a number one place of the text has two on screen.
+            assert round > 0 || (r.x - x < 9.0 && x - r.x < 9.0)
+            let boxes = monacula.view.paint.rects(f)
+            if r.x > f.pane.gutter(f.c, f.look) && r.x < f.pane.size.w - 1.0 { assert std.slice.any(boxes.view_of()) { b => b[2] == 2.0 && b[0] - (r.x - f.pane.gutter(f.c, f.look) - 1.0) < 0.01 && (r.x - f.pane.gutter(f.c, f.look) - 1.0) - b[0] < 0.01 } }
+            // Hits of a search there get their marks.
+            assert std.slice.any(f.pane.seen_bytes(f.c, f.look).view_of()) { b => b.from <= at && at <= b.to }
+        }
+    }
+}
+
+test "letters of Armenian go from left to right, also those that share a first byte with Hebrew" {
+    assert row(frame("\u{564}\u{580}\u{584}\u{565}\u{580} x", 0, 0)) == "\u{564}@0 \u{580}\u{584}@1 \u{565}@3 \u{580} x@4 "
+    let long = std.text.repeat("\u{580}", 40)
+    assert !monacula.view.has_rtl(long) && !monacula.view.has_rtl("\u{586}\u{589}")
+    for k in 0..40u64 { assert monacula.view.has_rtl("${std.text.repeat("\u{580}", k)}\u{5b0}$long") }
+}
+
+test "a cell ends where the rules of Unicode end it, also beside plain letters of Hebrew and Arabic" {
+    let parts = ["\u{5d0}", "\u{5ea}", "\u{5b8}", "\u{5be}", "\u{621}", "\u{63a}", "\u{640}", "\u{641}", "\u{64a}", "\u{64b}", "\u{600}", "a", " ", "\u{301}", "\u{200d}", "\u{e9}", "\u{65e5}", "\u{580}", "\u{671}"]
+    let seed: u64 = 3
+    for _ in 0..4000u64 {
+        let s = ""
+        for _ in 0..6u64 { s.push(parts[monacula.view.tests.next(mut seed, parts.len)]) }
+        monacula.view.cells(s, monacula.view.Spot {}, 4) { c =>
+            assert c.at + c.len == std.text.next_grapheme(s, c.at)
+            assert c.width == std.num.max(std.text.grapheme_width(s[c.at..c.at + c.len]), 1)
+            true
+        }
+    }
+}

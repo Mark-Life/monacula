@@ -94,8 +94,8 @@ priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Eve
 
 priv fn Block.wish(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> monacula.view.Wish { b.pane.wish(b.code, look, e) }
 
-/// Text of an input method that this event ends goes into the text first.
-priv fn Block.finish(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { if b.pane.finish(b.code, look, e) is .Some(x) { b.replace(look, x.0, x.1) } }
+/// Text of an input method that this event ends goes into the text first. The screen stays: a click means what is on it.
+priv fn Block.finish(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { if b.pane.finish(b.code, look, e) is .Some(x) { b.put(look, x.0, x.1) } }
 
 priv fn Block.work(mut b: Block, look: monacula.view.Look, mut e: monacula.languages.Engine) -> bool {
     let done = b.pane.work(mut b.code, look, mut e, STEP)
@@ -115,13 +115,15 @@ priv fn Block.folds(mut b: Block, look: monacula.view.Look, e: monacula.view.Eve
 priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.Change, own: bool) {
     b.pane.moved(b.code, look, x)
     b.search.find.moved(b.code.text(), x)
-    if own {
-        b.pane.go(x.new_to, x.new_to)
-        b.pane.reveal(b.code, look)
-    }
+    if own { b.pane.go(x.new_to, x.new_to) }
 }
 
 pub fn Block.replace(mut b: Block, look: monacula.view.Look, at: monacula.text.Range, text: str) {
+    b.put(look, at, text)
+    b.pane.reveal(b.code, look)
+}
+
+priv fn Block.put(mut b: Block, look: monacula.view.Look, at: monacula.text.Range, text: str) {
     let x = b.code.edit(at, std.bytes.of_str(text))
     let letter = !text.is_empty() && text.byte(0) > ' ' && std.text.decode_char(text, 0).len == text.len()
     let joins = letter && at.from == at.to && at.from == b.typed && b.undo.len() > 0
@@ -143,6 +145,7 @@ priv fn Block.back(mut b: Block, look: monacula.view.Look, move group: Vec<monac
         b.changed(look, x.change, true)
     }
     b.typed = std.u64.MAX
+    b.pane.reveal(b.code, look)
     other
 }
 
@@ -166,7 +169,7 @@ pub fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.blocks.len() { announce(sh, s.blocks[i].pane.take_words()) }
 }
 
-priv fn Block.tell(mut b: Block, look: monacula.view.Look, place: ui.Rect, mut sh: ui.Window) needs { ui.WindowHost } { if !b.search.open { b.pane.tell_host(b.code, look, place, mut sh) } }
+priv fn Block.tell(mut b: Block, look: monacula.view.Look, place: ui.Rect, mut sh: ui.Window) needs { ui.WindowHost } { b.pane.tell_host(b.code, look, place, mut sh) }
 
 /// Call when they may have changed. True if they have.
 pub fn State.heed(mut s: State, now: Wants) -> bool {
@@ -212,12 +215,12 @@ priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
 }
 
 fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
+    s.blocks[i].finish(s.look, e)
     if e is .Key { key, mods } {
         if key is .Char { ch } && chord(mods) && s.style(ch, mods.shift) { return }
     }
     let look = s.look
     if s.blocks[i].searches(e) || s.blocks[i].folds(look, e) { return }
-    s.blocks[i].finish(look, e)
     let wish = s.blocks[i].wish(look, e)
     let chosen = s.blocks[i].pane.select
     let editable = s.blocks[i].editable

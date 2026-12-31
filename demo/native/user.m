@@ -8,6 +8,12 @@ uint64_t user_wants(void) {
     return w.voiceOverEnabled | w.accessibilityDisplayShouldReduceMotion << 1 | w.accessibilityDisplayShouldIncreaseContrast << 2;
 }
 
+// The window with accents for a held key puts the accent in the place of the letter. `ui` 0.0.28 would leave both, "eé",
+// so a held key repeats in this app. Nothing is written to the settings.
+__attribute__((constructor)) static void keys_repeat(void) {
+    @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"ApplePressAndHoldEnabled" : @NO }]; }
+}
+
 // Milliseconds that the caret is on, or off. 0 when the user has set none.
 uint64_t user_blink(uint64_t off) {
     double ms = [NSUserDefaults.standardUserDefaults doubleForKey:off ? @"NSTextInsertionPointBlinkPeriodOff" : @"NSTextInsertionPointBlinkPeriodOn"];

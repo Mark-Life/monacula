@@ -36,7 +36,7 @@ fn Box.put(mut b: Box, at: monacula.text.Range, text: str) {
 /// As an app does.
 fn Box.event(mut b: Box, e: monacula.view.Event) {
     if b.p.finish(b.c, look(), e) is .Some(x) { b.put(x.0, x.1) }
-    match b.p.wish(b.c, look(), e) { .Replace { at, text } => b.put(at, text), _ => b.p.apply(b.c, look(), e) }
+    match b.p.wish(b.c, look(), e) { .Replace { at, text } => { b.put(at, text); b.p.reveal(b.c, look()) }, _ => b.p.apply(b.c, look(), e) }
 }
 
 fn Box.press(mut b: Box, key: ui.KeyIn, mods: ui.Mods) { b.event(.Key { key, mods }) }
@@ -176,4 +176,24 @@ test "Shift with a letter is a key of its own, Shift with a named key is not" {
         assert p.act(char('c'), CMD).0 == .Copy && p.act(char('c'), ui.Mods { cmd: true, shift: true }).0 == .Nothing
         assert p.act(.Backspace, SHIFT).0 == .DeleteLeft && p.act(.Enter, SHIFT).0 == .Enter
     }
+}
+
+test "Tab leaves an editor after the keys that each platform can send" {
+    for x in [(monacula.view.Platform.Mac, ui.Mods { ctrl: true, shift: true }), (.Pc, CMD), (.Pc, ui.Mods { cmd: true, shift: true })] {
+        let b = box("a|b", x.0)
+        b.press(char('m'), x.1)
+        assert b.p.tab_moves
+        b.press(char('m'), x.1)
+        assert !b.p.tab_moves
+    }
+}
+
+test "a sign of two parts before a word is no part of it" {
+    // A warning sign with the mark that makes it an emoji: six bytes.
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str("\u{26a0}\u{fe0f}abc \u{26a0}\u{fe0f}"))
+    let t = c.text()
+    for at in [6u64, 7, 8] { assert monacula.view.word_at(t, at) == monacula.text.Range { from: 6, to: 9 } }
+    assert monacula.view.word_at(t, 0) == monacula.text.Range { from: 0, to: 6 }
+    assert monacula.view.word_left(t, 9) == 6 && monacula.view.word_left(t, 6) == 0 && monacula.view.word_left(t, 16) == 10
+    assert monacula.view.word_right(t, 0) == 6 && monacula.view.word_right(t, 6) == 9
 }

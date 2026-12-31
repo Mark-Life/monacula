@@ -7,7 +7,7 @@ namespace monacula.view
 struct Turn { from: u64, to: u64, numbers: Vec<monacula.text.Range> = [] }
 
 /// Only so many bytes of a row are looked at.
-priv const LOOKED: u64 = 4096
+const LOOKED: u64 = 4096
 
 @derive(Copy, Eq)
 priv enum Way { Right, Number, Between, Left }
@@ -17,12 +17,15 @@ priv fn way(b: [u8], at: u64) -> Way {
     let c = b[at]
     // Also the sign in 1.5, 1,000 and 12:30.
     if is_digit(b, at) || (at > 0 && ((c >= ',' && c <= '.') || c == ':') && b[at - 1] >= '0' && b[at - 1] <= '9' && is_digit(b, at + 1)) { return .Number }
-    if c >= 0xD6u8 && c <= 0xDFu8 { return .Right }
+    if is_right(b, at) { return .Right }
     // A quote belongs to a word only between two of its letters, so the strings of a list stay in their order.
-    if c == '"' || c == 39u8 { return if at > 0 && b[at - 1] >= 0x80u8 && at + 1 < b.len && b[at + 1] >= 0xD6u8 && b[at + 1] <= 0xDFu8 { .Between } else { .Left } }
+    if c == '"' || c == 39u8 { return if at > 0 && b[at - 1] >= 0x80u8 && at + 1 < b.len && is_right(b, at + 1) { .Between } else { .Left } }
     // Blank ! , - . : ?
     if c == ' ' || c == '!' || (c >= ',' && c <= '.') || c == ':' || c == '?' { .Between } else { .Left }
 }
+
+/// A letter of Hebrew, Arabic, Syriac, Thaana or N'Ko. 0xD6 also starts the last letters of Armenian, which go from left to right.
+fn is_right(b: [u8], at: u64) -> bool { (b[at] >= 0xD7u8 && b[at] <= 0xDFu8) || (b[at] == 0xD6u8 && at + 1 < b.len && b[at + 1] >= 0x90u8) }
 
 /// Also those of Arabic and Persian, which go from left to right too.
 priv fn is_digit(b: [u8], at: u64) -> bool {
@@ -35,7 +38,6 @@ priv fn is_digit(b: [u8], at: u64) -> bool {
 /// The stretches of a text without tabs in them. `s` starts at `from`.
 fn turns_of(s: str, from: Spot, tab: u64) -> Vec<Turn> {
     let out: Vec<Turn> = []
-    if !has_rtl(s) { return out }
     let b: [u8] = s
     let (open, number) = (false, false)
     cells(s, from, tab) { c =>
@@ -55,13 +57,33 @@ fn turns_of(s: str, from: Spot, tab: u64) -> Vec<Turn> {
 
 /// Those of one row of a line.
 fn turns_in(t: monacula.text.Text, l: monacula.text.Line, look: Look, from: Spot, to: u64) -> Vec<Turn> {
-    turns_of(read_line(t, l, from.at, std.num.min(to, from.at + LOOKED)), from, look.stop())
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from + from.at, to: std.num.min(l.from + std.num.min(to, from.at + LOOKED), l.to) }, mut b)
+    if has_rtl(b) { turns_of(lossy(move b), from, look.stop()) } else { [] }
+}
+
+/// The number that holds a column.
+priv fn Turn.number(x: Turn, column: u64) -> Option<monacula.text.Range> {
+    let k = std.slice.partition_point(x.numbers.view_of()) { n => n.to <= column }
+    if k < x.numbers.len() && x.numbers[k].from <= column { .Some(x.numbers[k]) } else { .None }
 }
 
 /// Where columns `r` of a stretch are on screen.
 priv fn Turn.range(x: Turn, r: monacula.text.Range) -> monacula.text.Range {
-    for n in x.numbers { if r.from >= n.from && r.to <= n.to { let at = x.from + x.to - n.to; return monacula.text.Range { from: at + r.from - n.from, to: at + r.to - n.from } } }
+    if x.number(r.from) is .Some(n) { if r.to <= n.to { let at = x.from + x.to - n.to; return monacula.text.Range { from: at + r.from - n.from, to: at + r.to - n.from } } }
     monacula.text.Range { from: x.from + x.to - r.to, to: x.from + x.to - r.from }
+}
+
+/// Letters of a word that joins: so many more are read behind the edge of the screen, and it keeps its shape.
+priv const JOINED: u64 = 32
+
+/// The columns of the text that hold what is drawn at columns `r` of the screen.
+fn Turn.wide(x: Turn, r: monacula.text.Range) -> monacula.text.Range {
+    let from = std.num.max((x.from + x.to - r.to).saturating_sub(JOINED), x.from)
+    let to = std.num.min(x.from + x.to - r.from + JOINED, x.to)
+    if x.number(from) is .Some(n) { from = n.from }
+    if x.number(to - 1) is .Some(n) { to = n.to }
+    monacula.text.Range { from, to }
 }
 
 /// Where columns are on screen, in parts.
@@ -89,7 +111,7 @@ fn caret_cells(turns: Vec<Turn>, r: monacula.text.Range) -> (monacula.text.Range
     for x in turns {
         if r.from < x.from || r.from >= x.to { continue }
         let cells = monacula.text.Range { from: r.from, to: std.num.min(r.to, x.to) }
-        return (x.range(cells), !std.slice.any(x.numbers.view_of()) { n => cells.from >= n.from && cells.from < n.to })
+        return (x.range(cells), x.number(cells.from) is .None)
     }
     (r, false)
 }

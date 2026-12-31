@@ -27,6 +27,6 @@ Command and F5 turns VoiceOver on and off. VO is Control and Option.
 | `.deps/demo --diff docs/sample/before/queue.ts docs/sample/queue.ts` | VO and Right | "removed", "added" or "changed" before each such line |
 | the same | Option and Down | The next change |
 
-Also by hand, without VoiceOver: hold E for the accents, Control, Command and Space for emoji, a Japanese or Chinese input method (letters underlined, the list beside the caret, Escape leaves nothing), dictation.
+Also by hand, without VoiceOver: hold E (it repeats, no window with accents opens), Control, Command and Space for emoji, a Japanese or Chinese input method (letters underlined, the list beside the caret, Escape leaves nothing), dictation.
 
 Write down what is said twice, too late or not at all.

@@ -112,9 +112,9 @@ The wheel goes on to your scroll view, a turn sideways stays in the block. The f
 ![Letters of a Japanese input method on their way, Hebrew and Arabic in strings](docs/people.png)
 
 ```blood
-if pane.finish(code, look, e) is .Some(x) { replace(x.0, x.1) }     // for each event: letters of an input method that it ends
+if pane.finish(code, look, e) is .Some(x) { put(x.0, x.1) }         // for each event: letters of an input method that it ends. Code.edit, Pane.moved, Pane.go
 match pane.wish(code, look, e) {
-    .Replace { at, text } => replace(at, text)                      // your edit: Code.edit, Pane.moved, Pane.go, Pane.reveal
+    .Replace { at, text } => replace(at, text)                      // the same, then Pane.reveal
     .Nothing => pane.apply(code, look, e)
     ...                                                             // clipboard and undo
 }
@@ -129,7 +129,7 @@ pane.keys = [monacula.view.Bind { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: t
 theme.sharpen(7.0)                                                  // more contrast
 ```
 
-`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [demo/user.blood](demo/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
+`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `demo/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [demo/user.blood](demo/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
 
 ## Find
 

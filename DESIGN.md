@@ -728,19 +728,21 @@ The 9.5 ms are in the first block of steady scrolling; its cause was not looked 
 
 ### Input methods
 
-Letters of an input method, a dead key, a held key and the emoji window come the same way: `Compose` with the text so far, then `Type`.
+Letters of an input method and of a dead key come as `Compose` with the text so far, then `Type`. An emoji from its window should come as `Type` alone (not tried).
 
 ```
 Compose ──> Draft in the pane, drawn at the caret with a line below, the text does not know it
 Type ─────> Wish.Replace of the draft's place: one change, one step of undo
 Compose "" ──> the draft is gone
-click, key, loss of focus ──> Pane.finish: the draft is taken as it is, then the event goes on
+click, key, loss of focus ──> Pane.finish: the draft is taken as it is, nothing scrolls, then the event goes on
 ```
 
 - **In the line.** The line of the caret is drawn from a small text of its own (`Composed`) with the draft in it, so the rest of the line, wrap, selection and marks move as they will when it is taken. In a line of 16 KB or more the draft lies over the text.
 - **Under edits.** The draft goes in the place of a range that follows each change, so a stream or another view may edit meanwhile.
 - **The list of words** stands at `Pane.caret_rect`. `Pane.tell_host` gives it to the system once a turn. `ui` 0.0.28 does that only for its own fields of one line, and without it macOS sends no dead keys and no signs with Option.
+- **Afterwards** `tell_host` makes the system forget the letters, also when the focus is gone. Else the next field would get them once more.
 - **Limit:** the part that is chosen right now has no thicker line. `ui` drops where it starts.
+- **Limit:** the accents of a held key. macOS puts the accent in the place of the letter that is already there, but `ui` 0.0.28 drops the place ([#2937](https://github.com/anomalyco/blood/issues/2937)): the text would get "e" and "é". So the demo sets `ApplePressAndHoldEnabled` to off for itself, and a held key repeats. An app of your own has to do the same (`demo/native/user.m`).
 
 ### Screen readers
 
@@ -752,7 +754,7 @@ click, key, loss of focus ──> Pane.finish: the draft is taken as it is, then
 | Text to read, block in a chat | Its language, one node for each line on screen: "12: let a", "3 lines folded" behind a closed fold, and the button "Copy code" |
 | Diff | One node for each row on screen: "removed 4: ...", "changed 5: ..., now 5: ...", "8 unchanged lines", and the heads of the files |
 
-`take_words` gives words for the last move: the letter, word or line, "selected", names of signs. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
+`take_words` gives words for the last move: the letter, word or line, "selected", names of signs. Deleted letters are said once the text has lost them. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
 
 `ui` does not say that a reader is on. The demo asks macOS (`demo/user.blood`). On Linux and Windows it does not ask yet, and `ui` has no reader support on Linux.
 
@@ -763,10 +765,10 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 `view/acts.blood` has a table for macOS, with the Control keys of its text fields, and one for Linux and Windows. `Platform.here()` picks. `Pane.keys` goes before the table, so an app can change or free any key. `diff_view.Review.keys` is the same for diffs.
 
 - Shift with a move selects. Option or AltGr with a letter is never a shortcut: it is how many keyboards type a sign.
-- Tab puts in blanks in an editor. Control, Shift and M (on Linux and Windows also Control and M) lets it go to the next field instead, and back. In all other views Tab always moves on.
+- Tab puts in blanks in an editor. Control, Shift and M (on Linux and Windows also Control and M; `ui` gives Control there as `cmd`) lets it go to the next field instead, and back. In all other views Tab always moves on.
 - Not in the table of macOS: Control and O, Control and L.
 - In a diff, text can be selected without a mouse only as a whole side.
-- A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`.
+- A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`. The mark that ends an emoji such as U+26A0 U+FE0F is such a letter too, but no part of a word here.
 
 ### Blink
 
@@ -789,7 +791,8 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 
 - Arabic letters join, so a word is drawn as a whole. Inside of it the caret goes by even steps, not by the real letters: `ui` gives those places only with the window at hand.
 - Left and Right go through the text, not over the screen: in a stretch they move the other way.
-- Only the first 4 KB of a row are looked at.
+- Of a stretch that is wider than the pane all is read, as the letters on screen may be anywhere in it. A line that is not wrapped starts at its left, so a long paragraph shows its end first.
+- Only the first 4 KB of a row are looked at. Behind them each word stands where it would in text from left to right.
 - No full rules of Unicode (UAX #9): no marks for direction, no stretch in another stretch.
 
 ### Measured

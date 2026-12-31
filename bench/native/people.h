@@ -54,6 +54,15 @@ static void check_composing(void) {
     // In ABC and U.S. a dead key: then `e` with an accent, two bytes.
     if (dead) said("a dead key waits for its letter", seen.len == len + 2 && !marked(), [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
     else printf("C\tnote\tOption and E is no dead key here: %llu bytes\n", seen.len - len);
+    len = seen.len;
+    for (int i = 0; i < 4; i++) key(14, @"e", 0, i > 0);
+    nap(0.3);
+    said("a held key repeats: ui cannot put an accent in the place of its letter", seen.len == len + 4, [NSString stringWithFormat:@"%llu letters", seen.len - len]);
+    len = seen.len;
+    compose(@"n"); compose(@"ni"); nap(0.1); press(100, line(1), 1); nap(0.2);
+    said("a click in another pane takes them too", seen.len == len + 2, [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
+    said("and nothing is left for the next field", !marked(), @"");
+    press(column(6), line(1), 1); nap(0.1);
     if (!getenv("SHOT")) return;
     commit(@"\n\"\u05e9\u05dc\u05d5\u05dd 12\", \"\u0645\u0631\u062d\u0628\u0627 \u0628\u0643\", = "); compose(@"\u306b\u307b\u3093\u3054"); nap(0.3);
     picture(getenv("SHOT"));
