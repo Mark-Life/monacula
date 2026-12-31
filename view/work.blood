@@ -1,0 +1,39 @@
+/// Work in small steps: colors for what is on screen, then for the rest, and how many rows the lines take.
+namespace monacula.view
+
+/// Counting rows reads so many bytes in the time in which lexing reads one.
+priv const FASTER: u64 = 16
+
+/// The lines on screen, without those folded away.
+pub fn Pane.seen(p: Pane, c: monacula.code.Code, look: Look) -> Vec<monacula.text.Range> {
+    let t = c.text()
+    let all = p.lines(c, look)
+    let out: Vec<monacula.text.Range> = []
+    p.rows.each(t, p.rows_shown(t, look).0) { lines, _ =>
+        let part = monacula.text.Range { from: std.num.max(lines.from, all.from), to: std.num.min(lines.to, all.to) }
+        if part.from < part.to { if out.len() > 0 && out[out.len() - 1].to == part.from { out[out.len() - 1].to = part.to } else { out.push(part) } }
+        lines.to < all.to
+    }
+    out
+}
+
+/// Call before each frame, and again while it gives false. `bytes` limits the step: 64 KB take one to two milliseconds.
+/// Until then far lines have no colors, and the scroll bar goes by a guess. What is on screen does not move.
+pub fn Pane.work(mut p: Pane, mut c: monacula.code.Code, look: Look, mut e: monacula.colors.Engine, bytes: u64) -> bool {
+    p.fit(c, look)
+    let done = c.work_on(mut e, p.seen(c, look), bytes)
+    p.count_more(c.text(), look, bytes.saturating_mul(FASTER)) && done
+}
+
+/// From the screen down, then from the top.
+priv fn Pane.count_more(mut p: Pane, t: monacula.text.Text, look: Look, bytes: u64) -> bool {
+    let left = bytes
+    while p.rows.left() > 0 && left > 0 {
+        let first = p.rows.at(t, whole((p.top - look.above()) / look.row().to_f64())).line
+        let r = p.rows.next_guess(first, t.lines()) ?? p.rows.next_guess(0, first) ?? monacula.text.Range {}
+        if r.from == r.to { break }
+        left = p.count(t, look, first, r, left).1
+    }
+    if p.follow { p.top = std.num.max(p.rows.count(t).to_f64() * look.row().to_f64() + 2.0 * look.above() - p.size.h.to_f64(), 0.0) }
+    p.rows.left() == 0
+}

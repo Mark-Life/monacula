@@ -1,0 +1,87 @@
+/// What keys, mouse and trackpad do to a pane.
+namespace monacula.view
+
+/// Scroll, size and selection. Reads the text, never changes it.
+pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
+    p.fit(c, look)
+    p.settle(c, look)
+    match e {
+        .Size(s) => {
+            p.size = ui.Size { w: tame(s.w, 0.0, 1.0e6, 0.0), h: tame(s.h, 0.0, 1.0e6, 0.0) }
+            p.fit(c, look)
+            p.settle(c, look)
+            p.ready(c, look)
+            p.measure(c, look)
+        }
+        .Focus(on) => p.focused = on
+        .Scroll { dx, dy } => {
+            p.around(c, look, whole(std.num.max(dy, 0.0 - dy).to_f64() / look.row().to_f64()))
+            p.top += dy.to_f64()
+            p.follow = false
+            p.settle(c, look)
+            p.ready(c, look)
+            p.measure(c, look)
+            p.sideways(c, look, dx.to_f64())
+            p.follow = dy > 0.0 && c.is_open() && p.top + SNAP >= p.lowest(c, look)
+        }
+        .Down { x, y, clicks, extend } => {
+            let r = p.pressed(c, look, x, y, clicks)
+            p.goal = std.u64.MAX
+            p.down = true
+            p.go(if extend && clicks <= 1u32 { p.anchor() } else { r.from }, r.to)
+        }
+        .Drag { x, y } => { let at = p.under(c, look, x, y, true); p.go(p.anchor(), at) }
+        .Up => p.down = false
+        .Key { key, mods } => p.key(c, look, key, mods)
+        .Type(_) => ()
+    }
+}
+
+/// Moves the caret. Keys that change the text are for `Pane.wish`.
+priv fn Pane.key(mut p: Pane, c: monacula.code.Code, look: Look, key: ui.KeyIn, mods: ui.Mods) {
+    let t = c.text()
+    let at = p.caret()
+    let empty = p.select.from == p.select.to
+    let row = look.row()
+    let page = std.num.max(whole((p.size.h / row).to_f64()), 2) - 1
+    let to = match key {
+        .Left if mods.cmd => p.row_start(c, look, at)
+        .Left if mods.opt => word_left(t, at)
+        .Left => if empty || mods.shift { left_of(t, at) } else { p.select.from }
+        .Right if mods.cmd => p.row_end(c, look, at)
+        .Right if mods.opt => word_right(t, at)
+        .Right => if empty || mods.shift { right_of(t, at) } else { p.select.to }
+        .Up if mods.cmd => 0
+        .Down if mods.cmd => t.len()
+        .Up => p.vertical(c, look, 1, true)
+        .Down => p.vertical(c, look, 1, false)
+        .PageUp => p.vertical(c, look, page, true)
+        .PageDown => p.vertical(c, look, page, false)
+        .Home => p.row_start(c, look, at)
+        .End => p.row_end(c, look, at)
+        .Char { ch } if mods.cmd && ch == 'a' => { p.go(0, t.len()); return }
+        _ => return
+    }
+    let goal = p.goal
+    p.go(if mods.shift { p.anchor() } else { to }, to)
+    p.goal = if key is .Up | .Down | .PageUp | .PageDown { goal } else { std.u64.MAX }
+    p.follow = false
+    p.reveal(c, look)
+}
+
+/// The place `n` rows up or down in the column where the caret started.
+priv fn Pane.vertical(mut p: Pane, c: monacula.code.Code, look: Look, n: u64, up: bool) -> u64 {
+    let t = c.text()
+    let here = p.spot(c, look, p.caret())
+    if p.goal == std.u64.MAX { p.goal = here.column }
+    let row = here.row
+    if up && row == 0 { return 0 }
+    // The rows on the way have to be known.
+    p.survey(t, look, std.num.min(here.line, here.line.saturating_sub(n)), here.line + n + 1)
+    row = p.spot(c, look, p.caret()).row
+    let last = p.rows.count(t) - 1
+    if !up && row >= last { return t.len() }
+    let to = if up { row.saturating_sub(n) } else { std.num.min(row + n, last) }
+    p.rule(t, p.rows.at(t, to).line, look)
+    p.in_row(c, look, to, p.goal)
+}

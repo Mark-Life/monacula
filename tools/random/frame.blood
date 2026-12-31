@@ -13,22 +13,25 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
     ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
     let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
     let gutter = d.pane.gutter(d.c, d.look)
-    let shown = d.pane.lines(d.c, d.look)
-    let painted = Vec.filled(shown.to - shown.from, 0u64)
+    let shown = d.pane.shown(d.c, d.look)
+    let painted = Vec.filled(shown.len(), 0u64)
     for r in fb.runs {
         let at = std.simd.f32x4.to_array(r.rect)
         // Line numbers end two cells before the text.
         if d.look.numbers && at[0] < gutter - 2.5 * d.look.cell { continue }
         let from = r.byte_off.to_u64()
         let part = text[from..from + r.byte_len.to_u64()]
-        let line = ((at[1].to_f64() + 0.6 + d.pane.top - d.look.pad_y.to_f64()) / height(d)).to_u64()
-        if line < shown.from || line >= shown.to { return .Some("text painted in line $line, which is not on screen") }
-        painted[line - shown.from] += part.len
-        if run_is_wrong(d, theme, line, (at[0] - gutter).to_f64() + d.pane.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line $line: $w") }
+        let i = ((at[1] + 0.6 - shown[0].y).to_f64() / height(d)).to_u64()
+        if i >= shown.len() { return .Some("text painted in row $i, which is not on screen") }
+        painted[i] += part.len
+        let x = shown[i]
+        if run_is_wrong(d, theme, x.line, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
     }
-    let n = shown.from + next(mut seed, shown.to - shown.from)
-    let least = letters_on_screen(d, n)
-    if painted[n - shown.from] < least { return .Some("line $n: ${painted[n - shown.from]} bytes painted, at least $least are on screen") }
+    let i = next(mut seed, shown.len())
+    let least = letters_on_screen(d, shown[i])
+    if painted[i] < least { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, at least $least are on screen") }
+    let most = if shown[i].ends { std.u64.MAX } else { shown[i].slot.to - shown[i].slot.from.at }
+    if painted[i] > most { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, there are only $most") }
     if !caret_is_painted(d, fb, gutter, shown) { return .Some("no caret at byte ${d.pane.caret()}") }
     .None
 }
@@ -72,34 +75,37 @@ priv fn kind_at(d: Doc, line: u64, at: u64) -> monacula.colors.Kind {
     monacula.colors.NONE
 }
 
-/// Bytes of plain letters whose cells are on screen in line `n`.
-priv fn letters_on_screen(d: Doc, n: u64) -> u64 {
+/// Bytes of plain letters whose cells are on screen in a row.
+priv fn letters_on_screen(d: Doc, x: monacula.view.Shown) -> u64 {
     let t = d.c.text()
-    let l = t.line(n)
+    let l = t.line(x.line)
     let cell = d.look.cell.to_f64()
-    let first = std.f64.ceil(d.pane.left / cell).to_u64()
-    let last = ((d.pane.left + (d.size.w - d.pane.gutter(d.c, d.look)).to_f64()) / cell).to_u64()
+    let first = std.f64.ceil(std.num.max(x.slot.left, 0.0) / cell).to_u64()
+    let last = ((x.slot.left + (d.size.w - d.pane.gutter(d.c, d.look)).to_f64()) / cell).to_u64()
     let from = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, first)
     let to = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, std.num.max(last, first))
     let b: Vec<u8> = []
-    t.read(monacula.text.Range { from: l.from + from.at, to: l.from + to.at }, mut b)
+    let (a, z) = (std.num.max(from.at, x.slot.from.at), std.num.min(to.at, x.slot.to))
+    if a < z { t.read(monacula.text.Range { from: l.from + a, to: l.from + z }, mut b) }
     let count: u64 = 0
     for x in b { if x > ' ' && x < 0x7Fu8 { count += 1 } }
     count
 }
 
 /// Only a focused pane has a caret, and only what is on screen is looked for.
-priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown: monacula.text.Range) -> bool {
+priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown: Vec<monacula.view.Shown>) -> bool {
     let line = d.c.text().line_of(d.pane.caret())
-    if !d.pane.focused || line < shown.from || line >= shown.to { return true }
+    let byte = d.pane.caret() - d.c.text().line(line).from
+    let .Some(i) = std.slice.find_index(shown.view_of()) { r => r.line == line && r.slot.from.at <= byte && (byte < r.slot.to || r.ends) } else { return true }
+    if !d.pane.focused { return true }
     let bar = d.look.caret == .Bar
-    let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64() - d.pane.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
+    let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
     if x < gutter.to_f64() || x + d.look.cell.to_f64() > d.size.w.to_f64() { return true }
-    let y = line.to_f64() * height(d) + d.look.pad_y.to_f64() - d.pane.top + 1.0
+    let y = shown[i].y.to_f64() + 1.0
     std.slice.any(fb.quads.view_of()) { q =>
         let at = std.simd.f32x4.to_array(q.rect)
         near(at[0], x) && near(at[1], y) && near(at[3], height(d) - 2.0) && (if bar { near(at[2], 2.0) } else { at[2] > d.look.cell - 0.1 })
     }
 }
 
-priv fn near(a: f32, b: f64) -> bool { a.to_f64() - b < 0.3 && b - a.to_f64() < 0.3 }
+fn near(a: f32, b: f64) -> bool { a.to_f64() - b < 0.3 && b - a.to_f64() < 0.3 }

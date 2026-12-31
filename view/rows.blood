@@ -1,0 +1,255 @@
+/// How many rows on screen each line takes: more than one when it is wrapped, none when it is folded away.
+/// A tree has one item for each run of lines with the same number of rows, so a row and a line are found in log time.
+/// `a` = lines, `b` = rows, `c` = lines not measured yet, `d` = rows of each line. A line not measured counts as one row.
+namespace monacula.view
+
+priv const GUESS: u64 = std.u64.MAX
+
+/// Lines `line + 1` to `last` are hidden; `line` shows that.
+@derive(Copy, Eq)
+pub struct Fold { pub line: u64 = 0, pub last: u64 = 0 }
+
+/// A row on screen: row `k` of a line.
+@derive(Copy, Eq)
+pub struct RowAt { pub line: u64 = 0, pub k: u64 = 0 }
+
+/// Belongs to one text. Without wrap and folds the tree is empty: each line is one row.
+struct Rows {
+    wrap: Wrap = Wrap {}
+    rev: monacula.text.Rev = monacula.text.Rev {}
+    /// In order; a fold can hold others.
+    folds: Vec<Fold> = []
+    priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+}
+
+@inline
+fn run_of(lines: u64, rows: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, b: lines * rows, d: rows } }
+@inline
+fn guess(lines: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, b: lines, c: lines, d: GUESS } }
+
+@inline
+priv fn rows_each(x: monacula.text.tree.Item) -> u64 { if x.d == GUESS { 1 } else { x.d } }
+
+priv fn part_of(x: monacula.text.tree.Item, lines: u64) -> monacula.text.tree.Item { if x.d == GUESS { guess(lines) } else { run_of(lines, x.d) } }
+
+/// Adds a run to a list, joined with the one before if their lines have the same number of rows.
+fn add_run(mut list: Vec<monacula.text.tree.Item>, x: monacula.text.tree.Item) {
+    if x.a == 0 { return }
+    let n = list.len()
+    if n > 0 && list[n - 1].d == x.d { list[n - 1] = part_of(x, list[n - 1].a + x.a) } else { list.push(x) }
+}
+
+/// True when each line is one row. Also when the text has changed and nobody told: then all lines are drawn plainly.
+@inline
+fn Rows.is_plain(r: Rows, t: monacula.text.Text) -> bool { r.tree.sum.a != t.lines() || r.rev != t.rev() }
+
+fn Rows.count(r: Rows, t: monacula.text.Text) -> u64 { if r.is_plain(t) { t.lines() } else { r.tree.sum.b } }
+
+/// Rows above a line.
+fn Rows.above(r: Rows, t: monacula.text.Text, line: u64) -> u64 {
+    if r.is_plain(t) { return line }
+    let h = r.tree.seek(.A, line)
+    h.before.b + std.num.min(line - h.before.a, h.item.a) * rows_each(h.item)
+}
+
+/// The line in a row. Past the last row: the last one.
+fn Rows.at(r: Rows, t: monacula.text.Text, row: u64) -> RowAt {
+    let n = std.num.min(row, r.count(t) - 1)
+    if r.is_plain(t) { return RowAt { line: n } }
+    let h = r.tree.seek(.B, n)
+    let each = std.num.max(rows_each(h.item), 1)
+    RowAt { line: h.before.a + (n - h.before.b) / each, k: (n - h.before.b) % each }
+}
+
+/// The rows of a line; 0 if it is hidden.
+fn Rows.of_line(r: Rows, t: monacula.text.Text, line: u64) -> u64 { if r.is_plain(t) { 1 } else { rows_each(r.tree.seek(.A, line).item) } }
+
+/// The line that shows that this one is folded away.
+fn Rows.shown_for(r: Rows, t: monacula.text.Text, line: u64) -> u64 {
+    if r.is_plain(t) { return line }
+    let h = r.tree.seek(.A, line)
+    if h.item.d == 0 && h.before.a > 0 { h.before.a - 1 } else { line }
+}
+
+/// Runs of lines from row `row` on, until `f` gives false: lines, rows of each. Hidden lines are left out.
+fn Rows.each(r: Rows, t: monacula.text.Text, row: u64, f: |monacula.text.Range, u64| -> bool) {
+    if r.is_plain(t) { let _ = f(monacula.text.Range { from: row, to: t.lines() }, 1); return }
+    r.tree.each(.B, row) { h =>
+        if h.item.d == 0 { return true }
+        f(monacula.text.Range { from: h.before.a, to: h.before.a + h.item.a }, rows_each(h.item))
+    }
+}
+
+/// All rows; 0 while the tree is empty.
+fn Rows.sum(r: Rows) -> u64 { r.tree.sum.b }
+
+/// `at` without the text, for one that has changed already.
+fn Rows.line_at(r: Rows, row: u64) -> u64 { 
+    if r.tree.sum.a == 0 { return row }
+    let h = r.tree.seek(.B, row)
+    h.before.a + (row - h.before.b) / std.num.max(rows_each(h.item), 1)
+}
+
+/// Is this the change after the last one that the rows know?
+fn Rows.follows(r: Rows, x: monacula.text.Change) -> bool { r.rev.n + 1 == x.rev.n }
+
+/// Lines not measured yet.
+fn Rows.left(r: Rows) -> u64 { r.tree.sum.c }
+
+/// The first lines from `line` on that are not measured, before line `end`.
+fn Rows.next_guess(r: Rows, line: u64, end: u64) -> Option<monacula.text.Range> {
+    if r.tree.sum.c == 0 || line >= end { return .None }
+    let h = r.tree.seek(.A, line)
+    if h.item.d != GUESS { h = r.tree.seek(.C, h.before.c) }
+    let from = std.num.max(h.before.a, line)
+    if h.item.d != GUESS || from >= end || h.before.a + h.item.a <= line { return .None }
+    .Some(monacula.text.Range { from, to: std.num.min(h.before.a + h.item.a, end) })
+}
+
+/// Puts `items` in place of lines `[from, to)`. Gives by how many rows there are more now, modulo 2^64.
+@overflow(wrap)
+fn Rows.put(mut r: Rows, from: u64, to: u64, items: [monacula.text.tree.Item]) -> u64 {
+    let was = r.tree.sum.b
+    let (lo, hi) = (from, to)
+    let list: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len + 2)
+    if from > 0 {
+        let h = r.tree.seek(.A, from - 1)
+        lo = h.before.a
+        list.push(part_of(h.item, from - lo))
+    }
+    for x in items { add_run(mut list, x) }
+    if to < r.tree.sum.a {
+        let h = r.tree.seek(.A, to)
+        hi = h.before.a + h.item.a
+        add_run(mut list, part_of(h.item, hi - to))
+    }
+    r.tree.splice(.A, lo, hi, list)
+    r.tree.sum.b - was
+}
+
+/// Forgets all numbers of rows. What is hidden stays hidden.
+fn Rows.restart(mut r: Rows, t: monacula.text.Text) {
+    r.rev = t.rev()
+    r.tree = monacula.text.tree.Tree.new()
+    if r.wrap.cols == 0 && r.folds.is_empty() { return }
+    let list = r.hiding(0, 0, t.lines())
+    r.tree.splice(.A, 0, 0, list)
+}
+
+/// Lines that are shown but not measured: without wrap there is nothing to measure.
+fn Rows.unmeasured(r: Rows, lines: u64) -> monacula.text.tree.Item { if r.wrap.cols == 0 { run_of(lines, 1) } else { guess(lines) } }
+
+/// Where the fold of a line is in the list, or belongs.
+priv fn Rows.slot(r: Rows, line: u64) -> u64 { std.slice.partition_point(r.folds.view_of()) { x => x.line < line } }
+
+/// Hides lines `f.line + 1` to `f.last`. False if they are not in the text or the line has a fold already.
+fn Rows.close(mut r: Rows, t: monacula.text.Text, f: Fold) -> bool {
+    if f.last <= f.line || f.last >= t.lines() || r.fold_at(f.line).is_some() { return false }
+    let k = r.slot(f.line)
+    r.folds.insert(k, f) catch { _ => return false }
+    if r.is_plain(t) { r.restart(t); return true }
+    if r.of_line(t, f.line) > 0 { let _ = r.put(f.line + 1, f.last + 1, [run_of(f.last - f.line, 0)]) }
+    true
+}
+
+/// Shows the lines of a fold again, but not those of the folds in it. False if there is none at this line.
+fn Rows.open(mut r: Rows, line: u64) -> bool {
+    let k = r.slot(line)
+    if k == r.folds.len() || r.folds[k].line != line { return false }
+    let .Some(f) = r.folds.try_remove(k) else { return false }
+    // A fold in another one that is closed.
+    if rows_each(r.tree.seek(.A, line).item) == 0 { return true }
+    let list = r.hiding(k, line + 1, f.last + 1)
+    let _ = r.put(line + 1, f.last + 1, list)
+    true
+}
+
+/// Lines `[from, to)` with those hidden that the folds from number `first` on hide.
+priv fn Rows.hiding(r: Rows, first: u64, from: u64, to: u64) -> Vec<monacula.text.tree.Item> {
+    let list: Vec<monacula.text.tree.Item> = []
+    let at = from
+    for k in first..r.folds.len() {
+        let f = r.folds[k]
+        if f.line >= to { break }
+        if f.line < at { continue }
+        add_run(mut list, r.unmeasured(f.line + 1 - at))
+        add_run(mut list, run_of(f.last - f.line, 0))
+        at = f.last + 1
+    }
+    add_run(mut list, r.unmeasured(to - at))
+    list
+}
+
+/// The fold at a line, if it is closed.
+fn Rows.fold_at(r: Rows, line: u64) -> Option<Fold> {
+    let k = r.slot(line)
+    if k < r.folds.len() && r.folds[k].line == line { .Some(r.folds[k]) } else { .None }
+}
+
+/// The text has changed: `items` are the rows of the new lines. Folds that hold a changed line open.
+@overflow(wrap)
+fn Rows.change(mut r: Rows, x: monacula.text.Change, items: [monacula.text.tree.Item]) {
+    r.rev = x.rev
+    if r.tree.sum.a == 0 { return }
+    let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
+    let same = x.old_lines == 1 && x.new_lines == 1
+    let k: u64 = 0
+    while k < r.folds.len() && r.folds[k].line < end {
+        let f = r.folds[k]
+        if f.last >= x.line && !(same && f.line == x.line) { let _ = r.open(f.line) } else { k += 1 }
+    }
+    if by != 0 { for f in mut r.folds { if f.line >= end { f = Fold { line: f.line + by, last: f.last + by } } } }
+    let _ = r.put(x.line, end, items)
+}
+
+/// Bytes read at once.
+priv const READ: u64 = 65_536
+
+/// The rows of `lines`, for about `bytes` bytes: runs of lines, the next line, and the bytes that are left.
+/// Nearly all lines fit in one row, which their length tells.
+fn count_rows(t: monacula.text.Text, lines: monacula.text.Range, rulers: Vec<Ruler>, look: Look, w: Wrap, bytes: u64) -> (Vec<monacula.text.tree.Item>, u64, u64) {
+    let list: Vec<monacula.text.tree.Item> = []
+    if w.cols == 0 { return ([run_of(lines.to - lines.from, 1)], lines.to, bytes) }
+    let left = bytes
+    let at = t.line(lines.from).from
+    let len = t.len()
+    let b: Vec<u8> = []
+    let base = at
+    let n = lines.from
+    while n < lines.to && left > 0 {
+        // A long line can end behind the bytes that were read.
+        if at - base > b.len() { b.clear(); base = at }
+        let k = std.bytes.find_byte(b, at - base, b.len(), '\n')
+        if k == b.len() && base + k < len && (at > base || b.len() < READ) {
+            b.clear()
+            base = at
+            t.read(monacula.text.Range { from: at, to: at + (if left < READ && lines.to - n < 256 { std.num.max(left, 4096) } else { READ }) }, mut b)
+            if b.len() < READ && base + b.len() < len && std.bytes.find_byte(b, 0, b.len(), '\n') == b.len() {
+                b.clear()
+                t.read(monacula.text.Range { from: at, to: at + READ }, mut b)
+            }
+            continue
+        }
+        let ends = k < b.len() || base + k == len
+        let next = if ends { base + std.num.min(k + 1, b.len()) } else { t.line(n).next }
+        let size = next - at
+        let rows: u64 = 1
+        if size > w.cols || size * w.tab > w.cols && std.bytes.find_byte(b, at - base, k, '\t') < k {
+            let l = if ends && size < LONG { monacula.text.Line { from: at, to: base + (if k > at - base && k < b.len() && b[k - 1] == '\r' { k - 1 } else { k }), next } } else { t.line(n) }
+            rows = rows_of(t, n, l, rulers, look, w)
+            left = left.saturating_sub(3 * size)
+        }
+        add_run(mut list, run_of(1, rows))
+        left = left.saturating_sub(size + 8)
+        at = next
+        n += 1
+    }
+    (move list, n, left)
+}
+
+/// The rows of one line.
+priv fn rows_of(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, w: Wrap) -> u64 {
+    let known = std.slice.any(rulers.view_of()) { r => r.fits(t, n, w.tab) }
+    if l.to - l.from < LONG || known { return Cuts.of(t, n, l, rulers, look, w).rows }
+    Cuts.of(t, n, l, [Ruler.of(t, n, w.tab)], look, w).rows
+}

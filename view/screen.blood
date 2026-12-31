@@ -1,0 +1,285 @@
+/// Which rows are on screen, and which place of the text is under a point.
+/// Lines near the screen are always measured, so nothing on it moves while the rest is still counted.
+namespace monacula.view
+
+/// A byte that starts the row at the top edge, and how far this row is scrolled. Good while `top` is the scroll place.
+@derive(Copy)
+struct Anchor { at: u64, off: f64, top: f64 }
+
+/// One row on screen. Row `k` of its line; `ends`: the last one.
+@derive(Copy)
+pub struct Shown { pub line: u64, pub k: u64, pub ends: bool, pub y: f32, pub slot: Slot }
+
+/// The row and the line of a byte, and how many cells it stands right of the edge.
+@derive(Copy)
+struct At { row: u64, line: u64, column: u64 }
+
+/// The lines on screen, with those folded away between them. See `Pane.work`.
+pub fn Pane.lines(p: Pane, c: monacula.code.Code, look: Look) -> monacula.text.Range {
+    let t = c.text()
+    let (from, to) = p.rows_shown(t, look)
+    monacula.text.Range { from: p.rows.at(t, from).line, to: p.rows.at(t, to - 1).line + 1 }
+}
+
+/// The first row on screen and the one after the last.
+fn Pane.rows_shown(p: Pane, t: monacula.text.Text, look: Look) -> (u64, u64) {
+    let row = look.row().to_f64()
+    let top = p.scroll(true) - look.above()
+    let all = p.rows.count(t)
+    let from = std.num.min(whole(top / row), all - 1)
+    (from, std.num.clamp(whole((top + p.size.h.to_f64()) / row) + 1, from + 1, all))
+}
+
+/// Points from the start of the text to the end of its last row, with the free space.
+pub fn Pane.height(p: Pane, c: monacula.code.Code, look: Look) -> f64 { p.rows.count(c.text()).to_f64() * look.row().to_f64() + 2.0 * look.above() }
+
+/// The greatest `top`.
+fn Pane.lowest(p: Pane, c: monacula.code.Code, look: Look) -> f64 { std.num.max(p.height(c, look) - p.size.h.to_f64(), 0.0) }
+
+fn Pane.cuts(p: Pane, t: monacula.text.Text, line: u64, look: Look) -> Cuts {
+    if p.rows.of_line(t, line) == 1 { return Cuts { wrap: p.rows.wrap } }
+    Cuts.of(t, line, t.line(line), p.rulers, look, p.rows.wrap)
+}
+
+fn Pane.piece(p: Pane, t: monacula.text.Text, at: RowAt, look: Look) -> Piece { p.cuts(t, at.line, look).piece(t, at.line, t.line(at.line), p.rulers, look, at.k) }
+
+/// The rows on screen from top to bottom.
+pub fn Pane.shown(p: Pane, c: monacula.code.Code, look: Look) -> Vec<Shown> {
+    let t = c.text()
+    let (from, to) = p.rows_shown(t, look)
+    let out: Vec<Shown> = Vec.with_capacity(to - from)
+    let slot = Slot { left: p.scroll(false), width: p.size.w }
+    let height = look.row().to_f64()
+    let row = from
+    let k = p.rows.at(t, from).k
+    let start = p.rows.at(t, from).line
+    p.rows.each(t, from) { lines, each =>
+        for n in std.num.max(lines.from, start)..lines.to {
+            if row >= to { return false }
+            let y = (row.to_f64() * height + look.above() - p.scroll(true)).to_f32()
+            if each == 1 { out.push(Shown { line: n, k: 0, ends: true, y, slot }); row += 1; continue }
+            let cuts = p.cuts(t, n, look)
+            while k < each && row < to {
+                let y = (row.to_f64() * height + look.above() - p.scroll(true)).to_f32()
+                out.push(Shown { line: n, k, ends: k + 1 >= each, y, slot: slot.of(look, cuts.piece(t, n, t.line(n), p.rulers, look, k)) })
+                row += 1
+                k += 1
+            }
+            k = 0
+        }
+        row < to
+    }
+    out
+}
+
+/// Where a byte is. One in a folded line is where its fold is.
+fn Pane.spot(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> At {
+    let t = c.text()
+    let line = t.line_of(at)
+    let shown = p.rows.shown_for(t, line)
+    let l = t.line(shown)
+    let s = p.seek(t, shown, l, look, (if shown == line { at } else { l.to }) - l.from, std.u64.MAX)
+    let cuts = p.cuts(t, shown, look)
+    let x = cuts.piece(t, shown, l, p.rulers, look, cuts.holds(s))
+    At { row: p.rows.above(t, shown) + x.k, line: shown, column: x.hang + s.column.saturating_sub(x.base) }
+}
+
+/// The place in a row that is nearest to a point, in cells from the left edge. `past`: also the end of a row that goes on,
+/// which is the start of the next one.
+priv fn Pane.nearest(p: Pane, t: monacula.text.Text, at: RowAt, look: Look, column: f64, past: bool) -> u64 {
+    let x = p.piece(t, at, look)
+    let l = t.line(at.line)
+    within(t, l, x, nearest(t, at.line, p.rulers, look, std.num.max(column + x.base.to_f64() - x.hang.to_f64(), 0.0)), past)
+}
+
+/// `at` put back into a row.
+priv fn within(t: monacula.text.Text, l: monacula.text.Line, x: Piece, at: u64, past: bool) -> u64 {
+    if at < l.from + x.from.at { return l.from + x.from.at }
+    if x.to == std.u64.MAX || at < l.from + x.to { return at }
+    if past { l.from + x.to } else { last_cell(t, l.from + x.to) }
+}
+
+/// The place in a row at or before a column.
+fn Pane.in_row(p: Pane, c: monacula.code.Code, look: Look, row: u64, column: u64) -> u64 {
+    let t = c.text()
+    let at = p.rows.at(t, row)
+    let (x, l) = (p.piece(t, at, look), t.line(at.line))
+    within(t, l, x, l.from + p.seek(t, at.line, l, look, std.u64.MAX, (column + x.base).saturating_sub(x.hang)).at, false)
+}
+
+/// The start of the row, or the first character of the line that is not blank, then its start.
+fn Pane.row_start(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> u64 {
+    let t = c.text()
+    let s = p.spot(c, look, at)
+    let from = t.line(s.line).from + p.piece(t, p.rows.at(t, s.row), look).from.at
+    if from > t.line(s.line).from && at != from { from } else { home(t, at) }
+}
+
+/// The last place in the row, then the end of the line.
+fn Pane.row_end(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> u64 {
+    let t = c.text()
+    let s = p.spot(c, look, at)
+    let l = t.line(s.line)
+    let end = within(t, l, p.piece(t, p.rows.at(t, s.row), look), l.to, false)
+    if at == end { l.to } else { end }
+}
+
+/// The row under a point, and how many cells the point is from its left edge.
+priv fn Pane.row_under(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> (RowAt, f64) {
+    let row = whole((y.to_f64() + p.top - look.above()) / look.row().to_f64())
+    (p.rows.at(c.text(), row), p.slot(c, look).column(look, x - p.gutter(c, look)))
+}
+
+/// The place between two characters that is nearest to a point.
+pub fn Pane.at(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> u64 { p.under(c, look, x, y, false) }
+
+fn Pane.under(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, past: bool) -> u64 {
+    let (at, column) = p.row_under(c, look, x, y)
+    p.nearest(c.text(), at, look, column, past)
+}
+
+/// What a press selects: nothing, a word, a line.
+fn Pane.pressed(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clicks: u32) -> monacula.text.Range {
+    let (at, column) = p.row_under(c, look, x, y)
+    let t = c.text()
+    let l = t.line(at.line)
+    if clicks >= 3u32 { return monacula.text.Range { from: l.from, to: l.next } }
+    if clicks == 2u32 { return word_at(t, p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(column))) }
+    let to = p.nearest(t, at, look, column, false)
+    monacula.text.Range { from: to, to }
+}
+
+/// The columns of a row in a window of this size.
+priv fn Pane.wrap(p: Pane, c: monacula.code.Code, look: Look) -> Wrap {
+    if !look.wrap || p.size.w <= 0.0 { return Wrap { tab: look.stop() } }
+    // One cell stays free: for a blank, the second half of a wide letter, or the caret.
+    let cols = whole(((p.size.w - p.gutter(c, look)) / look.wide()).to_f64()).saturating_sub(1)
+    Wrap { cols: std.num.max(cols, NARROW), tab: look.stop() }
+}
+
+/// Call before anything else: cuts the lines anew when the width has changed, and starts over when the pane has missed a change.
+fn Pane.fit(mut p: Pane, c: monacula.code.Code, look: Look) {
+    let t = c.text()
+    let w = p.wrap(c, look)
+    let missed = p.rows.rev != t.rev()
+    if !missed && p.rows.wrap == w { return }
+    if missed { p.rows.folds = []; p.kept = .None }
+    let a = p.hold(t, look)
+    p.rows.wrap = w
+    p.rows.restart(t)
+    p.back_to(t, look, a)
+}
+
+/// What is at the top edge.
+fn Pane.hold(p: Pane, t: monacula.text.Text, look: Look) -> Anchor {
+    if p.kept is .Some(a) { if a.top == p.top { return a } }
+    let pos = p.scroll(true) - look.above()
+    let row = std.num.min(whole(pos / look.row().to_f64()), p.rows.count(t) - 1)
+    let at = p.rows.at(t, row)
+    Anchor { at: t.line(at.line).from + p.piece(t, at, look).from.at, off: pos - row.to_f64() * look.row().to_f64(), top: p.top }
+}
+
+/// Scrolls so that it is there again.
+fn Pane.back_to(mut p: Pane, t: monacula.text.Text, look: Look, a: Anchor) {
+    let line = p.rows.shown_for(t, t.line_of(a.at))
+    let l = t.line(line)
+    p.rule(t, line, look)
+    p.survey(t, look, line, line + 1)
+    let cuts = p.cuts(t, line, look)
+    let k = cuts.holds(p.seek(t, line, l, look, a.at - l.from, std.u64.MAX))
+    p.top = look.above() + (p.rows.above(t, line) + k).to_f64() * look.row().to_f64() + a.off
+    p.kept = .Some(Anchor { at: a.at, off: a.off, top: p.top })
+    p.around_line(t, look, line, 0)
+    p.kept = .Some(Anchor { at: a.at, off: a.off, top: p.top })
+}
+
+/// Rows of one screen, and some more.
+priv fn Pane.screen(p: Pane, look: Look) -> u64 { whole((p.size.h / look.row()).to_f64()) + 2 }
+
+/// Measures lines `[from, to)`. What is on screen stays there.
+fn Pane.survey(mut p: Pane, t: monacula.text.Text, look: Look, from: u64, to: u64) {
+    if p.rows.left() == 0 { return }
+    let first = p.rows.at(t, whole((p.top - look.above()) / look.row().to_f64())).line
+    let at = from
+    while p.rows.next_guess(at, std.num.min(to, t.lines())) is .Some(r) {
+        at = p.count(t, look, first, r, std.u64.MAX).0
+    }
+}
+
+/// Measures the lines `r`, about `bytes` of them. Gives the next line and the bytes that are left.
+fn Pane.count(mut p: Pane, t: monacula.text.Text, look: Look, first: u64, r: monacula.text.Range, bytes: u64) -> (u64, u64) {
+    let end = if r.from < first && r.to > first { first } else { r.to }
+    let (rows, next, left) = count_rows(t, monacula.text.Range { from: r.from, to: end }, p.rulers, look, p.rows.wrap, bytes)
+    let more = p.rows.put(r.from, next, rows)
+    if next <= first { p.top += more.to_f64() * look.row().to_f64() }
+    (next, left)
+}
+
+priv fn Pane.around_line(mut p: Pane, t: monacula.text.Text, look: Look, line: u64, more: u64) {
+    if p.rows.left() == 0 { return }
+    let n = p.screen(look) + std.num.min(more, 1000)
+    p.survey(t, look, line.saturating_sub(n), line + 2 * n)
+}
+
+/// Measures the lines on screen and near it.
+fn Pane.around(mut p: Pane, c: monacula.code.Code, look: Look, more: u64) { p.around_line(c.text(), look, p.lines(c, look).from, more) }
+
+/// The same, until the place on screen is settled: at the end of the text it moves up while lines take more rows than guessed.
+fn Pane.ready(mut p: Pane, c: monacula.code.Code, look: Look) {
+    loop {
+        let was = p.rows.left()
+        p.around(c, look, 0)
+        p.settle(c, look)
+        if p.rows.left() == was { return }
+    }
+}
+
+priv fn Pane.slot(p: Pane, c: monacula.code.Code, look: Look) -> Slot { Slot { left: p.scroll(false), width: p.size.w - p.gutter(c, look) } }
+
+/// To the right it stops at the end of the widest line on screen, but never pulls back.
+fn Pane.sideways(mut p: Pane, c: monacula.code.Code, look: Look, dx: f64) {
+    if p.rows.wrap.cols > 0 { return }
+    let want = if p.left + dx > 0.0 { std.num.min(p.left + dx, 1.0e15) } else { 0.0 }
+    if dx <= 0.0 { p.left = want; return }
+    let slot = p.slot(c, look)
+    let shown = p.lines(c, look)
+    let widest: u64 = 0
+    for n in shown.from..shown.to { widest = std.num.max(widest, slot.reach(c.text(), n, p.rulers, look, want)) }
+    p.left = std.num.min(want, slot.farthest(look, widest))
+}
+
+/// Shows a line that is folded away.
+pub fn Pane.unfold_line(mut p: Pane, c: monacula.code.Code, look: Look, line: u64) {
+    let t = c.text()
+    if p.rows.of_line(t, line) > 0 { return }
+    let a = p.hold(t, look)
+    while p.rows.of_line(t, line) == 0 && p.rows.open(p.rows.shown_for(t, line)) {}
+    p.back_to(t, look, a)
+}
+
+/// Scrolls until the caret can be seen, and opens the folds around it.
+pub fn Pane.reveal(mut p: Pane, c: monacula.code.Code, look: Look) {
+    p.settle(c, look)
+    let t = c.text()
+    let line = t.line_of(p.caret())
+    p.unfold_line(c, look, line)
+    p.rule(t, line, look)
+    p.around_line(t, look, line, 0)
+    let row = look.row().to_f64()
+    let at = p.spot(c, look, p.caret())
+    let y = at.row.to_f64() * row
+    if y < p.top { p.top = y; p.follow = false }
+    let end = y + row + 2.0 * look.above()
+    if end > p.top + p.size.h.to_f64() { p.top = end - p.size.h.to_f64() }
+    if p.rows.wrap.cols == 0 {
+        let x = at.column.to_f64() * look.wide().to_f64()
+        let room = p.slot(c, look).room(look)
+        if x < p.left { p.left = x } else if x > p.left + room { p.left = x - room }
+    }
+    p.settle(c, look)
+    p.ready(c, look)
+    p.measure(c, look)
+}
+
+/// Is it known how many rows all lines take?
+pub fn Pane.is_counted(p: Pane) -> bool { p.rows.left() == 0 }

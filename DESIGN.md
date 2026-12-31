@@ -293,6 +293,22 @@ ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
 - Sideways, scrolling stops at the end of the widest line on screen, not of the whole text: the view does not know the other lines. Scrolling up or down never moves the text sideways.
 - Attach input handlers after the container closes. Inside it they do nothing.
 
+### Rows
+
+```
+line ──> cuts: where its rows start ──> how many rows ──┐
+folds: lines that are hidden ───────────────────────────┴──> tree of runs: lines, rows ──> row of a line, line of a row
+```
+
+`Look.wrap` cuts lines at the width of the view. Without wrap and folds there is no tree: each line is one row.
+
+- **Where a row ends** (`cuts.blood`): after a blank or before a Chinese or Japanese letter, else beside a sign, else anywhere between two characters. Rows after the first stand two cells right of the indent of their line, at most at half the width. One cell on the right stays free: for a blank, the second half of a wide letter, or the caret.
+- **A line of 16 KB or more** is cut at fixed columns, not at words. Then its ruler gives any row of it at once, and a key moves no list of rows.
+- **The tree** has one item for each run of lines with equal numbers of rows. So the n-th row and the row of a line take log time, also with a million lines.
+- **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
+- **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
+- The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
+
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
 
 ## Diff
@@ -526,7 +542,7 @@ The richer view costs a little. One pane of 900 x 700 that scrolls, time to desc
 
 One line of 2.3 MB with the caret near its end: 543 us a frame before, 520 us now (median of 5 runs taking turns), so no difference that can be told from noise. A block or an underline looks for the width of its character too and takes longer: not measured.
 
-Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
+Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Measured
 

@@ -1,0 +1,186 @@
+/// Soft wrap: where rows end, and that caret, clicks, keys and the scroll place follow them.
+namespace monacula.view.wrap
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, wrap: true, numbers: false } }
+
+/// A pane in which a row has `cols` columns.
+fn pane(c: monacula.code.Code, cols: u64, h: f32) -> monacula.view.Pane {
+    let p = monacula.view.Pane.new()
+    p.apply(c, look(), .Size(ui.Size { w: (cols + 2).to_f32() * 8.0, h }))
+    p
+}
+
+fn code(s: str) -> monacula.code.Code { monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(s)) }
+
+/// The rows on screen as text, with a point for each cell of indent.
+fn rows(p: monacula.view.Pane, c: monacula.code.Code) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in p.shown(c, look()) {
+        let l = c.text().line(x.line)
+        let b: Vec<u8> = []
+        c.text().read(monacula.text.Range { from: l.from + x.slot.from.at, to: if x.ends { l.to } else { l.from + x.slot.to } }, mut b)
+        let hang = x.slot.from.column.to_f64() - x.slot.left / 8.0
+        out.push("${std.text.repeat(".", hang.to_u64())}${std.text.from_utf8_lossy(b)}")
+    }
+    out
+}
+
+fn press(mut p: monacula.view.Pane, c: monacula.code.Code, key: ui.KeyIn, mods: ui.Mods) { p.apply(c, look(), .Key { key, mods }) }
+
+fn long(n: u64) -> str { std.text.repeat("one two three four five six\n", n) }
+
+test "rows end after words, the rest is indented" {
+    let c = code("  let alpha = beta(gamma, delta)\nshort\n")
+    assert rows(pane(c, 16, 200.0), c) == ["  let alpha = ", "....beta(gamma, ", "....delta)", "short", ""]
+}
+
+test "a word that is wider than the row is cut; signs are the second choice" {
+    let c = code("abcdefghijklmnopqrstuvwxyz")
+    assert rows(pane(c, 12, 200.0), c) == ["abcdefghijkl", "..mnopqrstuv", "..wxyz"]
+    let d = code("alpha.beta/gamma(delta)")
+    assert rows(pane(d, 12, 200.0), d) == ["alpha.beta/", "..gamma(", "..delta)"]
+}
+
+test "a blank takes the free cell; Chinese breaks between letters but not before a full stop" {
+    let c = code("abcdef ghijk lmn")
+    assert rows(pane(c, 12, 200.0), c) == ["abcdef ghijk ", "..lmn"]
+    let d = code("\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{3002}\u{8a9e}")
+    assert rows(pane(d, 10, 200.0), d) == ["\u{65e5}\u{672c}\u{8a9e}\u{65e5}", "..\u{672c}\u{3002}\u{8a9e}"]
+}
+
+test "accents stay with their letter and tabs keep their columns" {
+    let s = "\tab\te\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}"
+    let c = code(s)
+    let p = pane(c, 12, 200.0)
+    assert rows(p, c) == ["\tab\t", "......e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}", "......e\u{301}"]
+}
+
+test "a click finds the letter in each row, past the end of a row its last place" {
+    let c = code("one two three four five six")
+    let p = pane(c, 12, 200.0)
+    // "one two ", "..three four ", "..five six"
+    let clicks: [(u64, f32, u64); 7] = [(0, 0.2, 0), (0, 4.1, 4), (0, 30.0, 7), (1, 0.0, 8), (1, 3.1, 9), (2, 2.1, 19), (2, 30.0, 27)]
+    for (row, cells, want) in clicks {
+        assert p.at(c, look(), 8.0 + cells * 8.0, row.to_f32() * 18.0 + 4.0) == want
+    }
+    p.apply(c, look(), .Down { x: 8.0 + 5.0 * 8.0, y: 22.0, clicks: 2, extend: false })
+    assert p.selected(c) == "three"
+    p.apply(c, look(), .Down { x: 8.0, y: 4.0, clicks: 1, extend: false })
+    p.apply(c, look(), .Drag { x: 200.0, y: 4.0 })
+    assert p.selected(c) == "one two "
+}
+
+test "up and down go by rows and keep the column; Home and End stop at the row first" {
+    let c = code("one two three four five six\nseven")
+    let p = pane(c, 12, 200.0)
+    p.go(5, 5)
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 11
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 22
+    press(mut p, c, .Down, ui.Mods {})
+    assert p.caret() == 33
+    press(mut p, c, .Up, ui.Mods {})
+    assert p.caret() == 22
+    press(mut p, c, .Home, ui.Mods {})
+    assert p.caret() == 19
+    press(mut p, c, .Home, ui.Mods {})
+    assert p.caret() == 0
+    press(mut p, c, .End, ui.Mods {})
+    assert p.caret() == 7
+    press(mut p, c, .End, ui.Mods {})
+    assert p.caret() == 27
+}
+
+test "another width or no wrap keeps the text at the top edge, and coming back brings the same place" {
+    let c = code(long(3000))
+    let p = pane(c, 12, 180.0)
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 40_000.0 })
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 25.0 })
+    let was = (p.top, p.shown(c, look())[0])
+    for cols in [40u64, 13, 17, 200, 12] {
+        p.apply(c, look(), .Size(ui.Size { w: (cols + 2).to_f32() * 8.0, h: 180.0 }))
+        let now = p.shown(c, look())[0]
+        assert now.line == was.1.line && now.y == was.1.y
+    }
+    assert p.shown(c, look())[0].k == was.1.k
+    p.restyle(c, look(), monacula.view.Look { wrap: false, ..look() })
+    assert p.shown(c, look())[0].line == was.1.line
+    assert p.is_counted()
+}
+
+test "counting the rest moves nothing on screen and ends with the right number of rows" {
+    let c = code(long(5000))
+    let p = pane(c, 12, 180.0)
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 50_000.0 })
+    let e = monacula.colors.Engine.new()
+    let turns: u64 = 0
+    let was = rows(p, c)
+    while !p.work(mut c, look(), mut e, 500) { turns += 1; assert rows(p, c) == was }
+    assert turns > 10 && p.is_counted()
+    // Three rows for each line but the last, which is empty.
+    assert p.height(c, look()) == 15_001.0 * 18.0
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 1.0e9 })
+    assert p.top == 15_001.0 * 18.0 - 180.0
+}
+
+test "the end of the text is reached before all is counted" {
+    let c = code(long(5000))
+    let p = pane(c, 12, 180.0)
+    press(mut p, c, .Down, ui.Mods { cmd: true })
+    let x = p.shown(c, look())
+    assert x[x.len() - 1].line == 5000 && x[x.len() - 1].y == 162.0
+}
+
+test "a growing text stays at its end" {
+    let c = monacula.code.Code.stream(monacula.colors.PLAIN)
+    let p = monacula.view.Pane.following()
+    p.apply(c, look(), .Size(ui.Size { w: 112.0, h: 90.0 }))
+    for _ in 0..400u64 {
+        let x = c.push(b"one two th")
+        p.moved(c, look(), x)
+        let y = c.push(b"ree\nfour ")
+        p.moved(c, look(), y)
+        let all = p.shown(c, look())
+        let last = all[all.len() - 1]
+        assert last.ends && last.line + 1 == c.text().lines()
+        assert all.len() < 5 || last.y == 72.0
+    }
+}
+
+test "a very long line has as many rows as its columns need, and any row is found from both sides" {
+    let s = std.text.repeat("abcdefghi\u{65e5}\t", 4000)
+    let c = code("x\n$s\ny")
+    let p = pane(c, 50, 200.0)
+    let l = c.text().line(1)
+    let e = monacula.colors.Engine.new()
+    while !p.work(mut c, look(), mut e, 65_536) {}
+    // Twelve columns for each part, 48 columns for all rows but the first.
+    let n: u64 = 1 + (48_000 - 50 + 47) / 48
+    assert p.height(c, look()) == (n + 2).to_f64() * 18.0
+    p.go(l.from + 26_013, l.from + 26_013)
+    p.reveal(c, look())
+    let hit = false
+    for x in p.shown(c, look()) {
+        if !x.ends && x.line == 1 && x.slot.from.at <= 26_013 && 26_013 < x.slot.to { hit = true }
+    }
+    assert hit
+    let was = p.caret()
+    press(mut p, c, .Down, ui.Mods {})
+    press(mut p, c, .Up, ui.Mods {})
+    assert p.caret() == was
+}
+
+test "an edit counts its lines anew and a pane that missed one starts over" {
+    let c = code(long(100))
+    let p = pane(c, 12, 180.0)
+    let e = monacula.colors.Engine.new()
+    while !p.work(mut c, look(), mut e, 65_536) {}
+    let x = c.edit(monacula.text.Range { from: 28, to: 56 }, b"a\nb\none two three\n")
+    p.moved(c, look(), x.change)
+    assert p.is_counted() && p.height(c, look()) == 302.0 * 18.0
+    let _ = c.edit(monacula.text.Range { from: 0, to: 0 }, b"z\n")
+    p.apply(c, look(), .Scroll { dx: 0.0, dy: 0.0 })
+    while !p.work(mut c, look(), mut e, 65_536) {}
+    assert p.height(c, look()) == 303.0 * 18.0
+}

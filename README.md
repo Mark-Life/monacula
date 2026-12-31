@@ -9,7 +9,7 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
 
-Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
+Not built yet: input methods (Chinese, Japanese), caret blink, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Packages
 
@@ -137,7 +137,7 @@ blood build monacula.demo.main -o .deps/demo
 .deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
 ```
 
-In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret.
+In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not.
 
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file

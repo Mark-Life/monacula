@@ -12,42 +12,61 @@ fn column(d: Doc, at: u64) -> u64 {
 /// The scroll place is inside its limits and the selection inside the text.
 fn pane_is_wrong(d: Doc, mut seed: u64) -> Option<str> {
     let t = d.c.text()
-    let low = std.num.max(t.lines().to_f64() * height(d) + 2.0 * d.look.pad_y.to_f64() - d.size.h.to_f64(), 0.0)
+    let low = std.num.max(d.pane.height(d.c, d.look) - d.size.h.to_f64(), 0.0)
     if !(d.pane.top >= 0.0 && d.pane.top <= low && d.pane.left >= 0.0) { return .Some("the scroll place ${d.pane.top} ${d.pane.left}") }
     if d.pane.select.from > d.pane.select.to || d.pane.select.to > t.len() { return .Some("the selection") }
-    let shown = d.pane.lines(d.c, d.look)
-    let first = std.f64.floor(std.num.max(d.pane.top - d.look.pad_y.to_f64(), 0.0) / height(d)).to_u64()
-    if shown.from != first || shown.to < shown.from + 1 || shown.to > t.lines() { return .Some("the lines on screen") }
+    if one_in(mut seed, 4) { if rows_are_wrong(d, all_rows(d)) is .Some(w) { return .Some(w) } }
+    let shown = d.pane.shown(d.c, d.look)
+    let lines = d.pane.lines(d.c, d.look)
+    if lines.from != shown[0].line || lines.to != shown[shown.len() - 1].line + 1 { return .Some("the lines on screen") }
     // A click on the left edge of a character finds that character.
-    let n = shown.from + next(mut seed, shown.to - shown.from)
-    let l = t.line(n)
+    let r = shown[next(mut seed, shown.len())]
+    let l = t.line(r.line)
     let cell = d.look.cell.to_f64()
-    let from = std.f64.ceil(d.pane.left / cell).to_u64() + next(mut seed, 60)
+    let from = std.f64.ceil(std.num.max(r.slot.left, 0.0) / cell).to_u64() + next(mut seed, 60)
     let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, from)
-    let x = s.column.to_f64() * cell - d.pane.left
-    if x < 0.0 { return .None }
-    let y = (n.to_f64() + 0.5) * height(d) + d.look.pad_y.to_f64() - d.pane.top
-    let hit = d.pane.at(d.c, d.look, d.pane.gutter(d.c, d.look) + x.to_f32() + 0.01, y.to_f32())
-    if hit != l.from + s.at { return .Some("a click in line $n, column ${s.column}: byte $hit, not ${l.from + s.at}") }
+    let x = s.column.to_f64() * cell - r.slot.left
+    if x < 0.0 || s.at < r.slot.from.at || s.at >= r.slot.to || y_is_off(d, r.y) { return .None }
+    let hit = d.pane.at(d.c, d.look, d.pane.gutter(d.c, d.look) + x.to_f32() + 0.01, r.y + d.look.row() / 2.0)
+    if hit != l.from + s.at { return .Some("a click in line ${r.line}, column ${s.column}: byte $hit, not ${l.from + s.at}") }
     .None
 }
 
+/// Above the text a click counts for the first row.
+priv fn y_is_off(d: Doc, y: f32) -> bool { y + d.look.row() / 2.0 < 0.0 }
+
 /// A window of another size, or letters of another size.
-fn resize(mut d: Doc, mut seed: u64) {
+fn resize(mut d: Doc, mut seed: u64) -> Option<str> {
     if one_in(mut seed, 3) {
+        let was = d.pane.shown(d.c, d.look)[0].line
         let now = look_of(mut seed)
         d.pane.restyle(d.c, d.look, now)
         d.look = now
+        if top_moved(d, was) is .Some(w) { return .Some(w) }
     }
+    let was = d.pane.shown(d.c, d.look)[0].line
     d.size = ui.Size { w: 150.0 + next(mut seed, 900).to_f32(), h: 60.0 + next(mut seed, 700).to_f32() }
     d.pane.apply(d.c, d.look, .Size(d.size))
+    top_moved(d, was)
 }
 
-fn look_of(mut seed: u64) -> monacula.view.Look { monacula.view.Look { cell: [7.25f32, 6.0, 10.5][next(mut seed, 3)], size_pt: [12.0f32, 10.0, 17.5][next(mut seed, 3)], tab: 1 + next(mut seed, 8), numbers: !one_in(mut seed, 4), pad_x: [0.0f32, 8.0][next(mut seed, 2)], pad_y: [0.0f32, 11.0][next(mut seed, 2)], caret: if one_in(mut seed, 2) { .Block } else { .Bar } } }
+/// Another width or font keeps the line at the top edge, but at the end of the text.
+priv fn top_moved(d: Doc, was: u64) -> Option<str> {
+    let now = d.pane.shown(d.c, d.look)[0].line
+    if now == was || d.pane.top >= d.pane.height(d.c, d.look) - d.size.h.to_f64() - 0.01 { .None } else { .Some("another size: line $was was at the top edge, now $now") }
+}
+
+fn look_of(mut seed: u64) -> monacula.view.Look { monacula.view.Look { cell: [7.25f32, 6.0, 10.5][next(mut seed, 3)], size_pt: [12.0f32, 10.0, 17.5][next(mut seed, 3)], tab: 1 + next(mut seed, 8), numbers: !one_in(mut seed, 4), pad_x: [0.0f32, 8.0][next(mut seed, 2)], pad_y: [0.0f32, 11.0][next(mut seed, 2)], caret: if one_in(mut seed, 2) { .Block } else { .Bar }, wrap: one_in(mut seed, 2) } }
 
 /// After a key the caret is on screen.
 fn caret_is_hidden(d: Doc) -> Option<str> {
     let t = d.c.text()
+    if d.look.wrap {
+        let line = t.line_of(d.pane.caret())
+        let at = d.pane.caret() - t.line(line).from
+        for x in d.pane.shown(d.c, d.look) { if x.line == line && x.slot.from.at <= at && (at < x.slot.to || x.ends) && x.y >= -0.01 && (x.y + d.look.row() <= d.size.h + 0.01) { return .None } }
+        return .Some("the caret is not on screen")
+    }
     let y = t.line_of(d.pane.caret()).to_f64() * height(d) + d.look.pad_y.to_f64()
     if y < d.pane.top || y + height(d) > d.pane.top + d.size.h.to_f64() + 0.01 { return .Some("the caret is above or below the screen") }
     let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64()

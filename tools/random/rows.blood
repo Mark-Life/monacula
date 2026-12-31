@@ -1,0 +1,126 @@
+/// Rows of wrapped lines, made the slow way: each line of the text from its start, cell by cell.
+namespace monacula.random
+
+/// Bytes `[from, to)` of a line in one row. Column `base` stands `hang` cells from the left edge.
+@derive(Copy)
+struct Row { line: u64, k: u64, from: u64, to: u64, base: u64, hang: u64, ends: bool }
+
+fn columns(d: Doc) -> u64 {
+    if !d.look.wrap || d.size.w <= 0.0 { return 0 }
+    let cells = std.f64.floor(((d.size.w - d.pane.gutter(d.c, d.look)) / d.look.cell).to_f64())
+    if cells < 11.0 { 10 } else { cells.to_u64() - 1 }
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+priv fn is_letter(b: u8) -> bool { b >= 0x80u8 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// How good it is to end a row between two cells: 0 is not at all.
+priv fn rank(b: [u8], at: u64) -> u64 {
+    let (was, here) = (b[at - 1], b[at])
+    if is_blank(here) { return 0 }
+    if is_blank(was) { return 2 }
+    if here >= 0xE3u8 && here <= 0xE9u8 { return if here == 0xE3u8 && b[at + 1] == 0x80u8 { 0 } else { 2 } }
+    if here >= 0x80u8 || was >= 0x80u8 { return 0 }
+    if here == '.' { return if is_letter(was) { 1 } else { 0 } }
+    if is_letter(was) || was == '.' { 0 } else { 1 }
+}
+
+fn rows_of(d: Doc, line: u64, cols: u64) -> Vec<Row> {
+    let t = d.c.text()
+    let l = t.line(line)
+    let len = l.to - l.from
+    if cols == 0 { return [Row { line, k: 0, from: 0, to: len, base: 0, hang: 0, ends: true }] }
+    let raw: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from, to: l.to }, mut raw)
+    let s = shown_as(move raw)
+    let b: [u8] = s
+    let all: Vec<monacula.view.Cell> = []
+    monacula.view.cells(s, monacula.view.Spot {}, d.look.tab) { c => all.push(c); true }
+    let n = all.len()
+    let ink: u64 = 0
+    let indent: u64 = 0
+    let blank = true
+    for c in all { if blank && is_blank(b[c.at]) && c.len == 1 { ink = c.at + 1; indent = c.column + c.width } else { blank = false } }
+    if len >= monacula.view.LONG && ink > 256 { ink = 256; indent = 0; for c in all { if c.at < 256 { indent = c.column + c.width } } }
+    let hang = std.num.min(indent + 2, cols / 2)
+    let out: Vec<Row> = []
+    let i: u64 = 0
+    while i < n || out.is_empty() {
+        let k = out.len()
+        let room = if k == 0 { cols } else { cols - hang }
+        let base = if i >= n { 0 } else if len >= monacula.view.LONG { if k == 0 { 0 } else { cols + (k - 1) * (cols - hang) } } else { all[i].column }
+        let j = i
+        if len >= monacula.view.LONG { while j < n && all[j].column < base + room { j += 1 } } else {
+            while j < n && all[j].column + all[j].width <= base + room { j += 1 }
+            if j < n && (j == i || (b[all[j].at] == ' ' && all[j].len == 1)) { j += 1 }
+            if j < n {
+                let best = j
+                let good: u64 = 0
+                let q = j
+                while q > i && all[q].at > ink && good < 2 {
+                    let r = rank(b, all[q].at)
+                    if r > good { best = q; good = r }
+                    q -= 1
+                }
+                j = best
+            }
+        }
+        out.push(Row { line, k, from: if i < n { all[i].at } else { 0 }, to: if j < n { all[j].at } else { len }, base, hang: if k == 0 { 0 } else { hang }, ends: j >= n })
+        i = j
+    }
+    out
+}
+
+/// What a view shows for bytes that are not UTF-8.
+priv fn shown_as(move b: Vec<u8>) -> str {
+    loop {
+        let bad = std.u64.MAX
+        try { std.bytes.validate_utf8(b)? } catch { std.Malformed { at } => bad = at }
+        if bad == std.u64.MAX { return Vec.into_str(move b) ?? "" }
+        // The broken character starts at or before the place that is told.
+        let from = std.num.min(bad, b.len() - 1)
+        for back in 1..4u64 {
+            if back > from { break }
+            let c = b[from - back]
+            let size: u64 = if c >= 0xF0u8 { 4 } else if c >= 0xE0u8 { 3 } else if c >= 0xC0u8 { 2 } else { 0 }
+            if size > back { from -= back; break }
+            if size > 0 || c < 0x80u8 { break }
+        }
+        b[from] = '?'
+        from += 1
+        while from < b.len() && (b[from] & 0xC0u8) == 0x80u8 { b[from] = '?'; from += 1 }
+    }
+}
+
+fn all_rows(d: Doc) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let cols = columns(d)
+    for n in 0..d.c.text().lines() { out.append_copy(rows_of(d, n, cols)) }
+    out
+}
+
+fn row_with(all: Vec<Row>, line: u64, at: u64) -> u64 {
+    std.slice.find_index(all.view_of()) { r => r.line == line && (at < r.to || r.ends) } ?? 0
+}
+
+/// The rows on screen are those of the model, one below the other.
+fn rows_are_wrong(d: Doc, all: Vec<Row>) -> Option<str> {
+    let shown = d.pane.shown(d.c, d.look)
+    let .Some(first) = std.slice.find_index(all.view_of()) { r => r.line == shown[0].line && r.k == shown[0].k } else { return .Some("no row ${shown[0].k} of line ${shown[0].line}") }
+    let high = height(d)
+    for i in 0..shown.len() {
+        if first + i >= all.len() { return .Some("rows after the last one") }
+        let (x, r) = (shown[i], all[first + i])
+        if x.line != r.line || x.k != r.k || x.ends != r.ends { return .Some("row $i on screen is row ${x.k} of line ${x.line}, not row ${r.k} of line ${r.line}") }
+        if d.look.wrap && (x.slot.from.at != r.from || (!r.ends && x.slot.to != r.to)) { return .Some("row ${r.k} of line ${r.line}: bytes ${x.slot.from.at} to ${x.slot.to}, not ${r.from} to ${r.to}") }
+        if d.look.wrap && !near(x.slot.left.to_f32(), (r.base.to_f64() - r.hang.to_f64()) * d.look.cell.to_f64()) { return .Some("the indent of row ${r.k} of line ${r.line}") }
+        if !near(x.y, shown[0].y.to_f64() + i.to_f64() * high) { return .Some("the place of row $i") }
+    }
+    let end = shown[shown.len() - 1].y.to_f64() + high
+    if first + shown.len() < all.len() && end < d.size.h.to_f64() - 0.01 { return .Some("free room below the last row") }
+    if d.pane.is_counted() {
+        if !near(shown[0].y, first.to_f64() * high + d.look.pad_y.to_f64() - d.pane.top) { return .Some("the scroll place for row $first") }
+        if d.pane.height(d.c, d.look) != all.len().to_f64() * high + 2.0 * d.look.pad_y.to_f64() { return .Some("the height: ${all.len()} rows") }
+    }
+    .None
+}

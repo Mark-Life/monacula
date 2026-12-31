@@ -1,0 +1,132 @@
+/// Soft wrap of one line: where its rows start. Rows end after words where they can, and all but the first are indented.
+/// A line with a ruler is cut at fixed columns instead, so that any row of it is found without walking the line.
+namespace monacula.view
+
+/// The columns of a row and of a tab. `cols` of 0: lines are not cut.
+@derive(Copy, Eq)
+struct Wrap { cols: u64 = 0, tab: u64 = 4 }
+
+/// One row of a line: bytes from `from` to `to`, or to the end of the line. Column `base` stands `hang` cells from the left edge.
+@derive(Copy, Eq)
+pub struct Piece { pub k: u64 = 0, pub from: Spot = Spot {}, pub to: u64 = std.u64.MAX, base: u64 = 0, hang: u64 = 0 }
+
+/// How far the rows after the first stand to the right of the line.
+priv const HANG: u64 = 2
+/// Rows are not narrower than this, however small the window is.
+const NARROW: u64 = 10
+
+/// `starts` are those of the second row and the next ones; a long line has only their number.
+struct Cuts { wrap: Wrap, hang: u64 = 0, starts: Vec<Spot> = [], long: bool = false, rows: u64 = 1 }
+
+priv fn blanks(b: [u8]) -> u64 {
+    let k: u64 = 0
+    while k < b.len && (b[k] == ' ' || b[k] == '\t') { k += 1 }
+    k
+}
+
+/// A row may end before byte `i`: 2 after a blank or before a Chinese or Japanese letter, 1 beside a sign, 0 not here.
+priv fn ends_well(s: str, i: u64) -> u64 {
+    let b: [u8] = s
+    let (was, here) = (b[i - 1], b[i])
+    if (here & 0xC0u8) == 0x80u8 || here == ' ' || here == '\t' { return 0 }
+    if was == ' ' || was == '\t' { return if cell_end(b, i - 1) == i { 2 } else { 0 } }
+    // Not before the marks that end a sentence there.
+    if here >= 0xE3u8 && here <= 0xE9u8 { return if stands(s, i) && !(here == 0xE3u8 && b[i + 1] == 0x80u8) { 2 } else { 0 } }
+    if here >= 0x80u8 || was >= 0x80u8 { return 0 }
+    if here == '.' { return if is_word(was) { 1 } else { 0 } }
+    if !is_word(was) && was != '.' { 1 } else { 0 }
+}
+
+/// The best end of a row that has room up to byte `end`: it starts at `from`.
+priv fn best_end(s: str, from: u64, end: u64) -> u64 {
+    let second: u64 = 0
+    let i = end
+    while i > from {
+        let rank = ends_well(s, i)
+        if rank == 2 { return i }
+        if rank == 1 && second == 0 { second = i }
+        i -= 1
+    }
+    if second > 0 { second } else { end }
+}
+
+/// Cuts a whole line and gives the indent of the rows after the first.
+fn cut(s: str, w: Wrap, mut out: Vec<Spot>) -> u64 {
+    let b: [u8] = s
+    let ink = blanks(b)
+    let hang = std.num.min(walk(s, Spot {}, w.tab, ink, std.u64.MAX).column + HANG, w.cols / 2)
+    let p = Spot {}
+    let room = w.cols
+    loop {
+        let rest = s[p.at..b.len]
+        let end = walk(rest, p, w.tab, std.u64.MAX, p.column + room)
+        if end.at >= b.len { return hang }
+        // One cell that is wider than the row, or a blank in the cell that is kept free.
+        if end.at == p.at || (b[end.at] == ' ' && cell_end(b, end.at) == end.at + 1) {
+            let next = cell_end(b, end.at)
+            end = walk(rest, p, w.tab, next, std.u64.MAX)
+            if end.at >= b.len { return hang }
+        }
+        let to = best_end(s, std.num.max(p.at, ink), end.at)
+        p = if to == end.at { end } else { walk(rest, p, w.tab, to, std.u64.MAX) }
+        out.push(p)
+        room = w.cols - hang
+    }
+}
+
+/// `rulers` are those of the text.
+fn Cuts.of(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, w: Wrap) -> Cuts {
+    let c = Cuts { wrap: w }
+    let len = l.to - l.from
+    // No character is wider than its bytes, but a tab.
+    if w.cols == 0 || len * w.tab <= w.cols { return c }
+    if len < LONG {
+        c.hang = cut(read_line(t, l, 0, len), w, mut c.starts)
+        c.rows = c.starts.len() + 1
+        return c
+    }
+    c.long = true
+    c.hang = std.num.min(width_of_indent(t, l, w.tab) + HANG, w.cols / 2)
+    let last = seek_in(rulers, t, n, l, look, last_cell(t, l.to) - l.from, std.u64.MAX)
+    c.rows = c.row_at(last.column) + 1
+    c
+}
+
+priv fn width_of_indent(t: monacula.text.Text, l: monacula.text.Line, tab: u64) -> u64 {
+    let s = read_line(t, l, 0, AROUND)
+    walk(s, Spot {}, tab, blanks(s), std.u64.MAX).column
+}
+
+/// The row of a long line in which a character at this column starts.
+priv fn Cuts.row_at(c: Cuts, column: u64) -> u64 { if column < c.wrap.cols { 0 } else { 1 + (column - c.wrap.cols) / (c.wrap.cols - c.hang) } }
+
+/// The row that shows the character at a place of the line; the end of the line is in the last row.
+fn Cuts.holds(c: Cuts, at: Spot) -> u64 {
+    if c.long { return std.num.min(c.row_at(at.column), c.rows - 1) }
+    std.slice.partition_point(c.starts.view_of()) { s => s.at <= at.at }
+}
+
+fn Cuts.piece(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, row: u64) -> Piece {
+    let k = std.num.min(row, c.rows - 1)
+    let hang = if k == 0 { 0 } else { c.hang }
+    if !c.long {
+        let from = if k == 0 { Spot {} } else { c.starts[k - 1] }
+        return Piece { k, from, to: if k + 1 == c.rows { std.u64.MAX } else { c.starts[k].at }, base: from.column, hang }
+    }
+    let wide = c.wrap.cols - c.hang
+    let base = if k == 0 { 0 } else { c.wrap.cols + (k - 1) * wide }
+    Piece {
+        k, from: seek_past(t, n, l, rulers, look, base)
+        to: if k + 1 == c.rows { std.u64.MAX } else { seek_past(t, n, l, rulers, look, c.wrap.cols + k * wide).at }
+        base, hang
+    }
+}
+
+/// The first place in a line that is not before column `column`.
+priv fn seek_past(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, column: u64) -> Spot {
+    let p = seek_in(rulers, t, n, l, look, std.u64.MAX, column)
+    if p.column >= column || p.at >= l.to - l.from { return p }
+    let next = p
+    cells(read_line(t, l, p.at, p.at + LONGEST_CELL), p, look.stop()) { x => next = Spot { at: x.at + x.len, column: x.column + x.width }; false }
+    next
+}

@@ -1,0 +1,133 @@
+/// Reading a text: wrap, and what each part of it costs in a text of a million lines.
+namespace monacula.bench.times
+
+const WRAP: monacula.view.Look = monacula.view.Look { wrap: true }
+
+/// A pane, its text and a scene to draw it in.
+struct Reader { c: monacula.code.Code, p: monacula.view.Pane, look: monacula.view.Look }
+
+struct Stage { scene: ui.Scene<Msg>, host: ui.Window }
+
+fn reader(move c: monacula.code.Code, look: monacula.view.Look, w: f32) -> Reader {
+    let r = Reader { c: move c, p: monacula.view.Pane.new(), look }
+    let _ = r.event(.Size(ui.Size { w, h: 900.0 }))
+    r.p.focused = true
+    r
+}
+
+fn Reader.event(mut r: Reader, e: monacula.view.Event) -> u64 {
+    let look = r.look
+    let t = now()
+    r.p.apply(r.c, look, e)
+    now() - t
+}
+
+fn Reader.work(mut r: Reader, mut e: monacula.colors.Engine) -> (u64, bool) {
+    let look = r.look
+    let t = now()
+    let done = r.p.work(mut r.c, look, mut e, STEP)
+    (now() - t, done)
+}
+
+fn Stage.of(w: f32) -> Stage needs { ui.WindowHost } { Stage { scene: ui.Scene.new<Msg>(w, 900.0), host: ui.Window.headless(ui.tokens.Theme.Dark) } }
+
+fn Stage.frame(mut s: Stage, r: Reader, theme: monacula.colors.Theme) -> u64 needs { ui.WindowHost } {
+    s.scene.invalidate()
+    let t = now()
+    let _ = s.scene.step_host_with(r, mut s.host, { r, mut v => monacula.view.edit(mut v, "pane", r.c, r.p, r.look, theme, { move _ => Msg {} }) })
+    now() - t
+}
+
+fn Reader.letter(mut r: Reader, s: str) -> u64 {
+    let look = r.look
+    let t = now()
+    let at = r.p.select
+    let x = r.c.edit(at, std.bytes.of_str(s))
+    r.p.moved(r.c, look, x.change)
+    r.p.go(x.change.new_to, x.change.new_to)
+    r.p.reveal(r.c, look)
+    now() - t
+}
+
+fn reading(large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let e = monacula.colors.Engine.new()
+    let b = repeated(large, 1_000_000)
+    for (name, look) in [("no wrap", LOOK), ("wrap", WRAP)] {
+        let c = monacula.code.Code.of(ts(), b.clone())
+        finish(mut c, mut e, 0)
+        let r = reader(move c, look, 480.0)
+        every_day(name, mut r, mut e)
+    }
+    widths(b, mut e)
+    for mb in [1u64, 16] { one_line(mb, mut e) }
+}
+
+/// One line over many rows, the caret in its middle.
+priv fn one_line(mb: u64, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let theme = monacula.colors.Theme.dark()
+    let c = monacula.code.Code.of(ts(), times(std.bytes.of_str("const \u{e9} = 1; "), mb * 62_500))
+    finish(mut c, mut e, 0)
+    let r = reader(move c, WRAP, 480.0)
+    let stage = Stage.of(480.0)
+    let middle = r.c.text().len() / 2
+    r.p.go(middle, middle)
+    r.p.reveal(r.c, WRAP)
+    let (key, down, scroll, width, drawn): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    for i in 0..60u64 {
+        key.push(r.letter("x"))
+        down.push(r.event(.Key { key: .Down, mods: ui.Mods {} }))
+        scroll.push(r.event(.Scroll { dx: 0.0, dy: 54.0 }))
+        width.push(r.event(.Size(ui.Size { w: 400.0 + (i % 7).to_f32() * 60.0, h: 900.0 })))
+        while !r.work(mut e).1 {}
+        drawn.push(stage.frame(r, theme))
+    }
+    say("$mb MB line, wrap: key, text and pane", mut key)
+    say("$mb MB line, wrap: Down", mut down)
+    say("$mb MB line, wrap: scroll 3 rows", mut scroll)
+    say("$mb MB line, wrap: another width", mut width)
+    say("$mb MB line, wrap: describe a frame", mut drawn)
+}
+
+priv fn every_day(name: str, mut r: Reader, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let theme = monacula.colors.Theme.dark()
+    let stage = Stage.of(480.0)
+    let (scroll, key, press, drawn, jump): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    while !r.work(mut e).1 {}
+    let low = r.p.height(r.c, r.look)
+    for i in 0..400u64 {
+        jump.push(r.event(.Scroll { dx: 0.0, dy: (low * (if i % 2 == 0 { 0.37 } else { -0.35 })).to_f32() }))
+        scroll.push(r.event(.Scroll { dx: 0.0, dy: 54.0 }))
+        press.push(r.event(.Down { x: 200.0, y: 400.0, clicks: 1, extend: false }))
+        key.push(r.letter("x"))
+        while !r.work(mut e).1 {}
+        drawn.push(stage.frame(r, theme))
+    }
+    say("1M lines, $name: scroll 3 rows", mut scroll)
+    say("1M lines, $name: jump to a far place", mut jump)
+    say("1M lines, $name: click", mut press)
+    say("1M lines, $name: key, text and pane", mut key)
+    say("1M lines, $name: describe a frame", mut drawn)
+}
+
+/// The window changes its width: the event, a frame, and the steps until all rows are counted again.
+priv fn widths(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let c = monacula.code.Code.of(ts(), b.clone())
+    finish(mut c, mut e, 0)
+    let r = reader(move c, WRAP, 480.0)
+    let (change, step, total): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let _ = r.event(.Scroll { dx: 0.0, dy: 9_000_000.0 })
+    for i in 0..30u64 {
+        change.push(r.event(.Size(ui.Size { w: 400.0 + (i % 7).to_f32() * 60.0, h: 900.0 })))
+        let sum: u64 = 0
+        loop {
+            let (t, done) = r.work(mut e)
+            step.push(t)
+            sum += t
+            if done { break }
+        }
+        total.push(sum)
+    }
+    say("1M lines: another width, the event", mut change)
+    say("1M lines: another width, one step of counting", mut step)
+    say("1M lines: another width, all rows counted", mut total)
+}
