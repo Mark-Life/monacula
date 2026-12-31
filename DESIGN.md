@@ -464,7 +464,7 @@ A screen reader hears the level behind the text of a line, and with F8 the messa
 - **The list** orders by how well the letters fit: the same word, the start of it, the starts of its parts (`gB` finds `getByte`), then any letters in their order. Alike ones keep the order of the app. A further letter looks only at what fitted before.
 - **The box** cuts any text to rows, 16 KB and 400 rows at most, 12 at a time. `from_markdown` takes the signs away and keeps code apart. It draws no bold text and no links.
 - Both keep the focus in the editor: the app hands them the keys first. For a reader there are `List.spoken` and `spoken`, to announce.
-- `Stops` holds the places of a snippet. They move with what is typed, Tab goes on.
+- `Stops` holds the places of a snippet. They move with what is typed, Tab goes on. When the caret has left the place in use, the snippet is over and Tab is a Tab.
 
 ## Language servers
 
@@ -478,7 +478,7 @@ news <──────── places in the text of now <── hear <── re
 
 `lsp` has no process, no clock and no thread: bytes and times come from the app, so tests write both sides. `lsp-run` cuts the bytes into messages and reads the JSON on its thread. The app gets at most 32 finished messages a turn, and 1,000 problems get their places in one turn.
 
-**Places.** The protocol counts lines and UTF-16 units, some servers UTF-8. The client keeps one number for the old text, the units of its last line. With it, any row of edits becomes one change in the places that the server knows, and no copy of the text is needed. A text that is no UTF-8 or has a lone CR would have other lines at the server: it is not given out, and the app hears `Unfit`.
+**Places.** The protocol counts lines and UTF-16 units, some servers UTF-8. The client keeps one number for the old text, the units of its last line. With it, any row of edits becomes one change in the places that the server knows, and no copy of the text is needed. A text that is no UTF-8 or has a lone CR would have other lines at the server: it is not given out, and the app hears `Unfit`. The same goes for a text over 16 MB, which has to be written as JSON in one turn of the app.
 
 **Late answers.** Each question knows its byte and what was typed since.
 
@@ -488,6 +488,10 @@ news <──────── places in the text of now <── hear <── re
 | Items for completion | Only text behind the caret changed since |
 | All others | Nothing changed since |
 
+`fits` says whether edits are for the text of now. A server may leave the version out, also for a text that it was not asked about. Then the client puts in the version that this text had when the question was sent. A place in another open text, such as a definition, has no version: it can be a little off when that text has changed meanwhile.
+
+**Fixes.** A server finds fixes only for the problems that come with the question. So the client keeps each problem as the server wrote it, and one change that stands for all edits since. `Actions` sends those that touch the range, with their places of now, 100 at most. Problems in the changed part are left out until the server sends them again.
+
 Problems without a version are taken for the last one. So a slow server that leaves the version out can show an old place until its next message, some milliseconds later.
 
 **What a bad server can do.**
@@ -495,16 +499,18 @@ Problems without a version are taken for the last one. So a slow server that lea
 | It | Then |
 |---|---|
 | Sends a message over 8 MB | It is passed over without being stored |
-| Sends faster than the app reads | 16 MB wait at most, then nothing more is read |
-| Does not read | At 64 MB that wait for it, it is stopped |
+| Sends faster than the app reads | About 16 MB wait at most, then nothing more is read |
+| Sends a list with more than 20,000 elements | The rest is left out. A list for completion then counts as partial. Edits are never cut |
+| Does not read | At 64 MB that wait for it, it gets nothing new, and changes gather to one. If that lasts 10 s it is stopped |
+| Refuses the start | Stopped, with its reason, then as below |
 | Never answers | 10 s for a question, 60 s for the start |
-| Ends | Started again after 1, 2, 4, 8 s. After five ends in a row it stays ended |
+| Ends | Its marks go. Started again after 1, 2, 4, 8 s. After five ends in a row it stays ended |
 | Writes what is no message | Stopped, then as above |
 | Writes without end at the side | Read and thrown away but for the last 4 KB |
 | Sends wrong places, turned around or far behind the end | Cut to the text |
 | Sends edits that overlap | None is made |
 
-**Safety.** `Spec` names the program. A bare name is looked up in the folders of `PATH` outside of the project, a relative path never. The server gets a `PATH` without folders of the project too. Edits of other files and commands are handed to the app, which decides.
+**Safety.** `Spec` names the program. A bare name is looked up in the folders of `PATH` outside of the project, a relative path never. A folder that holds the home of the user is not taken for a project, else no program of the user would be found. The demo takes the nearest folder with `.git` as the root, else the highest one below the home with a file such as `package.json`. The server gets a `PATH` without folders of the project too. Edits of other files and commands are handed to the app, which decides.
 
 - Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens, and 50 times a second when nothing has for three seconds.
 - Not built: semantic tokens. They would need a second set of tokens for each line that moves with edits, and our own colors do not wait for a server. Also not: work with several folders, files that the server wants to watch, progress.
@@ -769,11 +775,13 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 442 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
+| `tools/test.sh` | 456 pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
-| `lsp-run`: a server written in shell that answers, ends at the start, writes nonsense, says nothing, writes without end at the side or to the app | in each run of the tests, not on Windows |
+| `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
-| The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. The second has no list |
+| The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. Stopped by hand, it came back with its marks. The second has no list |
+| Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
+| `lsp-run`, 6 s of lists for completion without end, 7.6 MB each, by a program that is not in this repo | 43 MB of memory at most, slowest turn 1.6 ms. With lists of 20,000 items 36 MB and 10.6 ms |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |

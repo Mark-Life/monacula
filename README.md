@@ -244,7 +244,7 @@ for n in client.take_news() { match n { .Notes { notes, .. } => code.set_notes("
 server.close()
 ```
 
-Only the program that you name is started: a full path, or a name from `PATH`. A name is never looked up in the opened folder. The server itself can still read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust. The full example: [demo/tools.blood](demo/tools.blood). More: [DESIGN.md](DESIGN.md#notes).
+Only the program that you name is started: a full path, or a name from `PATH`. `folder` is the root of the project: a program that lies in it is never started by its name, also when `PATH` leads there. The home of the user does not count as a project. The server itself can still read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust. The full example: [demo/tools.blood](demo/tools.blood). More: [DESIGN.md](DESIGN.md#notes).
 
 ## Diffs
 
@@ -343,7 +343,7 @@ A file with a language server. The program and its arguments are one word for th
 .deps/demo --server "blood lsp" text/text.blood
 ```
 
-Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats.
+Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats. The help for a call stays open while you type its arguments. Page Up and Page Down go through a long box, Escape closes it.
 
 An answer in Markdown that arrives bit by bit, with blocks of code:
 
