@@ -16,7 +16,7 @@ if ldd "$to/lib/monacula" | grep wgpu; then echo 'libwgpu_native.so would have t
 cp app/icon/monacula.png "$to"
 cp app/linux/README.txt "$to"
 cp LICENSE NOTICE "$to/licenses"
-cp licenses/*.txt "$to/licenses"
+cp licenses/*.txt app/licenses/*.txt "$to/licenses"
 cp themes/NOTICE.md "$to/licenses/NOTICE-themes.md"
 cp app/linux/wgpu-native.txt "$to/licenses"
 tar --owner=0 --group=0 -C "$out" -czf "$out/Monacula-linux-x64.tar.gz" "$name"

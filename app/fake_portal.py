@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""fake_portal.py FILE...: a file dialog without a person. Answers each question on the session bus with the next of these paths, or as Cancel for "-".
+"""fake_portal.py FILE...: a file dialog without a person. Answers each question on the session bus with the next of these paths, or as Cancel for "-". "?" leaves it open.
 Writes one line for each question: the method and the name or folder that the app proposed."""
 import sys
 import dbus, dbus.mainloop.glib, dbus.service
@@ -28,6 +28,8 @@ class Portal(dbus.service.Object):
         print(method, said, flush=True)
         path = f"/org/freedesktop/portal/desktop/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
         request, answer = Request(bus, path), answers.pop(0)
+        if answer == "?":
+            return dbus.ObjectPath(path)
         uris = dbus.Dictionary({"uris": dbus.Array([Path(answer).as_uri()], signature="s")} if answer != "-" else {}, signature="sv")
         GLib.timeout_add(300, lambda: request.Response(dbus.UInt32(answer == "-"), uris))
         return dbus.ObjectPath(path)

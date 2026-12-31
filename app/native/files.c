@@ -74,6 +74,7 @@ void dress_tell(const uint8_t *words, size_t n) {
     if (!err || err == INVALID_HANDLE_VALUE) MessageBoxW(NULL, w, L"Monacula", MB_ICONERROR | MB_SETFOREGROUND);
 }
 #else
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -99,26 +100,36 @@ static xcb_atom_t atom(xcb_connection_t *c, const char *name) {
     return a;
 }
 
+uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, uint64_t n);
+
+static xcb_window_t named(xcb_connection_t *c, xcb_window_t root, const char *title) {
+    xcb_window_t found = 0;
+    xcb_atom_t name = atom(c, "_NET_WM_NAME");
+    xcb_get_property_reply_t *all = xcb_get_property_reply(c, xcb_get_property(c, 0, root, atom(c, "_NET_CLIENT_LIST"), XCB_ATOM_WINDOW, 0, 4096), NULL);
+    for (int i = 0; all && !found && i < xcb_get_property_value_length(all) / 4; i++) {
+        xcb_window_t w = ((xcb_window_t *)xcb_get_property_value(all))[i];
+        xcb_get_property_reply_t *t = xcb_get_property_reply(c, xcb_get_property(c, 0, w, name, XCB_ATOM_ANY, 0, 32), NULL);
+        size_t n = t ? (size_t)xcb_get_property_value_length(t) : 0;
+        if (n == strlen(title) && !memcmp(xcb_get_property_value(t), title, n)) found = w;
+        free(t);
+    }
+    free(all);
+    return found;
+}
+
 // A window that is there already comes to the front. `ui` 0.0.28 cannot do that under X11, and nobody can under Wayland.
+// Nor does it say which window of X11 is `host`, and two files can have one title. So for a moment the title is one that no other window has.
 void dress_front(uint64_t host, const uint8_t *title, size_t n) {
-    (void)host;
     if (getenv("WAYLAND_DISPLAY") || !getenv("DISPLAY")) return;
     xcb_connection_t *c = xcb_connect(NULL, NULL);
     if (!xcb_connection_has_error(c)) {
+        char mark[64];
+        snprintf(mark, sizeof mark, "Monacula %d %llu", getpid(), (unsigned long long)host);
         xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root, found = 0;
-        xcb_atom_t pid = atom(c, "_NET_WM_PID"), name = atom(c, "_NET_WM_NAME");
-        xcb_get_property_reply_t *all = xcb_get_property_reply(c, xcb_get_property(c, 0, root, atom(c, "_NET_CLIENT_LIST"), XCB_ATOM_WINDOW, 0, 4096), NULL);
-        for (int i = 0; all && i < xcb_get_property_value_length(all) / 4; i++) {
-            xcb_window_t w = ((xcb_window_t *)xcb_get_property_value(all))[i];
-            xcb_get_property_reply_t *p = xcb_get_property_reply(c, xcb_get_property(c, 0, w, pid, XCB_ATOM_CARDINAL, 0, 1), NULL);
-            xcb_get_property_reply_t *t = xcb_get_property_reply(c, xcb_get_property(c, 0, w, name, XCB_ATOM_ANY, 0, 1024), NULL);
-            size_t len = t ? (size_t)xcb_get_property_value_length(t) : 0;
-            bool ours = p && xcb_get_property_value_length(p) == 4 && *(uint32_t *)xcb_get_property_value(p) == (uint32_t)getpid();
-            // The title has a mark in front when the text is not saved.
-            if (ours && len >= n && !memcmp((char *)xcb_get_property_value(t) + len - n, title, n)) found = w;
-            free(p), free(t);
-        }
-        free(all);
+        blood_ui_set_title(host, (const uint8_t *)mark, strlen(mark));
+        // It goes over the line of `ui`, so it may come a moment later than the question.
+        for (int i = 0; i < 100 && !(found = named(c, root, mark)); i++) usleep(1000);
+        blood_ui_set_title(host, title, n);
         if (found) {
             // As a pager says it: else a window manager may think that the app wants to steal the keys.
             xcb_client_message_event_t e = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = found, .type = atom(c, "_NET_ACTIVE_WINDOW"), .data.data32 = { 2, XCB_CURRENT_TIME } };

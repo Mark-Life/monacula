@@ -14,7 +14,8 @@
 #include "line_posix.h"
 #endif
 
-enum { LINE_LOST = 2 };
+// LINE_NO_DOOR: so ends an app for the command that finds no place for its door.
+enum { LINE_LOST = 2, LINE_NO_DOOR = 3 };
 
 // Gives 0 or 1, the end of the request, or LINE_LOST when the app has ended before it took it.
 // `then`: called as soon as the app has it.

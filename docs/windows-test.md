@@ -7,8 +7,8 @@ You need Windows 10 or 11 and about 15 minutes. You do not need to know how to p
 ## Get it
 
 1. You got a file or a link from us: `Monacula-windows-x64.zip`. Save it, for example in Downloads.
-2. Right click on it, **Extract All**, **Extract**. You get a folder `Monacula`. Do not start the program inside of the zip.
-3. Open that folder and double click **Monacula** (the one with the icon, not the folder `bin`).
+2. Right click on it, **Extract All**, **Extract**. You get a folder `Monacula-windows-x64`, and in it a folder `Monacula`. Do not start the program inside of the zip.
+3. Open the folder `Monacula` and double click **Monacula** (the one with the icon, not the folder `bin`).
 
 **A blue box says "Windows protected your PC".** Windows shows it for each program that few people have and that is not signed. A signature costs money, and we have none yet. Click **More info**, then **Run anyway**. If you do not want to, stop here: that is fine, just tell us.
 
@@ -25,7 +25,7 @@ Take files that do not matter, or copies. For each step write "ok", or what you 
 5. **Close** the window with the X at the top. Now it asks, because a line is not saved. "Save" saves and closes.
 6. **Open.** Start Monacula, press Ctrl and O and pick a file. Then drag another file from a folder onto the window and let go: it opens in a window of its own.
 7. **Find a file and a command.** Press Ctrl and P and type a few letters of a file you had open: Enter opens it. Press Ctrl, Shift and P: a list of all commands. Type `light`, press Enter: it gets light. `dark` or `as the system` brings it back.
-8. **Open with.** Press Ctrl, Shift and P, type `add to`, press Enter. Now right click a text file in a folder, **Open with**, maybe **Choose another app**: Monacula is there. A double click still opens the program it opened before.
+8. **Open with.** Press Ctrl, Shift and P, type `add to`, press Enter. Now right click a text file in a folder, **Open with**, maybe **Choose another app**: Monacula is there. If Windows asks, click **Just once**, never **Always**: that would change what a double click does, and removing Monacula would not change it back. A double click still opens the program it opened before.
 9. **Read.** Are the letters sharp? Scroll with the wheel and the touchpad, make the window larger and smaller. With two screens: move it to the other one. Letters stay sharp, clicks hit the right letter.
 10. **Japanese or Chinese**, if you type it: write a word with your input method. Does the word show while you type, does the list of choices stand next to it, is a letter lost? If you do not, skip this.
 11. **Use it for a while**, if you like. Let the computer sleep and wake it up. Does the window still work?
@@ -45,7 +45,7 @@ Send us an answer in the way you got this, or open [an issue](https://github.com
 ## Remove it
 
 1. Press Ctrl, Shift and P, type `take out`, press Enter. This undoes step 8.
-2. Close Monacula. Delete the folder `Monacula` and the zip.
+2. Close Monacula. Delete the folder `Monacula-windows-x64` and the zip.
 3. Press Windows and R, type `%LOCALAPPDATA%`, press Enter, delete the folder `Monacula` there. It has your settings and unsaved texts.
 
 Nothing else is left.

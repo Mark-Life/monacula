@@ -40,10 +40,12 @@ static bool put(Line line, const char *s, size_t len) {
     bool waits = len > 1 && s[0] == 'w' && !s[1];
     Item *first = NULL, **end = &first;
     int count = 0, v = 0;
+    bool ok = true;
     for (size_t at = waits ? 2 : 0; at < len;) {
         size_t to = s[at] == 't' ? len : at + strnlen(s + at, len - at);
-        Item *x = malloc(sizeof *x + to - at);
-        if (!x) break;
+        // `door_next` gives 0 for "nothing there", so an item is never empty.
+        Item *x = to > at ? malloc(sizeof *x + to - at) : NULL;
+        if (!x) { ok = false; break; }
         *x = (Item){ .len = to - at };
         memcpy(x->bytes, s + at, to - at);
         *end = x, end = &x->next, count++;
@@ -51,7 +53,7 @@ static bool put(Line line, const char *s, size_t len) {
     }
     enter();
     while (v < VISITS && visits[v].used) v++;
-    bool ok = v < VISITS && count;
+    ok = ok && v < VISITS && count;
     if (ok) {
         visits[v] = (Visit){ line, count, count, true, waits, false, false };
         for (Item *x = first; x; x = x->next) x->visit = v;

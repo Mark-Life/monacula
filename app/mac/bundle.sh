@@ -32,7 +32,7 @@ strip -x "$app/Contents/MacOS/$command"
 "${BLOOD_CC:-cc}" -std=c2x -O2 -Wall -Wextra -Werror -mmacosx-version-min=15.0 -o "$app/Contents/Helpers/$command" app/terminal/monacula.c
 printf '<meta charset="utf-8"><p style="font: 11px -apple-system; text-align: center">Commit %s</p>\n' "$commit" >"$app/Contents/Resources/Credits.html"
 cp app/icon/monacula.icns "$app/Contents/Resources/$command.icns"
-cp LICENSE NOTICE licenses/*.txt "$app/Contents/Resources"
+cp LICENSE NOTICE licenses/*.txt app/licenses/*.txt "$app/Contents/Resources"
 cp themes/NOTICE.md "$app/Contents/Resources/NOTICE-themes.md"
 # No list of endings: with one, macOS made this app the default for 61 of 94 kinds of files after its first start.
 # The second entry takes all other files that are dropped on the Dock. With the rank None it is offered for none and the default of none.

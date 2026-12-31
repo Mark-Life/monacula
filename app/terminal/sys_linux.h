@@ -98,12 +98,13 @@ static void explain(int code) {
     say(out);
 }
 
-static bool sys_failed(void) {
+static int sys_failed(void) {
     int end = 0;
-    if (started <= 0 || waitpid(started, &end, WNOHANG) != started) return false;
+    if (started <= 0 || waitpid(started, &end, WNOHANG) != started) return 0;
     started = 0;
     // Another one was a moment faster. It takes the files.
-    if (WIFEXITED(end) && WEXITSTATUS(end) == 0) return false;
+    if (WIFEXITED(end) && WEXITSTATUS(end) == 0) return 0;
+    if (WIFEXITED(end) && WEXITSTATUS(end) == LINE_NO_DOOR) return LINE_NO_DOOR;
     explain(WIFSIGNALED(end) ? 128 + WTERMSIG(end) : WEXITSTATUS(end));
-    return true;
+    return 1;
 }

@@ -34,4 +34,4 @@ static void show(const char *state) {
 }
 static void sys_start(void) { show(state_env); }
 static void sys_front(void) { show(NULL); }
-static bool sys_failed(void) { return false; }
+static int sys_failed(void) { return 0; }

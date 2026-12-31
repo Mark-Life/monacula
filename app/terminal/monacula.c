@@ -14,7 +14,7 @@ static int fail(const char *what, const char *why) { fprintf(stderr, "monacula: 
 //   int sys_run(int n, char **all)           its program, with these words
 //   const char *sys_state(void)              its folder, NULL when there is none
 //   const char *sys_whole(name, out, room)   a whole path, because the app looks from another folder. The file may be new to it, but has to be there. Else why not
-//   void sys_start(void), bool sys_failed(void)   starts it with an open door; it has ended and has said why
+//   void sys_start(void), int sys_failed(void)   starts it with an open door; 1 when it has ended and has said why, LINE_NO_DOOR when it found no place for the door
 //   void sys_front(void)                     an app that ran before comes to the front, if it cannot do so by itself
 //   void sys_nap(void)                       a moment
 #ifdef _WIN32
@@ -56,7 +56,8 @@ static int hand_over(const Bytes *b) {
         if (end != LINE_LOST) return end;
         if (refused) return fail("the app that runs", "it belongs to another user, or to an administrator");
         if (!started) { sys_start(); started = true; }
-        if (sys_failed()) return 1;
+        int failed = sys_failed();
+        if (failed) return failed;
         sys_nap();
     }
     return fail("the app", "it does not answer");
@@ -77,6 +78,7 @@ int main(int n, char **all) {
     Bytes b = { 0 };
     bool pipe = false, ok = !waits || push(&b, "w");
     if (n == first) {
+        if (waits) return fail("--wait", "for which file?");
 #ifdef __APPLE__
         sys_start();
         return 0;
@@ -98,5 +100,10 @@ int main(int n, char **all) {
         for (size_t k = 1; ok && k; b.n += k) { ok = room_for(&b, 1 << 16); k = ok ? fread(b.s + b.n, 1, 1 << 16, stdin) : 0; if (b.n - from > PIPED) return fail("-", "more than 256 MB"); }
     }
     if (!ok) return fail("memory", "there is not enough");
-    return hand_over(&b);
+    int end = hand_over(&b);
+    if (end != LINE_NO_DOOR) return end;
+    if (pipe) return fail(state, "the app cannot use this folder. MONACULA_STATE=FOLDER names another one");
+    // Then without a door: this terminal waits until the app ends.
+    fprintf(stderr, "monacula: %s: the app cannot use this folder, so unsaved texts may be lost. MONACULA_STATE=FOLDER names another one\n", state);
+    return sys_run(n, all);
 }

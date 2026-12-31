@@ -9,12 +9,12 @@ monacula FILE...                 # no file: an empty text
 monacula FILE:12:5               # line 12, column 5
 monacula -                       # what a pipe gives
 monacula --wait FILE             # ends when the window closes, with 1 if you quit without a save
-monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood
+monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood; see below
 monacula --shot PNG FILE         # a picture, no window
 monacula --version               # with the commit
 ```
 
-There is one app for each user: a second start hands its files to the one that runs.
+There is one app for each user: a second start hands its files to the one that runs. `--theme` is to try a theme: it counts only if no app runs yet, and the terminal is not free until that app ends. The settings hold the theme for each day.
 
 ## Get it
 

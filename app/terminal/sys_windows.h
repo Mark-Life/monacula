@@ -91,11 +91,12 @@ static void sys_start(void) {
     if (CreateProcessW(app, line, NULL, NULL, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, NULL, NULL, &s, &started)) AllowSetForegroundWindow(started.dwProcessId);
 }
 
-static bool sys_failed(void) {
+static int sys_failed(void) {
     DWORD end = 0;
-    if (!started.hProcess) { fail("Monacula.exe", "it does not start"); return true; }
+    if (!started.hProcess) { fail("Monacula.exe", "it does not start"); return 1; }
     // Another one was a moment faster. It takes the files.
-    if (WaitForSingleObject(started.hProcess, 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(started.hProcess, &end) || end == 0) return false;
+    if (WaitForSingleObject(started.hProcess, 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(started.hProcess, &end) || end == 0) return 0;
+    if (end == LINE_NO_DOOR) return LINE_NO_DOOR;
     fprintf(stderr, "monacula: Monacula.exe has ended with %lu\n", end);
-    return true;
+    return 1;
 }

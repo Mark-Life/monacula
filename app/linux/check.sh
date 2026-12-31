@@ -45,6 +45,16 @@ soon '[ $(many) = 10 ]' || true
 want 'ten windows' 10 "$(many)"
 "$app" many3.txt; window many3.txt; "$app" many4.txt; soon '[ "$(front)" = many4.txt ]' || true
 want 'a file that is open comes to the front' many4.txt "$(front)"
+echo a >a.txt; echo d >data.txt; "$app" a.txt; window a.txt; "$app" data.txt; window data.txt
+"$app" a.txt; soon '[ "$(front)" = a.txt ]' || true; type A; keys ctrl+s; soon 'grep -q A a.txt' || true
+want 'a.txt, not data.txt' 'Aa, d' "$(cat a.txt), $(cat data.txt)"
+mkdir x y; echo x >x/mod.rs; echo y >y/mod.rs; "$app" x/mod.rs; window mod.rs; "$app" y/mod.rs; sleep 1
+"$app" x/mod.rs; sleep 0.5; type A; keys ctrl+s; soon 'grep -q A x/mod.rs && [ "$(front)" = mod.rs ]' || true
+want 'of two files with one name the right one' 'Ax, y, mod.rs' "$(cat x/mod.rs), $(cat y/mod.rs), $(front)"
+want '--wait without a file' 'monacula: --wait: for which file?' "$("$app" --wait 2>&1 || true)"
+/usr/bin/python3 -c 'import os, socket, sys; os.chdir(sys.argv[1]); s = socket.socket(socket.AF_UNIX); s.connect("door"); s.sendall(b"\x05\0\0\0\0\0\0\0f/x\0\0"); s.recv(1)' "$HOME/.local/state/monacula"
+echo after >after.txt; "$app" after.txt; soon '[ "$(front)" = after.txt ]' || true
+want 'a request that makes no sense holds up no other' after.txt "$(front)"
 printf 'through a pipe' | "$app" -; soon 'front | grep -q Untitled' || true
 want 'a pipe' '• Untitled' "$(front)"
 command close; keys Down Return; soon '! front | grep -q Untitled' || true
@@ -68,7 +78,7 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/bus"
 dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" >bus.log 2>&1 & bus=$!
 soon '[ -S bus ]'
 printf picked >'pick ä%20.txt'
-/usr/bin/python3 "$here/fake_portal.py" "$work/pick ä%20.txt" - "$work/saved here.txt" >portal.log 2>&1 & portal=$!
+/usr/bin/python3 "$here/fake_portal.py" "$work/pick ä%20.txt" - "$work/saved here.txt" "?" - "$work/later.txt" >portal.log 2>&1 & portal=$!
 soon 'grep -q ready portal.log'
 "$app" many1.txt; window many1.txt; keys ctrl+o; sleep 1.5
 want 'the dialog of the desktop opens a file' 1 "$(xdotool search --onlyvisible --name '^pick' | wc -l)"
@@ -76,7 +86,17 @@ want 'the dialog of the desktop opens a file' 1 "$(xdotool search --onlyvisible 
 keys ctrl+shift+s; soon '[ -s "saved here.txt" ]' || true
 want 'and saves one' 'xtext 1, text 1' "$(cat 'saved here.txt'), $(cat many1.txt)"
 want 'with the folder and the name of the file' "OpenFile $work|OpenFile $work|SaveFile many1.txt|" "$(grep File portal.log | tr '\n' '|')"
+# The answer "Save" to the question at the close, and then another window asks for something.
+printf 1 | "$app" -; soon 'front | grep -q Untitled' || true; keys ctrl+w Return; sleep 1
+"$app" many2.txt; window many2.txt; keys ctrl+o; sleep 1
+xdotool search --onlyvisible --name Untitled windowactivate --sync; sleep 0.3; keys ctrl+s; soon '[ -s later.txt ]' || true; sleep 0.5
+want 'a save that was given up closes nothing later' '1, 1' "$(cat later.txt), $(xdotool search --onlyvisible --name '^later.txt$' | wc -l)"
 quit
+
+echo here >here.txt; touch file; (MONACULA_STATE=$work/file exec "$app" here.txt) 2>said & alone=$!
+window here.txt; type 'typed '; keys ctrl+s; soon 'grep -q typed here.txt' || true
+want 'no folder for its own things: it says so, and opens the file' "typed here, monacula: $work/file: the app cannot use this folder" "$(cat here.txt), $(sed 's/, so .*//' said)"
+keys ctrl+w; wait $alone || echo "WRONG it ended with $?"
 
 entry=$HOME/.local/share/applications/io.github.mark-life.monacula.desktop
 want 'nothing is registered by itself' none "$(ls "$entry" 2>/dev/null || echo none)"
@@ -84,6 +104,7 @@ want 'nothing is registered by itself' none "$(ls "$entry" 2>/dev/null || echo n
 want 'the entry starts this command' "Exec=\"$app\" %F" "$(grep Exec= "$entry")"
 if which desktop-file-validate >/dev/null; then want 'and has no mistake' '' "$(desktop-file-validate "$entry")"; fi
 "$app" --unregister 2>said; want '--unregister' none "$(ls "$entry" 2>/dev/null || echo none)"
+want 'the notices of others' 2 "$(ls "$folder/licenses" | grep -cE '^(Blood-THIRD-PARTY-NOTICES|UNICODE-LICENSE).txt$')"
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
 cd /; rm -rf "${work:?}"
