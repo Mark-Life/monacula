@@ -1,0 +1,240 @@
+/// Saving. The file is always the old one or the new one: a new file is written beside it and takes its name.
+/// Where that would lose something (hard links, an owner, a tag) the file is written in place: see `place.blood`.
+namespace monacula.files
+
+/// All that belongs to a file but its bytes: owner, rights, lists of rights, extra attributes with the tags of macOS, day of birth.
+pub shareable service Extras {
+    /// Gives them to another file. False: not all of them could be given.
+    fn copy(from: str, to: str) -> bool;
+}
+
+/// Provide it together with `Extras.Real`.
+pub shareable extern service ExtrasC {
+    fn copy(from: [u8], to: [u8]) -> u32 = "monacula_files_copy_extras";
+}
+
+pub layer Extras.Real: Extras needs { ExtrasC } {
+    fn copy(from: str, to: str) -> bool { ExtrasC.copy(std.bytes.of_str(from), std.bytes.of_str(to)) == 1 }
+}
+
+pub struct Order {
+    pub path: str
+    pub form: Form = Form {}
+    /// What the file was. None: a new file, or another name.
+    pub was: Option<Was> = .None
+    /// The user has said yes: what is there now may go.
+    pub over: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Renamed, InPlace }
+
+pub struct Saved {
+    pub was: Was
+    pub way: Way
+    /// The disk has said that all is written. If not, keep the draft: the file is new, but a power cut may bring the old one back.
+    pub sure: bool
+}
+
+/// `safe`: the folder for drafts. It holds a copy of both texts while a file is written in place.
+pub fn save(move text: Vec<u8>, o: Order, safe: str) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let bytes = match move write(move text, o.form) { .Ok(b) => move b, .Err(misfit) => return .Err(.Letter { misfit }) }
+    if !is_name(o.path) { return .Err(.BadName) }
+    let goal = match move goal_of(o) { .Ok(g) => move g, .Err(t) => return .Err(move t) }
+    match move grip(goal.path) {
+        .Err(t) => .Err(move t)
+        .Ok(.None) => match beside(bytes, o, goal, false) { .Done(s) => .Ok(move s), .Failed(t) => .Err(move t), .Unfit => .Err(.Denied) }
+        .Ok(.Some(g)) => {
+            let done = replace(bytes, o, goal, g, safe)
+            let Grip { fd, .. } = move g
+            std.sys.Fs.close_quiet(move fd)
+            done
+        }
+    }
+}
+
+fn replace(bytes: [u8], o: Order, goal: Goal, g: Grip, safe: str) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock, Extras } {
+    if conflict(o, goal.path, true) is .Some(t) { return .Err(move t) }
+    if has_twin(goal.path) { return in_place(bytes, o, goal, g, safe) }
+    match beside(bytes, o, goal, true) {
+        .Done(s) => .Ok(move s)
+        .Failed(t) => .Err(move t)
+        .Unfit => in_place(bytes, o, goal, g, safe)
+    }
+}
+
+/// `path`: without links. `whole`: as it was asked for, but from the root.
+struct Goal { path: str, whole: str }
+
+fn goal_of(o: Order) -> Result<Goal, Trouble> needs { std.sys.Fs } {
+    try {
+        let full = whole(o.path)?
+        let path = std.sys.Fs.resolve(full)?
+        if std.sys.Fs.exists(path)? {
+            let st = std.sys.Fs.stat(path)?
+            if st.kind == .Dir { return .Err(.Folder) }
+            if st.kind != .File { return .Err(.NoFile) }
+        }
+        .Ok(Goal { path, whole: full })
+    } catch { e => .Err(Trouble.of(e)) }
+}
+
+/// The file that is saved, open for reading and writing: a new file beside it would not ask for the right to write.
+/// `alone`: no other Monacula saves it now. All that is looked at while we have it stays as it is, but for programs without locks.
+linear struct Grip { fd: std.os.Fd, alone: bool }
+
+/// Two seconds. Who holds it longer is no save of ours: a script may hold itself while it runs.
+const WAITS: u64 = 1000
+
+/// None: there is no such file.
+fn grip(path: str) -> Result<Option<Grip>, Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    for n in 0..WAITS {
+        let fd = match move try std.sys.Fs.open(path, .ReadWrite) {
+            .Ok(fd) => move fd
+            .Err(e) => return match Trouble.of(e) { .Missing => .Ok(.None), t => .Err(move t) }
+        }
+        // While we waited another one may have taken the name.
+        let alone = holds(fd, path) || !has_locks(fd)
+        if alone || n + 1 == WAITS { return .Ok(.Some(Grip { fd: move fd, alone })) }
+        std.sys.Fs.close_quiet(move fd)
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+    }
+    .Err(.Denied)
+}
+
+/// `there`: a file is there now.
+fn conflict(o: Order, path: str, there: bool) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    if o.over || !there { return .None }
+    let .Some(was) = o.was.clone() else { return .Some(.Exists) }
+    // It tells of another file, as after "Save as".
+    if (std.sys.Fs.resolve(was.path) catch { _ => "" }) != path { return .Some(.Exists) }
+    let now = look(mut was)
+    match now { .Ok(.Changed) => .Some(.Changed), .Ok(_) => .None, .Err(t) => .Some(t.clone()) }
+}
+
+/// Another name for the same file. One that a killed save left behind is no such name, and goes.
+fn has_twin(path: str) -> bool needs { std.sys.Fs } {
+    if links(path) < 2 { return false }
+    let flavor = std.path.host_flavor()
+    let dir = std.path.parent_in(flavor, path) catch { _ => return true }
+    let leaf = std.path.file_name_in(flavor, path) catch { _ => return true }
+    for n in 0..NAMES {
+        let twin = std.path.join_in(flavor, dir, beside_name(leaf, n))
+        if is_same(path, twin) { let _ = try std.sys.Fs.remove(twin) }
+    }
+    links(path) > 1
+}
+
+fn links(path: str) -> u64 needs { std.sys.Fs } { match try std.sys.Fs.stat(path) { .Ok(st) => st.nlink, .Err(_) => 0 } }
+
+fn is_same(a: str, b: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(a)?.file_id() == std.sys.Fs.stat(b)?.file_id() } catch { _ => false } }
+
+/// `Unfit`: nothing was changed, but this way does not work for this file.
+enum Turnout { Done(Saved), Failed(Trouble), Unfit }
+
+/// A new file with the lock of this process on it, so that others know that it is in use.
+linear struct Fresh { fd: std.os.Fd, path: str }
+
+fn beside(bytes: [u8], o: Order, goal: Goal, there: bool) -> Turnout needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let flavor = std.path.host_flavor()
+    let dir = std.path.parent_in(flavor, goal.path) catch { _ => return .Failed(.BadName) }
+    let leaf = std.path.file_name_in(flavor, goal.path) catch { _ => return .Failed(.BadName) }
+    if there && !is_named(dir, leaf) { return .Unfit }
+    let new = match move fresh(dir, leaf, there) {
+        .Ok(f) => move f
+        .Err(t) => return if there && (t == .Denied || t == .BadName) { .Unfit } else if t == .Missing { .Failed(.NoFolder) } else { .Failed(move t) }
+    }
+    let end = fill(new, bytes, o, goal, there, dir)
+    let Fresh { fd, path } = move new
+    if end is .Done(_) { std.sys.Fs.close_quiet(move fd) } else {
+        // Closed last: until then no other process takes it for a left one.
+        let _ = try std.sys.Fs.remove(path)
+        std.sys.Fs.close_quiet(move fd)
+        // Windows removes nothing that is open.
+        let _ = try std.sys.Fs.remove(path)
+    }
+    end
+}
+
+fn fill(new: Fresh, bytes: [u8], o: Order, goal: Goal, there: bool, dir: str) -> Turnout needs { std.sys.Fs, std.sys.Clock, Extras } {
+    try {
+        std.sys.Fs.write_all(new.fd, bytes)?
+        if there && !Extras.copy(goal.path, new.path) { return .Unfit }
+        std.sys.Fs.sync(new.fd, .Stable)?
+        // The last look. Between this and the new name is only the time of two calls.
+        if conflict(o, goal.path, std.sys.Fs.exists(goal.path)?) is .Some(t) { return .Failed(move t) }
+    } catch { e => return .Failed(Trouble.of(e)) }
+    match try name(new.path, goal.path, there || o.over) {
+        .Ok(_) => ()
+        .Err(e) if e.kind == .Exists => return .Failed(.Exists)
+        // A sticky folder, or a file that is mounted by itself.
+        .Err(e) => return if there && e.kind != .NotFound { .Unfit } else { .Failed(Trouble.of(e)) }
+    }
+    let sure = (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))).is_ok()
+    match try std.sys.Fs.stat_fd(new.fd) {
+        .Ok(st) => .Done(Saved { was: Was.of(goal.whole, st, sum_of(bytes), std.sys.Clock.wall().ns), way: .Renamed, sure })
+        .Err(e) => .Failed(Trouble.of(e))
+    }
+}
+
+/// `over`: the name may be taken. If not, a link: it refuses a name that somebody has taken just now.
+fn name(from: str, to: str, over: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !over {
+        match try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to)) {
+            .Ok(_) => { let _ = try std.sys.Fs.remove(from); return }
+            // Some disks have no links.
+            .Err(e) => if e.kind == .Exists { fail e }
+        }
+    }
+    std.sys.Fs.rename(from, to)?
+}
+
+/// macOS and Windows find `README` as `readme` too. A new file would then change the name.
+fn is_named(dir: str, leaf: str) -> bool needs { std.sys.Fs } {
+    if std.os.linux() { return true }
+    let list = std.sys.Fs.list(dir) catch { _ => return false }
+    for x in list { if x.name == leaf { return true } }
+    false
+}
+
+/// The names are few and known, so a file that a killed process left behind goes with the next save.
+const NAMES: u64 = 8
+
+fn fresh(dir: str, leaf: str, private: bool) -> Result<Fresh, Trouble> needs { std.sys.Fs } {
+    for n in 0..NAMES {
+        let path = std.path.join_in(std.path.host_flavor(), dir, beside_name(leaf, n))
+        for _ in 0..2 {
+            // Until it has the rights of the old one, nobody else may read it.
+            match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, if private { 0o600 } else { 0o666 }) {
+                .Ok(fd) => if holds(fd, path) || !has_locks(fd) { return .Ok(Fresh { fd: move fd, path }) } else { std.sys.Fs.close_quiet(move fd); break }
+                .Err(e) => if e.kind != .Exists { return .Err(Trouble.of(e)) }
+            }
+            if !sweep(path) { break }
+        }
+    }
+    .Err(.Denied)
+}
+
+/// A name may have 255 bytes, on macOS as many letters.
+fn beside_name(leaf: str, n: u64) -> str { ".${leaf[0..std.text.floor_char_boundary(leaf, 240)]}.monacula-$n" }
+
+/// Takes the lock, and makes sure that the name still means this file.
+fn holds(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        std.sys.Fs.stat_fd(fd)?.file_id() == std.sys.Fs.stat(path)?.file_id()
+    } catch { _ => false }
+}
+
+/// Some disks on a network have no locks.
+fn has_locks(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) { .Ok(_) => true, .Err(e) => e.kind == .WouldBlock }
+}
+
+/// Removes a file of ours that no process holds any more.
+fn sweep(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => return false }
+    let gone = holds(fd, path) && (try std.sys.Fs.remove(path)).is_ok()
+    std.sys.Fs.close_quiet(move fd)
+    gone
+}

@@ -1,0 +1,141 @@
+/// Real files.
+namespace monacula.files
+
+fn sh(dir: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", script.clone()]
+    c.cwd = dir.clone()
+    std.sys.Process.run(c)?.stdout.trim().clone()
+}
+
+/// A file and a second folder for the copies.
+fn put_down(t: std.r#test.TempDir, text: str) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = t.join("file.txt")?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(text))?
+    (file, t.join("safe")?)
+}
+
+fn again(path: str, text: str, safe: str) -> Result<Saved, Trouble> needs { std.sys.Fs, std.sys.Clock, Extras } {
+    match open(path, Wish {}) {
+        .Ok(o) => save(std.bytes.of_str(text), Order { path: path.clone(), form: o.form, was: .Some(o.was.clone()) }, safe)
+        .Err(t) => .Err(t.clone())
+    }
+}
+
+fn why(path: str, most: u64) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } { match open(path, Wish { most }) { .Ok(_) => .None, .Err(x) => .Some(x.clone()) } }
+
+test "what cannot be opened" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, _) = put_down(t, "0123456789")?
+        assert why(t.join("none")?, 100) == .Some(.Missing)
+        assert why("$file/none", 100) == .Some(.Missing)
+        assert why(t.path(), 100) == .Some(.Folder)
+        assert why("", 100) == .Some(.BadName) && why("a\0b", 100) == .Some(.BadName)
+        assert why(file, 9) == .Some(.TooBig { size: 10, most: 9 }) && why(file, 10) == .None
+        if !std.os.windows() {
+            assert why("/dev/null", 100) == .Some(.NoFile)
+            let _ = sh(t.path(), "mkfifo pipe; ln -s loop loop; ln -s none dead; cp file.txt mine; chmod 0 mine; ln -s file.txt link")?
+            assert why(t.join("pipe")?, 100) == .Some(.NoFile)
+            assert why(t.join("loop")?, 100) == .Some(.BadName)
+            assert why(t.join("dead")?, 100) == .Some(.Missing)
+            assert why(t.join("mine")?, 100) == .Some(.Denied)
+            assert why(t.join("link")?, 100) == .None
+        }
+    }
+}
+
+test "a save keeps what is not text" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old\r\n")?
+        let _ = sh(t.path(), "chmod 0751 file.txt; mkdir deep; ln -s ../file.txt deep/a; ln -s deep/a b")?
+        assert way(again(t.join("b")?, "new\n", safe)) == .Some(.Renamed)
+        assert text_of(file) == "new\r\n"
+        assert std.sys.Fs.stat(file)?.mode & 0o7777 == 0o751
+        assert std.sys.Fs.stat(t.join("b")?)?.kind == .Symlink && std.sys.Fs.stat(t.join("deep/a")?)?.kind == .Symlink
+        // Two names for one file: both show the new text.
+        let _ = sh(t.path(), "ln file.txt twin")?
+        assert way(again(file, "shorter", safe)) == .Some(.InPlace)
+        assert text_of(t.join("twin")?) == "shorter"
+        assert way(again(t.join("twin")?, "and now longer than before\n", safe)) == .Some(.InPlace)
+        assert text_of(file) == "and now longer than before\n"
+        assert names_in(safe).is_empty() && names_in(t.path()).len() == 5
+        // No right to add a file to the folder.
+        let _ = sh(t.path(), "rm twin; chmod 0555 .")?
+        assert way(again(file, "in a closed folder", safe)) == .Some(.InPlace)
+        let _ = sh(t.path(), "chmod 0755 .; chmod 0444 file.txt")?
+        assert trouble(again(file, "x", safe)) == .Some(.Denied)
+        assert text_of(file) == "in a closed folder"
+        assert trouble(save([], Order { path: t.join("none/file")? }, safe)) == .Some(.NoFolder)
+        assert trouble(save([], Order { path: t.join("deep")? }, safe)) == .Some(.Folder)
+        assert trouble(save([], Order { path: "/dev/null" }, safe)) == .Some(.NoFile)
+        // A link to a file that is not there yet makes it.
+        let _ = sh(t.path(), "umask 022; ln -s deep/new c")?
+        assert way(save([0x61], Order { path: t.join("c")? }, safe)) == .Some(.Renamed)
+        assert text_of(t.join("deep/new")?) == "a" && std.sys.Fs.stat(t.join("deep/new")?)?.mode & 0o600 == 0o600
+    }
+}
+
+test "a save over somebody else" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "one")?
+        let .Ok(o) = open(file, Wish {}) else { assert false; return }
+        let was = o.was.clone()
+        assert look(mut was) == .Ok(.Same)
+        // The same length, and often the same time.
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("two"))?
+        assert look(mut was) == .Ok(.Changed)
+        let order = Order { path: file.clone(), was: .Some(was.clone()) }
+        assert trouble(save(std.bytes.of_str("mine"), order, safe)) == .Some(.Changed)
+        assert text_of(file) == "two"
+        assert trouble(save([], Order { path: file.clone() }, safe)) == .Some(.Exists)
+        // Written anew with the same text: nothing to ask.
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("one"))?
+        assert look(mut was) == .Ok(.Same)
+        std.sys.Fs.write_atomic(file, std.bytes.of_str("two"))?
+        order.over = true
+        let .Ok(s) = save(std.bytes.of_str("mine"), order, safe) else { assert false; return }
+        assert text_of(file) == "mine" && s.sure
+        let mine = s.was.clone()
+        assert look(mut mine) == .Ok(.Same)
+        std.sys.Fs.remove(file)?
+        assert look(mut mine) == .Ok(.Gone)
+        assert way(save(std.bytes.of_str("back"), Order { path: file.clone(), was: .Some(mine.clone()) }, safe)) == .Some(.Renamed)
+    }
+}
+
+test "a letter that does not fit writes nothing" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        let x = trouble(save(std.bytes.of_str("né €"), Order { path: file.clone(), form: Form { encoding: .Latin1 }, over: true }, safe))
+        assert x == .Some(.Letter { misfit: Misfit { at: 4, letter: .Some(0x20AC) } })
+        assert text_of(file) == "old" && names_in(t.path()).len() == 1
+    }
+}
+
+test "what a killed process left behind goes with the next save" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        std.sys.Fs.write_atomic(t.join(".file.txt.monacula-0")?, std.bytes.of_str("half"))?
+        assert way(again(file, "new", safe)) == .Some(.Renamed)
+        assert names_in(t.path()) == ["file.txt"]
+        // One that is in use stays.
+        let .Ok(held) = move fresh(t.path(), "file.txt", true) else { return }
+        assert way(again(file, "newer", safe)) == .Some(.Renamed)
+        assert names_in(t.path()).len() == 2 && text_of(file) == "newer"
+        drop_file(move held)
+        let long = std.text.repeat("é", 120)
+        assert way(save([0x61], Order { path: t.join(long)? }, safe)) == .Some(.Renamed)
+        assert way(again(t.join(long)?, "b", safe)) == .Some(.Renamed)
+    }
+}

@@ -314,6 +314,31 @@ M4, one line of TypeScript, caret at its end, one run, medians. The first look i
 
 This table and that of Pierre come from programs that are not in this repo.
 
+## Files
+
+Real files, each flushed to the disk, median of 7, ms. EPYC with ext4:
+
+| Size | Open, M4 | Open, EPYC | Save, M4 | Save, EPYC | Save in place, M4 | Save in place, EPYC |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 KB | 0.03 | below 0.01 | 8.2 | 3.6 | 7.7 | 3.3 |
+| 1 MB | 0.68 | 0.41 | 10.1 | 6.9 | 10.7 | 13.4 |
+| 10 MB | 2.4 | 4.0 | 14.3 | 36 | 20 | 69 |
+| 100 MB | 23 | 44 | 81 | 246 | 177 | 635 |
+
+A save runs on a thread of its own. The window waits only for the copy of the text: below 1 ms for 10 MB, 2.1 ms on the M4 for 100 MB. On the EPYC 100 MB took 17 ms in this run and 76 ms in one before.
+
+Drafts of a text of 100 MB:
+
+| | M4 | EPYC |
+|---|---:|---:|
+| First draft: the window waits | 2.1 | 18 |
+| First draft: on the disk | 38 | 216 |
+| Each later one: the window waits | 0.00 | 0.00 |
+| Each later one: on the disk | 4.0 | 1.2 |
+| Found again at the next start | 19 | 86 |
+
+Run it: `sh files/tools/check.sh .deps/files-check && .deps/files-check times`.
+
 ## Program size
 
 An app that only colors a file, M4, build from an empty cache, 3 runs, median:

@@ -1,0 +1,47 @@
+/// `check saves N`: N processes that save in a loop, each killed at a random moment.
+/// `check rivals N`: N pairs of processes that save one file at the same time.
+/// `check drafts N`: N processes that type, each killed within 15 seconds, 50 at a time.
+/// `check full N`: N saves each way on a disk that is too small for some: TMPDIR has to be one of about 1.6 MB.
+/// `check times`: open, save and draft of files up to 100 MB.
+/// The others are the parts of these: a process starts itself with them.
+namespace monacula.files.check
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let a = std.os.args()
+        let n = if a.len() > 1 { std.num.parse_u64(a[1]) catch { _ => 0 } } else { 0 }
+        try {
+            let ok = match if a.is_empty() { "" } else { a[0] } {
+                "saves" => kill_saves(n, false)? && kill_saves(n, true)?
+                "rivals" => rivals(n, false)? && rivals(n, true)?
+                "full" => fill(n, false)? && fill(n, true)?
+                "drafts" => kill_typing(n)?
+                "times" => { times()?; true }
+                "do-saves" => { save_on(a[1], a[2], n_of(a[3])); true }
+                "do-lines" => { add_on(a[1], a[2], a[3]); true }
+                "do-twice" => { save_twice(a[1], a[2], n_of(a[3])); true }
+                "do-typing" => { type_on(a[1], n_of(a[2]))?; true }
+                _ => { std.sys.Stdio.eprintln("check saves N | rivals N | full N | drafts N | times"); false }
+            }
+            if ok { 0 } else { 1 }
+        } catch { e => { std.sys.Stdio.eprintln("$e"); 1 } }
+    }
+}
+
+fn n_of(s: str) -> u64 { std.num.parse_u64(s) catch { _ => 0 } }
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+
+fn rest(ns: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ns.to_i64() }) }
+
+fn begin(args: Vec<str>, detached: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    c.args = args.clone()
+    std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached })?
+}
+
+/// As `kill -9`.
+fn end(move c: std.sys.IoChild) needs { std.sys.Process } {
+    let _ = try std.sys.Process.kill(c.pid().to_u64(), 9)
+    let _ = try c.wait()
+}

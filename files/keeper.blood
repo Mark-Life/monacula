@@ -1,0 +1,141 @@
+/// Two threads, so the thread of the window never waits for a disk: one keeps the drafts, the other saves. So a save that hangs
+/// stops no draft. One for the whole app.
+namespace monacula.files
+
+/// Must be closed with `finish`.
+pub linear struct Keeper {
+    pace: Pace
+    jobs: std.sync.Sink<Job>
+    saves: std.sync.Sink<Save>
+    news: std.sync.Shared<std.sync.Mutex<Vec<News>>>
+    keeper: std.sys.Thread<()>
+    saver: std.sys.Thread<()>
+}
+
+/// `found`: what was there at the start goes to the other thread, which knows the files.
+struct Keeping { dir: str, jobs: std.sync.Channel<Job>, found: std.sync.Sink<Vec<News>>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
+
+struct Saving { dir: str, saves: std.sync.Channel<Save>, found: std.sync.Channel<Vec<News>>, jobs: std.sync.Sink<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
+
+fn tell(to: std.sync.Shared<std.sync.Mutex<Vec<News>>>, x: News) { std.sync.Shared.with_mutex(to) { mut n => n.push(x.clone()) } }
+
+fn keep_all(move w: Keeping) needs { std.sys.Fs } {
+    let s = Shelf.new(w.dir)
+    let _ = w.found.send(s.recover())
+    loop {
+        let j = w.jobs.recv() catch { _ => break }
+        if s.do(move j) is .Some(x) { tell(w.news, x) }
+    }
+    s.close()
+    w.release()
+}
+
+fn save_all(move w: Saving) needs { std.sys.Fs, std.sys.Clock, Extras } {
+    for m in mend(w.dir) { tell(w.news, .Mended(m.clone())) }
+    for n in w.found.recv() catch { _ => [] } {
+        match needless(n) { .Some(j) => { let _ = w.jobs.send(move j) }, .None => tell(w.news, n) }
+    }
+    tell(w.news, .Ready)
+    loop {
+        let s = w.saves.recv() catch { _ => break }
+        let n = s.do(w.dir)
+        if over_with(n) is .Some(j) { let _ = w.jobs.send(j.clone()) }
+        tell(w.news, n)
+    }
+    w.release()
+}
+
+fn Keeping.release(move w: Keeping) {
+    let Keeping { jobs, found, news, .. } = move w
+    std.sync.Channel.release(move jobs)
+    std.sync.Sink.release(move found)
+    std.sync.Shared.release_mutex(move news)
+}
+
+fn Saving.release(move w: Saving) {
+    let Saving { saves, found, jobs, news, .. } = move w
+    std.sync.Channel.release(move saves)
+    std.sync.Channel.release(move found)
+    std.sync.Sink.release(move jobs)
+    std.sync.Shared.release_mutex(move news)
+}
+
+/// `dir`: a folder for the drafts of this app alone. First come the drafts and the cut off saves of before, up to `News.Ready`.
+/// None: the system gives no thread.
+pub fn Keeper.start(dir: str, pace: Pace) -> Option<Keeper> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
+    let (job_line, save_line, found) = (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Save>(), std.sync.Channel.unbounded<Vec<News>>())
+    let (jobs, saves) = (job_line.sink(), save_line.sink())
+    let news = std.sync.Shared.new_mutex<Vec<News>>([])
+    let w = Keeping { dir: dir.clone(), jobs: move job_line, found: found.sink(), news: news.share() }
+    let w2 = Saving { dir: dir.clone(), saves: move save_line, found: move found, jobs: jobs.share(), news: news.share() }
+    let first = match move std.sys.Thread.spawn(move w, std.sys.Thread.Options {}, { move w => keep_all(move w) }) {
+        .Ok(t) => Option.Some(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; arg.release(); Option.None<std.sys.Thread<()>> }
+    }
+    let second = match move std.sys.Thread.spawn(move w2, std.sys.Thread.Options {}, { move w => save_all(move w) }) {
+        .Ok(t) => Option.Some(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; arg.release(); Option.None<std.sys.Thread<()>> }
+    }
+    match (move first, move second) {
+        (.Some(keeper), .Some(saver)) => .Some(Keeper { pace, jobs: move jobs, saves: move saves, news: move news, keeper: move keeper, saver: move saver })
+        (first, second) => {
+            end_line(move saves, move second)
+            end_line(move jobs, move first)
+            std.sync.Shared.release_mutex(move news)
+            .None
+        }
+    }
+}
+
+/// No more jobs. Waits until those before are done.
+fn end_line<T: ?Discard + std.Portable>(move line: std.sync.Sink<T>, move t: Option<std.sys.Thread<()>>) {
+    line.close()
+    line.release()
+    match move t { .Some(t) => { let _ = std.sys.Thread.join(move t) }, .None => () }
+}
+
+/// What happened since the last call. Give each to the guard with its key: `Guard.heard`.
+pub fn Keeper.news(k: Keeper) -> Vec<News> { std.sync.Shared.with_mutex(k.news) { mut n => std.mem.take(mut n) } }
+
+/// For a text that is as in its file, or new and empty.
+pub fn Keeper.guard(k: Keeper, header: Header, t: monacula.text.Text) -> Guard needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    let key = match try std.sys.Random.bytes(12) { .Ok(b) => std.enc.hex_str(b), .Err(_) => "${std.sys.Clock.wall().ns}" }
+    let h = header.clone()
+    // At the next start the folder of the process may be another one.
+    if h.path is .Some(p) { h.path = .Some(whole(p) catch { _ => p.clone() }) }
+    Guard.new(key, h, t, k.pace)
+}
+
+/// For a draft that was found, and the text made of it. It stays on the disk until it is saved or dropped.
+pub fn Keeper.guard_of(k: Keeper, f: Found, t: monacula.text.Text) -> Guard { Guard.new(f.key, f.header, t, k.pace) }
+
+/// Once a turn of the app, or when `Guard.due` says so. Tells the disk what it does not know yet, if it is time.
+/// `all`: whatever the time is, as before the app ends.
+pub fn Keeper.keep(k: Keeper, mut g: Guard, t: monacula.text.Text, now: u64, all: bool) {
+    match move g.next(t, now, all) { .Some(j) => k.send(move j), .None => () }
+}
+
+/// The answer is `News.Saved` or `News.NotSaved`. The text may change meanwhile.
+pub fn Keeper.save(k: Keeper, mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) needs { std.sys.Fs } {
+    order.path = whole(order.path) catch { _ => order.path.clone() }
+    let (first, then) = g.save(t, move order, now)
+    match move first { .Some(j) => k.send(move j), .None => () }
+    let _ = k.saves.send(move then)
+}
+
+/// The user has said that the text may go.
+pub fn Keeper.drop(k: Keeper, move g: Guard) { k.send(.Drop { key: g.key.clone(), rev: std.u64.MAX }) }
+
+fn Keeper.send(k: Keeper, move j: Job) { let _ = k.jobs.send(move j) }
+
+/// Waits until all is written, so also for a save on a disk that hangs. The last news: look for `NotKept` and `NotSaved` before
+/// the app ends.
+pub fn Keeper.finish(move k: Keeper) -> Vec<News> {
+    let Keeper { jobs, saves, news, keeper, saver, .. } = move k
+    // A save may still take a draft away.
+    end_line(move saves, .Some(move saver))
+    end_line(move jobs, .Some(move keeper))
+    let last = std.sync.Shared.with_mutex(news) { mut n => std.mem.take(mut n) }
+    std.sync.Shared.release_mutex(move news)
+    last
+}

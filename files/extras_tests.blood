@@ -1,0 +1,73 @@
+/// What belongs to a file but its bytes: set with the tools of each system, and read again after a save.
+namespace monacula.files
+
+/// Runs `set`, saves, and wants the same answer from `show`.
+fn keeps(set: str, show: str, want: Way) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, Extras, std.test.Asserts } fails { std.sys.IoError, std.sys.Nonzero } {
+    let t = std.r#test.TempDir.with_prefix("files")?
+    defer t.close()?
+    let (file, safe) = put_down(t, "old")?
+    let _ = sh(t.path(), set)?
+    let before = sh(t.path(), show)?
+    std.test.assert_msg(!before.is_empty(), "nothing was set: $set")
+    let got = way(again(file, "new text", safe))
+    std.test.assert_msg(got == .Some(want), "way of: $set")
+    std.test.assert_eq_str(set, sh(t.path(), show)?, before)
+    std.test.assert_eq_str("text", text_of(file), "new text")
+    std.test.assert_msg(!std.sys.Fs.exists(t.join(".file.txt.monacula-0")?)?, "a file is left: $set")
+    // Else the folder of the test could not be removed.
+    if std.os.target() is .MacOs { let _ = sh(t.path(), "chmod -N file.txt")? }
+}
+
+@target(os: "linux")
+test "Linux: attributes, a list of rights, another group" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        // `os` of Python, for the tool `setfattr` is seldom there.
+        keeps("python3 -I -c 'import os; os.setxattr(\"file.txt\", \"user.mark\", b\"red\\0\\1\")'", "python3 -I -c 'import os; print([(n, os.getxattr(\"file.txt\", n)) for n in os.listxattr(\"file.txt\")])'", .Renamed)?
+        if sh("/", "command -v setfacl || true")? != "" { keeps("setfacl -m u:1:rw,m::rwx file.txt", "getfacl -c file.txt; stat -c %a file.txt", .Renamed)? }
+        // A folder that gives each new file a list: the old file has none.
+        if sh("/", "command -v setfacl || true")? != "" { keeps("setfacl -d -m u:1:rwx .", "getfacl -c file.txt; stat -c %a file.txt", .Renamed)? }
+        // A second group of this user, if there is one that may be given.
+        keeps("chgrp $(id -G | tr ' ' '\\n' | tail -1) file.txt; chmod 2664 file.txt","stat -c '%u %g %a' file.txt", .Renamed)?
+    }
+}
+
+@target(os: "macos")
+test "macOS: tags, attributes, a list of rights, flags, the day of birth" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        // A list with the tag "Red", as Finder writes it.
+        keeps("xattr -wx com.apple.metadata:_kMDItemUserTags 62706C6973743030A101555265640A36080A0000000000000101000000000000000200000000000000000000000000000010 file.txt", "xattr -px com.apple.metadata:_kMDItemUserTags file.txt", .Renamed)?
+        // macOS puts its own time and an empty name into the mark: the flags and the id stay.
+        keeps("xattr -w com.apple.quarantine '0081;65a1b2c3;Safari;11111111-2222-3333-4444-555555555555' file.txt; xattr -w user.mark blue file.txt", "xattr -p com.apple.quarantine file.txt | cut -d ';' -f 1,4; xattr -p user.mark file.txt", .Renamed)?
+        keeps("chmod +a 'everyone allow execute' file.txt", "ls -le file.txt | tail -1", .Renamed)?
+        // Nobody may put another file in its place.
+        keeps("chmod +a 'everyone deny delete' file.txt", "ls -le file.txt | tail -1", .InPlace)?
+        keeps("chflags hidden file.txt; chmod 4751 file.txt", "stat -f '%Sf %p' file.txt", .Renamed)?
+        // To set an old time takes the day of birth with it.
+        keeps("touch -t 200102030405 file.txt", "stat -f %B file.txt", .Renamed)?
+        // Another way to write the name: it stays as it was.
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        let other = std.text.replace(file, "file.txt", "FILE.txt")
+        assert std.sys.Fs.exists(other)? && way(again(other, "new", safe)) == .Some(.InPlace)
+        assert names_in(t.path()).contains("file.txt") && text_of(file) == "new"
+    }
+}
+
+fn cmd(line: str) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } { std.sys.Process.run(std.sys.shell_command(line))?.stdout.trim().clone() }
+
+@target(os: "windows")
+test "Windows: rights and data beside the text" {
+    provide { std.sys.Host, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let (file, safe) = put_down(t, "old")?
+        let _ = cmd("icacls \"$file\" /grant *S-1-1-0:(R)")?
+        let before = cmd("icacls \"$file\"")?
+        assert way(again(file, "new", safe)) == .Some(.Renamed)
+        assert cmd("icacls \"$file\"")? == before && text_of(file) == "new"
+        let _ = cmd("echo mark> \"$file:zone\"")?
+        assert way(again(file, "newer", safe)) == .Some(.InPlace)
+        assert cmd("more < \"$file:zone\"")? == "mark" && text_of(file) == "newer"
+    }
+}
