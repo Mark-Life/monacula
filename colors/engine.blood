@@ -30,7 +30,6 @@ pub struct Engine {
     priv wide: u64 = 0
     /// The lexer stood still in this line: the line is plain and the next one starts anew.
     stuck: bool = false
-    /// For tests: a lower limit for the rounds.
     most: u64 = 4_294_967_295
     priv hand: Hand = .No
     priv only_translated: bool = false
@@ -52,14 +51,30 @@ pub fn Engine.new() -> Engine {
     Engine { m: move m }
 }
 /// For tools and tests: uses the translated lexer also where there is one written by hand.
-pub fn Engine.new_translated() -> Engine {
-    let e = Engine.new()
-    e.only_translated = true
-    e
+pub fn Engine.translated(e: Engine) -> Engine {
+    let r = e.fresh()
+    r.only_translated = true
+    r
 }
 /// A new one that lexes the same way.
-pub fn Engine.fresh(e: Engine) -> Engine { if e.only_translated { Engine.new_translated() } else { Engine.new() } }
+pub fn Engine.fresh(e: Engine) -> Engine {
+    let r = Engine.new()
+    r.only_translated = e.only_translated
+    r
+}
 pub fn Engine.memory(e: Engine) -> u64 { e.m.len() }
+
+/// An engine for `Code.work`: that of the core, or one of an add-on around it, which knows more languages.
+pub trait Lexer {
+    /// Lends the engine of the core.
+    fn lend(mut e: Self, f: (mut Engine) -> bool) -> bool;
+    fn more(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) from {};
+}
+
+impl Lexer for Engine {
+    fn lend(mut e: Engine, f: (mut Engine) -> bool) -> bool { f(mut e) }
+    fn more(mut m: [u8], mut g: monacula.colors.gen.G, _lang: u32) { monacula.colors.gen.hlPlain(mut m, mut g) }
+}
 
 fn Engine.ready(mut e: Engine, n: u64) {
     e.wide = if n > WIDEST { n } else { 0 }
@@ -88,6 +103,9 @@ fn Engine.refuel(mut e: Engine) { e.g.fuel = e.limit().to_u32() }
 
 /// For tools: the part of the allowed rounds that this line has taken, in thousandths.
 pub fn Engine.effort(e: Engine) -> u64 { (e.limit() - e.g.fuel.to_u64()) * 1000 / std.num.max(e.limit(), 1) }
+
+/// For tests: a lower limit for the rounds of each line.
+pub fn Engine.at_most(mut e: Engine, rounds: u64) { e.most = std.num.min(rounds, 4_294_967_295) }
 
 /// For tools: the lexer stood still in this line.
 pub fn Engine.gave_up(e: Engine) -> bool { e.stuck }
@@ -172,7 +190,10 @@ fn Engine.rewind(mut e: Engine) {
 
 /// Lexes on for about `bytes` bytes and adds the tokens to `out`. True when the line is done.
 /// It stops between two tokens of the outer language. A script inside HTML or a fence in Markdown runs to its end.
-pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
+/// Languages that are not in the core are plain. The engine of an add-on knows them, see `Lexer`.
+pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool { e.run_as<Engine>(bytes, mut out) }
+
+pub fn Engine.run_as<L: Lexer>(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
     if e.wide > 0 {
         push(NONE, e.wide, mut out)
         e.wide = 0
@@ -184,7 +205,7 @@ pub fn Engine.run(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
     if !resumed { e.begin() }
     let whole = bytes >= e.size || !can_pause(e.lang)
     e.g.liveLimit = if whole { 0x7fff_ffffu32 } else { e.g.ptr + std.num.max(bytes, 1).to_u32() }
-    if e.size > 0 { monacula.colors.gen.streamChunk(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
+    if e.size > 0 { monacula.colors.gen.streamChunk<L>(mut e.m, mut e.g, e.lang.id, if e.before == START && !resumed { 1 } else { 0 }) }
     if e.g.fuel == 0 {
         e.give_up(mut out)
         return true
@@ -210,12 +231,10 @@ fn Engine.give_up(mut e: Engine, mut out: Vec<Token>) {
 priv fn Engine.forget(mut e: Engine) {
     let lang = e.lang
     let most = e.most
-    let only_translated = e.only_translated
     let hand = e.hand
-    e = Engine.new()
+    e = e.fresh()
     e.lang = lang
     e.most = most
-    e.only_translated = only_translated
     e.hand = hand
     if hand != .No { e.load([], true) }
     e.stuck = true

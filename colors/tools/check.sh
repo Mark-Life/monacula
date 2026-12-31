@@ -6,10 +6,12 @@ tools=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
 find "$work" -name '*.blood' -type f -delete
-mkdir -p "$work/colors/gen" "$work/checker"
+mkdir -p "$work/colors/gen" "$work/languages/gen" "$work/checker"
 cp "$tools"/../*.blood "$work/colors/"
 cp "$tools"/../gen/*.blood "$work/colors/gen/"
+cp "$tools"/../../languages/*.blood "$work/languages/"
+cp "$tools"/../../languages/gen/*.blood "$work/languages/gen/"
 cp "$tools"/checker/*.blood "$work/checker/"
-echo 'Workspace { members: ["colors", "checker"] }' > "$work/workspace.blood"
+echo 'Workspace { members: ["colors", "languages", "checker"] }' > "$work/workspace.blood"
 cd "$work/checker"
 BLOOD_DB="${BLOOD_DB:-$work.db}-check" blood build -o "$work/check"

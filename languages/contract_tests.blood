@@ -1,0 +1,105 @@
+/// The add-on plugged into the engine of the core.
+namespace monacula.languages.contract
+
+priv fn lang(name: str) -> monacula.colors.Lang { monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN }
+
+priv fn line(mut e: monacula.languages.Engine, name: str, text: [u8], step: u64) -> Vec<monacula.colors.Token> {
+    e.core.open(monacula.colors.States.new(), lang(name), monacula.colors.START, text.len)
+    e.core.put(text)
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(step, mut tokens) {}
+    tokens
+}
+
+/// `n` times `part`, then `end`.
+priv fn deep(part: str, n: u64, end: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for _ in 0..n { b.push_str(part) }
+    b.push_str(end)
+    b
+}
+
+/// The tokens of each line.
+priv fn counts<E: monacula.colors.Lexer>(name: str, lines: [str]) -> Vec<u64> {
+    let e = monacula.colors.Engine.new()
+    let s = monacula.colors.States.new()
+    let state = monacula.colors.START
+    let r: Vec<u64> = []
+    for text in lines {
+        e.open(s, lang(name), state, text.len())
+        e.put(std.bytes.of_str(text))
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run_as<E>(std.u64.MAX, mut tokens) {}
+        state = e.close(mut s)
+        r.push(tokens.len())
+    }
+    r
+}
+
+test "a language of the add-on is plain in the core and in color with the add-on, also inside Markdown" {
+    let code = "const x: u8 = 1;\n"
+    assert counts<monacula.colors.Engine>("zig", [code.clone()]) == [1]
+    assert counts<monacula.languages.Engine>("zig", [code.clone()])[0] > 5
+    let text = ["```zig\n", code.clone(), "```\n", "```rust\n", code.clone(), "```\n"]
+    let core = counts<monacula.colors.Engine>("markdown", text)
+    let all = counts<monacula.languages.Engine>("markdown", text)
+    assert core[1] == 1 && all[1] > 5 && core[4] > 5
+    assert core[2] == all[2] && core[3] == all[3]
+}
+
+test "every language ends when it is out of rounds, and the engine goes on" {
+    let e = monacula.languages.Engine.new()
+    let text = deep("<a b={`x$${[1, '2', /re/g]}` /* c */}> @if (a) { \"d\" } #{e} (* f *) ", 40, "z\n")
+    let stuck: u64 = 0
+    for name in monacula.colors.gen.LANGS {
+        e.core.at_most(std.u64.MAX)
+        let fresh = line(mut e, name, text, std.u64.MAX)
+        for most in [0u64, 1, 3, 10, 40, 200, 900] {
+            e.core.at_most(most)
+            let sum: u64 = 0
+            for t in line(mut e, name, text, 300) { sum += t.len() }
+            assert sum == text.len() - 1
+            if e.core.gave_up() { stuck += 1 }
+        }
+        e.core.at_most(std.u64.MAX)
+        assert line(mut e, name, text, std.u64.MAX) == fresh
+    }
+    assert stuck > monacula.colors.gen.LANGS.len
+}
+
+test "a directive inside more than 512 open tags is text and ends" {
+    let e = monacula.languages.Engine.new()
+    for end in [" @try", " @try { a }", "@if (a) { <b>c</b> }", " finally {", " @try <i>x</i></li></li>"] {
+        let text = deep("<li>N", 512, end)
+        let whole = line(mut e, "tsrx", text, std.u64.MAX)
+        assert whole.len() > 1000 && line(mut e, "tsrx", text, 5) == whole
+    }
+    let tokens = line(mut e, "tsrx", deep("<li>N", 512, " @try"), std.u64.MAX)
+    let last = tokens[tokens.len() - 1]
+    assert last.kind().name() == "text.jsx" && last.len() == 6
+}
+
+test "fixed form Fortran gives one answer, however small the steps" {
+    let e = monacula.languages.Engine.new()
+    for text in ["C     fixed-form comment starts with C in column one\nC this must stay a comment\n      program demo\n      integer i", "      call out(important, 'text', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)  sequence", "a = b !note\n@media (min-width: 64px) {a\\bash\nset -euo\n# usage: build.sh <target>\ntarget=\"$$nfirst: ', '"] {
+        let b = std.bytes.of_str(text)
+        let whole = line(mut e, "fortran-fixed-form", b, std.u64.MAX)
+        assert whole.len() > 1
+        for step in [1u64, 7, 60] { assert line(mut e, "fortran-fixed-form", b, step) == whole }
+    }
+}
+
+test "a comment stays open after quotes inside it" {
+    let e = monacula.languages.Engine.new()
+    let s = monacula.colors.States.new()
+    let first = std.bytes.of_str("(*\"\"\"\"\"\"\n")
+    e.core.open(s, lang("fsharp"), monacula.colors.START, first.len())
+    e.core.put(first)
+    let tokens: Vec<monacula.colors.Token> = []
+    while !e.run(std.u64.MAX, mut tokens) {}
+    let state = e.core.close(mut s)
+    e.core.open(s, lang("fsharp"), state, 1)
+    e.core.put(std.bytes.of_str("e"))
+    while !e.run(std.u64.MAX, mut tokens) {}
+    assert tokens.len() == 2 && tokens[0].kind().name() == "comment" && tokens[1].kind().name() == "comment"
+}
