@@ -10,7 +10,7 @@ const OF_MAC: Record<string, [string, boolean]> = {
   ArrowLeft: ['Home', false], ArrowRight: ['End', false], ArrowUp: ['Home', true], ArrowDown: ['End', true],
 }
 const SIGNS: Record<string, string> = { Equal: '=', Minus: '-', BracketLeft: '[', BracketRight: ']' }
-const CMD = 1, SHIFT = 2, OPTION = 4
+const CMD = 1, SHIFT = 2
 
 export type Key = { code: number, mods: number }
 
@@ -26,7 +26,7 @@ export function keyOf(e: KeyboardEvent): Key | undefined {
     const [key, all] = OF_MAC[e.key]
     return { code: CODES[key], mods: shift | (all ? CMD : 0) }
   }
-  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | (word ? (mac ? OPTION : CMD) : 0) }
+  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | (word ? CMD : 0) }
   const letter = e.key.toLowerCase()
   if (cmd && (letter === 'a' || letter === 'z' || letter === 'y')) return { code: letter.charCodeAt(0), mods: CMD | shift }
   // Ctrl and T, L or F belong to the browser: here Alt, on a Mac Control.
