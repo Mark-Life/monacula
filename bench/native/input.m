@@ -209,6 +209,31 @@ static void check(void) {
     wheel(x, 200, 2, 0, 0, true); nap(0.3); printf("C\tnote\twheel, two notches down\ttop %.1f\n", seen.top);
 }
 
+// VIEW=changes with docs/sample/before/queue.ts and docs/sample/queue.ts, side by side. See bench/changes.blood for what `seen` and `places` hold.
+static void check_changes(void) {
+    double row = places.row, head = round(row * 1.8), top = BAR + head, x = places.file + 50;
+    uint64_t high = seen.len;
+    expect("the first change is the current one or none is", high, 0, seen.caret);
+    wheel(x, 200, 60, 1, 0, false); wheel(x, 200, 40, 2, 0, false); expect_top("trackpad down", 100);
+    wheel(x, 200, -1000, 0, 2, false); expect_top("stops at the start", 0);
+    swipe(x, 200, 200, 0, 0, 2, false); expect_left("no way sideways while all lines fit", 0, true);
+    key(2, @"d", NSEventModifierFlagCommand, false); nap(0.12); expect("one column has more rows", seen.len, 0, seen.caret); bad += seen.len <= high;
+    key(2, @"d", NSEventModifierFlagCommand, false); expect("side by side again", high, 0, seen.caret);
+    press(places.editor - 5 * places.cell, top + 1.5 * row, 1); nap(0.12); printf("C\t%s\ta click on a number\tline %llu\n", places.lines == 2 ? "ok" : "BAD", places.lines); bad += places.lines != 2;
+    mouse(NSEventTypeLeftMouseDown, places.file + 1, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseDragged, places.file + 3 * places.cell, top + 1.5 * row, 1); nap(0.03);
+    mouse(NSEventTypeLeftMouseDragged, places.file + 6 * places.cell, top + 1.5 * row, 1); mouse(NSEventTypeLeftMouseUp, places.file + 6 * places.cell, top + 1.5 * row, 1); expect("a drag selects in one half", high, 6, seen.caret);
+    nap(0.5);
+    press(places.file + 20 * places.cell, top + 23.5 * row, 1); expect("a click on a bar opens its 4 lines", high + (uint64_t)(3 * row), seen.anchor, seen.caret);
+    nap(0.5);
+    press(2 * places.cell, BAR + head / 2, 1); nap(0.12); expect("a click on the head closes the file", seen.len, seen.anchor, seen.caret); bad += seen.len > 2 * head;
+    nap(0.5);
+    press(2 * places.cell, BAR + head / 2, 1); expect("and opens it", high + (uint64_t)(3 * row), seen.anchor, seen.caret);
+    uint64_t was = seen.caret;
+    arrow(125, NSDownArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); printf("C\t%s\tnext change\trow %llu, before %llu\n", seen.caret > was ? "ok" : "BAD", seen.caret, was); bad += seen.caret <= was;
+    arrow(125, NSDownArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); was = seen.caret;
+    arrow(126, NSUpArrowFunctionKey, NSEventModifierFlagOption); nap(0.12); printf("C\t%s\tthe change before\trow %llu, before %llu\n", seen.caret < was ? "ok" : "BAD", seen.caret, was); bad += seen.caret >= was;
+}
+
 // Only our own window. The call is out of the SDK, but still there.
 static void shot(const char *png) {
     typedef CGImageRef (*Take)(CGRect, uint32_t, uint32_t, uint32_t);
@@ -256,7 +281,7 @@ void *drive(void *unused) {
         });
         nap(1.0);
         char *plan = strdup(NSProcessInfo.processInfo.arguments[1].UTF8String), *one;
-        if (!strcmp(plan, "check")) check();
+        if (!strcmp(plan, "check")) { if (getenv("VIEW")) check_changes(); else check(); }
         else if (!strncmp(plan, "shot ", 5)) shot(plan + 5);
         else {
             // macOS gives no shown time for the first frame we watch.
