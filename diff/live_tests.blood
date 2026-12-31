@@ -116,6 +116,33 @@ test "a key in a very large change is only counted, and refresh puts it right" {
     check_rows(d, old, new)
 }
 
+test "with long lines only the edited ones are looked at, and one that is too long is only counted" {
+    let a = number(80)
+    let wide: Vec<u8> = Vec.filled(600_000, 'x')
+    for i in 0..80u64 { a[i].push_bytes(wide.view_of()[0..if i == 40 { 600_000 } else { 20_000 }]) }
+    let old = text(a)
+    let new = text(a)
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    for k in 0..60u64 {
+        let seed = k * 17 + 1
+        let at = new.line(next(mut seed, 40)).from + next(mut seed, 9)
+        let e = new.edit(monacula.text.Range { from: at, to: at + next(mut seed, 30_000) }, if k % 2 == 0 { "a\nb" } else { "c" })
+        assert d.edited(old, new, e.change) && !d.is_rough()
+        check_rows(d, old, new)
+        if k % 3 > 0 {
+            let back = new.undo(e.undo)
+            assert d.edited(old, new, back.change)
+            check_rows(d, old, new)
+        }
+    }
+    let at = new.line_of(new.len() - 900_000)
+    let e = new.edit(monacula.text.Range { from: new.line(at).from, to: new.line(at).from }, "z")
+    assert !d.edited(old, new, e.change) && d.is_rough()
+    check_rows(d, old, new)
+    d.refresh(old, new)
+    assert !d.is_rough() && d.blocks() == monacula.diff.Diff.of(old, new, monacula.diff.Options {}).blocks()
+}
+
 /// Like `check_rows` while the end is open: rows still count all lines once.
 priv fn check_open(d: monacula.diff.Diff, old: monacula.text.Text, new: monacula.text.Text) {
     let a: u64 = 0

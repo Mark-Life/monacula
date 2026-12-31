@@ -5,6 +5,8 @@ namespace monacula.diff
 priv const NEAR: u64 = 32
 /// An edit that needs more lines than this only updates the counts; `refresh` does the rest.
 priv const MOST: u64 = 8_000
+/// The same in bytes. When only the equal lines around are too large, the edited lines are looked at alone.
+priv const HEAVY: u64 = 1_048_576
 /// Where changes lie close together, the next equal lines after so many lines on one side end the look.
 priv const REACH: u64 = 500
 
@@ -196,16 +198,27 @@ fn Diff.renew(mut d: Diff, part: Block, blocks: [Block], found: Found, first: u6
 }
 
 /// Call this after each edit of the new text, with what the edit gave. True: the diff is as good as a new one near the edit.
-/// False: the edit lies in a very large change. The rows are right, but call `refresh` when there is time.
+/// False: the edit lies in a very large change or a very long line. The rows are right, but call `refresh` when there is time.
 pub fn Diff.edited(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, change: monacula.text.Change) -> bool {
     let at = d.recount(change)
     let near = d.around(at)
-    if near.old_len + near.new_len > MOST {
+    if is_heavy(old, new, near) { near = at }
+    if is_heavy(old, new, near) {
         d.rough = true
         return false
     }
     d.adopt(near, d.find_in(old, new, near))
     true
+}
+
+fn is_heavy(old: monacula.text.Text, new: monacula.text.Text, x: Block) -> bool {
+    x.old_len + x.new_len > MOST || size(old, x.old, x.old_len) + size(new, x.new, x.new_len) > HEAVY
+}
+
+fn size(t: monacula.text.Text, from: u64, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let r = lines_range(t, from, n)
+    r.to - r.from
 }
 
 /// The edited lines become one change together with the changes they touch. This gives its place.

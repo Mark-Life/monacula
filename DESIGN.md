@@ -222,7 +222,7 @@ two texts ──> find ──> blocks, pairs ──> Diff (tree of rows) ──>
 3. **In a look** each line gets a number: a hash table, and the bytes are always compared. Lines the other side does not have are changed for sure and leave the search.
 4. **Anchors.** Lines that occur once on each side, the longest rising chain of them, and the same again between two of them (patience diff, by Bram Cohen).
 5. **Without anchors** the greedy search from both ends (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986). After at most 1,000 rounds, fewer in large ranges, it takes the farthest point and goes on from there. So time grows with the size of the texts, not with its square. The answer stays right but can be larger.
-6. **Tidy.** A block of only added or only removed lines slides to the best border: after an empty line, at little indent, not before a closing bracket. If it can touch the next block, they become one. In a rewrite, one or two equal lines of brackets between two large blocks join them.
+6. **Tidy.** A block of only added or only removed lines slides to the best border: after an empty line, at little indent. It does not start at a closing bracket, `/>`, `</` or the word `end`. If it can touch the next block, they become one. In a rewrite, one or two equal lines of brackets between two large blocks join them.
 
 These rules are our own, and so is all the code. Nothing comes from git's xdiff.
 
@@ -232,7 +232,7 @@ Why anchors: the same code with and without step 4, on 2,496 changed files from 
 |---|---:|---:|
 | Myers only | 337,207, 23,084, 321 ms | 106,827, 12,807, 47 ms |
 | Anchors, then Myers | 327,073, 21,069, 109 ms | 107,001, 12,751, 46 ms |
-| The same, at most 1,000 rounds (used) | 327,203, 21,049, 56 to 67 ms | 107,003, 12,750, 42 to 45 ms |
+| The same, at most 1,000 rounds (used) | 327,203, 21,049, 56 to 70 ms | 107,003, 12,750, 42 to 48 ms |
 | `git diff`, default | 336,673, 22,702 | 109,804, 12,994 |
 | `git diff --patience` | 327,017, 21,089 | 106,934, 12,777 |
 | `git diff --histogram` | 331,365, 20,281 | 107,296, 12,632 |
@@ -245,7 +245,7 @@ Blood's `diff` is 1.5 to 2.5 times faster where many lines differ, and about 9 t
 
 ### Inside a line
 
-- `marks` cuts two lines into words (or characters) and uses the same search. Equal ends come off first. If more than 4 KB are left, they get one mark, so a very long line costs one pass over its bytes.
+- `marks` cuts two lines into words (or characters) and uses the same search. Equal ends come off first. If more than 4 KB are left, they get one mark, so a very long line costs one pass over its bytes. Below that the search has at most about 64,000 steps, so it is exact for about 350 words or characters in both lines together, and only good for more.
 - One blank or sign between two replaced parts joins them. Lines with less than a quarter in common get no marks (`alike` is false).
 - **Pairs.** For each block, a table finds the pairs of like lines with the highest sum of likeness, in order. Likeness: shared groups of three bytes, as 256 bits a line, from the first 200 bytes. A block with over 4,096 old times new lines has no table: lines pair by place.
 
@@ -262,8 +262,10 @@ One tree from `text`, with three sums: old lines, new lines, rows. Items are equ
 
 `edited` looks at 32 equal lines on both sides of the edit, and at changes that lie closer. It replaces only changes that differ, so no other row moves, opens or closes.
 
+- **Long lines.** If those lines hold over 1 MB on both sides together, it looks at the edited lines only, without the equal ones around.
+
 - **A new diff may differ.** Equal lines can be matched in more than one way, and the edit sees only its surroundings. In 112,500 random edits 9% had other blocks than a new diff, with 0.5% more changed lines in all. Each was right. `refresh` gives what a new diff gives, and leaves equal parts alone.
-- **A change of over 8,000 lines** is only counted while you type in it, and `edited` gives false. Rows and numbers are right. Call `refresh` when there is time.
+- **A change of over 8,000 lines, or of over 1 MB** (both sides together, so a line of over 0.5 MB) is only counted while you type in it, and `edited` gives false. Rows and numbers are right. Call `refresh` when there is time.
 
 ### Streams
 
@@ -272,27 +274,29 @@ One tree from `text`, with three sums: old lines, new lines, rows. Items are equ
 - A match far below needs proof: skipped old lines may be at most three times the equal lines that follow, plus the new lines before them.
 - The line that still grows counts as equal while the old line starts with it.
 - `finish` makes the diff equal to a new one, in a test for each of 120 random streams. Until then blocks near the end may change.
+- Most calls take about a microsecond, but one that looks at a long unsettled end takes longer. Where nearly all lines are alike and few match in order, one call took 76 ms: 50,000 lines of 2 kinds, pieces of 20 bytes. For such texts call `grow` outside the drawing thread.
 
 ### Patches
 
 - `Reader` takes a patch in any pieces, down to one byte, and shows a line while it still arrives.
 - It reads several files, new, deleted, renamed and copied files, modes, names in quotes, CR LF, plain `diff -u`. Binary and combined (`diff --cc`) files are marked and not read.
-- Damage marks the file `Broken` and keeps the lines before it. The next file is read as usual.
+- Damage marks the file `Broken` and keeps the lines before it. The next file is read as usual. A line right after a full hunk that the hunk does not count is damage too; `-- `, the signature of a mail, is not.
+- **Limit the size of patches from strangers.** On a hostile patch memory is many times its size: about 0.9 KB for each file without lines, about 4 KB for each with some.
 - `write_patch` writes what `git apply` takes. It does not write binary files.
 
 ### Measured
 
-AMD EPYC 9645 (shared), Linux, Blood 0.0.28, 31 Dec 2026. Texts are Blood source files put together. Ours: texts in memory, three runs of 7 rounds, lowest and highest median. Git 2.47.3: `git diff --no-index --numstat`, median of 5, less 2.7 ms for two empty files. Git's time holds reading the files too. imara-diff 0.2.0 (Rust, Apache-2.0): in memory, histogram and its clean-up, median of 7. Milliseconds:
+AMD EPYC 9645 (shared), Linux, Blood 0.0.28, 31 Dec 2026. Texts are Blood source files put together. Ours: texts in memory, three runs of 7 rounds (six for the first row), lowest and highest median. Git 2.47.3: `git diff --no-index --numstat`, median of 5, less 2.7 ms for two empty files. Git's time holds reading the files too. imara-diff 0.2.0 (Rust, Apache-2.0): in memory, histogram and its clean-up, median of 7. Milliseconds:
 
 | Text | `compare` | git | imara-diff | Blood's `diff` |
 |---|---:|---:|---:|---:|
-| 100,000 lines, 3 changed | 0.18 to 0.19 | 67 | 22 | 0.13 to 0.17 |
-| 100,000 lines, 10,000 of them other code | 4.4 to 5.1 | 70 | 19 | 2.8 to 3.2 |
-| 1,000,000 lines (50 MB), 1,000 changes | 18 to 19 | 907 | 428 | 154 to 168 |
-| 1,000,000 lines, a blank added to 30% | 459 to 492 | 1,097 | 587 | 212 to 225 |
-| 500,000 lines, each one changed | 89 to 100 | 437 | 119 | 41 to 44 |
-| Noise: 300,000 lines of 31 kinds | 198 to 236 | 1,714 | not run | 16 to 19 |
-| Noise: 1,000,000 lines of 2 kinds | 614 to 644 | not run | not run | 55 to 63 |
+| 100,000 lines, 3 changed | 0.17 to 0.26 | 67 | 22 | 0.13 to 0.19 |
+| 100,000 lines, 10,000 of them other code | 4.1 to 5.1 | 70 | 19 | 2.7 to 3.3 |
+| 1,000,000 lines (50 MB), 1,000 changes | 16 to 17 | 907 | 428 | 129 to 143 |
+| 1,000,000 lines, a blank added to 30% | 398 to 454 | 1,097 | 587 | 188 to 208 |
+| 500,000 lines, each one changed | 75 to 85 | 437 | 119 | 36 to 42 |
+| Noise: 300,000 lines of 31 kinds | 178 to 192 | 1,714 | not run | 14 to 16 |
+| Noise: 1,000,000 lines of 2 kinds | 541 to 580 | not run | not run | 46 to 49 |
 
 On noise Blood's `diff` gives up and replaces nearly all. On 200,000 lines of 2 kinds imara-diff's histogram took 16 s, so we stopped it there.
 
@@ -300,16 +304,18 @@ After opening, microseconds, median and slowest 1% (3,000 edits, highest of thre
 
 | What | 100,000 lines, one change | 10,000 lines rewritten | 1,000,000 lines, 1,000 changes |
 |---|---:|---:|---:|
-| Key at a random line | 15 / 42 | 16 / 489 | 13 / 33 |
-| Key at a random change | 5 / 18 | 248 / 505 | 14 / 31 |
-| 60 rows from anywhere | 0.2 / 0.3 | 0.4 / 1.1 | 0.7 / 1.4 |
-| The row of a line | 0.03 / 0.04 | 0.04 / 0.08 | 0.1 / 0.2 |
-| `marks` of one pair | - | 3 / 15 | 0.2 / 0.8 |
+| Key at a random line | 14 / 29 | 15 / 429 | 15 / 30 |
+| Key at a random change | 6 / 16 | 222 / 457 | 16 / 32 |
+| 60 rows from anywhere | 0.1 / 0.2 | 0.6 / 2.7 | 0.6 / 1.1 |
+| The row of a line | 0.02 / 0.03 | 0.05 / 0.2 | 0.1 / 0.1 |
+| `marks` of one pair | - | 3 / 14 | 0.2 / 0.6 |
 
-- The 100,000 lines as a stream in pieces of 20 bytes: 0.8 us a piece, slowest 1% 23 us, `finish` 0.8 ms (one run).
-- The largest real patch we made, Blood 0.0.20 to 0.0.28: 149 MB, 6,556 files, 2.9 million lines. Read whole or in pieces of 64 KB in 0.37 to 0.44 s, in pieces of 100 bytes in 0.73 to 0.91 s. Added and removed lines equal git's own count.
+- The 100,000 lines as a stream in pieces of 20 bytes: 0.8 us a piece, slowest 1% 23 us, `finish` 0.7 ms (one run).
+- Worst cases we made, one run: `marks` of two lines of 4,000 random bytes 1.3 to 1.7 ms, slowest 2.1 ms (a screen of 60 such pairs: about 0.1 s); of 200 random letters 0.3 ms. A key in one of 40 lines of 150 KB: slowest 0.9 ms, and only counted once the changed lines pass 1 MB. A key in a line of 20 MB: only counted, slowest 11 us; in a short line beside it 4 us, slowest 20 us.
+- Hostile patches, one run: 200,000 header lines without a hunk (3.6 MB) 85 ms and 177 MB; 200,000 files with one changed line each 0.7 s and 758 MB.
+- The largest real patch we made, Blood 0.0.20 to 0.0.28: 149 MB, 6,556 files, 2.9 million lines. Read whole or in pieces of 64 KB in 0.27 to 0.40 s, in pieces of 100 bytes in 0.62 to 0.79 s. Peak memory 373 MB whole, with the patch itself in it, and 403 MB in pieces. Added and removed lines equal git's own count.
 
-Not measured: Mac, memory.
+Not measured: Mac, memory of a `Diff`.
 
 ## Themes
 
@@ -468,13 +474,13 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 148 pass on Linux. Not run on the Mac with the lexers written by hand |
+| `tools/test.sh` | 153 pass on Linux. Not run on the Mac with the lexers written by hand |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
 | Patches of real changes, by a program that is not in this repo | 2,496 changed files from Pierre's history and 1,974 from Blood's: `git apply` gives the right file for all |
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |
-| 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added |
+| 17 places in `diff` broken on purpose, by hand | 13 fail a test. Three change nothing that can be seen. For the last one (the limit for unlike lines) a test was added. 10 more in code changed later: each fails a test |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |

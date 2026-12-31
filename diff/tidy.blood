@@ -43,11 +43,11 @@ fn slide(d: [u8], l: Lines, ids: Vec<u32>, x: Block, at: u64, len: u64, up: u64,
     if ups + downs == 0 { return x }
     let best = at + downs
     if ups == up && at - ups > 0 && x.old > ups { best = at - ups } else if downs < down || at + len + downs == l.count() {
-        let least = cost(d, l, best) + cost(d, l, best + len)
+        let least = cost(d, l, best, true) + cost(d, l, best + len, false)
         let k = best
         while k > at - ups {
             k -= 1
-            let c = cost(d, l, k) + cost(d, l, k + len)
+            let c = cost(d, l, k, true) + cost(d, l, k + len, false)
             if c < least {
                 least = c
                 best = k
@@ -58,9 +58,9 @@ fn slide(d: [u8], l: Lines, ids: Vec<u32>, x: Block, at: u64, len: u64, up: u64,
 }
 
 /// How bad a border just before line `i` is. Good: the ends of the text, after an empty line, at little indent.
-/// Bad: before a closing bracket.
+/// A bad start: a closing bracket. As an end it is good: the block is then the last part inside the brackets.
 @overflow(wrap)
-fn cost(d: [u8], l: Lines, i: u64) -> i64 {
+fn cost(d: [u8], l: Lines, i: u64, start: bool) -> i64 {
     if i == 0 || i == l.count() { return -20 }
     let here = l.at(d, i)
     let before = l.at(d, i - 1)
@@ -68,7 +68,7 @@ fn cost(d: [u8], l: Lines, i: u64) -> i64 {
     if is_empty(before) { c -= 12 }
     if is_empty(here) { return c - 6 }
     c += std.num.min(indent(here), 60).to_i64()
-    if closes(here) { c += 9 }
+    if start && closes(here) { c += 9 }
     c
 }
 
@@ -88,8 +88,12 @@ fn is_empty(line: [u8]) -> bool { first(line) == line.len }
 
 fn closes(line: [u8]) -> bool {
     let r = line[first(line)..]
-    r.len > 0 && (r[0] == '}' || r[0] == ')' || r[0] == ']' || std.bytes.starts_with(r, "</") || std.bytes.starts_with(r, "end"))
+    if r.len == 0 { return false }
+    r[0] == '}' || r[0] == ')' || r[0] == ']' || std.bytes.starts_with(r, "</") || std.bytes.starts_with(r, "/>") || is_end(r)
 }
+
+/// The word `end`, but not a name such as `endpoint` and not the key in `end: 5`.
+fn is_end(r: [u8]) -> bool { std.bytes.starts_with(r, "end") && (r.len == 3 || !(is_word(r[3]) || r[3] == ':')) }
 
 /// In a rewrite, single brackets and empty lines that happen to be equal only cut the text to pieces: they join the blocks around them.
 @overflow(wrap)

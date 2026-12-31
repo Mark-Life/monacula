@@ -72,7 +72,7 @@ let _ = d.expand(row, 20, .Top)                                      // open a f
 d.restyle(.Two, 3)                                                   // side by side, 3 lines around a change
 
 let e = new.edit(range, bytes)                                       // the new side can be edited
-if !d.edited(old, new, e.change) { ... }                             // false: call d.refresh(old, new) when there is time
+if !d.edited(old, new, e.change) { ... }                             // very large change or line: call d.refresh(old, new) when there is time
 
 let d = monacula.diff.Diff.stream(old, monacula.diff.Options {})     // the new text arrives in pieces
 let _ = new.push(bytes)

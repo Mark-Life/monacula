@@ -159,6 +159,49 @@ test "a plain patch of two files without git" {
     assert sum_up(monacula.diff.read_patch(p, monacula.diff.Options {})) == "x/a.c>y/a.c -+\nq>q g5+\n"
 }
 
+priv fn read_by(p: [u8], size: u64, options: monacula.diff.Options) -> Vec<monacula.diff.File> {
+    let r = monacula.diff.Reader.new(options)
+    let at: u64 = 0
+    while at < p.len {
+        r.push(p[at..std.num.min(p.len, at + size)])
+        at += size
+    }
+    r.finish()
+    r.into_files()
+}
+
+priv fn check_same(a: [monacula.diff.File], b: [monacula.diff.File]) {
+    assert sum_up(a) == sum_up(b)
+    for i in 0..a.len {
+        assert a[i].diff.rows() == b[i].diff.rows() && a[i].diff.blocks() == b[i].diff.blocks()
+        assert a[i].old.lines() == b[i].old.lines() && a[i].new.lines() == b[i].new.lines()
+    }
+}
+
+test "hunks that touch give the same rows whole and in pieces" {
+    let p = "--- a/q\n+++ b/q\n@@ -1,2 +1,2 @@\n one\n two\n@@ -3,3 +3,3 @@\n three\n four\n-five\n+FIVE\n@@ -6 +6 @@\n-six\n+SIX\n@@ -7 +7 @@\n seven\n"
+    let whole = monacula.diff.read_patch(p, monacula.diff.Options {})
+    assert sum_up(whole) == "q>q ====-+-+=\n"
+    for size in 1..p.len() { check_same(read_by(p, size, monacula.diff.Options {}), whole) }
+}
+
+test "names without a/ and b/, and lines in a merge that look like names" {
+    let add = "diff --git a/new a/new\nnew file mode 100644\n--- /dev/null\n+++ a/new\n@@ -0,0 +1 @@\n+x\n"
+    let del = "diff --git a/old a/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    assert sum_up(monacula.diff.read_patch("$add$del", monacula.diff.Options {})) == ">a/new +\na/old> -\n"
+    let merge = "diff --cc n.md\nindex 1,2..3\n--- a/n.md\n+++ b/n.md\n@@@ -1,2 -1,2 +1,2 @@@\n--- old item\n+++ new item\n--- old item\n+++ new item\n@@ -1 +1 @@\n"
+    assert sum_up(monacula.diff.read_patch("$merge$add", monacula.diff.Options {})) == "n.md>n.md combined \n>a/new +\n"
+}
+
+test "a line after a full hunk is damage, the signature of a mail is not" {
+    let p = "--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n"
+    for more in ["+c\n", "-d\n", " e\n", "\\ No newline at end of file\n+c\n"] {
+        let files = monacula.diff.read_patch("$p$more$p", monacula.diff.Options {})
+        assert files.len() == 2 && files[0].body == .Broken && files[0].diff.rows() == 2 && files[1].body == .Lines
+    }
+    for more in ["-- \n2.47.3\n", "--\n", "\n+c\n", "Only in x: c\n"] { assert sum_up(monacula.diff.read_patch("$p$more", monacula.diff.Options {})) == "y>y -+\n" }
+}
+
 test "damage is marked, and the next file is read" {
     let next_file = "diff --git a/z b/z\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n-a\n+b\n"
     let bad: [str; 7] = ["@@ -1,9 +1,9 @@\n a\n", "@@ -1 +1 @@\n?\n", "@@ -1,99999999999999999999999 +1 @@\n-a\n", "@@ -5 +5 @@\n-a\n+b\n@@ -2 +2 @@\n-a\n+b\n", "@@ -0,1 +0,1 @@\n-a\n+b\n", "@@ -1\n", "@@ -,1 +1 @@\n"]
@@ -169,7 +212,7 @@ test "damage is marked, and the next file is read" {
     assert monacula.diff.read_patch("@@ -1 +1 @@\n-a\n+b\n+++ q\n\\ No\n", monacula.diff.Options {}).is_empty()
 }
 
-test "torn and mixed patches never trap" {
+test "torn and mixed patches never trap, and pieces change nothing" {
     let whole = std.bytes.of_str(REAL)
     let words: [str; 14] = ["diff --git ", "--- ", "+++ ", "@@ -", "@@ -1,2 +1,2 @@\n", "\\", "\n", "\"", "\"a/", "\r", "@@ -18446744073709551615,18446744073709551615 +1 @@\n", "rename from \"\\", "GIT binary patch\n", "diff --cc "]
     let seen: u64 = 0
@@ -183,13 +226,11 @@ test "torn and mixed patches never trap" {
             if next(mut seed, 2) == 0 { p.push_bytes(std.bytes.of_str(words[next(mut seed, 14)])) }
         }
         for _ in 0..next(mut seed, 4) { if p.len() > 0 { p[next(mut seed, p.len())] = next(mut seed, 256).to_u8() } }
-        let r = monacula.diff.Reader.new(monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } })
-        let cut = next(mut seed, p.len() + 1)
-        r.push(p.view_of()[0..cut])
-        r.push(p.view_of()[cut..])
-        r.finish()
-        seen += r.files().len
-        for f in r.files() {
+        let options = monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } }
+        let files = read_by(p, 1 + next(mut seed, if k % 3 == 0 { 12 } else { 400 }), options)
+        check_same(files, monacula.diff.read_patch(p, options))
+        seen += files.len()
+        for f in files {
             let n: u64 = 0
             f.diff.each(0) { row =>
                 assert f.diff.row(n) == row
