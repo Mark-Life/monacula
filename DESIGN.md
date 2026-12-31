@@ -7,8 +7,9 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 ```
 demo ──> view ──> code ──> text      (tree, pieces, undo)
-          │         └────> colors    (lexers, states, tokens, themes)
-          └──> ui
+ │        │         └────> colors    (lexers, states, tokens, the theme value and two themes)
+ │        └──> ui            ▲
+ └──> themes, zed-theme ─────┘       (add-ons: nothing in the core knows them)
 ```
 
 | Folder | Package | May use | Never |
@@ -17,6 +18,8 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `colors` | `monacula.colors`, `monacula.colors.gen` | `std` | caps, FFI, `text` |
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
+| `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
+| `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui` | - |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -31,6 +34,8 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
 | `colors.States`, `StateId` | The lexer states of one text, each stored once. Equal ids mean equal states |
 | `colors.Token` | 4 bytes: kind and length |
 | `code.Code` | A `Text` and its colors |
+| `colors.Theme` | An ink for each kind and a color for each part of a view |
+| `view.Look` | Font, size, line height, free space, line numbers, shape of the caret |
 | `view.Pane` | Scroll, size, selection, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
 ## One pass over a line
@@ -264,6 +269,48 @@ ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
 - Sideways, scrolling stops at the end of the widest line on screen, not of the whole text: the view does not know the other lines. Scrolling up or down never moves the text sideways.
 - Attach input handlers after the container closes. Inside it they do nothing.
 
+Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
+
+## Themes
+
+```
+page: kind, length ──┐
+Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
+```
+
+- **Tokens hold kinds, never colors.** A frame looks each color up. So another theme is only another argument to `view.read`: the next frame is all new, and no token changes. A test does it in a file of 100,000 lines and compares two frames.
+- **All colors are opaque.** See-through ones are laid over the ground when a theme is read. So a part looks the same whatever lies below, and a selection covers the line of the caret.
+- **A theme needs only two colors.** `Theme.plain` mixes all parts from the ground and the text color. The themes of the core and of both add-ons start there and set what they know.
+- **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
+- `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
+- The view does not use yet: marks for find, pairs of brackets, added and removed lines, errors and warnings. The theme has them, so themes need no second version later.
+- **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower.
+- **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
+- **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
+
+Zed's own fields that we have no place for are left out: more players, the look of the window, terminal colors.
+
+| Program with one code view, Linux | Bytes |
+|---|---:|
+| Before themes | 2,590,352 |
+| Now, no add-on | 2,592,392 |
+| Now, both add-ons named as dependencies, not used | 2,592,392 |
+| Dracula in place of the dark theme | 2,588,776 |
+| All 71 by name | 2,630,024 |
+| The reader for Zed files | 2,709,976 |
+
+| Another theme in the demo, 100,032 lines of TypeScript open, Linux, 3 runs of 40 switches | Microseconds |
+|---|---:|
+| Get the theme, ask all three panes for coloring work | 26 to 28 |
+| Describe and lay out the next frame, three panes | 442 to 445 |
+| The same frame while nothing changes | 305 to 314 |
+
+Not measured: the time to the screen. This machine has only a software GPU, and no window was opened.
+
+The richer view costs a little. One pane of 900 x 700 that scrolls, time to describe and lay out a frame, 10 runs of 3,500 frames each, taking turns with the version before: the fastest tenth of the frames went from 48.3 to 49.0 us (median of the runs). The medians swung from 51 to 72 us before and from 52 to 78 us now, because of other work on the machine, and say nothing. An earlier build of this version, on a calmer machine, had medians of 54.1 us against 52.6.
+
+One line of 2.3 MB with the caret near its end: 543 us a frame before, 520 us now (median of 5 runs taking turns), so no difference that can be told from noise. A block or an underline looks for the width of its character too and takes longer: not measured.
+
 Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, soft wrap, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
 
 ## Measured
@@ -384,7 +431,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 5 packages
+sh tools/test.sh    # blood test, all 7 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -393,7 +440,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 119 pass, on Linux and on the Mac |
+| `tools/test.sh` | 143 pass, on Linux and on the Mac |
+| Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
 | `tools/random`: edits, undo, streams, scroll, clicks, selection in all languages, three texts at a time with one engine, against a list of bytes and a lexer that goes line by line | @RANDOM@ |
 | `check twin`, lexers by hand against translated | 840,000 random texts, 5,137,568 lines, each after a text of another language in the same engine: all equal. The gate runs 35,000 |

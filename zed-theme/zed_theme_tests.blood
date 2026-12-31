@@ -1,0 +1,123 @@
+/// Real files of Zed themes, then the same files damaged. Origin and licenses: samples/NOTICE.md
+namespace monacula.zed_theme.tests
+
+/// Tests run in the folder of the workspace.
+fn load(name: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("zed-theme/samples/$name.json") catch { _ => [] } }
+
+priv fn read(json: [u8]) -> Vec<monacula.colors.Theme> { monacula.zed_theme.read(json) catch { _ => [] } }
+
+fn ink(t: monacula.colors.Theme, kind: str) -> monacula.colors.Ink { t.ink(monacula.colors.Kind.named(kind) ?? monacula.colors.NONE) }
+
+fn hex(x: u32) -> monacula.colors.Rgb { .hex(x) }
+
+test "Dracula comes out as its file says" {
+    provide { std.sys.Host } {
+        let all = read(load("dracula"))
+        assert all.len() == 3
+        let t = all[0]
+        assert t.name == "Dracula" && t.dark && !all[2].dark
+        assert t.ground == hex(0x282a36) && t.text() == hex(0xf8f8f2) && t.caret == hex(0xbd93f9)
+        assert t.line == t.ground.mix(hex(0xc9a8f9), 0x33) && t.select == t.ground.mix(hex(0xbd93f9), 0x33)
+        assert ink(t, "keyword.control").color == hex(0xff79c6) && ink(t, "string").color == hex(0xf1fa8c)
+        assert ink(t, "variable.parameter") == monacula.colors.Ink { color: hex(0xffb86c), italic: true }
+        assert ink(t, "title").bold && !ink(t, "string").italic
+    }
+}
+
+test "One and Rosé Pine: names, both appearances, and no kind in the color of the ground" {
+    provide { std.sys.Host } {
+        let one = read(load("one"))
+        let pine = read(load("rose-pine"))
+        assert one.len() == 2 && one[0].name == "One Dark" && one[0].dark && one[1].name == "One Light" && !one[1].dark
+        assert pine.len() == 1 && pine[0].name == "Rosé Pine"
+        one.append_move(move pine)
+        for t in one {
+            for k in 0..monacula.colors.Kind.count() { assert t.ink(monacula.colors.Kind.at(k)).color != t.ground }
+            for c in [t.text(), t.select, t.caret, t.number, t.number_here, t.find, t.find_here, t.bracket, t.added, t.removed, t.error, t.warning] { assert c != t.ground }
+            assert ink(t, "keyword") != ink(t, "string") && ink(t, "comment").color != t.text()
+        }
+    }
+}
+
+/// Each damaged file must give themes or an error, never a trap.
+test "files cut, garbled and repeated at random never trap" (seed: u64) {
+    provide { std.sys.Host } {
+        let x = seed | 1
+        let whole = load(["dracula", "one", "rose-pine"][seed % 3])
+        assert whole.len() > 10_000
+        // A short part keeps the random places near each other.
+        let b = whole.slice(0, std.num.min(whole.len(), 14_000))
+        if seed % 4 == 0 { b = move whole }
+        for _ in 0..1 + seed % 30 {
+            x = next(x)
+            let at = x % b.len()
+            let c = "\"\\{}[]:,/*#0fnull\n".byte((x >> 40) % 18)
+            match (x >> 32) % 4 {
+                0 => b[at] = c
+                1 => b[at] = ((x >> 48) & 255).to_u8()
+                2 => b.truncate(std.num.max(at, 100))
+                _ => { let n = std.num.min(b.len() - at, 40); for k in 0..n { b[at + k] = b[(at / 2 + k) % b.len()] } }
+            }
+        }
+        for t in read(b) { for k in 0..monacula.colors.Kind.count() { let _ = t.ink(monacula.colors.Kind.at(k)) } }
+        // Closed again, so that more than the first broken byte is read.
+        for end in ["\"}}}]}", "}}}]}", "}}]}", "]}", "}"] { let c = b.clone(); c.append_copy(std.bytes.of_str(end)); let _ = read(c) }
+    }
+}
+
+@overflow(wrap)
+fn next(x: u64) -> u64 { let y = x ^ (x << 13); let z = y ^ (y >> 7); z ^ (z << 17) }
+
+fn one(json: str) -> Option<monacula.colors.Theme> { read(std.bytes.of_str(json)).get_cloned(0) }
+
+test "wrong types, wrong colors and missing parts fall back, the rest counts" {
+    let empty = one("{\"style\":{}}") ?? monacula.colors.Theme.light()
+    assert empty.ground == monacula.colors.Theme.dark().ground && empty.name == ""
+    let t = one("""
+        {"name": 7, "appearance": "dark", "style": {"editor.background": "#102030", "text": ["#fff"], "error": "red", "warning": "#fff",
+        "players": [{"cursor": null, "selection": "#ffffff00"}], "search.match_background": {}, "syntax": {"string": "#0f0", "number": {"color": "#12", "font_weight": 700},
+        "keyword": {"color": "#ff000080", "font_style": "italic"}, "keyword.control": {"color": "#00f"}, "comment": 3, "type": {"font_style": 1}, "enum": [], "nothing": {}}}}
+        """) ?? monacula.colors.Theme.light()
+    let plain = monacula.colors.Theme.plain("", true, hex(0x102030), monacula.colors.Theme.dark().text())
+    assert t.ground == hex(0x102030) && t.text() == plain.text() && t.select == plain.select && t.caret == plain.caret && t.find == plain.find
+    assert t.error == plain.error && t.warning == hex(0xffffff)
+    assert ink(t, "string.special").color == hex(0x00ff00) && ink(t, "comment").color == t.text()
+    assert ink(t, "number") == monacula.colors.Ink { color: t.text(), bold: true }
+    assert ink(t, "keyword") == monacula.colors.Ink { color: t.ground.mix(hex(0xff0000), 0x80), italic: true }
+    assert ink(t, "keyword.control") == monacula.colors.Ink { color: hex(0x0000ff) }
+}
+
+test "a kind in the color of the ground counts as missing, a thin one for changed lines is drawn in full" {
+    let t = one("""
+        {"style": {"editor.background": "#282a36", "text": "#f8f8f2", "created": "#00ff00", "deleted": "#282a36", "syntax": {
+        "comment": {"color": "#282a3600", "font_style": "italic"}, "string": "#282a36", "keyword": "#f00", "keyword.control": "#ffffff00",
+        "diff.plus": "#9bc53d40", "diff.minus": "#fc644d00"}}}
+        """) ?? monacula.colors.Theme.light()
+    assert ink(t, "comment") == monacula.colors.Ink { color: t.text(), italic: true } && ink(t, "string").color == t.text()
+    assert ink(t, "keyword.control").color == hex(0xff0000)
+    assert ink(t, "diff.plus").color == hex(0x9bc53d) && ink(t, "diff.minus").color == t.text()
+}
+
+test "a file with very many themes gives the first 256" {
+    let s = "{\"themes\": ["
+    for _ in 0..1_000u64 { s.push("{\"style\":{}},") }
+    s.push("]}")
+    assert read(std.bytes.of_str(s)).len() == 256
+}
+
+test "comments, trailing commas and a byte order mark are allowed, other faults give their place" {
+    let s = "\u{feff}{ // one\n \"themes\": [ /* two, */ {\"name\": \"a//b,}\", \"style\": {\"text\": \"#fff\",},}, ], }"
+    assert (one(s) ?? monacula.colors.Theme.dark()).name == "a//b,}"
+    let at = std.u64.MAX
+    try { let _ = monacula.zed_theme.read(std.bytes.of_str("{ \"themes\": [ oops ] }"))? } catch { std.json.Bad => at = 0 }
+    assert at == 0
+    for x in ["", "[]", "3", "\"", "{", "/*", "//", "{\"themes\": 3}", "{\"themes\": [1, [], {}, {\"style\": 2}]}", "{\"style\": \"#fff\"}"] { assert one(x).is_none() }
+}
+
+fn c(s: str) -> monacula.zed_theme.Paint { monacula.zed_theme.color(s) ?? monacula.zed_theme.Paint { alpha: 1 } }
+
+test "colors in all four lengths" {
+    assert c("#f80") == monacula.zed_theme.Paint { color: hex(0xff8800) } && c(" #F808 ") == monacula.zed_theme.Paint { color: hex(0xff8800), alpha: 0x88 }
+    assert c("#ff79c6") == monacula.zed_theme.Paint { color: hex(0xff79c6) } && c("#ff79c633") == monacula.zed_theme.Paint { color: hex(0xff79c6), alpha: 0x33 }
+    for x in ["", "#", "#12", "#12345", "#1234567", "#ggg", "red", "ffffff", "#ffffffffff", "#ééé"] { assert monacula.zed_theme.color(x).is_none() }
+}

@@ -1,0 +1,47 @@
+/// What theme files allow and JSON does not: comments, a comma before a closing bracket, a byte order mark.
+namespace monacula.zed_theme
+
+/// Strict JSON of the same length: each such byte becomes a blank, so places in errors stay right.
+pub fn to_json(text: [u8]) -> Vec<u8> {
+    let b = text.to_vec()
+    let n = b.len()
+    let i: u64 = if text.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 }
+    for k in 0..i { b[k] = ' ' }
+    let comma = std.u64.MAX
+    while i < n {
+        let c = b[i]
+        let next = if i + 1 < n { b[i + 1] } else { 0u8 }
+        if c == '/' && (next == '/' || next == '*') {
+            i = blank_comment(mut b, i)
+            continue
+        }
+        if c == '"' {
+            i = string_end(b, i)
+            comma = std.u64.MAX
+            continue
+        }
+        if c == ',' { comma = i } else if c > ' ' {
+            if (c == '}' || c == ']') && comma != std.u64.MAX { b[comma] = ' ' }
+            comma = std.u64.MAX
+        }
+        i += 1
+    }
+    b
+}
+
+priv fn string_end(b: [u8], start: u64) -> u64 {
+    let i = start + 1
+    while i < b.len && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, b.len)
+}
+
+/// Gives the place after the comment.
+priv fn blank_comment(mut b: Vec<u8>, start: u64) -> u64 {
+    let line = b[start + 1] == '/'
+    let i = start + 2
+    let n = b.len()
+    while i < n && !(if line { b[i] == '\n' } else { b[i - 1] == '*' && b[i] == '/' && i > start + 2 }) { i += 1 }
+    let end = if line { i } else { std.num.min(i + 1, n) }
+    for k in start..end { if b[k] != '\n' { b[k] = ' ' } }
+    end
+}

@@ -19,10 +19,45 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
+| `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
+| `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
 How it works and measured times: [DESIGN.md](DESIGN.md).
+
+## Themes
+
+![One text in six themes](docs/themes.png)
+
+The core has one dark and one light theme. All others are add-ons: an app that does not use them does not grow by a byte.
+
+```blood
+let theme = monacula.colors.Theme.dark()                       // or Theme.light()
+theme.ground = .hex(0x000000)                                  // one part; the gutter follows unless it has a color of its own
+theme.recolor_text(.hex(0xffffff))                             // the text, and all kinds that looked like it
+let _ = theme.paint("string", monacula.colors.Ink { color: .hex(0xf1fa8c), italic: true })
+
+let theme = monacula.themes.dracula()                          // from the add-on
+let all = monacula.zed_theme.read(file)?                       // all themes of a Zed file
+
+let look = monacula.view.Look { size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block }
+look.face = ui.FACE_USER                                       // your fonts, as registered with the window
+look.bold = ui.FACE_USER + 1
+look.italic = ui.FACE_USER + 2
+look.bold_italic = ui.FACE_USER + 3
+look.cell = window.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
+```
+
+`cell` is the width of one character. Measure it again after each change of the font or its size, or letters and caret drift apart. Without fonts of their own, bold and slanted text look like plain text. The demo does both: `faces` and `State.measure` in [demo/main.blood](demo/main.blood).
+
+The other parts keep their colors when you change the ground. For a very different ground start with `Theme.plain(name, dark, ground, text)`, which mixes them from your two colors.
+
+Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
+
+Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). VS Code theme files cannot be read yet.
+
+To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
 ## Tests
 
@@ -51,6 +86,13 @@ To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps
 blood build monacula.demo.main -o .deps/demo
 .deps/demo docs/sample/queue.ts docs/sample/answer.md                    # a window
 .deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
+```
+
+In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret.
+
+```sh
+.deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
+.deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
 ```
 
 On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
@@ -88,4 +130,5 @@ Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
 Those for JSON, TypeScript, JavaScript and JSX are written by hand after the same sources.
+The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).

@@ -1,0 +1,54 @@
+/// One text in many themes. Every tile draws the same `Code`: its colors are kinds, not colors.
+namespace monacula.demo
+
+const TILE: ui.Size = ui.Size { w: 480.0, h: 330.0 }
+const TITLE: f32 = 30.0
+const ACROSS: u64 = 3
+
+priv struct Gallery { code: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, themes: Vec<monacula.colors.Theme> }
+
+priv fn tile(g: Gallery, i: u64, mut v: ui.View<Msg>) {
+    let t = g.themes[i]
+    let bar = v.style(ui.Style { bg: .Some(monacula.view.color(t.ground.mix(t.text(), 13))), pad: ui.Insets.xy(12.0, 7.0) })
+    let title = v.style(ui.Style { color: .Some(monacula.view.color(t.ground.mix(t.text(), 200))), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    v.col_ix(i, ui.Box { w: .Fixed(TILE.w), h: .Fixed(TILE.h) }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(TITLE), w: .Fill, style: bar }) { mut v => v.text("title", t.name, title) }
+        monacula.view.edit(mut v, "pane", g.code, g.pane, g.look, t) { move e => .At(i, move e) }
+    }
+}
+
+priv fn draw_gallery(g: Gallery, mut v: ui.View<Msg>) {
+    v.col("tiles", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for y in 0..(g.themes.len() + ACROSS - 1) / ACROSS {
+            v.row_ix(y, ui.Box { h: .Fixed(TILE.h) }) { mut v =>
+                for i in y * ACROSS..std.num.min((y + 1) * ACROSS, g.themes.len()) { tile(g, i, mut v) }
+            }
+        }
+    }
+}
+
+/// Saves the picture, with line 6 selected.
+pub fn gallery(png: str, path: str, file: Vec<u8>, themes: Vec<monacula.colors.Theme>) -> u8 needs { ui.WindowHost } {
+    let rows = (themes.len() + ACROSS - 1) / ACROSS
+    let (w, h) = (TILE.w * std.num.min(themes.len(), ACROSS).to_f32(), TILE.h * rows.to_f32())
+    let window = ui.Window.open(w, h, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w, h } }.headless_mode(.Retina2x))
+    for f in faces() { let _ = window.font(f.0, f.1, 0u8) }
+    let s = State.new(path, file, path, [])
+    s.measure(window)
+    let g = Gallery { code: monacula.code.Code.of(lang_of(path), file.clone()), pane: monacula.view.Pane.new(), look: s.look, themes: themes.clone() }
+    g.pane.apply(g.code, g.look, .Size(ui.Size { w: TILE.w, h: TILE.h - TITLE }))
+    g.pane.focused = true
+    let l = g.code.text().line(std.num.min(5, g.code.text().lines() - 1))
+    g.pane.go(l.from, l.to)
+    let e = monacula.colors.Engine.new()
+    while !g.code.work(mut e, g.pane.lines(g.code, g.look), STEP) {}
+    let scene = ui.Scene.open<Msg>(256, w, h)
+    for _ in 0..6u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(g, mut window, { g, mut v => draw_gallery(g, mut v) })
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    let ok = window.screenshot(png)
+    window.close()
+    if ok { 0 } else { 1 }
+}

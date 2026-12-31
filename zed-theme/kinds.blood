@@ -1,0 +1,72 @@
+/// The `syntax` part of a Zed theme. Its names are those of our kinds.
+namespace monacula.zed_theme
+
+/// What the file says about one kind. `None`: nothing.
+@derive(Copy)
+priv struct Style { color: Option<Paint> = .None, italic: Option<bool> = .None, bold: Option<bool> = .None }
+
+/// Where a kind looks when neither it nor a parent has a color.
+const COUSINS: [(str, str); 4] = [("variant", "enum"), ("enum", "type"), ("namespace", "type"), ("selector", "tag")]
+
+fn kinds(mut t: monacula.colors.Theme, syntax: std.json.Cursor) {
+    if !is(syntax, .Object) { return }
+    let said: Vec<Style> = Vec.filled(monacula.colors.Kind.count(), Style {})
+    let rest = syntax
+    loop {
+        let .Some(f) = (rest.next_field() catch { _ => .None }) else { break }
+        if monacula.colors.Kind.named(f.key_str() catch { _ => "" }) is .Some(k) {
+            let x = style(f.value)
+            // Some files give `diff.plus` and `diff.minus` the thin color of a ground. Letters need the full one.
+            if x.color is .Some(p) { if p.alpha > 0u8 && p.alpha < 128u8 && k.name().starts_with("diff.") { x.color = .Some(Paint { color: p.color }) } }
+            said[k.number()] = x
+        }
+    }
+    for i in 0..said.len() {
+        let kind = monacula.colors.Kind.at(i)
+        if ink(said, kind.name(), t) is .Some(x) { t.set_ink(kind, x) }
+    }
+    // Text that is both takes the slant of the one and the weight of the other.
+    if monacula.colors.Kind.named("emphasis.strong.italic") is .Some(k) {
+        let both = t.ink(k)
+        both.italic = both.italic || t.ink(monacula.colors.Kind.named("emphasis") ?? k).italic
+        t.set_ink(k, both)
+    }
+}
+
+priv fn style(c: std.json.Cursor) -> Style {
+    if text(c) is .Some(s) { return Style { color: color(s) } }
+    let r = Style {}
+    if member(c, "color") is .Some(x) { if text(x) is .Some(s) { r.color = color(s) } }
+    if member(c, "font_style") is .Some(x) { if text(x) is .Some(s) { r.italic = .Some(s == "italic" || s == "oblique") } }
+    if member(c, "font_weight") is .Some(x) { r.bold = .Some((x.as_f64() catch { _ => 400.0 }) >= 600.0) }
+    r
+}
+
+/// The nearest name in the file decides about bold and italic, the nearest one with a color that can be seen about that.
+priv fn ink(said: Vec<Style>, kind: str, t: monacula.colors.Theme) -> Option<monacula.colors.Ink> {
+    let font: Option<Style> = .None
+    let name = kind.clone()
+    loop {
+        if monacula.colors.Kind.named(name) is .Some(k) {
+            let x = said[k.number()]
+            if font is .None && (x.color is .Some(_) || x.italic is .Some(_) || x.bold is .Some(_)) { font = .Some(x) }
+            if x.color is .Some(p) {
+                let c = t.ground.mix(p.color, p.alpha)
+                if c != t.ground { return .Some(made(font ?? x, c)) }
+            }
+        }
+        let next = monacula.colors.parent_of(name)
+        if next is .None { next = cousin(name) }
+        let .Some(up) = next else { break }
+        name = up
+    }
+    let .Some(x) = font else { return .None }
+    .Some(made(x, t.text()))
+}
+
+priv fn made(font: Style, color: monacula.colors.Rgb) -> monacula.colors.Ink { monacula.colors.Ink { color, italic: font.italic ?? false, bold: font.bold ?? false } }
+
+priv fn cousin(name: str) -> Option<str> {
+    for x in COUSINS { if x.0 == name { return .Some(x.1.clone()) } }
+    .None
+}
