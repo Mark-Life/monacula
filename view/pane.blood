@@ -61,6 +61,8 @@ pub struct Pane {
     priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub focused: bool = false
     priv down: bool = false
+    /// Where a word or a line was just selected: small moves there do not change it.
+    priv still: Option<(f32, f32)> = .None
     rulers: Vec<Ruler> = []
 }
 
@@ -204,6 +206,8 @@ pub fn Pane.at(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> u6
     nearest(c.text(), n, p.rulers, look, column)
 }
 
+priv fn near(a: f32, b: f32) -> bool { a - b < 3.0 && b - a < 3.0 }
+
 /// Scroll, size and selection. Reads the text, never changes it.
 pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
     p.settle(c, look)
@@ -223,9 +227,15 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
             let r = clicked(c.text(), n, p.rulers, look, column, clicks)
             p.goal = std.u64.MAX
             p.down = true
+            p.still = if clicks > 1u32 { .Some((x, y)) } else { .None }
             p.go(if extend && clicks <= 1u32 { p.anchor() } else { r.from }, r.to)
         }
-        .Drag { x, y } => { let at = p.at(c, look, x, y); p.go(p.anchor(), at) }
+        .Drag { x, y } => {
+            // Windows tells of a move after each press, and no hand is quite still: a word just selected stays.
+            if p.still is .Some(s) { if near(s.0, x) && near(s.1, y) { return } }
+            p.still = .None
+            let at = p.at(c, look, x, y); p.go(p.anchor(), at)
+        }
         .Up => p.down = false
         .Key { key, mods } => p.key(c, look, key, mods)
         .Type(_) => ()
