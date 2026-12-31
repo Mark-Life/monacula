@@ -121,6 +121,8 @@ The wheel goes on to your scroll view, a turn sideways stays in the block. The f
 
 ## Editing
 
+![Three carets, each with a quote that closed by itself](docs/carets.png)
+
 ```blood
 let e = monacula.editor.Editor.new()                                // one for each pane
 let r = e.on(mut code, mut pane, look, event, now)                  // each event; now: a clock in nanoseconds
