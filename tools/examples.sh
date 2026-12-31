@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/examples.sh [FOLDER WITH THE BUILT EXAMPLES]: builds the examples, then runs each one.
-# Those with a window run on Linux, in an X server of their own without a screen: Xvfb, openbox, xdotool, xclip, xprop. Elsewhere only `print` runs.
+# Those with a window run on Linux, in an X server of their own without a screen: Xvfb, openbox, xdotool, xclip. Elsewhere only `print` runs.
 # PICTURES=FOLDER keeps a picture of each window: ffmpeg.
 set -eu
 cd "$(dirname "$0")/.."
@@ -38,9 +38,10 @@ trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
 until grep -q . "$work/screen"; do kill -0 $server; sleep 0.1; done
 export DISPLAY=:$(cat "$work/screen")
 printf '<openbox_config xmlns="http://openbox.org/3.4/rc"><keyboard><keybind key="A-F4"><action name="Close"/></keybind></keyboard><mouse/></openbox_config>' >"$work/openbox.xml"
-openbox --config-file "$work/openbox.xml" >/dev/null 2>&1 &
+openbox --config-file "$work/openbox.xml" --startup "touch $work/ready" >/dev/null 2>&1 &
 manager=$!
-until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done
+# A window that comes before openbox is ready is never shown.
+until [ -e "$work/ready" ]; do kill -0 $manager; sleep 0.1; done
 
 # open EXAMPLE FILE...: leaves the number of its window in $window.
 open() {
