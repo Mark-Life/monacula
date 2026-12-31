@@ -1,0 +1,103 @@
+/// The text of a message, cut into rows. Plain data.
+namespace monacula.hints
+
+/// `level`: the sign before it. `code`: letters of one width.
+@derive(Eq)
+pub struct Said { pub text: str, pub level: Option<monacula.notes.Level> = .None, pub code: bool = false }
+
+@derive(Eq)
+pub struct Row { pub text: str, pub level: Option<monacula.notes.Level> = .None, pub code: bool = false }
+
+/// Longer texts are cut: what a server says has no limit of its own.
+priv const LONGEST: u64 = 16_384
+priv const MOST_ROWS: u64 = 400
+
+/// Markdown as servers send it, without its signs: fences become code, the rest plain text.
+pub fn from_markdown(s: str) -> Vec<Said> {
+    let out: Vec<Said> = []
+    let code = false
+    let part = ""
+    let text = s[0..std.text.floor_char_boundary(s, std.num.min(s.len(), LONGEST))]
+    for raw in std.text.lines(text) {
+        let l = std.text.trim_view(raw)
+        if l.starts_with("```") { add(mut out, mut part, code); code = !code; continue }
+        if !code && (l == "---" || l == "***") { continue }
+        part.push(if code { raw.clone() } else { plain(l) })
+        part.push("\n")
+    }
+    add(mut out, mut part, code)
+    out
+}
+
+priv fn add(mut out: Vec<Said>, mut part: str, code: bool) {
+    let s = std.mem.take(mut part)
+    let t = std.text.trim_end_view(s)
+    if !std.text.trim_view(t).is_empty() { out.push(Said { text: t.to_owned(), code }) }
+}
+
+/// Without the signs for headings, bold, code and links.
+priv fn plain(l: str) -> str {
+    let b: [u8] = l
+    let out = std.bytes.Bytes.new()
+    let k: u64 = 0
+    while k < b.len && b[k] == '#' { k += 1 }
+    if k > 0 && k < b.len && b[k] == ' ' { k += 1 } else { k = 0 }
+    while k < b.len {
+        if b[k] == '`' { k += 1; continue }
+        if b[k] == '*' && k + 1 < b.len && b[k + 1] == '*' { k += 2; continue }
+        if b[k] == 92 && k + 1 < b.len && b[k + 1] >= '!' && b[k + 1] <= '~' { out.push_byte(b[k + 1]); k += 2; continue }
+        if b[k] == ']' && k + 1 < b.len && b[k + 1] == '(' {
+            let end = std.bytes.find(b, k, b.len, b")")
+            if end < b.len { k = end + 1; continue }
+        }
+        if b[k] == '[' && std.bytes.find(b, k, b.len, b"](") < b.len { k += 1; continue }
+        out.push_byte(b[k])
+        k += 1
+    }
+    out.into_str_lossy()
+}
+
+/// Rows of at most `columns` letters. Cut at a blank where there is one. Wide letters count as two.
+pub fn rows(said: Vec<Said>, columns: u64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let wide = std.num.max(columns, 8)
+    for x in said {
+        let level = x.level
+        for l in std.text.lines(x.text[0..std.text.floor_char_boundary(x.text, std.num.min(x.text.len(), LONGEST))]) {
+            let from: u64 = 0
+            loop {
+                if out.len() >= MOST_ROWS { return out }
+                let to = cut(l, from, wide)
+                out.push(Row { text: std.text.trim_end_view(l[from..to]).to_owned(), level: std.mem.take(mut level), code: x.code })
+                if to >= l.len() { break }
+                from = to
+            }
+        }
+    }
+    out
+}
+
+/// The end of a row that starts at `from`.
+priv fn cut(s: str, from: u64, wide: u64) -> u64 {
+    let (at, columns, blank) = (from, 0u64, 0u64)
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        columns += if c.c >= 0x1100 { 2 } else { 1 }
+        if columns > wide && at > from { return if blank > from { blank } else { at } }
+        at += std.num.max(c.len, 1)
+        if c.c == ' ' { blank = at }
+    }
+    s.len()
+}
+
+/// What a screen reader says for a message.
+pub fn spoken(said: Vec<Said>) -> str {
+    let out = ""
+    for x in said {
+        if !out.is_empty() { out.push(". ") }
+        if x.level is .Some(l) { out.push("${monacula.view.level_word(l)}: ") }
+        out.push(x.text[0..std.text.floor_char_boundary(x.text, std.num.min(x.text.len(), 1000))])
+        if out.len() > 2000 { break }
+    }
+    out
+}
