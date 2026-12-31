@@ -2,7 +2,7 @@
 namespace monacula.app
 
 
-fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, ui.desktop.Host, Files, Times } {
+fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times } {
     // On a Mac the system names files after the start, and the app stays when its last window closes.
     let asked = Files.start() == 1
     if !asked && s.waiting { let _ = s.put(Doc.blank()) }
@@ -62,7 +62,7 @@ priv fn State.take_names(mut s: State) needs { Files, Times } {
 }
 
 /// Work that needs the window or the system.
-priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, ui.desktop.Host } {
+priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels } {
     let now = std.perf.now_ns()
     match move t {
         .Copy(text) => { let _ = r.with_window(s.front) { mut sh => { let _ = sh.clipboard_write(text) } } }
@@ -94,25 +94,26 @@ priv fn State.folder(s: State, id: u64) -> str {
     if path.is_empty() { s.home.clone() } else { std.path.parent_in(std.path.host_flavor(), path) ?? s.home }
 }
 
-priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+/// Room for the paths of many files.
+priv const PATHS_ROOM: u64 = 1_048_576
 
 /// The panel of the system. Where there is none, a box with a field.
-priv fn State.pick_open(mut s: State, id: u64) needs { ui.desktop.Host } {
-    match try ui.desktop.open_files(ui.desktop.OpenFileOptions { directory: some(s.folder(id)), allows_multiple: true }) {
-        .Ok(list) => for p in list ?? [] { s.ask_open(p) }
-        .Err(_) => s.ask_for_path(id, false)
-    }
+priv fn State.pick_open(mut s: State, id: u64) needs { Panels } {
+    let b = Vec.filled<u8>(PATHS_ROOM, 0)
+    let n = Panels.open(std.bytes.of_str(s.folder(id)), mut b.items.slice_mut(0, PATHS_ROOM))
+    if n == 0 { s.ask_for_path(id, false); return }
+    for p in std.text.split(std.text.from_utf8_lossy(b.view_of()[0..n - 1]), "\0") { if !p.is_empty() { s.ask_open(p) } }
 }
 
-priv fn State.pick_save(mut s: State, id: u64) needs { ui.desktop.Host } {
+priv fn State.pick_save(mut s: State, id: u64) needs { Panels } {
     let .Some(i) = s.place(id) else { return }
     let name = if s.docs[i].path.is_empty() { "Untitled.txt" } else { s.docs[i].title() }
-    match try ui.desktop.save_file(ui.desktop.SaveFileOptions { directory: some(s.folder(id)), default_name: .Some(name) }) {
-        // The panel has asked already whether it may replace a file.
-        .Ok(.Some(path)) => s.save_as(i, path, true)
-        .Ok(.None) => s.docs[i].closing = false
-        .Err(_) => s.ask_for_path(id, true)
-    }
+    let b = Vec.filled<u8>(PATHS_ROOM, 0)
+    let n = Panels.save(std.bytes.of_str(s.folder(id)), std.bytes.of_str(name), mut b.items.slice_mut(0, PATHS_ROOM))
+    if n == 0 { s.ask_for_path(id, true); return }
+    if n < 3 { s.docs[i].closing = false; return }
+    // The panel has asked already whether it may replace a file.
+    s.save_as(i, std.text.from_utf8_lossy(b.view_of()[0..n - 2]), true)
 }
 
 priv fn State.ask_for_path(mut s: State, id: u64, saves: bool) {

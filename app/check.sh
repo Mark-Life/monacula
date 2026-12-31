@@ -68,6 +68,8 @@ sleep 0.3; want 'the mark is gone' 'one.ts two.md ' "$(titles)"
 keys ctrl+z ctrl+z ctrl+z ctrl+s
 want 'undo, then saved again' same "$(until_same "$work/one.ts" "$(cat "$work/one.before")" >/dev/null; cmp -s "$work/one.ts" "$work/one.before" && echo same)"
 keys ctrl+f; type 'line12 '; keys Return Escape shift+End; want 'find' 'line12 = 12' "$(copied)"
+keys ctrl+f; kill -STOP $run; type 'line3 '; keys Escape; type 'XYZ'; kill -CONT $run; sleep 1; keys shift+Home
+want 'letters right after Escape, in a slow moment' 'const XYZ' "$(copied)"; keys ctrl+z ctrl+z ctrl+z
 keys ctrl+g; type '399'; keys Return Home shift+End; want 'go to line' 'const line399 = 399' "$(copied)"
 [ -z "$png" ] || ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$png"
 

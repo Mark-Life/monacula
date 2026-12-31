@@ -58,7 +58,7 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
 | `host` | `monacula.host` | `view`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
-| `app` | `monacula.app` | all, `ui`, `ui.desktop`, own C code for files from the system | being used by another package |
+| `app` | `monacula.app` | all, `ui`, own C code for files from the system | being used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -946,6 +946,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
 - **It stays without a window** on macOS: the quit policy is `Explicit`. On Linux and Windows it ends with its last window.
 - **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
+- **The panels for a path** are own code (`native/panels.*`): `ui.desktop` 0.0.28 cannot be linked on Windows. Linux has a box with a field. While a panel is open the loop stands still, so the drafts go out first.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
 - **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
 - **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.

@@ -203,11 +203,29 @@ priv fn event(mut d: Doc, look: monacula.view.Look, move e: monacula.view.Event)
     d.told(r, now)
 }
 
-priv fn Doc.add_words(mut d: Doc, letters: str) {
+priv fn Doc.add_words(mut d: Doc, letters: str) { let words = "${d.field()}$letters"; d.fill(move words) }
+
+priv fn Doc.cut_letter(mut d: Doc) {
+    let words = d.field()
+    let end = words.len()
+    while end > 0 { end -= 1; if words.is_char_boundary(end) { break } }
+    d.fill(move words[0..end].clone())
+}
+
+/// What is in the field that has the keys.
+priv fn Doc.field(d: Doc) -> str {
     match d.aimed {
-        .Find => { let q = d.search.query(); q.text = "${q.text}$letters"; d.look_for(move q) }
-        .With => d.search.with = "${d.search.with}$letters"
-        _ => if !d.box.is_empty() && !d.box[0].label.is_empty() { let words = "${d.box[0].words}$letters"; type_on(mut d.box[0], move words) }
+        .Find => d.search.query().text
+        .With => d.search.with.clone()
+        _ => if d.box.is_empty() { "" } else { d.box[0].words.clone() }
+    }
+}
+
+priv fn Doc.fill(mut d: Doc, move words: str) {
+    match d.aimed {
+        .Find => { let q = d.search.query(); q.text = move words; d.look_for(move q) }
+        .With => d.search.with = move words
+        _ => if !d.box.is_empty() && !d.box[0].label.is_empty() { type_on(mut d.box[0], move words) }
     }
 }
 
@@ -257,6 +275,8 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     if of is .Some(id) && s.place(id) is .Some(i) {
         fit(mut s.docs[i], look)
         let front = id == s.front
+        // The next key can be in the same batch.
+        if !s.docs[i].keyed && (s.docs[i].aimed == .Text || s.docs[i].aimed == .Box) { cmds.focus(s.docs[i].target()) }
         tick(mut s.docs[i], look, s.wants.beat, front, mut cmds)
     }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
@@ -280,7 +300,8 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
             if !(e is .Focus(false)) { s.front = id }
             if e is .Key { key, mods } {
                 if monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, e); s.act(id, a); return }
-                if key == .Escape && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
+                if key == .Escape && s.docs[i].box.is_empty() && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
+                if !s.docs[i].keyed && s.docs[i].aimed != .Text { s.early(i, key); return }
             }
             match event(mut s.docs[i], look, move e) { .Copy(text) => s.todo.push(.Copy(text.clone())), .Paste => s.todo.push(.Paste(id)), .Nothing => () }
         }
@@ -298,6 +319,18 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
         m => s.on_box(i, move m)
     }
 }
+
+/// A key for a field that is not there yet.
+priv fn State.early(mut s: State, i: u64, key: ui.KeyIn) {
+    let id = s.docs[i].id
+    match key {
+        .Escape => s.on_box(i, .Cancel(id))
+        .Enter => if s.docs[i].box.is_empty() { s.act(id, .Next) } else { s.on_box(i, .Enter(id)) }
+        .Backspace => cut_letter(mut s.docs[i])
+        _ => ()
+    }
+}
+priv fn cut_letter(mut d: Doc) { d.cut_letter() }
 
 priv fn seek(mut d: Doc, move q: monacula.find.Query) { d.look_for(move q) }
 
