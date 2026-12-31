@@ -1,0 +1,28 @@
+namespace monacula.view.blinks
+
+const S: u64 = 1_000_000_000
+
+test "the caret goes on and off, stays on while somebody types, and rests after a minute" {
+    let b = monacula.view.acts.box("a|b", .Mac)
+    let beat = monacula.view.Beat { on: S / 2, off: S / 4 }
+    assert b.p.beat(S, beat) == .Some(S / 2) && b.p.blink.lit
+    assert b.p.beat(S + S / 2, beat) == .Some(S / 4) && !b.p.blink.lit
+    assert b.p.beat(S + S * 3 / 4, beat) == .Some(S / 2) && b.p.blink.lit
+    assert b.p.beat(S + S * 5 / 4, beat) == .Some(S / 4) && !b.p.blink.lit
+    for i in 0..20u64 {
+        b.event(if i % 2 == 0 { monacula.view.Event.Type("x") } else { monacula.view.Event.Do { act: .Left, extend: false } })
+        assert b.p.beat(3 * S + i * S / 3, beat) == .Some(S / 2) && b.p.blink.lit
+    }
+    assert b.p.beat(3 * S + 19 * S / 3 + 60 * S, beat) == .None && b.p.blink.lit
+    b.event(.Compose { text: "y", caret: 1 })
+    assert b.p.beat(100 * S, beat) == .Some(S / 2)
+}
+
+test "it does not blink without the focus, nor for a user who wants less motion, and no time traps" {
+    let b = monacula.view.acts.box("a|b", .Mac)
+    assert b.p.beat(S, monacula.view.Beat { off: 0 }) == .None && b.p.blink.lit
+    let all: [u64; 6] = [0, 1, S, std.u64.MAX, std.u64.MAX - 1, 5]
+    for now in all { for on in all { for off in all { let _ = b.p.beat(now, monacula.view.Beat { on, off }) } } }
+    b.event(.Focus(false))
+    assert b.p.beat(S, monacula.view.Beat {}) == .None && b.p.blink.lit
+}

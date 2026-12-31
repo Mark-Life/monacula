@@ -1,0 +1,194 @@
+/// The whole way: a window without a screen, events of `ui`, an app with an editor and a block to read, and the tree for screen readers.
+namespace monacula.view.readers
+
+enum Msg { Edit(monacula.view.Event), Read(monacula.view.Event), Other }
+
+struct App { edit: monacula.view.acts.Box, read: monacula.view.acts.Box, look: monacula.view.Look, copied: u64 = 0, others: u64 = 0 }
+
+fn app(edit: str, read: str) -> App {
+    let a = App { edit: monacula.view.acts.box(edit, .Mac), read: monacula.view.acts.box(read, .Mac), look: monacula.view.Look { cell: 8.0, copy: true } }
+    a.edit.p.focused = false
+    a.read.p.focused = false
+    a
+}
+
+fn draw(a: App, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        monacula.view.read(mut v, "read", a.read.c, a.read.p, a.look, monacula.colors.Theme.dark(), { move e => .Read(move e) })
+        monacula.view.edit(mut v, "edit", a.edit.c, a.edit.p, monacula.view.acts.look(), monacula.colors.Theme.dark(), { move e => .Edit(move e) })
+        v.button("other", "Other", .Other)
+    }
+}
+
+fn on(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Edit(e) => a.edit.event(e)
+        .Read(e) => {
+            let look = a.look
+            if a.read.p.wish(a.read.c, look, e) is .CopyAll { a.copied += 1 }
+            a.read.p.apply(a.read.c, look, e)
+        }
+        .Other => a.others += 1
+    }
+    cmds
+}
+
+fn open(a: App, mut host: ui.Window) -> ui.Scene<Msg> {
+    let w = ui.Scene.new<Msg>(400.0, 260.0)
+    let _ = w.step_outline_with(a, mut host, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    w
+}
+
+fn send(mut w: ui.Scene<Msg>, mut a: App, mut host: ui.Window, e: ui.Input) {
+    w.input_with(mut a, e, { a, mut v => draw(a, mut v) }, { mut a, move m, move c => on(mut a, move m, move c) })
+    let _ = w.step_outline_with(a, mut host, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+}
+
+const FIELD: ui.Id = ui.key("root").child("edit").child("text")
+
+/// Role, label and value of each node that has words.
+fn told(w: ui.Scene<Msg>) -> Vec<str> {
+    let (nodes, gone, bytes): (Vec<ui.engine.A11yNode>, Vec<u64>, Vec<u8>) = ([], [], [])
+    let _ = w.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let text = std.text.from_utf8_lossy(bytes)
+    let out: Vec<str> = []
+    for n in nodes {
+        let (at, from) = (n.label_at.to_u64(), n.value_at.to_u64())
+        let label = text[at..at + n.label_len.to_u64()].clone()
+        let value = text[from..from + n.value_len.to_u64()].clone()
+        if n.label_len + n.value_len > 0u32 { out.push("${if n.role == ui.engine.Role.TextField.raw() { "field" } else if n.role == ui.engine.Role.Button.raw() { "button" } else { "text" }} $label${if value.is_empty() { "" } else { " = $value" }}") }
+    }
+    out
+}
+
+test "an editor is a text field with its text as the value, a text to read has its lines, and a button that copies" {
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let a = app("one\ntwo|", "|let a = 1\n\nend")
+    a.edit.p.read_aloud = true
+    a.read.p.read_aloud = true
+    let w = open(a, mut host)
+    assert told(w) == [
+        "text plain, 3 lines"
+        "text 1: let a = 1"
+        "text 2: blank"
+        "text 3: end"
+        "button Copy code"
+        "field plain editor, 2 lines = one\ntwo"
+        "button Other"
+    ]
+    // Without a reader neither lines nor value cost anything.
+    a.edit.p.read_aloud = false
+    a.read.p.read_aloud = false
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut host, ui.OutlineText {}, { a, mut v => draw(a, mut v) })
+    assert told(w) == ["text plain, 3 lines", "button Copy code", "field plain editor, 2 lines", "button Other"]
+}
+
+test "Tab reaches all, goes on from a text to read, and stays in the editor until it may leave" {
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let a = app("a|b", "|x")
+    let w = open(a, mut host)
+    let tab = ui.Input.Key { key: .Tab }
+    send(mut w, mut a, mut host, tab)
+    assert a.read.p.focused
+    send(mut w, mut a, mut host, tab)
+    send(mut w, mut a, mut host, .Key { key: .Enter })
+    assert a.copied == 1 && !a.read.p.focused
+    send(mut w, mut a, mut host, tab)
+    assert a.edit.p.focused && w.focused() == FIELD
+    send(mut w, mut a, mut host, tab)
+    assert a.edit.shows() == "a    |b"
+    send(mut w, mut a, mut host, .Key { key: .Char { ch: 'm' }, mods: ui.Mods { ctrl: true, shift: true } })
+    send(mut w, mut a, mut host, tab)
+    assert a.edit.shows() == "a    |b" && !a.edit.p.focused
+    send(mut w, mut a, mut host, .Key { key: .Space })
+    assert a.others == 1
+    send(mut w, mut a, mut host, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert a.edit.p.focused
+    a.edit.p.tab_moves = false
+    send(mut w, mut a, mut host, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert !a.edit.p.focused
+}
+
+test "an input method reaches the editor, and nothing of it a text to read" {
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let a = app("a|b", "|x")
+    let w = open(a, mut host)
+    send(mut w, mut a, mut host, .Focus { id: FIELD })
+    send(mut w, mut a, mut host, .Preedit { text: "\u{306b}", cursor_start: 0u32, cursor_end: 3u32 })
+    assert a.edit.shows() == "a|b" && !(a.edit.p.draft is .None)
+    send(mut w, mut a, mut host, .Commit { text: "\u{65e5}", composed: true })
+    assert a.edit.shows() == "a\u{65e5}|b" && a.edit.p.draft is .None
+    // A dead key, then Escape.
+    send(mut w, mut a, mut host, .Preedit { text: "\u{b4}", cursor_start: 0u32, cursor_end: 2u32 })
+    send(mut w, mut a, mut host, .Preedit { text: "" })
+    assert a.edit.shows() == "a\u{65e5}|b"
+    send(mut w, mut a, mut host, .Preedit { text: "x", cursor_start: 0u32, cursor_end: 1u32 })
+    send(mut w, mut a, mut host, .Focus { id: ui.key("root").child("read") })
+    assert a.edit.p.draft is .None && !a.edit.p.focused
+    send(mut w, mut a, mut host, .Preedit { text: "y", cursor_start: 0u32, cursor_end: 1u32 })
+    assert a.read.p.draft is .None
+}
+
+test "each move has words: a letter, a word, a line, and what Shift selects" {
+    let b = monacula.view.acts.box("one (Two)\n\tthree\n|", .Mac)
+    b.p.read_aloud = true
+    let (none, shift, opt, cmd) = (ui.Mods {}, ui.Mods { shift: true }, ui.Mods { opt: true }, ui.Mods { cmd: true })
+    let steps: Vec<(ui.KeyIn, ui.Mods, str)> = [
+        (.Up, none, "\tthree, line 2")
+        (.Up, none, "one (Two), line 1")
+        (.Right, none, "o")
+        (.Right, opt, "ne")
+        (.Right, none, "space")
+        (.Right, none, "left parenthesis")
+        (.Right, none, "capital T")
+        (.Right, shift, "w selected")
+        (.Right, shift, "o selected")
+        (.Left, shift, "o not selected")
+        (.Right, cmd, "end of line")
+        (.Right, none, "new line")
+        (.Right, none, "tab")
+        (.Backspace, none, "tab")
+        (.Up, cmd, "one (Two), line 1")
+        (.Char { ch: 'a' }, cmd, "all selected")
+    ]
+    for x in steps {
+        b.press(x.0, x.1)
+        assert b.p.take_words() == x.2
+        assert b.p.take_words() == ""
+    }
+}
+
+test "the value of a large text is a part around the caret that rarely changes, with the selection in it" {
+    let b = monacula.view.acts.box("|${std.text.repeat("caf\u{e9} \u{1f600}\n", 100_000)}", .Mac)
+    let t = b.c.text()
+    let (was, changes) = (b.p.heard(t), 0u64)
+    b.p.go(t.line(70_000).from, t.line(70_000).from + 5)
+    for _ in 0..500u64 {
+        let now = b.p.heard(t)
+        assert now.to - now.from <= 12_288 && now.from <= b.p.select.from && now.to >= b.p.select.to
+        if now != was { changes += 1; was = now }
+        b.p.apply(b.c, monacula.view.acts.look(), .Do { act: .Down, extend: false })
+    }
+    assert changes <= 12
+    b.p.go(t.line(70_000).from, t.line(70_000).from + 10)
+    let told = b.p.told(t)
+    assert told.1 - told.0 == 7u32
+    let long = monacula.view.acts.box("${std.text.repeat("\u{65e5}", 100_000)}|", .Mac)
+    let part = long.p.heard(long.c.text())
+    assert part.to == 300_000 && part.to - part.from <= 12_288
+}
+
+test "a fold says how much it hides" {
+    let a = app("|", "|a {\n  b\n  c\n}")
+    a.read.c = monacula.view.paint.code("function a() {\n  b\n  c\n}", false)
+    a.read.p = monacula.view.Pane.new()
+    a.read.p.read_aloud = true
+    a.read.p.apply(a.read.c, a.look, .Size(ui.Size { w: 400.0, h: 90.0 }))
+    let e = monacula.colors.Engine.new()
+    while !a.read.p.work(mut a.read.c, a.look, mut e, 65_536) {}
+    a.read.p.toggle_fold(a.read.c, a.look, 0)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let w = open(a, mut host)
+    assert told(w)[1] == "text 1: function a() {, 2 lines folded" && told(w)[2] == "text 4: }"
+}

@@ -53,12 +53,13 @@ pub fn Pane.shown(p: Pane, c: monacula.code.Code, look: Look) -> Vec<Shown> {
     let row = from
     let k = p.rows.at(t, from).k
     let start = p.rows.at(t, from).line
+    let draft = p.composed(t)
     p.rows.each(t, from) { lines, each =>
         for n in std.num.max(lines.from, start)..lines.to {
             if row >= to { return false }
             let y = (row.to_f64() * height + look.above() - p.scroll(true)).to_f32()
             if each == 1 { out.push(Shown { line: n, k: 0, ends: true, y, slot }); row += 1; continue }
-            let cuts = p.cuts(t, n, look)
+            let cuts = if draft is .Some(d) && d.line == n { d.cuts(look, p.rows.wrap) } else { p.cuts(t, n, look) }
             while k < each && row < to {
                 let y = (row.to_f64() * height + look.above() - p.scroll(true)).to_f32()
                 out.push(Shown { line: n, k, ends: k + 1 >= each, y, slot: slot.of(look, cuts.piece(t, n, t.line(n), p.rulers, look, k)) })
@@ -89,7 +90,12 @@ fn Pane.spot(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> At {
 priv fn Pane.nearest(p: Pane, t: monacula.text.Text, at: RowAt, look: Look, column: f64, past: bool) -> u64 {
     let x = p.piece(t, at, look)
     let l = t.line(at.line)
-    within(t, l, x, nearest(t, at.line, p.rulers, look, std.num.max(column + x.base.to_f64() - x.hang.to_f64(), 0.0)), past)
+    within(t, l, x, nearest_in(t, at.line, p.rulers, look, p.column_in(t, l, x, look, column)), past)
+}
+
+/// The column of the text at a column of a row on screen.
+priv fn Pane.column_in(_p: Pane, t: monacula.text.Text, l: monacula.text.Line, x: Piece, look: Look, column: f64) -> f64 {
+    unturned(turns_in(t, l, look, x.from, x.to), std.num.max(column + x.base.to_f64() - x.hang.to_f64(), 0.0))
 }
 
 /// `at` put back into a row. One in a tab that is wider than it is has no character: there the start of the next row.
@@ -144,7 +150,10 @@ fn Pane.pressed(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clic
     let t = c.text()
     let l = t.line(at.line)
     if clicks >= 3u32 { return monacula.text.Range { from: l.from, to: l.next } }
-    if clicks == 2u32 { return word_at(t, p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(column))) }
+    if clicks == 2u32 {
+        let x = p.piece(t, at, look)
+        return word_at(t, p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(p.column_in(t, l, x, look, column)).saturating_sub(x.base) + x.hang))
+    }
     let to = p.nearest(t, at, look, column, false)
     monacula.text.Range { from: to, to }
 }
@@ -234,6 +243,7 @@ fn Pane.around(mut p: Pane, c: monacula.code.Code, look: Look, more: u64) { p.ar
 
 /// The same, until the place on screen is settled: at the end of the text it moves up while lines take more rows than guessed.
 fn Pane.ready(mut p: Pane, c: monacula.code.Code, look: Look) {
+    p.compose_rows(c.text(), look)
     loop {
         let was = p.rows.left()
         p.around(c, look, 0)
@@ -268,11 +278,12 @@ pub fn Pane.unfold_line(mut p: Pane, c: monacula.code.Code, look: Look, line: u6
 pub fn Pane.reveal(mut p: Pane, c: monacula.code.Code, look: Look) {
     p.settle(c, look)
     let t = c.text()
-    let line = t.line_of(p.caret())
+    let line = t.line_of(p.caret_byte(t))
     p.unfold_line(c, look, line)
     p.near(t, look, line)
+    p.compose_rows(t, look)
     let row = look.row().to_f64()
-    let at = p.spot(c, look, p.caret())
+    let at = p.caret_at(c, look)
     let y = at.row.to_f64() * row
     if y < p.top { p.top = y; p.follow = false }
     let end = y + row + 2.0 * look.above()

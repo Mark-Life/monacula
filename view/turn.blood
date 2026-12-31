@@ -1,0 +1,121 @@
+/// Hebrew, Arabic and other text that goes from right to left, inside lines that go from left to right.
+/// A stretch of it takes the columns it has, but mirrored: its first letter stands at the right. Numbers in it keep their order.
+/// Signs of code end a stretch, so the parts of a line of code stay in their order. Places in the text are never mirrored.
+namespace monacula.view
+
+/// Columns `[from, to)` that are mirrored, and the numbers in them, in order.
+struct Turn { from: u64, to: u64, numbers: Vec<monacula.text.Range> = [] }
+
+/// Only so many bytes of a row are looked at.
+priv const LOOKED: u64 = 4096
+
+@derive(Copy, Eq)
+priv enum Way { Right, Number, Between, Left }
+
+/// Right to left, or a number, or what may stand between two words of it, or anything else.
+priv fn way(b: [u8], at: u64) -> Way {
+    let c = b[at]
+    if is_digit(b, at) { return .Number }
+    if c >= 0xD6u8 && c <= 0xDFu8 { return .Right }
+    // Blank ! " ' , - . : ?
+    if c == ' ' || c == '!' || c == '"' || c == 39u8 || (c >= ',' && c <= '.') || c == ':' || c == '?' { .Between } else { .Left }
+}
+
+/// Also those of Arabic and Persian, which go from left to right too.
+priv fn is_digit(b: [u8], at: u64) -> bool {
+    let c = b[at]
+    if c >= '0' && c <= '9' { return true }
+    at + 1 < b.len && ((c == 0xD9u8 && b[at + 1] >= 0xA0u8 && b[at + 1] <= 0xA9u8) || (c == 0xDBu8 && b[at + 1] >= 0xB0u8 && b[at + 1] <= 0xB9u8))
+}
+
+fn has_rtl(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if c >= 0xD6u8 && c <= 0xDFu8 { return true } }
+    false
+}
+
+/// The stretches of a text without tabs in them. `s` starts at `from`.
+fn turns_of(s: str, from: Spot, tab: u64) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    if !has_rtl(s) { return out }
+    let b: [u8] = s
+    let (open, number) = (false, false)
+    // Numbers since the last letter that belong to the stretch only if another letter follows.
+    let waiting: Vec<monacula.text.Range> = []
+    cells(s, from, tab) { c =>
+        let kind = way(b, c.at - from.at)
+        let end = c.column + c.width
+        if kind == .Right {
+            if !open { out.push(Turn { from: c.column, to: end }); open = true } else {
+                let last = out.len() - 1
+                out[last].to = end
+                out[last].numbers.append_copy(waiting)
+            }
+            waiting.clear()
+        } else if kind == .Left { open = false; waiting.clear() } else if kind == .Number && open {
+            let n = waiting.len()
+            if number && n > 0 { waiting[n - 1].to = end } else { waiting.push(monacula.text.Range { from: c.column, to: end }) }
+        }
+        number = kind == .Number
+        true
+    }
+    out
+}
+
+/// Those of one row of a line.
+fn turns_in(t: monacula.text.Text, l: monacula.text.Line, look: Look, from: Spot, to: u64) -> Vec<Turn> {
+    turns_of(read_line(t, l, from.at, std.num.min(to, from.at + LOOKED)), from, look.stop())
+}
+
+/// Where columns `r` of a stretch are on screen.
+priv fn Turn.range(x: Turn, r: monacula.text.Range) -> monacula.text.Range {
+    for n in x.numbers { if r.from >= n.from && r.to <= n.to { let at = x.from + x.to - n.to; return monacula.text.Range { from: at + r.from - n.from, to: at + r.to - n.from } } }
+    monacula.text.Range { from: x.from + x.to - r.to, to: x.from + x.to - r.from }
+}
+
+/// Where columns are on screen, in parts.
+fn placed(turns: Vec<Turn>, r: monacula.text.Range, f: |monacula.text.Range| -> ()) {
+    let at = r.from
+    for x in turns {
+        if x.to <= at { continue }
+        if x.from >= r.to { break }
+        if x.from > at { f(monacula.text.Range { from: at, to: x.from }); at = x.from }
+        let end = std.num.min(x.to, r.to)
+        for n in x.numbers {
+            if n.to <= at || n.from >= end { continue }
+            if n.from > at { f(x.range(monacula.text.Range { from: at, to: n.from })); at = n.from }
+            let to = std.num.min(n.to, end)
+            f(x.range(monacula.text.Range { from: at, to }))
+            at = to
+        }
+        if at < end { f(x.range(monacula.text.Range { from: at, to: end })); at = end }
+    }
+    if at < r.to { f(monacula.text.Range { from: at, to: r.to }) }
+}
+
+/// The cells `r` of the character behind the caret, and the edge of them at which the caret stands: true for the right one.
+fn caret_cells(turns: Vec<Turn>, r: monacula.text.Range) -> (monacula.text.Range, bool) {
+    for x in turns {
+        if r.from < x.from || r.from >= x.to { continue }
+        let cells = monacula.text.Range { from: r.from, to: std.num.min(r.to, x.to) }
+        return (x.range(cells), !std.slice.any(x.numbers.view_of()) { n => cells.from >= n.from && cells.from < n.to })
+    }
+    (r, false)
+}
+
+/// The column at which the caret stands on screen before the character at a column of the text.
+fn on_screen(turns: Vec<Turn>, column: u64) -> u64 {
+    let (cells, right) = caret_cells(turns, monacula.text.Range { from: column, to: column + 1 })
+    if right { cells.to } else { cells.from }
+}
+
+/// The column of the text that is drawn at column `at` of the screen.
+fn unturned(turns: Vec<Turn>, at: f64) -> f64 {
+    for x in turns {
+        let (from, to) = (x.from.to_f64(), x.to.to_f64())
+        if at < from || at >= to { continue }
+        let back = from + to - at
+        for n in x.numbers { if back > n.from.to_f64() && back <= n.to.to_f64() { return n.from.to_f64() + n.to.to_f64() - back } }
+        return back
+    }
+    at
+}

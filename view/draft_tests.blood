@@ -1,0 +1,110 @@
+/// Text on its way from an input method: where it is drawn, what the text has, and what ends it.
+namespace monacula.view.drafts
+
+fn typed(mut b: monacula.view.acts.Box, text: str, caret: u64) { b.event(.Compose { text: text.clone(), caret }) }
+
+/// The runs of a frame as text, row and column, and the rectangles.
+fn frame(b: monacula.view.acts.Box, look: monacula.view.Look) -> monacula.view.paint.Frame {
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(monacula.view.whole_text(b.c)))
+    monacula.view.paint.Frame { c: move c, pane: b.p.clone(), caret: true, look }
+}
+
+test "text on its way is drawn in its line, underlined, and is not in the text" {
+    let b = monacula.view.acts.box("let a| = 1\nif", .Mac)
+    typed(mut b, "\u{306b}\u{307b}", 3)
+    assert b.shows() == "let a| = 1\nif" && b.c.text().rev().n == 0
+    let f = frame(b, monacula.view.acts.look())
+    let inks = monacula.view.paint.inks(f, false)
+    let all: Vec<(str, f32, f32)> = [("let a", 0.0, 0.0), ("\u{306b}", 0.0, 5.0), ("\u{307b}", 0.0, 7.0), ("= 1", 0.0, 10.0), ("if", 1.0, 0.0)]
+    for want in all {
+        assert std.slice.any(inks.view_of()) { i => i.text == want.0 && i.row == want.1 && i.column == want.2 }
+    }
+    // The row of the caret, the caret behind the first letter, the line below both.
+    let caret: [f32; 4] = [55.0, 1.0, 2.0, 16.0]
+    let line: [f32; 4] = [40.0, 16.0, 32.0, 1.0]
+    let boxes = monacula.view.paint.rects(f)
+    let n = boxes.len()
+    assert boxes[n - 2] == caret && boxes[n - 1] == line
+    assert b.p.caret_rect(b.c, monacula.view.acts.look()) == ui.Rect { x: 8.0 + 56.0, y: 0.0, w: 1.0, h: 18.0 }
+}
+
+test "taken, given up, or ended by a key, a click and the loss of the focus" {
+    let b = monacula.view.acts.box("a |old| z", .Mac)
+    typed(mut b, "ni", 2)
+    typed(mut b, "nih", 3)
+    assert b.shows() == "a |old| z"
+    b.event(.Type("\u{4f60}"))
+    assert b.shows() == "a \u{4f60}| z" && b.c.text().rev().n == 1 && b.p.draft is .None
+    typed(mut b, "x", 1)
+    typed(mut b, "", 0)
+    assert b.shows() == "a \u{4f60}| z" && b.p.draft is .None
+    typed(mut b, "x", 1)
+    b.press(.Right, ui.Mods {})
+    assert b.shows() == "a \u{4f60}x |z" && b.p.forget
+    typed(mut b, "yy", 1)
+    // On the second `y`, where it is on screen: the click lands there.
+    b.event(.Down { x: 8.0 + 7.0 * 8.0 + 1.0, y: 5.0, clicks: 1, extend: false })
+    assert b.shows() == "a \u{4f60}x y|yz"
+    typed(mut b, "q", 1)
+    b.event(.Focus(false))
+    assert b.shows() == "a \u{4f60}x yq|yz" && !b.p.focused
+}
+
+test "edits of others move the place of the draft, scroll and size leave it" {
+    let b = monacula.view.acts.box("one\ntwo| x\nthree", .Mac)
+    let look = monacula.view.acts.look()
+    typed(mut b, "\u{e9}", 2)
+    let x = b.c.edit(monacula.text.Range { from: 0, to: 0 }, b"new\nnew ")
+    b.p.moved(b.c, look, x.change)
+    b.p.apply(b.c, look, .Scroll { dx: 0.0, dy: 20.0 })
+    b.p.apply(b.c, look, .Size(ui.Size { w: 300.0, h: 60.0 }))
+    assert !(b.p.draft is .None)
+    b.event(.Type("\u{e9}"))
+    assert b.shows() == "new\nnew one\ntwo\u{e9}| x\nthree"
+    typed(mut b, "gone", 4)
+    let y = b.c.edit(monacula.text.Range { from: 4, to: b.c.text().len() }, b"")
+    b.p.moved(b.c, look, y.change)
+    b.event(.Type("!"))
+    assert b.shows() == "new\n!|"
+}
+
+fn rows(b: monacula.view.acts.Box, look: monacula.view.Look) -> u64 { b.p.shown(b.c, look).len() }
+
+test "with wrap the line gets more rows, and loses them again" {
+    let b = monacula.view.acts.box("aaaa bbbb cccc |dddd\nend", .Mac)
+    let look = monacula.view.Look { wrap: true, ..monacula.view.acts.look() }
+    b.p.apply(b.c, look, .Size(ui.Size { w: 8.0 * 22.0, h: 180.0 }))
+    assert rows(b, look) == 2
+    b.p.apply(b.c, look, .Compose { text: "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}", caret: 18 })
+    assert rows(b, look) == 3
+    let r = b.p.caret_rect(b.c, look)
+    assert r.y == 18.0
+    let inks = monacula.view.paint.inks(frame(b, look), false)
+    assert inks[inks.len() - 1].text == "end" && inks[inks.len() - 1].row == 2.0
+    b.p.apply(b.c, look, .Size(ui.Size { w: 8.0 * 14.0, h: 180.0 }))
+    assert rows(b, look) > 3
+    b.p.apply(b.c, look, .Compose { text: "", caret: 0 })
+    b.p.apply(b.c, look, .Size(ui.Size { w: 8.0 * 22.0, h: 180.0 }))
+    assert rows(b, look) == 2
+}
+
+test "in a very long line the draft lies over the text at the caret" {
+    let b = monacula.view.acts.box("${std.text.repeat("word ", 4000)}|${std.text.repeat("word ", 4000)}", .Mac)
+    let look = monacula.view.acts.look()
+    typed(mut b, "\u{306b}x", 3)
+    let r = b.p.caret_rect(b.c, look)
+    assert r.x > 8.0 && r.x < 400.0
+    let inks = monacula.view.paint.inks(frame(b, look), false)
+    let n = inks.len()
+    assert inks[n - 2].text == "\u{306b}" && inks[n - 1].text == "x" && (inks[n - 2].column + 1.0) * 8.0 + 16.0 == r.x
+}
+
+test "a draft with a line break or a caret out of place stays in one line" {
+    let b = monacula.view.acts.box("a|b", .Mac)
+    typed(mut b, "1\n2", 99)
+    assert b.p.shown(b.c, monacula.view.acts.look()).len() == 1
+    typed(mut b, "\u{e9}", 1)
+    let _ = frame(b, monacula.view.acts.look())
+    b.event(.Type("\u{e9}"))
+    assert b.shows() == "a\u{e9}|b"
+}
