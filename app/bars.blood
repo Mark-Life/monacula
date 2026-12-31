@@ -79,7 +79,7 @@ priv fn page(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
     if d.news() is .Some(b) { strip(mut v, p, id, b) }
     if d.compare.is_empty() {
         if d.search.open { search(mut v, p, id, d) }
-        monacula.view.edit(mut v, PANE, d.code, d.pane, s.look, s.theme) { move e => .At(id, move e) }
+        monacula.view.edit(mut v, PANE, d.code, d.pane, d.seen(s.look), s.theme) { move e => .At(id, move e) }
     } else { monacula.diff_view.show(mut v, COMPARE, d.compare[0], s.theme) { move e => .At(id, move e) } }
     status(mut v, p, id, d)
 }
@@ -88,6 +88,8 @@ priv fn title(mut v: ui.View<Msg>, p: Paint, d: Doc, home: str) {
     let left: f32 = if std.os.target_os() == 1 { BUTTONS } else { 12.0 }
     let bar = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.05)), pad: ui.Insets { left, right: 12.0, top: 0.0, bottom: 0.0 } })
     v.row("title", line(HEAD, bar)) { mut v =>
+        // macOS writes the name itself, with the icon of the file.
+        if std.os.target_os() == 1 { return }
         v.text("name", d.marked(), p.strong)
         let folder = if d.path.is_empty() { "" } else { std.path.parent_in(std.path.host_flavor(), d.path) ?? "" }
         v.text("folder", if !home.is_empty() && folder.starts_with(home) { "~${folder[home.len()..folder.len()]}" } else { folder }, p.weak)
@@ -202,7 +204,19 @@ priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
                     }
                     let list = b.fits()
                     let (from, to) = b.shown(list.len())
-                    for k in from..to { v.button_styled("pick$k", b.picks[list[k]].label, if k == b.at { here } else { p.link }, .Pick(id, b.picks[list[k]].does)) }
+                    for k in from..to {
+                        let x = b.picks[list[k]]
+                        let m: Msg = if x.path.is_empty() { .Pick(id, x.does) } else { .PickNamed(id, x.does, x.path.clone()) }
+                        if b.label.is_empty() { v.button_styled("pick$k", x.label, if k == b.at { here } else { p.link }, move m); continue }
+                        v.row("pick$k", ui.Box { w: .Fill, h: .Fixed(23.0), gap: 10.0, align: .Center, style: if k == b.at { here } else { p.link } }) { mut v =>
+                            v.text("label", x.label, p.strong)
+                            if x.path.is_empty() { v.spacer("gap", .Fill, .Fixed { pt: 0.0 }) }
+                            v.text("more", x.more, p.weak)
+                        }
+                        v.on_click(move m)
+                        v.describe_click_label("${x.label} ${x.more}")
+                    }
+                    if b.hunt > 0 && b.picks.is_empty() { v.text("none", if b.turn != b.seen || !b.whole { "Looking" } else if b.words.is_empty() { "No recent files" } else { "No such file" }, p.weak) }
                     if b.enter != .Nothing { v.text("help", "Enter: go. Escape: back.", p.weak) }
                 }
             }

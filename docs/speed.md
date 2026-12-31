@@ -294,7 +294,17 @@ Where the time goes, small file, first run:
 
 The app waits for the system itself now, where `ui.app.Runner` looks for events each 16 ms. In the first minute after a key the caret blinks: 120 ms with one window, 180 to 190 ms with two, before 110 to 120 and 450 to 570 ms.
 
-The start did not change with saving, old and new in turns, two rounds of 6 each, medians: the program itself 149 and 156 ms before, 152 and 146 now; through `open` 218 and 216 before, 231 and 216 now; a second file 102 and 98 before, 104 and 95 now.
+**The menu bar, settings, icon and terminal command cost no start time.** Before and after in turns, 4 blocks of 6 starts, medians in ms, 31 Dec 2026:
+
+| Start | Before | After |
+|---|---:|---:|
+| The program itself | 137 to 150 | 131 to 157 |
+| Through `open`, from the start of the program | 191 to 207 | 184 to 196 |
+| A second file, from the moment when macOS asks the app | 46 to 63 | 40 to 65 |
+
+CPU at rest is the same too: 10 ms in 15 s with one window, 20 to 30 with two, before 20.
+
+**Quick open** on the EPYC 9645, all files already in memory: the recent files stand there after 0.3 ms, 31,852 files are read in 53 and 55 ms, and each letter is answered in 0.15 to 1.8 ms, on its own thread.
 
 How to run it: [app/README](../app/README.md#how-long-the-start-takes).
 
