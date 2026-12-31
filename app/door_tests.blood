@@ -1,0 +1,36 @@
+namespace monacula.app
+
+test "a command line for another app: whole paths, and each kind of request" {
+    if std.os.windows() { return }
+    assert request_of(["a.txt:3", "/b"], .None, true, "/here") == b"w\0f/here/a.txt:3\0f/b\0".to_vec()
+    assert request_of([], .Some(b"one".to_vec()), false, "/here") == b"tone".to_vec()
+    assert request_of([], .None, false, "/here") == b"n\0".to_vec()
+}
+
+test "Open With on Linux: one file, no kinds of files in it, and the way back" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.Host, OpenWithC } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (data, program) = (t.join("data")?, "/opt/a $(b) 100%/monacula")
+        assert open_with(true, program, data).0
+        let entry = file_of("$data/applications/$ID.desktop")
+        assert entry.contains("Exec=\"/opt/a \\\\$(b) 100%%/monacula\" %F\n") && entry.contains("Icon=/opt/a $(b) 100%/monacula.png\n") && !entry.contains("MimeType")
+        assert open_with(false, program, data).0 && file_of("$data/applications/$ID.desktop") == "no such file"
+        assert open_with(false, program, data).0
+        assert !open_with(true, "", data).0 && !open_with(true, program, "").0
+    }
+}
+
+test "a dialog that comes later: its answer goes to the window that asked" {
+    let s = with([("/a.ts", TEXT)])
+    s.picked(FIRST, false, ON_ITS_WAY, [])
+    assert s.asking == .Some((FIRST, false))
+    s.asking = .None
+    s.picked(FIRST, false, 11, b"/b.ts\0/c\0\0\0".to_vec())
+    assert s.awaited == ["/b.ts", "/c"]
+    s.picked(FIRST, true, 1, [])
+    assert s.todo.is_empty() && s.docs[0].box.is_empty()
+    s.picked(FIRST, true, 0, [])
+    assert !s.docs[0].box.is_empty()
+}

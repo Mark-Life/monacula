@@ -7,8 +7,8 @@ rm -rf "${to:?}"
 mkdir -p "$to/bin" "$to/licenses"
 . app/windows/libraries.sh
 sh app/built.sh
-blood build monacula.app.main -o "$to/Monacula.exe"
 clang -std=c2x -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -DUNICODE -fuse-ld=lld -o "$to/bin/monacula.exe" app/terminal/monacula.c -lshell32 -ladvapi32 -luser32
+blood build monacula.app.main -o "$to/Monacula.exe"
 only_windows "$to/Monacula.exe"
 only_windows "$to/bin/monacula.exe"
 rm -f "$to"/*.pdb "$to"/bin/*.pdb

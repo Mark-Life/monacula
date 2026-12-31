@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <wchar.h>
 
 typedef HANDLE Line;
 #define LINE_NONE NULL

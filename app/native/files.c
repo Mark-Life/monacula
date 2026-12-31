@@ -76,7 +76,6 @@ void dress_tell(const uint8_t *words, size_t n) {
 #else
 #include <stdlib.h>
 #include <unistd.h>
-#include <xcb/xcb.h>
 
 void blood_linux_wake_ui(void);
 void idle_wake(void);
@@ -91,6 +90,8 @@ uint64_t dress_program(uint8_t *into, size_t room) {
     return n > 0 ? (uint64_t)n : 0;
 }
 
+#if __has_include(<xcb/xcb.h>)
+#include <xcb/xcb.h>
 static xcb_atom_t atom(xcb_connection_t *c, const char *name) {
     xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, (uint16_t)strlen(name), name), NULL);
     xcb_atom_t a = r ? r->atom : XCB_ATOM_NONE;
@@ -127,4 +128,7 @@ void dress_front(uint64_t host, const uint8_t *title, size_t n) {
     }
     xcb_disconnect(c);
 }
+#else
+void dress_front(uint64_t host, const uint8_t *title, size_t n) { (void)host, (void)title, (void)n; }
+#endif
 #endif

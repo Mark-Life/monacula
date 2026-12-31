@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>
+#include <wchar.h>
 
 #define CLASSES L"Software\\Classes\\"
 static const wchar_t *const keys[] = { CLASSES L"Applications\\Monacula.exe", CLASSES L"*\\OpenWithList\\Monacula.exe" };
