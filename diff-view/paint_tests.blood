@@ -1,0 +1,113 @@
+/// The frame as text: every run in its row and column.
+namespace monacula.diff_view.paint
+
+@derive(Copy)
+struct Msg {}
+
+const OLD: str = "a\nlet x = 1\nb\n"
+const NEW: str = "a\nlet x = 22\nmore()\nb\n"
+
+fn theme() -> monacula.colors.Theme { monacula.colors.Theme.dark() }
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
+
+fn review(layout: monacula.diff.Layout) -> monacula.diff_view.Review {
+    let head = monacula.diff.Head { old_path: std.bytes.of_str("src/a.ts"), new_path: std.bytes.of_str("src/a.ts") }
+    let options = monacula.diff.Options { layout }
+    let r = monacula.diff_view.Review.new(look(), options)
+    r.add(monacula.diff_view.Sheet.of(move head, std.bytes.of_str(OLD), std.bytes.of_str(NEW), options))
+    r.apply(.Size(ui.Size { w: 480.0, h: 140.0 }))
+    let e = monacula.colors.Engine.new()
+    while !r.work(mut e, 65_536) {}
+    r
+}
+
+fn painted(r: monacula.diff_view.Review, theme: monacula.colors.Theme) -> (ui.engine.FrameBuffers, str) {
+    let scene = ui.Scene.new<Msg>(r.size.w, r.size.h)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(r, mut host, ui.OutlineText {}, { r, mut v => monacula.diff_view.show(mut v, "review", r, theme, { move _ => Msg {} }) })
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    (fb, std.text.from_utf8_lossy(scene.slab.v.decl.bytes))
+}
+
+/// The rows below the head, in cells of the font. Only for ASCII.
+fn picture(r: monacula.diff_view.Review) -> str {
+    let (fb, text) = painted(r, theme())
+    let wide = (r.size.w / 8.0).to_u64()
+    let rows = ((r.size.h.to_f64() - r.head()) / 18.0).to_u64()
+    let cells: Vec<u8> = std.Vec.filled(wide * rows, ' ')
+    for x in fb.runs {
+        let at = std.simd.f32x4.to_array(x.rect)
+        if at[1].to_f64() < r.head() { continue }
+        let from = ((at[1].to_f64() - r.head()) / 18.0).to_u64() * wide + (at[0] / 8.0).to_u64()
+        let bytes: [u8] = text
+        for i in 0..x.byte_len.to_u64() { if from + i < cells.len() { cells[from + i] = bytes[x.byte_off.to_u64() + i] } }
+    }
+    let out = ""
+    for i in 0..rows {
+        let line = std.text.from_utf8_lossy(cells.view_of()[i * wide..(i + 1) * wide])
+        out.push("${line.trim_end()}\n")
+    }
+    out
+}
+
+const ONE: str = "  1   1    a\n  2      - let x = 1\n      2  + let x = 22\n      3  + more()\n  3   4    b\n  4   5\n"
+const TWO: str = "  1    a                        1    a\n  2  - let x = 1                2  + let x = 22\n                                3  + more()\n  3    b                        4    b\n  4                             5\n\n"
+
+test "one column: both numbers, the sign and the line" { assert picture(review(.One)) == ONE }
+
+test "side by side: each half has its own numbers and signs" { assert picture(review(.Two)) == TWO }
+
+/// Row, column and width of the grounds of changed words: alone they leave a point free above and below.
+fn words(r: monacula.diff_view.Review) -> Vec<(u64, u64, u64)> {
+    let (fb, _) = painted(r, theme())
+    let out: Vec<(u64, u64, u64)> = []
+    for q in fb.quads {
+        let at = std.simd.f32x4.to_array(q.rect)
+        if at[3] == 16.0 { out.push((((at[1].to_f64() - r.head()) / 18.0).to_u64(), (at[0] / 8.0).to_u64(), (at[2] / 8.0).to_u64())) }
+    }
+    out
+}
+
+test "only the changed word has a ground of its own, in the column of the word" {
+    assert words(review(.One)) == [(1, 19, 1), (2, 19, 2)]
+    assert words(review(.Two)) == [(1, 15, 1), (1, 45, 2)]
+}
+
+priv fn channel(c: u8) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn light(c: monacula.colors.Rgb) -> f64 { 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b) }
+
+test "text on a changed word can be read, and the word differs from its line" {
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
+        for line in [t.added, t.removed] {
+            let g = light(monacula.diff_view.word_ground(line, t.ground)) + 0.05
+            let x = light(t.text()) + 0.05
+            assert std.num.max(x / g, g / x) >= 4.5
+            let l = light(line) + 0.05
+            assert std.num.max(l / g, g / l) >= 1.15
+        }
+    }
+}
+
+test "a frame of 1,000 files knows only the files on screen" {
+    let options = monacula.diff.Options {}
+    let r = monacula.diff_view.Review.new(look(), options)
+    for i in 0..1000u64 {
+        let name = std.bytes.of_str("src/${i}.ts")
+        r.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: name.clone(), new_path: move name }, std.bytes.of_str(OLD), std.bytes.of_str(NEW), options))
+    }
+    r.apply(.Size(ui.Size { w: 480.0, h: 360.0 }))
+    r.apply(.Scroll { dx: 0.0, dy: 60_000.0 })
+    let e = monacula.colors.Engine.new()
+    while !r.work(mut e, 65_536) {}
+    let first = r.heads_shown()[0].file
+    assert first > 300 && r.heads_shown().len() < 6 && r.lines(0.0).len() < 21
+    let colored: u64 = 0
+    for i in 0..1000u64 { if r.sheet(i).code(.New).is_sure(2) { colored += 1 } }
+    assert colored > 2 && colored < 12
+}
