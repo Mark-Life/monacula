@@ -1,0 +1,180 @@
+name: App
+
+# Builds the app for Windows, Linux and macOS, starts each unpacked file, types, saves and compares the bytes.
+# The files stay with the run as "downloads". By hand, when a push changes how they are made, or by a tag app-v*.
+# Only a tag makes a release, and only a draft: a person publishes it.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['app-v*']
+    paths: [.github/workflows/app.yml, app/check.ps1, 'app/windows/**', 'app/linux/**', 'app/mac/**', 'app/terminal/**', app/native/door.c, 'app/native/line*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FROM: https://github.com/anomalyco/blood/releases/download/v0.0.28
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Blood 0.0.28
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.zip "$FROM/blood-0.0.28-windows-x86_64.zip"
+          echo "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b  blood.zip" | sha256sum -c
+          7z x -y -bso0 -oblood blood.zip
+          cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >>"$GITHUB_PATH"
+      - name: Monacula-windows-x64.zip
+        run: bash app/windows/package.sh
+      - name: As a person unpacks it
+        run: mkdir -p "try/a folder" && 7z x -y -bso0 "-otry/a folder" .deps/app/Monacula-windows-x64.zip
+      - name: It saves what is typed, and loses nothing
+        if: always()
+        shell: pwsh
+        run: '& ./app/check.ps1 "try/a folder/Monacula/Monacula.exe"'
+      - name: Dialogs, dropped files, one app, the command, "Open with"
+        if: always()
+        shell: pwsh
+        run: '& ./app/windows/check.ps1 "try/a folder/Monacula"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: file-windows
+          path: .deps/app/Monacula-windows-x64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-windows
+          path: try/a folder/*.png
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BLOOD_CC: clang-19
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Blood 0.0.28
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "$FROM/blood-0.0.28-linux-x86_64.tar.gz"
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz" | sha256sum -c
+          mkdir blood && tar xf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)" >>"$GITHUB_PATH"
+      - name: Packages of the system
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers fonts-dejavu-core \
+            xvfb openbox xdotool xclip x11-utils ffmpeg dbus-daemon python3-dbus python3-gi desktop-file-utils qemu-user
+          sudo sh tools/wgpu.sh --static
+      - name: Monacula-linux-x64.tar.gz
+        run: sh app/linux/package.sh
+      - name: As a person unpacks it
+        run: mkdir -p "try/a folder" && tar xzf .deps/app/Monacula-linux-x64.tar.gz -C "try/a folder"
+      - name: It saves what is typed, and loses nothing
+        if: always()
+        run: sh app/check.sh "try/a folder/monacula-linux-x64/lib/monacula" try/app.png
+      - name: Dialogs, one app, the command, "Open With"
+        if: always()
+        run: sh app/linux/check.sh "try/a folder/monacula-linux-x64"
+      - name: In a Debian 13 with nothing installed
+        if: always()
+        run: sh app/linux/clean.sh .deps/app/Monacula-linux-x64.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: file-linux
+          path: .deps/app/Monacula-linux-x64.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-linux
+          path: |
+            try/*.png
+            .deps/app/*.png
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # "About" shows the number of commits.
+          fetch-depth: 0
+      - name: Blood 0.0.28
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "$FROM/blood-0.0.28-macos-arm64.tar.gz"
+          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  blood.tar.gz" | shasum -a 256 -c
+          mkdir blood && tar xf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)" >>"$GITHUB_PATH"
+      - name: Monacula-macos-arm64.zip
+        run: clang --version && sh app/mac/bundle.sh --zip
+      - name: As a person unpacks it
+        run: mkdir -p "try/a folder" && ditto -x -k .deps/app/Monacula-macos-arm64.zip "try/a folder"
+      - name: It saves what is typed, one app, the command
+        run: sh app/mac/check.sh "try/a folder/Monacula.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: file-macos
+          path: .deps/app/Monacula-macos-arm64.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures-macos
+          path: try/a folder/*.png
+
+  downloads:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: file-*
+          merge-multiple: true
+      - run: sha256sum Monacula-* | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: downloads
+          path: |
+            Monacula-*
+            SHA256SUMS
+          retention-days: 90
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/app-v')
+    needs: downloads
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: downloads
+          path: files
+      - name: A draft, never a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -qx "pub const VERSION: str = \"${GITHUB_REF_NAME#app-v}\"" app/name.blood || { echo "app/name.blood has another version than $GITHUB_REF_NAME"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Monacula ${GITHUB_REF_NAME#app-v}" --notes "First start without signing: app/README.md" files/*
