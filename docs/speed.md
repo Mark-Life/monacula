@@ -42,7 +42,7 @@ Lexers by hand against the translated ones they replace, EPYC, line by line, old
 | Go: 3 files | 1.9 to 2.1 |
 | Blood: 2 files | 2.6 to 2.7 |
 | Markdown: 5 documents | 1.9 to 2.5 |
-| Markdown: an answer of a chat, half of it code | 1.4 |
+| Markdown: an answer of a chat with fences of code | 1.4 |
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.66. In a document of plain Markdown: 0.81 µs, before 1.08.
 
