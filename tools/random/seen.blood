@@ -1,0 +1,43 @@
+/// The lines of one picture, each walked once from its start, and the carets in them. A line can be long and have thousands of carets.
+namespace monacula.random
+
+struct Walked { n: u64, l: monacula.text.Line, all: Vec<monacula.view.Cell> }
+
+fn walked(d: Doc, n: u64) -> Walked {
+    let l = d.c.text().line(n)
+    let all: Vec<monacula.view.Cell> = []
+    monacula.view.cells(shown_as(d.bytes.view_of()[l.from..l.to].to_vec()), monacula.view.Spot {}, d.look.tab) { c => all.push(c); true }
+    Walked { n, l, all: move all }
+}
+
+priv fn Walked.start(w: Walked, k: u64) -> monacula.view.Spot {
+    if k < w.all.len() { return monacula.view.Spot { at: w.all[k].at, column: w.all[k].column } }
+    if k == 0 { return monacula.view.Spot {} }
+    let c = w.all[k - 1]
+    monacula.view.Spot { at: c.at + c.len, column: c.column + c.width }
+}
+
+/// The last place between two characters that is not past byte `at` of the line.
+fn Walked.byte(w: Walked, at: u64) -> monacula.view.Spot { w.start(std.slice.partition_point(w.all.view_of()) { c => c.at + c.len <= at }) }
+
+/// The same for a column.
+fn Walked.column(w: Walked, column: u64) -> monacula.view.Spot { w.start(std.slice.partition_point(w.all.view_of()) { c => c.column + c.width <= column }) }
+
+/// Carets and selections on the lines of a picture, in bytes of the text. After an edit by another view an end can be inside of a character: then that one counts.
+struct Marked { selected: Vec<monacula.text.Range> = [], heads: Vec<u64> = [] }
+
+fn marked(d: Doc, lines: Vec<Walked>) -> Marked {
+    let m = Marked {}
+    let end = lines[lines.len() - 1].l.next
+    for k in d.pane.carets().list {
+        if k.at.to < lines[0].l.from || k.at.from > end { continue }
+        m.selected.push(monacula.text.Range { from: snapped(lines, k.at.from), to: snapped(lines, k.at.to) })
+        m.heads.push(snapped(lines, k.head()))
+    }
+    m
+}
+
+priv fn snapped(lines: Vec<Walked>, at: u64) -> u64 {
+    for w in lines { if at >= w.l.from && at <= w.l.to { return w.l.from + w.byte(at - w.l.from).at } }
+    at
+}

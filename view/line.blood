@@ -71,12 +71,16 @@ pub fn Part.band<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Sl
     p.fill(mut v, y, look, slot, (a.column, b.column), fill, round)
 }
 
+/// Columns that a mark covers. Those far left of the screen are left out.
+@inline
+priv fn Part.near(p: Part, look: Look, slot: Slot, columns: (u64, u64)) -> monacula.text.Range {
+    let from = std.num.max(columns.0, if p.turns.is_empty() { slot.first(look).saturating_sub(1) } else { 0 })
+    monacula.text.Range { from, to: std.num.max(columns.1, from) }
+}
+
 priv fn Part.fill<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, columns: (u64, u64), fill: ui.Color, round: bool) {
-    let least = if p.turns.is_empty() { slot.first(look).saturating_sub(1) } else { 0 }
-    let a = std.num.max(columns.0, least)
-    let b = std.num.max(columns.1, a)
     let inset: f32 = if round { 1.0 } else { 0.0 }
-    placed(p.turns, monacula.text.Range { from: a, to: b }) { x => rect(mut v, slot.x(look, x.from), y + inset, (x.to - x.from).to_f32() * look.wide(), look.row() - 2.0 * inset, fill, 3.0 * inset) }
+    placed(p.turns, p.near(look, slot, columns)) { x => rect(mut v, slot.x(look, x.from), y + inset, (x.to - x.from).to_f32() * look.wide(), look.row() - 2.0 * inset, fill, 3.0 * inset) }
 }
 
 /// Some of these bytes were read.
@@ -100,6 +104,33 @@ pub fn Part.select<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: 
         let (from, to) = p.ends(r, look)
         p.fill(mut v, y, look, slot, (from.column, to.column), color(colors.0), false)
         if colors.1 is .Some(ink) { over.push(Over { from, to: if r.to < p.seen().to { to } else { Spot { at: far, column: far } }, ink: color(ink) }) }
+    }
+}
+
+/// Lines around the marks inside of selected bytes, for a selection that covers their own ground. That of the one the user stands on is thicker.
+/// Where the selection or the row cuts a mark, that side stays open, but not in a row with text from right to left. Both lists are in order.
+pub fn Part.outline<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, marks: [Mark], selected: [monacula.text.Range], ink: ui.Color) {
+    let (seen, k) = (p.seen(), 0u64)
+    for m in marks {
+        while k < selected.len && selected[k].to <= m.at.from { k += 1 }
+        for i in k..selected.len {
+            let from = std.num.max(m.at.from, std.num.max(selected[i].from, seen.from))
+            let to = std.num.min(m.at.to, std.num.min(selected[i].to, seen.to))
+            if selected[i].from >= m.at.to { break }
+            if from >= to { continue }
+            let (a, b) = p.ends(monacula.text.Range { from, to }, look)
+            // The thicker line lies half outside, so that it leaves a single letter free.
+            let (thick, out): (f32, f32) = if m.here { (2.0, 1.0) } else { (1.0, 0.0) }
+            let (top, high) = (y + 1.0 - out, look.row() - 2.0 + 2.0 * out)
+            placed(p.turns, p.near(look, slot, (a.column, b.column))) { x =>
+                let (left, wide) = (slot.x(look, x.from) - out, (x.to - x.from).to_f32() * look.wide() + 2.0 * out)
+                rect(mut v, left, top, wide, thick, ink, 0.0)
+                rect(mut v, left, top + high - thick, wide, thick, ink, 0.0)
+                // A mark from right to left can be in parts, each with all its sides.
+                if from == m.at.from || !p.turns.is_empty() { rect(mut v, left, top + thick, thick, high - 2.0 * thick, ink, 0.0) }
+                if to == m.at.to || !p.turns.is_empty() { rect(mut v, left + wide - thick, top + thick, thick, high - 2.0 * thick, ink, 0.0) }
+            }
+        }
     }
 }
 

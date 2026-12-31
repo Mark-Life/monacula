@@ -145,6 +145,44 @@ test "a selection in Blood is red with white letters also over changed words, an
     } } }
 }
 
+test "found words in a red selection have a white line around them in both sides, read or edited, the current one a thicker line" {
+    for edits in [false, true] {
+        let options = monacula.diff.Options {}
+        let r = monacula.diff_view.Review.new(look(), options)
+        r.edits = edits
+        r.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: std.bytes.of_str("a.blood"), new_path: std.bytes.of_str("a.blood") }, std.bytes.of_str(OLD), std.bytes.of_str(NEW), options))
+        r.apply(.Size(ui.Size { w: 480.0, h: 280.0 }))
+        r.apply(.Focus(true))
+        let e = monacula.colors.Engine.new()
+        let _ = r.look_for(monacula.find.Query { text: "e", same_case: true })
+        while !r.work(mut e, 65_536) {}
+        for side in if edits { [monacula.diff_view.Side.New].to_vec() } else { [monacula.diff_view.Side.Old, .New].to_vec() } {
+            let len = r.sheet(0).code(side).text().len()
+            if edits { assert r.edit_at(0, 0, len) } else { r.select = monacula.diff_view.Select { file: 0, side, anchor: 0, caret: len } }
+            // `let`, and in the new text `more` too. An equal line is painted once, from the new text.
+            assert white_lines(r) == if side is .Old { (4, 0) } else { (8, 0) }
+        }
+        r.find_next(false)
+        while !r.work(mut e, 65_536) {}
+        assert white_lines(r) == (0, 4)
+        r.look_for(monacula.find.Query {})
+        assert white_lines(r) == (0, 0)
+    }
+}
+
+/// White rectangles with a side of one point, and those with a side of two.
+fn white_lines(r: monacula.diff_view.Review) -> (u64, u64) {
+    let (fb, _) = painted(r, theme())
+    let (thin, thick): (u64, u64) = (0, 0)
+    for q in fb.quads {
+        let (at, c) = (std.simd.f32x4.to_array(q.rect), std.simd.f16x4.to_array(q.fill))
+        if c[0] < 0.99 || c[1] < 0.99 || c[2] < 0.99 { continue }
+        let side = std.num.min(at[2], at[3])
+        if side == 1.0 { thin += 1 } else if side == 2.0 { thick += 1 }
+    }
+    (thin, thick)
+}
+
 fn quads(r: monacula.diff_view.Review) -> u64 { let (fb, _) = painted(r, theme()); fb.quads.len() }
 
 test "the marks of a line that still grows follow it" {

@@ -13,6 +13,8 @@ pub struct Brush {
     select: monacula.text.Range
     draft: Option<Composed>
     pair: Option<monacula.code.Pair>
+    /// Marks of this row that the caller has drawn, if not the pane has them. They get their lines in a selection.
+    pub marks: Vec<Mark> = []
     /// Kept from row to row for their memory.
     chosen: Vec<monacula.text.Range> = []
     over: Vec<Over> = []
@@ -42,6 +44,15 @@ pub fn Brush.under<Msg>(b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, p:
     if any { rect(mut v, 0.0, x.y, width, look.row(), color(theme.line), 0.0) }
 }
 
+/// The marks in a selection that covers their ground.
+@inline(never)
+priv fn Brush.outline<Msg>(b: Brush, mut v: ui.View<Msg>, y: f32, look: Look, slot: Slot, part: Part, marks: [Mark], own: bool, ink: ui.Color) {
+    let list = b.marks.clone()
+    for m in marks { list.push(m) }
+    if own { for m in mut list { m.at = on_line(b.draft, own, m.at) } }
+    part.outline(mut v, y, look, slot, list, b.chosen, ink)
+}
+
 /// One row. `end`: gives where its text ends, or a point behind the right edge.
 pub fn Brush.row<Msg>(mut b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, x: Shown, look: Look, theme: monacula.colors.Theme, end: bool) -> f32 {
     let t = c.text()
@@ -65,7 +76,10 @@ pub fn Brush.row<Msg>(mut b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, 
     if colors.1 is .None { part.select(mut v, x.y, look, slot, b.chosen, colors, mut b.over) }
     for m in marks { if m.here { part.band(mut v, x.y, look, slot, on_line(b.draft, own, m.at), color(theme.find_here)) } }
     if b.pair is .Some(two) { for at in [two.open, two.close] { part.band(mut v, x.y, look, slot, monacula.text.Range { from: at, to: at + 1 }, color(theme.bracket)) } }
-    if colors.1 is .Some(_) { part.select(mut v, x.y, look, slot, b.chosen, colors, mut b.over) }
+    if colors.1 is .Some(ink) {
+        part.select(mut v, x.y, look, slot, b.chosen, colors, mut b.over)
+        if !b.over.is_empty() && marks.len + b.marks.len() > 0 { b.outline(mut v, x.y, look, slot, part, marks, own, color(ink)) }
+    }
     if !own && !c.notes().is_empty() { part.note_lines(mut v, c.notes(), x.y, look, slot, theme, b.over, mut b.left) }
     // Between CR and LF the caret stands at the end of the line.
     let byte = if b.draft is .Some(d) && own { d.caret } else { std.num.min(b.place, l.to).saturating_sub(l.from) }

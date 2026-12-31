@@ -131,6 +131,53 @@ test "a selection with an ink lies over matches and brackets; without one it is 
     for x in letters(f) { assert x.ground != RED && x.ink != WHITE }
 }
 
+/// The lines of the outlines in a row, from left to right: x, y, width, height in points.
+fn lines(f: Frame) -> Vec<[f32; 4]> {
+    let (fb, _) = painted(f)
+    let gutter = f.pane.gutter(f.c, f.look)
+    let out: Vec<[f32; 4]> = []
+    for q in fb.quads { let at = std.simd.f32x4.to_array(q.rect); if fill(q) == WHITE { out.push([at[0] - gutter, at[1], at[2], at[3]]) } }
+    out
+}
+
+test "a match inside such a selection has a thin line around it, the current one a thicker line" {
+    let f = blood("ab ab ab")
+    f.pane.set_marks([monacula.view.Mark { at: monacula.text.Range { from: 0, to: 2 } }, monacula.view.Mark { at: monacula.text.Range { from: 3, to: 5 }, here: true }, monacula.view.Mark { at: monacula.text.Range { from: 6, to: 8 } }])
+    let thin = [[0.0f32, 1.0, 16.0, 1.0], [0.0, 16.0, 16.0, 1.0], [0.0, 2.0, 1.0, 14.0], [15.0, 2.0, 1.0, 14.0]]
+    let thick = [[23.0f32, 0.0, 18.0, 2.0], [23.0, 16.0, 18.0, 2.0], [23.0, 2.0, 2.0, 14.0], [39.0, 2.0, 2.0, 14.0]]
+    assert lines(f).is_empty()
+    // The third match lies half in the selection: its cut side is open.
+    f.pane.go(0, 7)
+    let want: Vec<[f32; 4]> = thin.to_vec()
+    for x in thick { want.push(x) }
+    for x in [[48.0f32, 1.0, 8.0, 1.0], [48.0, 16.0, 8.0, 1.0], [48.0, 2.0, 1.0, 14.0]] { want.push(x) }
+    assert lines(f) == want
+    // The current match is what is selected after a step of the search.
+    f.pane.go(3, 5)
+    assert lines(f) == thick.to_vec()
+    // Without an ink of the selection the marks stay visible, and nothing is drawn around them.
+    f.theme.wear(monacula.colors.BLOOD, monacula.colors.Style {})
+    assert lines(f).is_empty()
+}
+
+test "a match over the end of a row is open there, and one of letters from right to left is around their cells" {
+    let f = blood("abcdefghij klm")
+    f.look.wrap = true
+    f.pane.apply(f.c, f.look, .Size(ui.Size { w: 144.0, h: H }))
+    let rows = f.pane.shown(f.c, f.look)
+    assert rows.len() == 2 && rows[1].slot.from.at == 11
+    f.pane.set_marks([monacula.view.Mark { at: monacula.text.Range { from: 9, to: 12 } }])
+    f.pane.go(0, 14)
+    let all = lines(f)
+    // Above, below and left in the first row; above, below and right in the second.
+    assert all.len() == 6 && all[2] == [72.0f32, 2.0, 1.0, 14.0] && all[5] == [23.0f32, 20.0, 1.0, 14.0]
+    let g = blood("x \u{5d0}\u{5d1}\u{5d2}")
+    g.pane.set_marks([monacula.view.Mark { at: monacula.text.Range { from: 2, to: 4 } }])
+    g.pane.go(0, 8)
+    // The first letter stands at the right end.
+    assert lines(g)[0] == [32.0f32, 1.0, 8.0, 1.0] && lines(g).len() == 4
+}
+
 test "a pane without focus has a calmer selection, and each letter on it can be read in every style of day and night" {
     for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] {
         let f = blood("let x = \"a\" // b")
