@@ -145,11 +145,9 @@ priv fn Rows.slot(r: Rows, line: u64) -> u64 { std.slice.partition_point(r.folds
 /// Hides lines `f.line + 1` to `f.last`. False if they are not in the text, or the line is hidden or has a fold already.
 fn Rows.close(mut r: Rows, t: monacula.text.Text, f: Fold) -> bool {
     if f.last <= f.line || f.last >= t.lines() || r.fold_at(f.line).is_some() || r.of_line(t, f.line) == 0 { return false }
-    let k = r.slot(f.line)
     // One fold is inside of another or beside it.
-    while k < r.folds.len() && r.folds[k].line <= f.last { if r.folds[k].last > f.last { let _ = r.open(r.folds[k].line) } else { k += 1 } }
-    k = r.slot(f.line)
-    r.folds.insert(k, f) catch { _ => return false }
+    r.open_all() { x => x.line > f.line && x.line <= f.last && x.last > f.last }
+    r.folds.insert(r.slot(f.line), f) catch { _ => return false }
     if r.is_plain(t) { r.restart(t); return true }
     let _ = r.put(f.line + 1, f.last + 1, [run_of(f.last - f.line, 0)])
     true
@@ -170,14 +168,25 @@ fn Rows.fold_only(mut r: Rows, t: monacula.text.Text, move list: Vec<Fold>) {
 
 /// Shows the lines of a fold again, but not those of the folds in it. False if there is none at this line.
 fn Rows.open(mut r: Rows, line: u64) -> bool {
-    let k = r.slot(line)
-    if k == r.folds.len() || r.folds[k].line != line { return false }
-    let .Some(f) = r.folds.try_remove(k) else { return false }
-    // A fold in another one that is closed.
-    if rows_each(r.tree.seek(.A, line).item) == 0 { return true }
-    let list = r.hiding(k, line + 1, f.last + 1)
-    let _ = r.put(line + 1, f.last + 1, list)
+    if r.fold_at(line) is .None { return false }
+    r.open_all() { x => x.line == line }
     true
+}
+
+/// Opens all of these folds in one pass over the list. Those around one of them must be among them, or it stays hidden.
+fn Rows.open_all(mut r: Rows, f: |Fold| -> bool) {
+    let kept: Vec<Fold> = []
+    let (from, to): (u64, u64) = (std.u64.MAX, 0)
+    for x in r.folds {
+        if !f(x) { kept.push(x); continue }
+        from = std.num.min(from, x.line)
+        to = std.num.max(to, x.last + 1)
+    }
+    if to == 0 { return }
+    r.folds = move kept
+    // A fold in another one that is closed.
+    if rows_each(r.tree.seek(.A, from).item) == 0 { return }
+    let _ = r.put(from + 1, to, r.hiding(r.slot(from), from + 1, to))
 }
 
 /// Lines `[from, to)` with those hidden that the folds from number `first` on hide.
@@ -209,11 +218,7 @@ fn Rows.change(mut r: Rows, x: monacula.text.Change, items: [monacula.text.tree.
     if r.tree.sum.a == 0 { return }
     let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
     let same = x.old_lines == 1 && x.new_lines == 1
-    let k: u64 = 0
-    while k < r.folds.len() && r.folds[k].line < end {
-        let f = r.folds[k]
-        if f.last >= x.line && !(same && f.line == x.line) { let _ = r.open(f.line) } else { k += 1 }
-    }
+    r.open_all() { f => f.line < end && f.last >= x.line && !(same && f.line == x.line) }
     if by != 0 { for f in mut r.folds { if f.line >= end { f = Fold { line: f.line + by, last: f.last + by } } } }
     let _ = r.put(x.line, end, items)
 }

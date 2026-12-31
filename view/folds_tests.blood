@@ -118,6 +118,33 @@ test "a wrapped text folds too, and a blank line takes the smaller indent around
     assert monacula.view.dents(t.c.text(), t.p.shown(t.c, look()), look()) == [0, 4, 2, 2, 0, 0]
 }
 
+test "one edit over all folds opens them all, one over some leaves the others" {
+    let s = set(std.text.repeat("a {\n  b {\n    c\n  }\n}\n", 4000), look())
+    let l = s.look
+    s.p.fold_all(s.c, l)
+    s.rest()
+    assert s.p.folds().len == 8000
+    // From the middle of one block to the middle of another: line 2 to line 11 of ten lines and more.
+    let (from, to) = (s.c.text().line(2).from, s.c.text().line(12).from)
+    s.edit(from, to, "x\n")
+    assert s.p.folds().len == 7994 && s.lines().view_of()[0..5] == [0, 1, 2, 3, 4]
+    assert s.p.folds()[0] == monacula.view.Fold { line: 6, last: 9 }
+    s.edit(0, s.c.text().len(), "x")
+    assert s.p.folds().len == 0 && s.lines() == [0]
+}
+
+test "a sign is a promise: a click on it folds, also when the bracket is never closed" {
+    for (text, line, last) in [("foo(\nbar\nbaz\n", 0u64, 2u64), ("a\nif (x) {\nb;\nc;\n", 1, 3), ("def f():${std.text.repeat("\n", 9)}    pass\n", 0, 9)] {
+        let s = set(text, look())
+        s.send(.Down { x: s.p.gutter(s.c, s.look) - 8.0, y: line.to_f32() * 18.0 + 10.0, clicks: 1, extend: false })
+        s.rest()
+        assert s.p.folds() == [monacula.view.Fold { line, last }]
+    }
+    // Nothing stands below the bracket.
+    let s = set("foo(\n\n", look())
+    assert s.p.starts(s.c, s.look).is_empty()
+}
+
 test "a block of many lines is folded in steps, without a word from the user" {
     let s = set("a {\n${std.text.repeat("  b(1)\n", 200_000)}}\n", look())
     s.toggle(0)
