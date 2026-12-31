@@ -1,0 +1,105 @@
+/// What a frame paints, read back from it and compared with the text, the tokens and columns counted from the start of each line.
+namespace monacula.random
+
+struct Msg {}
+
+/// Builds the picture as a window does.
+fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Option<str> needs { ui.WindowHost } {
+    let scene = ui.Scene.new<Msg>(d.size.w, d.size.h)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(d, mut host, ui.OutlineText {}, { d, mut v => monacula.view.edit(mut v, "code", d.c, d.pane, d.look, theme, { move _ => Msg {} }) })
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes)
+    let gutter = d.pane.gutter(d.c, d.look)
+    let shown = d.pane.lines(d.c, d.look)
+    let painted = Vec.filled(shown.to - shown.from, 0u64)
+    for r in fb.runs {
+        let at = std.simd.f32x4.to_array(r.rect)
+        // Line numbers end two cells before the text.
+        if d.look.numbers && at[0] < gutter - 2.5 * d.look.cell { continue }
+        let from = r.byte_off.to_u64()
+        let part = text[from..from + r.byte_len.to_u64()]
+        let line = ((at[1].to_f64() + 0.6 + d.pane.top - d.look.pad_y.to_f64()) / height(d)).to_u64()
+        if line < shown.from || line >= shown.to { return .Some("text painted in line $line, which is not on screen") }
+        painted[line - shown.from] += part.len
+        if run_is_wrong(d, theme, line, (at[0] - gutter).to_f64() + d.pane.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line $line: $w") }
+    }
+    let n = shown.from + next(mut seed, shown.to - shown.from)
+    let least = letters_on_screen(d, n)
+    if painted[n - shown.from] < least { return .Some("line $n: ${painted[n - shown.from]} bytes painted, at least $least are on screen") }
+    if !caret_is_painted(d, fb, gutter, shown) { return .Some("no caret at byte ${d.pane.caret()}") }
+    .None
+}
+
+priv fn rgb(c: monacula.colors.Rgb) -> [u8; 3] { [c.r, c.g, c.b] }
+
+/// `x` is counted from the start of the line, in points.
+priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, x: f64, part: str, color: [u8; 3]) -> Option<str> {
+    let t = d.c.text()
+    let l = t.line(line)
+    let column = std.f64.round(x / d.look.cell.to_f64()).to_u64()
+    if std.num.max(x - column.to_f64() * d.look.cell.to_f64(), column.to_f64() * d.look.cell.to_f64() - x) > 0.3 { return .Some("a run between two columns, at $x") }
+    let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, column)
+    if s.column != column { return .Some("a run in the middle of a character, column $column") }
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from + s.at, to: std.num.min(l.from + s.at + part.len(), l.to) }, mut b)
+    let shown = std.bytes.of_str(part)
+    if b.len() != shown.len() { return .Some("a run longer than its line, column $column") }
+    // The view shows `?` for broken bytes.
+    for i in 0..b.len() { if b[i] != shown[i] && !(shown[i] == '?' && b[i] >= 0x80u8) { return .Some("\"$part\" in column $column") } }
+    // The first and the last character: its first byte gives the color.
+    for i in [0u64, monacula.view.seek(t, l, 1, s.at + b.len() - 1, std.u64.MAX).at - s.at] {
+        if b[i] == ' ' || color == rgb(theme.ink(kind_at(d, line, s.at + i)).color) { continue }
+        if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && l.from + s.at + i == marked(d) { continue }
+        return .Some("the color of byte ${s.at + i} in \"$part\", column $column")
+    }
+    .None
+}
+
+/// The character that a block caret covers: after an edit by another view the caret can be inside it.
+priv fn marked(d: Doc) -> u64 {
+    let t = d.c.text()
+    let l = t.line(t.line_of(d.pane.caret()))
+    l.from + monacula.view.seek(t, l, 1, d.pane.caret() - l.from, std.u64.MAX).at
+}
+
+priv fn kind_at(d: Doc, line: u64, at: u64) -> monacula.colors.Kind {
+    if d.c.text().line(line).from + at >= d.c.hold() { return monacula.colors.NONE }
+    let end: u64 = 0
+    for t in d.c.tokens(line) { end += t.len(); if end > at { return t.kind() } }
+    monacula.colors.NONE
+}
+
+/// Bytes of plain letters whose cells are on screen in line `n`.
+priv fn letters_on_screen(d: Doc, n: u64) -> u64 {
+    let t = d.c.text()
+    let l = t.line(n)
+    let cell = d.look.cell.to_f64()
+    let first = std.f64.ceil(d.pane.left / cell).to_u64()
+    let last = ((d.pane.left + (d.size.w - d.pane.gutter(d.c, d.look)).to_f64()) / cell).to_u64()
+    let from = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, first)
+    let to = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, std.num.max(last, first))
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from + from.at, to: l.from + to.at }, mut b)
+    let count: u64 = 0
+    for x in b { if x > ' ' && x < 0x7Fu8 { count += 1 } }
+    count
+}
+
+/// Only a focused pane has a caret, and only what is on screen is looked for.
+priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown: monacula.text.Range) -> bool {
+    let line = d.c.text().line_of(d.pane.caret())
+    if !d.pane.focused || line < shown.from || line >= shown.to { return true }
+    let bar = d.look.caret == .Bar
+    let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64() - d.pane.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
+    if x < gutter.to_f64() || x + d.look.cell.to_f64() > d.size.w.to_f64() { return true }
+    let y = line.to_f64() * height(d) + d.look.pad_y.to_f64() - d.pane.top + 1.0
+    std.slice.any(fb.quads.view_of()) { q =>
+        let at = std.simd.f32x4.to_array(q.rect)
+        near(at[0], x) && near(at[1], y) && near(at[3], height(d) - 2.0) && (if bar { near(at[2], 2.0) } else { at[2] > d.look.cell - 0.1 })
+    }
+}
+
+priv fn near(a: f32, b: f64) -> bool { a.to_f64() - b < 0.3 && b - a.to_f64() < 0.3 }

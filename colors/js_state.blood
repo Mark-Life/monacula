@@ -3,6 +3,9 @@ namespace monacula.colors
 
 priv const JS_IMAGE: u32 = 0xf100_0002
 priv const JS_HEAD: u64 = 60
+/// Most states have no template, no markup and no list of parameters open: they leave out all that is empty then.
+priv const JS_SHORT: u32 = 0xf100_0003
+priv const JS_SHORT_HEAD: u64 = 16
 
 /// Before the first line of a text.
 fn Js.start(mut s: Js, first: bool) {
@@ -44,38 +47,61 @@ priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) 
 fn Js.save(s: Js, mut image: std.bytes.Bytes) {
     let p = s.params
     let bits = bit(s.newline_before, 0) | bit(s.import, 1) | bit(s.closed_block, 2) | bit(p.waits, 3) | bit(p.pattern, 4)
-    image.push_u64_le(pair(JS_IMAGE, s.seen.to_u32() | (s.seen2.to_u32() << 8) | (s.prev.to_u32() << 16) | (s.mode.to_u32() << 24)))
-    image.push_u64_le(pair(bits.to_u32() | (s.ternaries_outside.to_u32() << 8) | (s.brackets.len().to_u32() << 16), s.holes.len().to_u32() | (s.insides.len().to_u32() << 16)))
+    let last = s.seen.to_u32() | (s.seen2.to_u32() << 8) | (s.prev.to_u32() << 16) | (s.mode.to_u32() << 24)
+    let more = bits.to_u32() | (s.ternaries_outside.to_u32() << 8) | (s.brackets.len().to_u32() << 16)
+    let lists = s.holes.len() + s.insides.len() + s.tags.len()
+    if lists == 0 && !p.waits && !p.pattern && s.marker | s.inside | p.parens | p.mask | p.inside | p.angles | p.head_angles | s.more_brackets | s.more_tags == 0 {
+        image.push_u64_le(pair(JS_SHORT, last))
+        image.push_u64_le(pair(more, s.depth.to_u32()))
+        image.push_bytes(s.brackets)
+        return
+    }
+    image.push_u64_le(pair(JS_IMAGE, last))
+    image.push_u64_le(pair(more, s.holes.len().to_u32() | (s.insides.len().to_u32() << 16)))
     image.push_u64_le(pair(s.tags.len().to_u32(), s.depth.to_u32()))
     image.push_u64_le(pair(s.marker, s.inside))
     image.push_u64_le(pair(p.parens, p.mask))
     image.push_u64_le(pair(p.inside, p.angles))
     image.push_u64_le(pair(p.head_angles, s.more_brackets))
     image.push_u32_le(s.more_tags)
-    for x in s.brackets { image.push_byte(x) }
+    image.push_bytes(s.brackets)
     for x in s.holes { image.push_u32_le(x.to_u32()) }
     for x in s.insides { image.push_u32_le(x) }
     for x in s.tags { image.push_u64_le(pair(x.mode.to_u32(), x.depth.to_u32())) }
 }
 
-/// An image of another lexer gives the state of a new text.
-fn Js.load(mut s: Js, image: [u8], first: bool) {
-    s.start(first)
-    if image.len < JS_HEAD || std.bytes.load_u32_le(image, 0) != JS_IMAGE { return }
-    let brackets = std.bytes.load_u16_le(image, 10).to_u64()
-    let holes = std.bytes.load_u16_le(image, 12).to_u64()
-    let insides = std.bytes.load_u16_le(image, 14).to_u64()
-    let tags = std.bytes.load_u32_le(image, 16).to_u64()
-    if image.len != JS_HEAD + brackets + 4 * holes + 4 * insides + 8 * tags { return }
+/// What both images have in the same place.
+priv fn Js.load_head(mut s: Js, image: [u8]) {
     s.seen = image[4]
     s.seen2 = image[5]
     s.prev = image[6]
     s.mode = image[7]
-    let bits = image[8]
-    s.newline_before = bits & 1 != 0
-    s.import = bits & 2 != 0
-    s.closed_block = bits & 4 != 0
+    s.newline_before = image[8] & 1 != 0
+    s.import = image[8] & 2 != 0
+    s.closed_block = image[8] & 4 != 0
     s.ternaries_outside = image[9]
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Js.load(mut s: Js, image: [u8], first: bool) {
+    s.start(first)
+    if image.len < JS_SHORT_HEAD { return }
+    let short = std.bytes.load_u32_le(image, 0) == JS_SHORT
+    let brackets = std.bytes.load_u16_le(image, 10).to_u64()
+    if short {
+        if image.len != JS_SHORT_HEAD + brackets { return }
+        s.load_head(image)
+        s.depth = std.bytes.load_u32_le(image, 12).to_i32()
+        s.brackets.push_bytes(image[JS_SHORT_HEAD..image.len])
+        return
+    }
+    if image.len < JS_HEAD || std.bytes.load_u32_le(image, 0) != JS_IMAGE { return }
+    let holes = std.bytes.load_u16_le(image, 12).to_u64()
+    let insides = std.bytes.load_u16_le(image, 14).to_u64()
+    let tags = std.bytes.load_u32_le(image, 16).to_u64()
+    if image.len != JS_HEAD + brackets + 4 * holes + 4 * insides + 8 * tags { return }
+    s.load_head(image)
+    let bits = image[8]
     s.depth = std.bytes.load_u32_le(image, 20).to_i32()
     s.marker = std.bytes.load_u32_le(image, 24)
     s.inside = std.bytes.load_u32_le(image, 28)
@@ -86,7 +112,7 @@ fn Js.load(mut s: Js, image: [u8], first: bool) {
     s.more_brackets = std.bytes.load_u32_le(image, 52)
     s.more_tags = std.bytes.load_u32_le(image, 56)
     let at = JS_HEAD
-    for x in image[at..at + brackets] { s.brackets.push(x) }
+    s.brackets.push_bytes(image[at..at + brackets])
     at += brackets
     for i in 0..holes { s.holes.push(std.bytes.load_u32_le(image, at + 4 * i).to_i32()) }
     at += 4 * holes

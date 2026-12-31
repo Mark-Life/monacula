@@ -5,7 +5,15 @@ const PARTS: [str; 48] = [
     "\"", "'", "`", "/*", "*/", "//", "#", "--", "{", "}", "(", ")", "[", "]", "<", ">", "</a>", "<a b=", "$${", "#{", "\"\"\"", "'''", "<!--", "-->"
     "<script>", "</script>", "<style>", "</style>", "```ts\n", "```\n", "<?php ", "?>", "=begin\n", "=end\n", "\\", "@", ":", ";\n", "=>", "\r\n", "\n", "\n\n", "\t", "    ", "\u{e9}t\u{e9}", "\u{65e5}\u{672c}", "e\u{301}", "\u{1f468}\u{200d}\u{1f469}"
 ]
+/// Characters that join with what stands before or behind them, or do not.
+const JOINERS: [str; 14] = ["\u{301}", "\u{200d}", "\u{1f469}", "\u{1f1e9}", "\u{1f1ea}", "\u{fe0f}", "\u{915}", "\u{94d}", "\u{937}", "\u{1100}", "\u{1161}", "\u{65e5}", "a", "\t"]
+/// What these are, a lexer knows only from what comes after the blanks.
+const HEADS: [str; 7] = ["; (a, b)", "; f", ", \"k\"", "; new a.b", "; let x", "; {a", "; a <T,"]
+const TAILS: [str; 7] = ["=> 1, ", "(1), ", ": 2, ", ".c(1), ", "= (x) => 1, ", ": 1}, ", ">(x), "]
 const WORDS: [str; 24] = ["const ", "a", "let x = 1", "return ", "if ", "def ", "end ", "class A ", "fn ", "import ", "from ", "0x1F ", "12.5e3 ", "true, ", "null", "foo(bar)", " + ", ", ", " = ", "string ", "type T", ".b.c", "SELECT ", "function "]
+
+/// Closed pieces: with only random ones a long line is soon one comment or string to its end.
+const CALM: [str; 9] = ["f(a, 'b') + ", "const x = {a: 1, b: [2, 3]}; ", "\"key\": 12.5e3, ", "\"a\\u00e9b\": [true, null], ", "`a$${b}c`, ", "/* \u{65e5}\u{672c} */ ", "<b x={1}>y</b>; ", "(a, b) => 1, ", "=/a[/]b/g; "]
 
 @overflow(wrap)
 fn next(mut seed: u64, n: u64) -> u64 {
@@ -15,16 +23,37 @@ fn next(mut seed: u64, n: u64) -> u64 {
 
 fn one_in(mut seed: u64, n: u64) -> bool { next(mut seed, n) == 0 }
 
+/// `n` closed pieces.
+priv fn calm(mut seed: u64, n: u64) -> Vec<u8> {
+    let r: Vec<u8> = []
+    for _ in 0..n { r.push_str(CALM[next(mut seed, 9)]) }
+    r
+}
+
 /// `n` parts. `flat` keeps line breaks out, so that long lines come up.
 fn bits(mut seed: u64, n: u64, flat: bool) -> Vec<u8> {
+    if flat && n > 1000 && one_in(mut seed, 2) { return calm(mut seed, n / 3) }
     let r: Vec<u8> = []
     for _ in 0..n {
         let k = next(mut seed, 100)
         let part = if k < 60 { WORDS[next(mut seed, 24)] } else { PARTS[next(mut seed, 48)] }
-        if k == 99 { r.push(next(mut seed, 256).to_u8()) } else if k == 98 { for _ in 0..next(mut seed, 300) { r.push(' ') } } else { r.push_str(part) }
+        if k == 97 { for _ in 0..next(mut seed, 12) { r.push_str(JOINERS[next(mut seed, 14)]) } } else if k == 99 { r.push(next(mut seed, 256).to_u8()) } else if k == 98 { for _ in 0..next(mut seed, 300) { r.push(' ') } } else { r.push_str(part) }
     }
     if flat { for b in mut r { if b == '\n' || b == '\r' { b = ' ' } } }
     r
+}
+
+/// Marks in a long line stand about this far apart, or twice as far. Rules can break only near them.
+const APART: u64 = 4096
+/// A lexer rests in a long line about so often.
+const REST: u64 = 8192
+
+/// A place shortly before or behind a mark of a line, if it has one. Else any place.
+fn near_mark(t: monacula.text.Text, line: u64, mut seed: u64) -> u64 {
+    let l = t.line(line)
+    let marks = (l.to - l.from) / APART
+    if marks == 0 { return l.from + next(mut seed, l.to - l.from + 1) }
+    std.num.min(l.from + APART * (1 + next(mut seed, marks)) + next(mut seed, if one_in(mut seed, 2) { 24 } else { 700 }) - 12, l.to)
 }
 
 /// Small, many lines, one long line, or long lines among others.

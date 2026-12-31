@@ -133,6 +133,60 @@ test "rulers follow every edit of a long line" {
     }
 }
 
+/// What stands right behind a border decides if it is one.
+test "a ruler follows joining characters typed at the border of two parts" {
+    let look = monacula.view.Look {}
+    let seed: u64 = 1
+    for one in ["a", "\u{e9}", "\u{65e5}", "\u{1f1e9}", "\u{1f469}"] {
+        for new in ["\u{301}", "\u{200d}", "\u{1f1ea}", "\u{fe0f}", "\u{200d}\u{1f4bb}", "\t"] {
+            let b: Vec<u8> = []
+            while b.len() < 30_000 { b.push_str(one) }
+            let c = monacula.code.Code.of(monacula.colors.PLAIN, move b)
+            let p = monacula.view.Pane.new()
+            p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+            let border = p.rulers[0].parts[0].bytes + p.rulers[0].parts[1].bytes
+            for off in 0..7u64 {
+                let at = border + off - 3
+                let x = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str(new))
+                p.moved(c, look, x.change)
+                assert is_like_new(p, c, look, mut seed)
+                let y = c.undo(move x.undo)
+                p.moved(c, look, y.change)
+                assert is_like_new(p, c, look, mut seed)
+            }
+        }
+    }
+}
+
+/// Each border of the ruler is a place between two cells, and the columns there are right.
+priv fn is_like_new(p: monacula.view.Pane, c: monacula.code.Code, look: monacula.view.Look, mut seed: u64) -> bool {
+    let all = places(line_of(c.text()), look.stop())
+    let (at, column): (u64, u64) = (0, 0)
+    for g in p.rulers[0].parts {
+        at += g.bytes
+        column = g.end(column, look.stop())
+        let k = std.slice.partition_point(all.view_of()) { x => x.at < at }
+        if k == all.len() || all[k] != (monacula.view.Spot { at, column }) { return false }
+    }
+    is_right(p, c.text(), look, mut seed)
+}
+
+test "many changes at once: the pane is told of each, and measures a long line once, at the last" {
+    let look = monacula.view.Look {}
+    let seed: u64 = 2
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, random(mut seed, 60_000))
+    let p = monacula.view.Pane.new()
+    p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+    let cuts: Vec<monacula.code.Cut> = []
+    for i in 0..200u64 { cuts.push(monacula.code.Cut { at: monacula.text.Range { from: i * 300, to: i * 300 }, from: 0, to: 2 }) }
+    let all = c.edit_all(cuts, std.bytes.of_str("ab"))
+    for i in 0..all.len() {
+        p.moved(c, look, all[i].change)
+        assert p.rulers.len() == (if i + 1 == all.len() { 1 } else { 0 })
+    }
+    assert is_right(p, c.text(), look, mut seed)
+}
+
 test "a ruler counts from its own line and goes when the line is cut or joined" {
     let seed: u64 = 3
     let b = random(mut seed, 40_000)
@@ -167,6 +221,8 @@ test "the caret steps from cell to cell, also through flags, accents and broken 
             assert monacula.view.left_of(t, all[i].at) == all[i - 1].at
             assert monacula.view.right_of(t, all[i - 1].at) == all[i].at
             assert monacula.view.snap(t, all[i].at - 1) == all[i - 1].at
+            // An edit from elsewhere can leave the caret inside a character.
+            for at in all[i - 1].at..all[i].at { assert monacula.view.right_of(t, at) == all[i].at }
         }
     }
 }

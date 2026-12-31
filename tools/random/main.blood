@@ -49,11 +49,11 @@ fn session(start: u64, mut e: monacula.colors.Engine, mut checker: monacula.colo
         steps += 1
         let i = next(mut seed, 3)
         let at = std.perf.now_ns()
-        let wrong = turn(mut docs[i], mut e, mut seed)
+        let wrong = turn(mut docs[i], mut e, mut checker, mut seed)
         if std.perf.now_ns() - at > SLOWEST { return .Some("step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms, ${docs[i].c.lang().name()}") }
         if wrong is .None { wrong = pane_is_wrong(docs[i], mut seed) }
         if wrong is .None { wrong = place_is_wrong(docs[i].c, mut seed) }
-        if one_in(mut seed, 10) { draw(docs[i], theme) }
+        if wrong is .None && one_in(mut seed, 10) { wrong = picture_is_wrong(docs[i], theme, mut seed) }
         if wrong is .None && one_in(mut seed, 12) { wrong = text_is_wrong(docs[i], mut seed) }
         if wrong is .None && one_in(mut seed, 12) { wrong = colors_are_wrong(docs[i].c, docs[i].bytes, mut checker) }
         if wrong is .Some(w) { return .Some("step $step of $count, ${docs[i].c.lang().name()}, ${docs[i].bytes.len()} bytes: $w") }
@@ -81,11 +81,12 @@ fn open(mut seed: u64) -> Doc {
     let pane = if one_in(mut seed, 2) { monacula.view.Pane.following() } else { monacula.view.Pane.new() }
     let d = Doc { c: move c, bytes: move bytes, pane: move pane, look }
     resize(mut d, mut seed)
+    d.pane.focused = !one_in(mut seed, 4)
     d
 }
 
 /// One thing that a user, a stream or a frame does.
-fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str> {
+fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.Engine, mut seed: u64) -> Option<str> {
     match next(mut seed, 13) {
         0 | 1 => {
             let new = bits(mut seed, next(mut seed, 12), one_in(mut seed, 2))
@@ -97,13 +98,14 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str>
             return changed(mut d, x, end, end, new)
         }
         2 | 3 | 4 => {
-            let from = if one_in(mut seed, 3) { d.pane.select.from } else { next(mut seed, d.bytes.len() + 1) }
+            let from = match next(mut seed, 3) {
+                0 => d.pane.select.from
+                1 => near_mark(d.c.text(), next(mut seed, d.c.text().lines()), mut seed)
+                _ => next(mut seed, d.bytes.len() + 1)
+            }
             let to = std.num.min(from + [0u64, 0, 1, 7, 300, 20_000][next(mut seed, 6)], d.bytes.len())
-            let new = bits(mut seed, [0u64, 1, 1, 5, 200][next(mut seed, 5)], one_in(mut seed, 2))
-            let x = d.c.edit(monacula.text.Range { from, to }, new)
-            d.undos.push(x.undo.clone())
-            d.olds.push(d.bytes.clone())
-            return changed(mut d, x.change, from, to, new)
+            let new = if one_in(mut seed, 6) { std.bytes.of_str(JOINERS[next(mut seed, 14)]) } else { bits(mut seed, [0u64, 1, 1, 5, 200][next(mut seed, 5)], one_in(mut seed, 2)) }
+            return edited(mut d, from, to, new)
         }
         5 => {
             let Some(u) = d.undos.try_pop() else { return .None }
@@ -121,10 +123,16 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut seed: u64) -> Option<str>
             d.pane.moved(d.c, d.look, back.change)
             if all_of(d.c.text()) != d.bytes { return .Some("a redo") }
         }
-        6 => { d.pane.apply(d.c, d.look, key(mut seed)); return caret_is_hidden(d) }
-        7 => match next(mut seed, 4) {
+        6 => {
+            let (was, e) = (d.pane.select, key(mut seed))
+            d.pane.apply(d.c, d.look, e.clone())
+            let wrong = caret_is_hidden(d)
+            return if wrong is .None { step_is_wrong(d, was, e) } else { wrong }
+        }
+        7 => match next(mut seed, 5) {
             0 => return many(mut d, mut seed)
-            1 => if one_in(mut seed, 4) { d.c.relang(lang_of(mut seed)) }
+            1 => return far_look(mut d, mut e, mut checker, mut seed)
+            2 => if one_in(mut seed, 4) { d.c.relang(lang_of(mut seed)) }
             _ => resize(mut d, mut seed)
         }
         8 | 9 => d.pane.apply(d.c, d.look, event(mut seed))
@@ -143,15 +151,46 @@ fn many(mut d: Doc, mut seed: u64) -> Option<str> {
         at = std.num.min(from + next(mut seed, 20), d.bytes.len())
         cuts.push(monacula.code.Cut { at: monacula.text.Range { from, to: at }, from: 0, to: new.len() })
     }
-    for x in d.c.edit_all(cuts, new) { d.undos.push(x.undo.clone()) }
+    let all = d.c.edit_all(cuts, new)
+    for x in all { d.undos.push(x.undo.clone()) }
     for i in 0..cuts.len() {
         let c = cuts[cuts.len() - 1 - i]
         d.olds.push(d.bytes.clone())
         d.bytes = replaced(d.bytes, c.at.from, c.at.to, new)
     }
-    // The pane has not heard of these changes: it must take care of itself.
-    d.pane.apply(d.c, d.look, .Size(d.size))
+    // A pane that has not heard of the changes must take care of itself.
+    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)) } else { for x in all { d.pane.moved(d.c, d.look, x.change) } }
     .None
+}
+
+fn edited(mut d: Doc, from: u64, to: u64, new: [u8]) -> Option<str> {
+    let x = d.c.edit(monacula.text.Range { from, to }, new)
+    d.undos.push(x.undo.clone())
+    d.olds.push(d.bytes.clone())
+    changed(mut d, x.change, from, to, new)
+}
+
+priv fn longest_of(t: monacula.text.Text, mut seed: u64) -> monacula.text.Line {
+    let best = t.line(0)
+    for _ in 0..4u64 {
+        let l = t.line(next(mut seed, t.lines()))
+        if l.to - l.from > best.to - best.from { best = l }
+    }
+    best
+}
+
+/// Something a lexer looks far ahead for: all is lexed without its end, then the end comes.
+fn far_look(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.Engine, mut seed: u64) -> Option<str> {
+    let l = longest_of(d.c.text(), mut seed)
+    let from = std.num.min(l.from + REST * (1 + next(mut seed, (l.to - l.from) / REST + 1)) + next(mut seed, 30) - 24, l.to)
+    let k = next(mut seed, 7)
+    let head = std.bytes.of_str(HEADS[k])
+    for _ in 0..next(mut seed, 500) { head.push(' ') }
+    let wrong = edited(mut d, from, from, head)
+    while !d.c.work(mut e, d.pane.lines(d.c, d.look), 1 + next(mut seed, 60_000)) {}
+    if wrong is .None { wrong = edited(mut d, from + head.len(), from + head.len(), std.bytes.of_str(TAILS[k])) }
+    while !d.c.work(mut e, d.pane.lines(d.c, d.look), 1 + next(mut seed, 60_000)) {}
+    if wrong is .None { colors_are_wrong(d.c, d.bytes, mut checker) } else { wrong }
 }
 
 fn shifted(at: u64, from: u64, to: u64, new: u64) -> u64 { if at <= from { at } else if at <= to { from + new } else { at - to + from + new } }

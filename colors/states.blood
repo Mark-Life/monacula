@@ -10,15 +10,17 @@ pub struct StateId { priv n: u32 = 0 }
 /// The state before the first line of a text.
 pub const START: StateId = StateId { n: 0 }
 
-/// Bytes of packed images. A file where each line opens one more bracket could fill the memory:
-/// past this a new state is not kept, and the lines after it get the colors of a new text.
+/// Bytes of packed images that one text may keep. A file where each line opens one more bracket could fill the memory.
 priv const MOST: u64 = 67_108_864
+
+/// Images up to this length are kept as they are: that is faster to compare.
+priv const SMALL: u64 = 64
 
 /// The packed image is `store[at..at + len]`.
 @derive(Copy)
 struct Entry { hash: u32 = 0, at: u32 = 0, len: u32 = 0, live: bool = false }
 
-/// Images are mostly zeros: `store` holds them packed, one after the other.
+/// Long images are mostly zeros. `store` holds them packed, one after the other.
 pub struct States { priv store: Vec<u8> = [], priv entries: Vec<Entry> = [Entry { live: true }], priv free: Vec<u32> = [], priv table: Vec<u32> = [] }
 
 pub fn States.new() -> States { States { table: Vec.filled(16, 0u32) } }
@@ -29,6 +31,13 @@ pub fn States.bound(s: States) -> u64 { s.entries.len() }
 /// States held now.
 pub fn States.count(s: States) -> u64 { s.entries.len() - s.free.len() }
 pub fn States.memory(s: States) -> u64 { s.store.cap() + s.entries.cap() * std.mem.size_of<Entry>() + (s.free.cap() + s.table.cap()) * 4 }
+
+/// Time to call `keep`. Nothing is refused: the owner of the text decides what to do.
+@inline
+pub fn States.is_full(s: States) -> bool { s.store.len() >= MOST }
+
+/// Right after `keep`: the states in use leave too little room to go on.
+pub fn States.is_crammed(s: States) -> bool { s.store.len() > MOST / 4 * 3 }
 pub fn StateId.index(id: StateId) -> u64 { id.n.to_u64() }
 
 @overflow(wrap)
@@ -48,9 +57,10 @@ priv fn ink(b: [u8], i: u64) -> u32 {
     ~(v == std.simd.u8x32.splat(0u8)).bitmask()
 }
 
-/// The length, then for each 32 bytes the bits of `ink` and the bytes they stand for.
+/// The length, then the image if it is small, else for each 32 bytes the bits of `ink` and the bytes they stand for.
 priv fn pack(b: [u8], mut out: Vec<u8>) {
     out.push_u32_le(b.len.to_u32())
+    if b.len <= SMALL { out.push_bytes(b); return }
     let i: u64 = 0
     while i < b.len {
         let bits = ink(b, i)
@@ -72,6 +82,7 @@ fn States.read(s: States, id: StateId, mut out: std.bytes.Bytes) {
     let at = e.at.to_u64()
     let len = std.bytes.load_u32_le(s.store, at).to_u64()
     at += 4
+    if len <= SMALL { out.push_bytes(s.store.view_of()[at..at + len]); return }
     while out.len() < len {
         let bits = std.bytes.load_u32_le(s.store, at)
         at += 4
@@ -86,6 +97,7 @@ fn States.read(s: States, id: StateId, mut out: std.bytes.Bytes) {
 priv fn holds(store: [u8], from: u64, b: [u8]) -> bool {
     if std.bytes.load_u32_le(store, from).to_u64() != b.len { return false }
     let at = from + 4
+    if b.len <= SMALL { return store[at..at + b.len] == b }
     let i: u64 = 0
     while i < b.len {
         let bits = ink(b, i)
@@ -111,7 +123,6 @@ fn States.id_of(mut s: States, image: [u8]) -> StateId {
         k = (k + 1) & mask
     }
     let at = s.store.len()
-    if at >= MOST { return START }
     pack(image, mut s.store)
     let e = Entry { hash: h, at: at.to_u32(), len: (s.store.len() - at).to_u32(), live: true }
     let n = if s.free.len() > 0 {

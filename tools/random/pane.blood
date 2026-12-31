@@ -1,8 +1,6 @@
 /// The pane against places counted from the start of each line.
 namespace monacula.random
 
-struct Msg {}
-
 fn height(d: Doc) -> f64 { d.look.row().to_f64() }
 
 fn column(d: Doc, at: u64) -> u64 {
@@ -72,9 +70,21 @@ fn key(mut seed: u64) -> monacula.view.Event {
     .Key { key: keys[next(mut seed, 8)].clone(), mods: ui.Mods { shift: one_in(mut seed, 3), cmd: one_in(mut seed, 5), opt: one_in(mut seed, 4) } }
 }
 
-/// Builds the picture as a window does.
-fn draw(d: Doc, theme: monacula.colors.Theme) needs { ui.WindowHost } {
-    let scene = ui.Scene.new<Msg>(d.size.w, d.size.h)
-    let host = ui.Window.headless(ui.tokens.Theme.Dark)
-    let _ = scene.step_outline_with(d, mut host, ui.OutlineText {}, { d, mut v => monacula.view.edit(mut v, "code", d.c, d.pane, d.look, theme, { move _ => Msg {} }) })
+/// Left and Right go to the next place between two characters.
+fn step_is_wrong(d: Doc, was: monacula.text.Range, e: monacula.view.Event) -> Option<str> {
+    let .Key { key, mods } = e else { return .None }
+    if was.from != was.to || mods.cmd || mods.opt { return .None }
+    let t = d.c.text()
+    let l = t.line(t.line_of(was.to))
+    let now = d.pane.caret()
+    if key is .Left && was.to > l.from && was.to <= l.to {
+        let want = l.from + monacula.view.seek(t, l, 1, was.to - l.from - 1, std.u64.MAX).at
+        if now != want { return .Some("Left from byte ${was.to} went to $now, not $want") }
+    }
+    if key is .Right && was.to < l.to {
+        let back = monacula.view.seek(t, l, 1, now - l.from - 1, std.u64.MAX).at
+        let here = monacula.view.seek(t, l, 1, now - l.from, std.u64.MAX).at
+        if now <= was.to || l.from + here != now || l.from + back > was.to { return .Some("Right from byte ${was.to} went to $now") }
+    }
+    .None
 }

@@ -93,12 +93,15 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
     let shown = p.lines(c, look)
     let hold = c.hold()
     let select = p.chosen(t)
+    let line = t.line_of(p.here(t))
     let chosen = color(if p.focused { theme.select } else { theme.select_idle })
     let all: Vec<Run> = []
     for n in shown.from..shown.to {
         let l = t.line(n)
         let y = y_of(p, look, n)
-        let here = p.here(t) >= l.from && p.here(t) <= l.to
+        // Between CR and LF the caret stands at the end of the line.
+        let place = std.num.min(p.here(t), l.to)
+        let here = n == line
         if caret && here && select.from == select.to { rect(mut v, 0.0, y, p.size.w, row, color(theme.line), 0.0) }
         if select.from < l.next && select.to > l.from && select.from < select.to {
             let a = std.num.max(p.seek(t, n, l, look, select.from.saturating_sub(l.from), last).column, first.saturating_sub(1))
@@ -108,9 +111,12 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, look: Loo
         let at = Spot {}
         let next = Spot {}
         if caret && here && p.focused {
-            at = p.seek(t, n, l, look, p.here(t) - l.from, last)
-            if look.caret != .Bar && at.at < l.to - l.from { next = p.seek(t, n, l, look, right_of(t, p.here(t)) - l.from, last + look.stop()) }
-            caret_mark(mut v, look, x_of(p, look, at.column), y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
+            at = p.seek(t, n, l, look, place - l.from, last)
+            // Past the right edge the search stops before the caret.
+            if snap(t, place) == l.from + at.at {
+                if look.caret != .Bar && at.at < l.to - l.from { next = p.seek(t, n, l, look, right_of(t, place) - l.from, last + look.stop()) }
+                caret_mark(mut v, look, x_of(p, look, at.column), y, if next.column > at.column { (next.column - at.column).to_f32() * cell } else { cell }, color(theme.caret))
+            }
         }
         let start = p.seek(t, n, l, look, std.u64.MAX, first)
         let s = read_until(t, l, start, look.stop(), last)
