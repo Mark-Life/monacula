@@ -48,6 +48,10 @@ Keys '^s'; Start-Sleep 1
 Want 'saved' ("${back}end" -replace "`n", "`r`n") (OnDisk)
 [void]$app.CloseMainWindow()
 Want 'its window closes, and it ends' 'ended with 0' (Ended)
+Open "`"${file}:2:3`"" 'a.txt'
+Keys 'X', '^s'; Start-Sleep 1
+Want 'a file with a line and a column' ("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") (OnDisk)
+[void]$app.CloseMainWindow(); Want 'and it ends' 'ended with 0' (Ended)
 "$($script:steps - $script:bad) of $($script:steps) right"
 if ($script:bad) { exit 1 }
 Remove-Item -Recurse -Force $work
