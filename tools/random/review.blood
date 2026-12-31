@@ -14,6 +14,9 @@ struct Pile {
     came: u64 = 0
     /// The last step had to leave what stands at the top in its place.
     kept: bool = false
+    what: u64 = 0
+    /// How lines were cut before the last step.
+    wrap: monacula.view.Wrap = monacula.view.Wrap {}
 }
 
 const NO: u64 = monacula.diff.NO_LINE
@@ -122,8 +125,10 @@ priv fn feed(mut p: Pile, n: u64) -> bool {
 
 priv fn move_pile(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64) -> Option<str> {
     let was = first_shown(p.r)
+    p.wrap = p.r.wrap
     let next_head = first_head(p.r)
     let wrong = move_one(mut p, mut e, mut seed, was)
+    if wrong is .Some(w) { return .Some("$w (kind ${p.what})") }
     if wrong is .Some(_) { return wrong }
     // What moves the reader on purpose clears `kept`.
     if p.kept && next_head is .Some(h) && !at_limit(p.r) && !near(p.r.head_y(h.0).to_f32(), h.1) { return .Some("the head of file ${h.0} moved from ${h.1} to ${p.r.head_y(h.0)}") }
@@ -133,6 +138,7 @@ priv fn move_pile(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64) 
 priv fn move_one(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64, was: Option<monacula.diff_view.Shown>) -> Option<str> {
     let follow = p.r.follow
     let what = next(mut seed, 15)
+    p.what = what
     p.kept = !follow && (what <= 4 || what >= 13)
     match what {
         13 => if p.r.files() < 12 {
@@ -143,7 +149,7 @@ priv fn move_one(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64, w
             p.new.insert(i, move b) catch { _ => () }
         }
         0 | 1 | 2 | 3 => { let _ = feed(mut p, 1 + next(mut seed, [20u64, 300, 20_000][next(mut seed, 3)])) }
-        4 => { p.r.set_layout(if p.r.layout() is .One { .Two } else { .One }); return if follow { .None } else { stays(p.r, was, true) } }
+        4 => { p.r.set_layout(if p.r.layout() is .One { .Two } else { .One }); return if follow { .None } else { stays(p, was, true) } }
         5 => {
             let n = p.r.files()
             if n > 0 {
@@ -156,7 +162,7 @@ priv fn move_one(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64, w
         }
         6 => {
             for x in p.r.lines(0.0) { if x.row.kind is .Fold && one_in(mut seed, 2) { p.r.expand(x.file, x.n, 1 + next(mut seed, 30), [monacula.diff.Edge.Top, .Bottom, .All][next(mut seed, 3)]); break } }
-            return if p.r.follow { .None } else { stays(p.r, was, false) }
+            return if p.r.follow { .None } else { stays(p, was, false) }
         }
         7 => {
             let now = look_of(mut seed)
@@ -175,14 +181,16 @@ priv fn move_one(mut p: Pile, mut e: monacula.languages.Engine, mut seed: u64, w
             let _ = p.r.selected()
             return .None
         }
-        _ => { let _ = p.r.work(mut e, 1 + next(mut seed, 30_000)); return stays(p.r, was, false) }
+        _ => { let _ = p.r.work(mut e, 1 + next(mut seed, 30_000)); return stays(p, was, false) }
     }
-    if follow { .None } else { stays(p.r, was, false) }
+    if follow { .None } else { stays(p, was, false) }
 }
 
 /// The line right below the head, if it has a number of its own.
 priv fn first_shown(r: monacula.diff_view.Review) -> Option<monacula.diff_view.Shown> {
-    for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && x.y.to_f64() + r.look.row().to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) { return .Some(x) } }
+    // Less than a rounding error above an edge between two rows it is the upper one that stays.
+    let m = r.first_line()
+    for x in r.lines(0.0) { if x.y.to_f64() <= r.head() && (x.y + x.high).to_f64() > r.head() && !x.note && !(x.row.kind is .Fold | .Gap | .Wait) && !(near(x.y, r.head()) && (m.old != x.row.old || m.new != x.row.new)) { return .Some(x) } }
     .None
 }
 
@@ -191,7 +199,7 @@ priv fn first_head(r: monacula.diff_view.Review) -> Option<(u64, f64)> {
     for h in r.heads_shown() {
         let y = r.head_y(h.file)
         if y <= 0.0 { continue }
-        for x in r.lines(0.0) { if x.file < h.file && x.y.to_f64() + r.look.row().to_f64() > r.head() { return .None } }
+        for x in r.lines(0.0) { if x.file < h.file && (x.y + x.high).to_f64() > r.head() { return .None } }
         return .Some((h.file, y))
     }
     .None
@@ -203,20 +211,39 @@ priv fn holds(fold: monacula.diff.Row, after: monacula.diff.Row, x: monacula.dif
     if x.new != NO { fold.new <= x.new && x.new < after.new } else { fold.old <= x.old && x.old < after.old }
 }
 
-/// The line that stood at the top stands there still.
-priv fn stays(r: monacula.diff_view.Review, was: Option<monacula.diff_view.Shown>, old_first: bool) -> Option<str> {
+/// The line that stood at the top stands there still. When lines are cut anew, some row of it does.
+priv fn stays(p: Pile, was: Option<monacula.diff_view.Shown>, old_first: bool) -> Option<str> {
+    let r = p.r
     let .Some(x) = was else { return .None }
+    let anew = p.wrap != r.wrap || (old_first && r.wrap.is_on()) || (r.wrap.is_on() && is_long(r.sheet(x.file), x.row))
+    // A line that is cut anew can start right below a screen as low as a head.
+    if anew && r.size.h.to_f64() <= r.head() { return .None }
     if at_limit(r) { return .None }
     let all = r.lines(0.0)
     for i in 0..all.len() {
         let y = all[i]
         if y.file != x.file { continue }
-        // The end of a stream folds what is equal: then the fold that holds the line stands there.
-        if y.row.kind is .Fold && near(y.y, x.y.to_f64()) && i + 1 < all.len() && all[i + 1].file == x.file && holds(y.row, all[i + 1].row, x.row) { return .None }
+        let covers = y.y.to_f64() <= r.head() + 0.5 && (y.y + y.high).to_f64() >= r.head() - 0.5
+        // The end of a stream, or an edit elsewhere, folds what is equal: then the fold that holds the line stands there.
+        if y.row.kind is .Fold && (near(y.y, x.y.to_f64()) || (y.high != x.high && covers)) && i + 1 < all.len() && all[i + 1].file == x.file && holds(y.row, all[i + 1].row, x.row) { return .None }
         let same = if x.row.new == NO || (old_first && x.row.old != NO) { y.row.old == x.row.old } else { y.row.new == x.row.new }
-        if same && near(y.y, x.y.to_f64()) { return .None }
+        let either = (y.row.old != NO && y.row.old == x.row.old) || (y.row.new != NO && y.row.new == x.row.new)
+        // The taller side of a pair decides, and goes its own way when it is a pair no more.
+        if ((same || (r.wrap.is_on() && either)) && near(y.y, x.y.to_f64())) || (either && (anew || y.high != x.high) && covers) { return .None }
     }
-    .Some("line ${x.row.old} ${x.row.new} of file ${x.file} left its place ${x.y}")
+    .Some("line ${x.row.old} ${x.row.new} of file ${x.file} left its place ${x.y}${seen(all)}")
+}
+
+/// A line that grows to this length is cut at columns from now on, no more between words. The letter at the top stays, its row starts elsewhere.
+priv fn is_long(s: monacula.diff_view.Sheet, row: monacula.diff.Row) -> bool {
+    for x in [(monacula.diff_view.Side.Old, row.old), (monacula.diff_view.Side.New, row.new)] { if s.line_in(x.0, x.1) is .Some(n) { let l = s.code(x.0).text().line(n); if l.to - l.from >= monacula.view.LONG { return true } } }
+    false
+}
+
+priv fn seen(all: Vec<monacula.diff_view.Shown>) -> str {
+    let s = ""
+    for i in 0..std.num.min(all.len(), 6) { let x = all[i]; s.push("; ${x.file} row ${x.n}: ${if x.row.old == NO { "-" } else { "${x.row.old}" }} ${if x.row.new == NO { "-" } else { "${x.row.new}" }} at ${x.y}, ${x.high} high") }
+    s
 }
 
 priv fn line_text(t: monacula.text.Text, n: u64) -> Vec<u8> {
@@ -249,10 +276,13 @@ priv fn lines_are_wrong(p: Pile) -> Option<str> {
         let wrong: Option<str> = .None
         if s.is_open() {
             s.diff().each(0) { x =>
-                let at = start + n.to_f64() * row
-                if at + row > (if y < 0.0 { r.head() } else { 0.0 }) + 0.01 && at < r.size.h.to_f64() - 0.01 {
+                let at = start + s.heights.above(n).to_f64()
+                let high = (s.heights.above(n + 1) - s.heights.above(n)).to_f64()
+                if at + high > (if y < 0.0 { r.head() } else { 0.0 }) + 0.01 && at < r.size.h.to_f64() - 0.01 {
                     while k < shown.len() && (shown[k].file < f || shown[k].n < n) { k += 1 }
                     if k == shown.len() || shown[k].file != f || shown[k].n != n || !near(shown[k].y, at) || shown[k].row != x { wrong = .Some("row $n of file $f"); return false }
+                    let lines = lines_high(p, f, x)
+                    if shown[k].rows != lines || !near(shown[k].high, high) || high != lines.to_f64() * row + s.notes_high(x).to_f64() { wrong = .Some("row $n of file $f is $high high, not $lines lines (step ${p.what}, stream ${p.stream}, sent ${p.sent}, ${shown[k].rows} rows, ${x.old} ${x.new}, one column ${r.layout() is .One}, ${r.wrap.cols} cells, guess ${s.heights.rows.next_guess(n, n + 1).is_some()})"); return false }
                     k += 1
                     for old in [true, false] {
                         let line = if old { x.old } else { x.new }
@@ -276,6 +306,21 @@ priv fn lines_are_wrong(p: Pile) -> Option<str> {
     }
     if !near(y.to_f32(), r.height() - r.top) { return .Some("the height of all") }
     .None
+}
+
+/// The lines on screen of a row, each side cut from its start.
+fn lines_high(p: Pile, f: u64, x: monacula.diff.Row) -> u64 {
+    let k: u64 = 1
+    if x.kind is .Fold | .Gap | .Wait || !p.r.wrap.is_on() { return k }
+    let s = p.r.sheet(f)
+    for side in [(monacula.diff_view.Side.Old, x.old), (monacula.diff_view.Side.New, x.new)] {
+        let .Some(n) = s.line_in(side.0, side.1) else { continue }
+        // Where blanks do not count, one column shows the new one of two equal lines.
+        if side.0 is .Old && x.kind is .Same && p.r.layout() is .One { continue }
+        if side.0 is .New && s.draft is .Some(d) && d.0 == n { k = std.num.max(k, d.1); continue }
+        k = std.num.max(k, monacula.view.Cuts.line(s.code(side.0).text(), n, [], p.r.wrap).rows)
+    }
+    k
 }
 
 /// When all came: the counts, and the texts of files that came whole.
@@ -310,14 +355,19 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
         if h.gutter + 3.0 * p.look.cell >= h.w { continue }
         // Left of the text stand numbers and signs, and what is cut off from the half before.
         for y in shown {
-            if !(at[1] + 0.6 >= y.y && at[1] + 0.6 < y.y + p.look.row()) || at[0] < h.x + h.gutter - 0.1 { continue }
+            if !(at[1] + 0.6 >= y.y && at[1] + 0.6 < y.y + y.rows.to_f32() * p.look.row()) || at[0] < h.x + h.gutter - 0.1 { continue }
             let .Some(c) = monacula.diff_view.cell_of(y.row, r.layout(), h.side) else { continue }
             if over_head(r, at[1] + 0.6) { continue }
             let .Some(n) = r.sheet(y.file).line_in(c.side, c.line) else { return .Some("text in a row without a line") }
             let t = r.sheet(y.file).code(c.side).text()
             let l = t.line(n)
-            if is_note(r, y, part) { continue }
-            let column = std.f64.round(((at[0] - h.x - h.gutter).to_f64() + r.left) / p.look.cell.to_f64()).to_u64()
+            // What an input method has so far stands in the line, but not in the text. When scrolled it can start in the other half, where it is cut off.
+            if r.sheet(y.file).pane.draft is .Some(_) && r.sheet(y.file).line_in(.New, y.row.new) == .Some(new_line_of(r.sheet(y.file))) { seen += 1; continue }
+            if is_note(r, y, part) || (r.buttons && (part == "Accept" || part == "Reject")) { continue }
+            let cuts = r.sheet(y.file).cuts(c.side, n)
+            let piece = cuts.show(t, n, [], ((at[1] + 0.6 - y.y) / p.look.row()).to_u64())
+            let column = std.f64.round(((at[0] - h.x - h.gutter).to_f64() + r.left) / p.look.cell.to_f64()).to_u64() + piece.base - piece.hang
+            column = unmirrored(monacula.view.turns_in(t, l, p.look, piece.from, piece.to), column, monacula.view.width(part))
             let s = monacula.view.seek(t, l, p.look.tab, std.u64.MAX, column)
             let b: Vec<u8> = []
             t.read(monacula.text.Range { from: l.from + s.at, to: std.num.min(l.from + s.at + part.len(), l.to) }, mut b)
@@ -330,6 +380,8 @@ priv fn changes_picture_is_wrong(p: Pile, theme: monacula.colors.Theme) -> Optio
     if seen == 0 && has_letters(r, shown) { return .Some("no text painted") }
     .None
 }
+
+priv fn new_line_of(s: monacula.diff_view.Sheet) -> u64 { let t = s.code(.New).text(); t.line_of(s.pane.caret_byte(t)) }
 
 /// Words about the line break stand behind the line. In a half that is scrolled they can start left of it.
 priv fn is_note(r: monacula.diff_view.Review, y: monacula.diff_view.Shown, part: str) -> bool {

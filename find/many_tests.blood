@@ -1,0 +1,27 @@
+namespace monacula.find.many
+
+test "texts that share a pattern find the same as each for itself, also after edits" {
+    for q in [monacula.find.Query { text: "l[a-z]+", regex: true }, monacula.find.Query { text: "let" }] {
+        let lead = monacula.find.Find.new()
+        let none = monacula.text.Text.new()
+        assert lead.set(none, q.clone())
+        let texts: Vec<monacula.text.Text> = []
+        for i in 0..5u64 { texts.push(monacula.text.Text.of(std.bytes.of_str(std.text.repeat("let x$i = long\n", i * 3000)))) }
+        let all: Vec<monacula.find.Find> = []
+        for t in texts { all.push(lead.like(t)) }
+        for i in 0..5u64 {
+            let own = monacula.find.Find.new()
+            let _ = own.set(texts[i], q.clone())
+            while !own.work(texts[i], [], 50_000) {}
+            while !all[i].work_for(mut lead, texts[i], [], 50_000) {}
+            assert all[i].count() == own.count()
+            assert all[i].first_from(0).is_some() == (i > 0) && all[i].last_before(1 << 40).is_some() == (i > 0)
+            if i == 0 { continue }
+            assert all[i].first_from(4) == .Some(own.hits(monacula.text.Range { from: 4, to: 60 })[0])
+            let x = texts[i].edit(monacula.text.Range { from: 0, to: 3 }, "no")
+            all[i].moved(texts[i], x.change)
+            while !all[i].work_for(mut lead, texts[i], [], 50_000) {}
+            assert all[i].count() + 1 == own.count()
+        }
+    }
+}

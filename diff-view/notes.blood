@@ -1,0 +1,101 @@
+/// Blocks of the app under lines, such as the comments of a review. A block belongs to a line of one side and goes where the line goes.
+/// The app draws it, and says how high it is.
+namespace monacula.diff_view
+
+@derive(Copy, Eq)
+struct Note { id: u64, side: Side, line: u64, high: u64, stand: Stand = Stand {} }
+
+/// A block on screen, over the whole width. It can lie half under a head: draw it first.
+@derive(Copy, Eq)
+pub struct Block { pub id: u64, pub at: ui.Rect }
+
+/// Where a block is: `line` counts from 0, in the file.
+@derive(Copy, Eq)
+pub struct Anchor { pub file: u64, pub side: Side, pub line: u64 }
+
+/// Puts a block `high` points high under a line, below those that are there. One that has this `id` moves there; under the same line it only gets the height.
+/// In a fold it waits until the line is shown. What is on screen above it stays.
+pub fn Review.put_block(mut r: Review, id: u64, at: Anchor, high: f32) {
+    if at.file >= r.sheets.len() { return }
+    let m = r.first_line()
+    let points = if high >= 0.0 && high < 1.0e6 { std.f32.ceil(high).to_u64() } else { 0 }
+    if r.block_at(id) == .Some(at) {
+        for n in mut r.sheets[at.file].notes { if n.id == id { n.high = points } }
+        r.changed_block(at.file, at.side, at.line)
+        r.back_to(m, false)
+        return
+    }
+    r.take_block(id)
+    let s = r.sheets[at.file]
+    let n = Note { id, side: at.side, line: at.line, high: points, stand: match s.line_in(at.side, at.line) { .Some(i) => Stand.of(s.code(at.side).text(), i), .None => Stand {} } }
+    let k = std.slice.partition_point(r.sheets[at.file].notes.view_of()) { x => !comes_first(n, x) }
+    r.sheets[at.file].notes.insert(k, n) catch { _ => return }
+    r.blocks += 1
+    r.changed_block(at.file, at.side, at.line)
+    r.back_to(m, false)
+}
+
+/// Takes a block away. False when there is none with this `id`.
+pub fn Review.drop_block(mut r: Review, id: u64) -> bool {
+    let m = r.first_line()
+    let known = r.take_block(id)
+    r.back_to(m, false)
+    known
+}
+
+/// The line that the block belongs to now.
+pub fn Review.block_at(r: Review, id: u64) -> Option<Anchor> {
+    for i in 0..r.sheets.len() { for n in r.sheets[i].notes { if n.id == id { return .Some(Anchor { file: i, side: n.side, line: n.line }) } } }
+    .None
+}
+
+/// The blocks on screen, from top to bottom.
+pub fn Review.blocks_shown(r: Review) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if r.blocks == 0 { return out }
+    for x in r.lines(0.0) {
+        let y = x.y + x.rows.to_f32() * r.look.row()
+        for n in r.sheets[x.file].notes_of(x.row) {
+            out.push(Block { id: n.id, at: ui.Rect { x: 0.0, y, w: r.size.w, h: n.high.to_f32() } })
+            y += n.high.to_f32()
+        }
+    }
+    out
+}
+
+priv fn Review.take_block(mut r: Review, id: u64) -> bool {
+    let .Some(at) = r.block_at(id) else { return false }
+    r.sheets[at.file].notes.retain() { n => n.id != id }
+    r.sheets[at.file].lost.retain() { x => x.id != id }
+    r.blocks -= 1
+    r.changed_block(at.file, at.side, at.line)
+    true
+}
+
+priv fn Review.changed_block(mut r: Review, file: u64, side: Side, line: u64) {
+    r.recount(file)
+    r.sheets[file].remeasure(r.sheets[file].row_of(side, line))
+    r.recount(file)
+}
+
+/// Does `a` come before `b`, which has another line or side?
+priv fn comes_first(a: Note, b: Note) -> bool { if a.side == b.side { a.line < b.line } else { a.side is .Old } }
+
+/// The blocks of a line of one side.
+priv fn Sheet.notes_at(s: Sheet, side: Side, line: u64) -> [Note] from { s } {
+    let all = s.notes.view_of()
+    let from = std.slice.partition_point(all) { x => comes_first(x, Note { id: 0, side, line, high: 0 }) }
+    let to = std.slice.partition_point(all) { x => !comes_first(Note { id: 0, side, line, high: 0 }, x) }
+    all[from..to]
+}
+
+/// The blocks under a row: those of its old line first.
+fn Sheet.notes_of(s: Sheet, row: monacula.diff.Row) -> Vec<Note> {
+    let out: Vec<Note> = []
+    if s.notes.is_empty() || row.kind is .Fold | .Gap | .Wait { return out }
+    if row.old != NO_LINE { for n in s.notes_at(.Old, row.old) { out.push(n) } }
+    if row.new != NO_LINE { for n in s.notes_at(.New, row.new) { out.push(n) } }
+    out
+}
+
+fn Sheet.notes_high(s: Sheet, row: monacula.diff.Row) -> u64 { let sum: u64 = 0; for n in s.notes_of(row) { sum += n.high }; sum }

@@ -7,7 +7,17 @@ namespace monacula.diff_view
 /// A place on screen that stays where it is while rows come and go. `row` is what counts below the head: a line by its
 /// numbers, or points from the start of the file. In the free room behind a file it is the next file that counts.
 @derive(Copy)
-struct Mark { file: u64 = 0, old: u64 = NO_LINE, new: u64 = NO_LINE, off: f64 = 0.0, y: f64 = 0.0 }
+struct Mark { file: u64 = 0, old: u64 = NO_LINE, new: u64 = NO_LINE, in_row: Within = .Text, off: f64 = 0.0, y: f64 = 0.0 }
+
+/// Which part of a high row a mark is in: `off` counts from its start.
+@derive(Copy)
+enum Within {
+    Text
+    /// The row of a wrapped line with this byte of the line.
+    Byte { side: Side, at: u64 }
+    /// The blocks of the app.
+    Block
+}
 
 /// A line of the current change.
 @derive(Copy, Eq)
@@ -49,6 +59,33 @@ pub struct Review {
     /// See `monacula.view.Pane.read_aloud`.
     pub read_aloud: bool = false
     words: str = ""
+    /// The new texts can be edited, and changes can be taken or put back: the app gives all events to `Review.on` then.
+    pub edits: bool = false
+    /// Buttons to accept and to reject at each change.
+    pub buttons: bool = false
+    /// The file whose new text has the caret.
+    writes: Option<u64> = .None
+    /// The file with the last step of undo.
+    last: Option<u64> = .None
+    /// What the pane of a file knows of its size and look.
+    paned: Option<(u64, f32, f32, monacula.view.Look)> = .None
+    /// None or one: what is looked for. See `Review.look_for`.
+    search: Vec<monacula.find.Find> = []
+    hit: Option<Hit> = .None
+    goal: Option<Goal> = .None
+    seeking: u64 = 0
+    /// None or one: texts that are copied for a comparison in another thread.
+    job: Vec<Job> = []
+    /// The file of the job that the app has now, and its texts then.
+    away: Option<(u64, monacula.text.Rev, monacula.text.Rev)> = .None
+    /// Files whose last edit was too large.
+    rough: Vec<u64> = []
+    /// How lines are cut now. See `Heights`.
+    wrap: monacula.view.Wrap = monacula.view.Wrap {}
+    /// Blocks of the app in all files.
+    blocks: u64 = 0
+    /// The file whose rows are measured next.
+    measuring: u64 = 0
 }
 
 pub fn Review.new(look: monacula.view.Look, options: monacula.diff.Options) -> Review { Review { look, options, reader: monacula.diff.Reader.new(whole(options)), known: Map.new() } }
@@ -89,7 +126,7 @@ priv fn Review.gap(r: Review, rows: u64) -> f64 { if !r.heads { 0.0 } else if ro
 
 fn Review.item(r: Review, i: u64) -> monacula.text.tree.Item {
     let rows = r.sheets[i].rows()
-    monacula.text.tree.Item { a: rows, b: 1, c: (r.head() + rows.to_f64() * r.look.row().to_f64() + r.gap(rows)).to_u64(), d: i }
+    monacula.text.tree.Item { a: rows, b: 1, c: r.sheets[i].high() + (r.head() + r.gap(rows)).to_u64(), d: i }
 }
 
 fn Review.height(r: Review) -> f64 { r.tree.sum.c.to_f64() }
@@ -103,18 +140,25 @@ fn Review.file_at(r: Review, y: f64) -> monacula.text.tree.Hit { r.tree.seek(.C,
 /// The point where a file starts.
 fn Review.start_of(r: Review, file: u64) -> f64 { if file == 0 { 0.0 } else { let h = r.tree.seek(.B, file); h.before.c.to_f64() } }
 
+/// The point where a row of a file starts.
+fn Review.start_of_row(r: Review, file: u64, row: u64) -> f64 { r.start_of(file) + r.head() + r.sheets[file].heights.above(row).to_f64() }
+
 /// Call when a file has other rows.
 fn Review.recount(mut r: Review, i: u64) {
+    let (old, new) = (r.sheets[i].file.diff.old_lines(), r.sheets[i].file.diff.new_lines())
+    r.most = std.num.max(r.most, std.num.max(old, new))
+    // The numbers may take more room now.
+    if r.fit() { return }
+    r.sheets[i].fit(r.line_high(), r.wrap)
     let item = r.item(i)
-    let d = r.sheets[i].file.diff
-    r.most = std.num.max(r.most, std.num.max(d.old_lines(), d.new_lines()))
     if i < r.tree.sum.b && r.tree.seek(.B, i).item == item { return }
     r.tree.splice(.B, i, std.num.min(i + 1, r.tree.sum.b), [item])
 }
 
-priv fn Review.recount_all(mut r: Review) {
+fn Review.recount_all(mut r: Review) {
+    r.rewrap_draft()
     let items: Vec<monacula.text.tree.Item> = Vec.with_capacity(r.sheets.len())
-    for i in 0..r.sheets.len() { items.push(r.item(i)) }
+    for i in 0..r.sheets.len() { r.sheets[i].fit(r.line_high(), r.wrap); items.push(r.item(i)) }
     r.tree = monacula.text.tree.Tree.new()
     if !items.is_empty() { r.tree.splice(.B, 0, 0, items) }
 }
@@ -123,36 +167,74 @@ priv fn Review.recount_all(mut r: Review) {
 fn Review.mark(r: Review, y: f64) -> Mark {
     if r.sheets.is_empty() { return Mark { y } }
     let h = r.file_at(r.top + y)
+    let file = h.item.d
     let off = r.top + y - h.before.c.to_f64()
-    let row = r.look.row().to_f64()
-    let at = off - r.head()
-    let d = r.sheets[h.item.d].file.diff
-    let n = monacula.view.whole(at / row)
-    if at < 0.0 { return Mark { file: h.item.d, off, y } }
-    if !r.sheets[h.item.d].open || n >= d.rows() { return if h.item.d + 1 < r.sheets.len() { Mark { file: h.item.d + 1, off: off - h.item.c.to_f64(), y } } else { Mark { file: h.item.d, off, y } } }
-    let line = d.row(n)
-    Mark { file: h.item.d, old: line.old, new: line.new, off: at - n.to_f64() * row, y }
+    let s = r.sheets[file]
+    let (n, rest) = s.heights.at(off - r.head())
+    if off < r.head() { return Mark { file, off, y } }
+    if !s.open || n >= s.file.diff.rows() { return if file + 1 < r.sheets.len() { Mark { file: file + 1, off: off - h.item.c.to_f64(), y } } else { Mark { file, off, y } } }
+    let row = s.file.diff.row(n)
+    let line = r.look.row().to_f64()
+    let m = Mark { file, old: row.old, new: row.new, off: rest, y }
+    if rest < line { return m }
+    let (k, rows) = (monacula.view.whole(rest / line), s.text_rows(row))
+    if k >= rows { return Mark { in_row: .Block, off: rest - rows.to_f64() * line, ..m } }
+    for x in [(Side.New, row.new), (Side.Old, row.old)] {
+        let .Some(i) = s.line_in(x.0, x.1) else { continue }
+        let c = s.cuts(x.0, i)
+        if k < c.rows { return Mark { in_row: .Byte { side: x.0, at: c.show(s.code(x.0).text(), i, s.rulers(x.0), k).from.at }, off: rest - k.to_f64() * line, ..m } }
+    }
+    m
 }
 
-/// Scrolls so that the marked place is where it was. `old_first`: a row with two lines goes by its old one.
-fn Review.back_to(mut r: Review, m: Mark, old_first: bool) {
-    if r.follow { r.top = r.lowest(); return }
-    if r.sheets.is_empty() { return }
-    let start = r.start_of(m.file)
+/// Where `top` has to be for the marked place to be where it was. `old_first`: a row with two lines goes by its old one.
+fn Review.place_of(r: Review, m: Mark, old_first: bool) -> f64 {
+    let start = r.start_of(m.file) - m.y
     let s = r.sheets[m.file]
-    let at = if m.old == NO_LINE && m.new == NO_LINE { m.off } else if !s.open { 0.0 } else {
-        let row = if m.new == NO_LINE || (old_first && m.old != NO_LINE) { s.file.diff.row_of_old(m.old) } else { s.file.diff.row_of_new(m.new) }
-        r.head() + row.to_f64() * r.look.row().to_f64() + m.off
+    if m.old == NO_LINE && m.new == NO_LINE { return start + m.off }
+    if !s.open { return start }
+    let side = match m.in_row { .Byte { side, .. } => side, _ => if m.new == NO_LINE || (old_first && m.old != NO_LINE) { Side.Old } else { Side.New } }
+    let line = if side is .Old { m.old } else { m.new }
+    let row = s.row_of(side, line)
+    let above = match m.in_row {
+        .Text => 0
+        .Byte { at, .. } => match s.line_in(side, line) { .Some(i) => s.row_in_line(side, i, s.code(side).text().line(i).from + at), .None => 0 }
+        .Block => s.text_rows(s.file.diff.row(row))
     }
-    r.top = start + at - m.y
+    let high = (s.heights.above(row + 1) - s.heights.above(row)).to_f64()
+    let off = (above * r.line_high()).to_f64() + m.off
+    if off >= high { off = high - 1.0 }
+    start + r.head() + s.heights.above(row).to_f64() + off
+}
+
+/// Scrolls so that the marked place is where it was. See `place_of`.
+fn Review.back_to(mut r: Review, m: Mark, old_first: bool) {
+    if !r.follow && !r.sheets.is_empty() {
+        r.measure_at(m)
+        r.top = r.place_of(m, old_first)
+        // Before the limits: rows that are not measured yet can make the end look nearer than it is.
+        r.ready(m, old_first)
+    }
     r.settle()
 }
 
 /// Puts the scroll place back into its limits.
-fn Review.settle(mut r: Review) {
+fn Review.limit(mut r: Review) {
     let low = r.lowest()
     r.top = if r.follow { low } else if r.top > 0.0 { std.num.min(r.top, low) } else { 0.0 }
-    r.left = if r.left > 0.0 { std.num.min(r.left, 1.0e15) } else { 0.0 }
+    r.left = if r.left > 0.0 && !r.wrap.is_on() { std.num.min(r.left, 1.0e15) } else { 0.0 }
+}
+
+/// The same, and what is on screen then gets its height.
+fn Review.settle(mut r: Review) {
+    r.limit()
+    if !r.wrap.is_on() { return }
+    let top = -1.0
+    while r.top != top {
+        top = r.top
+        r.ready(r.first_line(), false)
+        r.limit()
+    }
 }
 
 /// The first line that no head covers.
@@ -164,7 +246,9 @@ pub fn Review.add(mut r: Review, move sheet: Sheet) {
     if sheet.grows { r.most = std.num.max(r.most, ROOM) }
     r.sheets.push(move sheet)
     let i = r.sheets.len() - 1
+    let m = r.first_line()
     r.recount(i)
+    if r.wrap.is_on() { if i == 0 { r.settle() } else { r.back_to(m, false) } }
 }
 
 /// The next bytes of a patch. Each of its files comes after those that are there when it starts. Nothing above the reader moves.
@@ -176,6 +260,8 @@ pub fn Review.finish(mut r: Review) { r.read([], true) }
 priv fn Review.read(mut r: Review, patch: [u8], ends: bool) {
     let m = r.first_line()
     r.most = std.num.max(r.most, ROOM)
+    // The last line of each side can go on, which takes more rows, and the end of the patch makes a CR part of its line break.
+    let last = if r.reads is .Some(i) && r.wrap.is_on() { let d = r.sheets[i].file.diff; Mark { file: i, old: d.old_lines().saturating_sub(1), new: d.new_lines().saturating_sub(1) } } else { Mark { file: std.u64.MAX } }
     if r.reads is .Some(i) { r.reader.resume(std.mem.replace(mut r.sheets[i].file, monacula.diff.File.of(monacula.diff.Head {}, monacula.diff.Diff.empty()))) }
     if ends { r.reader.finish() } else { r.reader.push(patch) }
     let known = r.reads.is_some()
@@ -191,6 +277,10 @@ priv fn Review.read(mut r: Review, patch: [u8], ends: bool) {
     if ends {
         r.end_file()
         r.reader = monacula.diff.Reader.new(whole(r.options))
+    }
+    if last.file < r.sheets.len() {
+        for x in [(Side.Old, last.old), (Side.New, last.new)] { r.sheets[last.file].remeasure(r.sheets[last.file].row_of(x.0, x.1)) }
+        r.recount(last.file)
     }
     r.back_to(m, false)
 }
@@ -209,7 +299,10 @@ pub fn Review.grow(mut r: Review, file: u64, bytes: [u8]) {
     let m = r.first_line()
     let x = r.sheets[file].new.push(bytes)
     monacula.view.follow_rulers(mut r.sheets[file].new_rulers, r.sheets[file].new.text(), x)
+    if r.sheets[file].finds.len() > 0 { r.sheets[file].finds[1].moved(r.sheets[file].new.text(), x) }
     r.sheets[file].file.diff.grow(r.sheets[file].old.text(), r.sheets[file].new.text())
+    r.recount(file)
+    r.sheets[file].remeasure(r.sheets[file].file.diff.row_of_new(x.line))
     r.recount(file)
     r.back_to(m, false)
 }
@@ -231,6 +324,7 @@ pub fn Review.set_layout(mut r: Review, layout: monacula.diff.Layout) {
     r.options.layout = layout
     r.reader.use_options(whole(r.options))
     for s in mut r.sheets { s.file.diff.relayout(layout) }
+    r.wrap = r.wrap_now()
     r.recount_all()
     r.back_to(m, true)
 }
@@ -238,13 +332,19 @@ pub fn Review.set_layout(mut r: Review, layout: monacula.diff.Layout) {
 /// Another font, size or spacing.
 pub fn Review.restyle(mut r: Review, look: monacula.view.Look) {
     let m = r.first_line()
-    m.off = m.off / r.look.row().to_f64() * look.row().to_f64()
+    if !(m.in_row is .Block) { m.off = m.off / r.look.row().to_f64() * look.row().to_f64() }
     r.left = r.left / r.look.wide().to_f64() * look.wide().to_f64()
     r.look = look
     m.y = r.head()
+    r.wrap = r.wrap_now()
     r.recount_all()
     r.back_to(m, false)
 }
+
+/// Long lines go on in the next row, or not. The line at the top stays there.
+pub fn Review.set_wrap(mut r: Review, on: bool) { r.restyle(monacula.view.Look { wrap: on, ..r.look }) }
+
+pub fn Review.is_wrapped(r: Review) -> bool { r.look.wrap }
 
 /// Shows or hides the rows of a file. Its head stays where it is on screen.
 pub fn Review.open_file(mut r: Review, file: u64, open: bool) {
@@ -253,8 +353,7 @@ pub fn Review.open_file(mut r: Review, file: u64, open: bool) {
     r.sheets[file].open = open
     r.recount(file)
     r.follow = false
-    r.top = r.start_of(file) - y
-    r.settle()
+    r.back_to(Mark { file, off: 0.0, y }, false)
 }
 
 /// Where the head of a file that is on screen stands, below the top edge: it does not leave before its rows do.

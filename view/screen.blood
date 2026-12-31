@@ -88,21 +88,11 @@ fn Pane.spot_in(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> (At, Pie
     (At { row: p.rows.above(t, shown) + x.k, line: shown, column: x.hang + s.column.saturating_sub(x.base) }, x)
 }
 
-/// The place in a row that is nearest to a point, in cells from the left edge. `past`: also the end of a row that goes on,
-/// which is the start of the next one.
-priv fn Pane.nearest(p: Pane, t: monacula.text.Text, at: RowAt, look: Look, column: f64, past: bool) -> u64 {
-    let x = p.piece(t, at, look)
-    let l = t.line(at.line)
-    within(t, l, x, nearest_in(t, at.line, p.rulers, look, p.column_in(t, l, x, look, column)), past)
-}
-
-/// The column of the text at a column of a row on screen.
-priv fn Pane.column_in(_p: Pane, t: monacula.text.Text, l: monacula.text.Line, x: Piece, look: Look, column: f64) -> f64 {
-    unturned(turns_in(t, l, look, x.from, x.to), std.num.max(column + x.base.to_f64() - x.hang.to_f64(), 0.0))
-}
+/// The place in a row that is nearest to a point, in cells from the left edge. See `nearest_in_row`.
+priv fn Pane.nearest(p: Pane, t: monacula.text.Text, at: RowAt, look: Look, column: f64, past: bool) -> u64 { nearest_in_row(t, at.line, p.piece(t, at, look), p.rulers, look, column, past) }
 
 /// `at` put back into a row. One in a tab that is wider than it is has no character: there the start of the next row.
-priv fn within(t: monacula.text.Text, l: monacula.text.Line, x: Piece, at: u64, past: bool) -> u64 {
+fn within(t: monacula.text.Text, l: monacula.text.Line, x: Piece, at: u64, past: bool) -> u64 {
     if at < l.from + x.from.at || x.from.at == x.to { return l.from + x.from.at }
     if x.to == std.u64.MAX || at < l.from + x.to { return at }
     if past { l.from + x.to } else { last_cell(t, l.from + x.to) }
@@ -160,7 +150,7 @@ fn Pane.pressed(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clic
     if clicks >= 3u32 { return monacula.text.Range { from: l.from, to: l.next } }
     if clicks == 2u32 {
         let x = p.piece(t, at, look)
-        return word_at(t, p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(p.column_in(t, l, x, look, column)).saturating_sub(x.base) + x.hang))
+        return word_at(t, p.in_row(c, look, p.rows.above(t, at.line) + at.k, whole(column_in(t, l, x, look, column)).saturating_sub(x.base) + x.hang))
     }
     let to = p.nearest(t, at, look, column, false)
     monacula.text.Range { from: to, to }
@@ -168,10 +158,8 @@ fn Pane.pressed(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clic
 
 /// The columns of a row in a window of this size.
 priv fn Pane.wrap(p: Pane, c: monacula.code.Code, look: Look) -> Wrap {
-    if !look.wrap || p.size.w <= 0.0 { return Wrap { tab: look.stop() } }
-    // One cell stays free: for a blank, the second half of a wide letter, or the caret.
-    let cols = whole(((p.size.w - p.gutter(c, look)) / look.wide()).to_f64()).saturating_sub(1)
-    Wrap { cols: std.num.max(cols, NARROW), tab: look.stop() }
+    if !look.wrap || p.size.w <= 0.0 { return Wrap.none(look) }
+    Wrap.of(look, p.size.w - p.gutter(c, look))
 }
 
 /// Call before anything else: cuts the lines anew when the width has changed, and starts over when the pane has missed a change.

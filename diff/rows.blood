@@ -53,6 +53,9 @@ pub struct Diff {
     priv removed: u64 = 0
     priv rough: bool = false
     priv stream: Stream = Stream {}
+    /// See `take_log`.
+    priv log: Vec<Splice> = []
+    priv lost: bool = true
 }
 
 /// What an item is, in the low 3 bits of its `d`. A change also has the number of its pairs (7 bits) and where they start in `mates`.
@@ -328,6 +331,7 @@ fn push_same(mut out: Vec<monacula.text.tree.Item>, n: u64) {
 
 /// Everything anew.
 fn Diff.load(mut d: Diff, items: Vec<monacula.text.tree.Item>) {
+    d.forget()
     d.tree = monacula.text.tree.Tree.new()
     d.tree.splice(.C, 0, 0, items)
     d.used = 0
@@ -369,11 +373,10 @@ fn Diff.put(mut d: Diff, from: u64, to: u64, move items: Vec<monacula.text.tree.
             hi = h.before.c + h.item.c
         }
     }
-    if lo < hi {
-        let gone: Vec<monacula.text.tree.Item> = []
-        d.tree.each(.C, lo) { h => if h.before.c < hi { gone.push(h.item) }; h.before.c + h.item.c < hi }
-        for i in gone { d.count(i, false) }
-    }
+    let gone: Vec<monacula.text.tree.Item> = []
+    if lo < hi { d.tree.each(.C, lo) { h => if h.before.c < hi { gone.push(h.item) }; h.before.c + h.item.c < hi } }
+    for i in gone { d.count(i, false) }
+    d.note(lo, gone, items)
     for i in items { d.count(i, true) }
     d.tree.splice(.C, lo, hi, items)
     if d.mates.len() > 2 * d.used + 4096 { d.sweep() }
@@ -390,5 +393,9 @@ fn Diff.sweep(mut d: Diff) {
         i.d = (i.d & 1023) | (at << 10)
     }
     d.mates = move kept
+    // The rows are the same.
+    let (log, lost) = (std.mem.take(mut d.log), d.lost)
     d.load(all)
+    d.log = move log
+    d.lost = lost
 }

@@ -34,7 +34,7 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `code` | `monacula.code` | A text, its colors and notes, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `editor` | `monacula.editor` | Add-on: changes the text at all carets, undo, brackets, indent, comments |
-| `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
+| `diff-view` | `monacula.diff_view` | Add-on: changes of many files, in one column or side by side: edit, accept, reject, find |
 | `hints` | `monacula.hints` | Add-on: a list for completion and a box for messages |
 | `lsp` | `monacula.lsp` | Add-on: talks to language servers; bytes in, bytes out |
 | `lsp-run` | `monacula.lsp_run` | Add-on: runs a language server on a thread of its own |
@@ -282,14 +282,41 @@ let _ = r.work(mut engine, 65_536)                                        // bef
 
 monacula.diff_view.show(mut v, "review", r, theme) { move e => .Changes(move e) }
 
-match r.wish(e) {                                                         // for each event, then r.apply(e)
+match r.wish(e) {                                                         // to read only: for each event, then r.apply(e)
     .Copy => clipboard = r.selected()
     .Line { file, side, line, extend } => comment_on(file, side, line)    // a click on a number
     .Nothing => ()
 }
 ```
 
-`set_layout`, `open_file`, `expand` and `go` do from code what keys and mouse do. The full example: [demo/diff.blood](demo/diff.blood).
+`set_layout`, `set_wrap`, `open_file`, `expand` and `go` do from code what keys and mouse do.
+
+To edit the new text, and to accept or reject changes:
+
+```blood
+r.edits = true
+r.buttons = true                                                          // Accept and Reject at each change; or only keys and `command`
+
+let reply = r.on(e, now)                                                  // for each event, in place of `wish` and `apply`
+for d in reply.decisions { tell_agent(d.file, d.accept, d.change, d.applied) }   // d.change: old and new lines. Not applied: in a patch the texts stay, so the app has to do it
+if reply.settled is .Some(x) { save(x.0) }                                // a click ended an input method in another file
+if reply.changes.len() > 0 { save(reply.file) }
+match reply.need { .Copy(s) => clipboard = s, .Paste => { let _ = r.paste(clipboard) }, .Nothing => () }
+
+let _ = r.command(.RejectFile, now)                                       // from a menu; undo takes it back
+if r.take_job() is .Some(j) { ... }                                       // after `work`: a change too large for a frame. Run j.run() in a thread, then r.took_job(j)
+r.tell_host(place, mut window)                                            // once a turn, for input methods
+```
+
+Room for a comment under a line, and find over all files:
+
+```blood
+r.put_block(id, monacula.diff_view.Anchor { file, side: .New, line }, 80.0)   // it follows its line, also through undo; `show_with` draws it
+let _ = r.look_for(monacula.find.Query { text: "limit" })
+r.find_next(false)                                                        // r.found(): how many, and if all is searched
+```
+
+The full example: [demo/diff.blood](demo/diff.blood) and [demo/diff_edit.blood](demo/diff_edit.blood).
 
 `monacula.diff` alone has no drawing and needs no window.
 
@@ -399,8 +426,14 @@ git diff > .deps/a.patch && .deps/demo --diff .deps/a.patch
 | Enter, with Shift | 20 more lines around the change, all of them |
 | Option and Left or Right | Close or open the file |
 | Command and A, Command and C | Select one side of a file, copy |
+| E, or a click into the new text; Escape | Write there; read again |
+| Command and Enter; Command, Shift and Backspace | Accept or reject the change, or the selected lines. With Option: the whole file |
+| Command and Z, with Shift | Undo, redo, also of accept and reject |
+| F7, with Shift | Next or previous change, also while you write |
+| Command and R | Wrap long lines or not |
+| Command and F | Find in all files. Enter: next, with Shift the one before |
 
-Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file.
+Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file. The demo never writes to your files.
 
 ### Linux
 
@@ -439,6 +472,7 @@ sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
 .deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, notes, all
 .deps/times .deps/texts file python FILE     # a file of your own
+.deps/times .deps/texts reviews              # edits, wrap and find in diffs
 .deps/times .deps/texts changes              # diffs; patches of your own may follow
 ```
 

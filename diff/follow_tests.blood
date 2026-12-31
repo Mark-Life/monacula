@@ -1,0 +1,153 @@
+namespace monacula.diff.tests
+
+/// What each row says: its kind and the bytes of its lines.
+priv fn said(d: monacula.diff.Diff, old: monacula.text.Text, new: monacula.text.Text) -> Vec<str> {
+    let out: Vec<str> = []
+    d.each(0) { r =>
+        let s = "${r.kind == .Same} ${r.kind == .Fold} "
+        if r.kind is .Fold { s.push("${r.lines}") } else {
+            if r.old != NO { s.push(std.text.from_utf8_lossy(line_of(old, r.old))) }
+            s.push("|")
+            if r.new != NO { s.push(std.text.from_utf8_lossy(line_of(new, r.new))) }
+        }
+        out.push(s)
+        true
+    }
+    out
+}
+
+/// The rows that the log does not name are the same as before.
+priv fn check_log(mut d: monacula.diff.Diff, mut was: Vec<str>, old: monacula.text.Text, new: monacula.text.Text) {
+    let now = said(d, old, new)
+    if d.take_log() is .Some(log) {
+        for x in log {
+            let list = was.slice(0, x.at)
+            for _ in 0..x.new { list.push("?") }
+            for i in x.at + x.old..was.len() { list.push(was[i].clone()) }
+            was = move list
+        }
+        assert was.len() == now.len()
+        for i in 0..now.len() { if was[i] != "?" { assert was[i] == now[i] } }
+    }
+    was = move now
+}
+
+/// Up to `most` cuts of whole and half lines, in order.
+priv fn some_cuts(t: monacula.text.Text, mut seed: u64, most: u64) -> Vec<monacula.text.Cut> {
+    let out: Vec<monacula.text.Cut> = []
+    let at: u64 = 0
+    for _ in 0..1 + next(mut seed, most) {
+        at += next(mut seed, 1 + t.len() / most)
+        let to = std.num.min(at + (if next(mut seed, 3) == 0 { next(mut seed, 50) } else { 0 }), t.len())
+        if at > to { break }
+        let from = next(mut seed, 12)
+        out.push(monacula.text.Cut { at: monacula.text.Range { from: at, to }, from, to: from + next(mut seed, 5) })
+        at = to + 1
+    }
+    out
+}
+
+test "many edits at once on either side: right rows, and a log that names all that changed" {
+    for k in 0..150u64 {
+        let seed = k * 4001 + 3
+        let kinds = if k % 3 == 0 { 0u64 } else { 300 }
+        let size = 1 + next(mut seed, 300)
+        let a = some(mut seed, size, kinds)
+        let b = edited(a, mut seed, 6, 9, kinds)
+        let (old, new) = (text(a), text(b))
+        let options = monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } }
+        let d = monacula.diff.Diff.of(old, new, options)
+        assert d.take_log().is_none()
+        let was = said(d, old, new)
+        for _ in 0..12u64 {
+            let side = next(mut seed, 3) > 0
+            let most = if next(mut seed, 6) == 0 { 90u64 } else { 5 }
+            let cuts = some_cuts(if side { new } else { old }, mut seed, most)
+            let x = if side { new.edit_all(cuts, "ab\nline\n\n\nx\ny z") } else { old.edit_all(cuts, "ab\nline\n\n\nx\ny z") }
+            assert d.edited_all(old, new, x.changes, side)
+            check_rows(d, old, new)
+            check_log(mut d, mut was, old, new)
+            if next(mut seed, 3) == 0 {
+                let back = if side { new.undo_all(x.undo) } else { old.undo_all(x.undo) }
+                assert d.edited_all(old, new, back.changes, side)
+                check_rows(d, old, new)
+                check_log(mut d, mut was, old, new)
+            }
+            if next(mut seed, 3) == 0 { let _ = d.reveal(next(mut seed, new.lines()), true); check_rows(d, old, new); check_log(mut d, mut was, old, new) }
+        }
+        d.refresh(old, new)
+        assert d.blocks() == monacula.diff.Diff.of(old, new, options).blocks()
+    }
+}
+
+test "a line in a fold comes out with those around it" {
+    let old = text(number(100))
+    let new = text(number(100))
+    let e = new.edit(monacula.text.Range { from: 0, to: 1 }, "L")
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    let _ = e
+    assert show(d) == "-+===f96"
+    assert d.reveal(50, true) && show(d) == "-+===f43=======f46"
+    assert !d.reveal(50, true)
+    assert d.reveal(99, false) && show(d) == "-+===f43=======f42===="
+    // What is left of a fold is worth one.
+    assert d.reveal(8, true) && show(d) == "-+===========f35=======f42===="
+}
+
+test "parts of a change go over to the other side, line by line" {
+    for k in 0..200u64 {
+        let seed = k * 977 + 1
+        let a = some(mut seed, 1 + next(mut seed, 60), 100)
+        let b = edited(a, mut seed, 5, 6, 100)
+        let (old, new) = (text(a), text(b))
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } })
+        for _ in 0..200u64 {
+            let all = d.blocks()
+            if all.is_empty() { break }
+            let from = d.row_of_old(all[next(mut seed, all.len())].old)
+            let part = d.changes_in(monacula.text.Range { from, to: from + 1 + next(mut seed, 9) })
+            if part.is_empty() { part = d.changes_in(monacula.text.Range { from: 0, to: d.rows() }); assert part == all }
+            for i in 0..part.len() {
+                let x = part[part.len() - 1 - i]
+                let back = next(mut seed, 2) == 0
+                if back {
+                    let cut = monacula.diff.swap_lines(old, x.old, x.old_len, new, x.new, x.new_len)
+                    let n = new.lines()
+                    assert d.edited(old, new, new.edit(cut.0, cut.1).change)
+                    assert new.lines() == n + x.old_len - x.new_len
+                } else {
+                    let cut = monacula.diff.swap_lines(new, x.new, x.new_len, old, x.old, x.old_len)
+                    assert d.edited_all(old, new, [old.edit(cut.0, cut.1).change], false)
+                }
+                check_rows(d, old, new)
+            }
+        }
+        assert d.blocks().is_empty() && bytes(old) == bytes(new)
+    }
+}
+
+test "a whole file goes over: all is equal, and the folds stay" {
+    let (a, b) = (number(100), number(100))
+    b[40] = std.bytes.of_str("other")
+    b[41] = std.bytes.of_str("lines")
+    let (old, new) = (text(a), text(b))
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    assert show(d) == "f37===--++===f55"
+    d.even_out(true)
+    check_rows(d, old, old)
+    assert show(d) == "f37========f55" && d.added() == 0
+}
+
+test "the order of lines is that of the rows in one column" {
+    for k in 0..50u64 {
+        let seed = k * 31 + 7
+        let a = some(mut seed, 80, 100)
+        let b = edited(a, mut seed, 5, 6, 100)
+        let d = monacula.diff.Diff.of(text(a), text(b), monacula.diff.Options {})
+        let last: u64 = 0
+        d.each(0) { r =>
+            for x in [(r.old, false), (r.new, true)] { if x.0 != NO { let n = d.order_of(x.0, x.1); assert n + 1 > last; last = n + 1 } }
+            true
+        }
+    }
+}

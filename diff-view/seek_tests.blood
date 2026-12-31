@@ -1,0 +1,132 @@
+/// Find over both sides and all files.
+namespace monacula.diff_view.seeks
+
+/// Side, line and column of the hit that was gone to, with its file.
+fn at(r: monacula.diff_view.Review) -> (u64, str, u64) {
+    let .Some(h) = r.hit else { return (99, "none", 0) }
+    let t = r.sheet(h.file).code(h.side).text()
+    (h.file, if h.side is .Old { "old" } else { "new" }, t.line_of(h.at.from))
+}
+
+fn finish(mut r: monacula.diff_view.Review) { monacula.diff_view.tests.finish(mut r) }
+
+test "hits in the new text and in removed lines, in the order of the rows, round and round" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = monacula.diff_view.tests.review(2, l)
+        assert r.look_for(monacula.find.Query { text: "let" })
+        finish(mut r)
+        // One in the removed line and one in the added line of each file.
+        assert r.found() == (4, true)
+        let want = [(0u64, "old", 3u64), (0, "new", 3), (1, "old", 3), (1, "new", 3)]
+        for i in 0..6u64 { r.find_next(false); finish(mut r); assert at(r) == want[i % 4] && r.hit_number() == .Some(i % 4) && r.selected() == "let" }
+        for i in 0..5u64 { r.find_next(true); finish(mut r); assert at(r) == want[(8 - i) % 4] }
+    }
+}
+
+test "a hit in a fold, in a closed file and in lines that wrap comes into view; equal lines count once" {
+    let r = monacula.diff_view.tests.review(3, .One)
+    r.open_file(2, false)
+    r.set_wrap(true)
+    assert r.look_for(monacula.find.Query { text: "^6$", regex: true })
+    r.find_next(false)
+    finish(mut r)
+    assert at(r) == (0, "new", 12) && r.found() == (3, true)
+    assert monacula.diff_view.tests.y_of(r, 0, 12) >= r.head().to_f32()
+    r.find_next(true)
+    finish(mut r)
+    assert at(r).0 == 2 && r.sheet(2).is_open() && monacula.diff_view.tests.y_of(r, 2, 12) >= r.head().to_f32()
+    assert !r.look_for(monacula.find.Query { text: "(", regex: true }) && !r.find_error().is_empty()
+    r.find_next(false)
+    finish(mut r)
+    assert r.found() == (0, true) && r.hit is .None
+    assert r.look_for(monacula.find.Query {}) && r.search.is_empty()
+}
+
+test "hits follow edits, and while writing the caret goes to them" {
+    let r = monacula.diff_view.writes.editing(.Two)
+    let _ = r.look_for(monacula.find.Query { text: "more" })
+    finish(mut r)
+    assert r.found() == (1, true)
+    assert r.edit_at(0, 0, 0)
+    monacula.diff_view.writes.letters(mut r, "more")
+    finish(mut r)
+    assert r.found() == (2, true)
+    r.find_next(false)
+    finish(mut r)
+    assert at(r) == (0, "new", 4) && r.selected() == "more"
+    let _ = r.command(.Reject, 1)
+    finish(mut r)
+    assert r.found() == (1, true)
+    let _ = r.command(.AcceptFile, 1)
+    finish(mut r)
+    assert r.found() == (1, true)
+}
+
+test "a patch that still arrives is searched as it comes" {
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+    let _ = r.look_for(monacula.find.Query { text: "let" })
+    let b: Vec<u8> = []
+    let (old, new) = (std.bytes.of_str(monacula.diff_view.tests.OLD), std.bytes.of_str(monacula.diff_view.tests.NEW))
+    for i in 0..5u64 { monacula.diff.write_patch(mut b, monacula.diff_view.tests.head("a${i}.ts", "a${i}.ts"), old, new, monacula.diff.compare(old, new, .Exact), 3) }
+    let e = monacula.colors.Engine.new()
+    for k in 0..b.len() { if k % 50 == 0 { r.push(b.view_of()[k..std.num.min(k + 50, b.len())]); let _ = r.work(mut e, 3000) } }
+    r.finish()
+    finish(mut r)
+    assert r.found() == (10, true)
+    // A removed line that comes in two parts.
+    let p = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    p.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+    let _ = p.look_for(monacula.find.Query { text: "word" })
+    for part in ["--- a/a.ts\n+++ b/a.ts\n@@ -1,3 +1,1 @@\n one\n-a wo", "rd\n"] { p.push(part); finish(mut p) }
+    assert p.found() == (1, true)
+    // Words over a line break: the second line comes later.
+    let _ = p.look_for(monacula.find.Query { text: "word\nmore" })
+    finish(mut p)
+    p.push("-more\n")
+    finish(mut p)
+    assert p.found() == (1, true)
+}
+
+/// Hits in removed lines, counted line by line.
+fn counted(r: monacula.diff_view.Review, word: str) -> u64 {
+    let s = r.sheet(0)
+    let n: u64 = 0
+    s.diff().each(0) { x =>
+        if x.kind is .Old | .Both { let l = s.code(.Old).text().line(x.old); let b: Vec<u8> = []; s.code(.Old).text().read(monacula.text.Range { from: l.from, to: l.to }, mut b); n += std.text.from_utf8_lossy(b).split(word).len() - 1 }
+        true
+    }
+    n
+}
+
+test "hits in removed lines are right after each edit, decision, undo and layout, and only rows near an edit are counted again" {
+    let (a, b) = ("", "")
+    for i in 0..3000u64 { a.push("hit $i hit\n"); if i % 10 != 4 { b.push("hit $i hit\n") } else if i % 20 == 4 { b.push("other $i\n") } }
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options { layout: l })
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet(a, b, l))
+        r.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+        let _ = r.look_for(monacula.find.Query { text: "hit" })
+        finish(mut r)
+        assert counted(r, "hit") == 600 && r.found() == (6000, true)
+        let t = r.sheet(0).code(.New).text()
+        assert r.edit_at(0, t.line(1500).from, t.line(1501).from)
+        let _ = r.on(.Do { act: .DeleteLeft, extend: false }, 1)
+        assert r.sheet(0).gone.left() < 50
+        for act in [monacula.diff_view.Act.Undo, .Redo, .Reject, .Undo, .Accept, .Undo, .Redo] {
+            finish(mut r)
+            assert r.found() == (r.sheet(0).finds[1].count() + counted(r, "hit"), true)
+            let _ = r.command(act, 1)
+        }
+        r.set_layout(if l is .One { .Two } else { .One })
+        finish(mut r)
+        assert r.sheet(0).gone.sum() == counted(r, "hit")
+        r.leave()
+        r.find_next(true)
+        for i in 0..40u64 { finish(mut r); let n = r.hit_number() ?? 0; r.find_next(i % 3 == 0); finish(mut r); let m = r.hit_number() ?? 0; assert m == (if i % 3 == 0 { (n + r.found().0 - 1) % r.found().0 } else { (n + 1) % r.found().0 }) }
+        let _ = r.command(.AcceptFile, 1)
+        finish(mut r)
+        assert r.sheet(0).gone.sum() == 0
+    }
+}

@@ -1,0 +1,159 @@
+/// Work inside changes of files: keys, putting changes back, lines that wrap, find, and an edit too large for one frame.
+namespace monacula.bench.times
+
+priv fn key(mut d: Desk, e: monacula.view.Event, mut only: Vec<u64>, mut all: Vec<u64>) needs { ui.WindowHost } {
+    let t = now()
+    let _ = d.p.r.on(e, t)
+    only.push(now() - t)
+    let _ = turn(mut d)
+    all.push(now() - t)
+}
+
+priv fn place_in(t: monacula.text.Text, mut seed: u64) -> u64 { let l = t.line(next(mut seed, t.lines())); l.from + next(mut seed, l.to - l.from + 1) }
+
+/// `changed`: one line of so many.
+priv fn writing(b: Vec<u8>, lines: u64, changed: u64, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let old = repeated(b, lines)
+    let new = rewritten(old, changed)
+    let d = desk(.Two, 3)
+    d.p.r.edits = true
+    d.p.r.add(sheet(old, new, .Two, 3))
+    ready(mut d)
+    std.sys.Stdio.eprintln("$name: ${d.p.r.sheet(0).diff().blocks().len()} changes, ${d.p.r.sheet(0).rows()} rows")
+    let seed: u64 = 9
+    for (wrap, search) in [(false, false), (true, false), (false, true)] {
+        d.p.r.set_wrap(wrap)
+        if search { let _ = d.p.r.look_for(monacula.find.Query { text: "return" }) }
+        ready(mut d)
+        if search { std.sys.Stdio.eprintln("$name: ${d.p.r.found().0} hits of return") }
+        let how = if wrap { ", wrapped" } else if search { ", with a search on" } else { "" }
+        let (far, far_all, near, near_all, enter, enter_all): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [], [])
+        for _ in 0..200u64 {
+            let at = place_in(d.p.r.sheet(0).code(.New).text(), mut seed)
+            let _ = d.p.r.edit_at(0, at, at)
+            let _ = turn(mut d)
+            key(mut d, .Type("x"), mut far, mut far_all)
+            for _ in 0..3u64 { key(mut d, .Type("y"), mut near, mut near_all) }
+            key(mut d, .Do { act: .Enter, extend: false }, mut enter, mut enter_all)
+        }
+        say("$name$how: first key at a place, rows", mut far)
+        say("$name$how: first key at a place, rows, colors, frame", mut far_all)
+        say("$name$how: next keys, rows", mut near)
+        say("$name$how: next keys, rows, colors, frame", mut near_all)
+        say("$name$how: new line, rows", mut enter)
+        say("$name$how: new line, rows, colors, frame", mut enter_all)
+    }
+    let _ = d.p.r.look_for(monacula.find.Query {})
+    ready(mut d)
+    let (back, back_all, undone, undone_all, taken): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    for _ in 0..5u64 {
+        let t = now()
+        let _ = d.p.r.decide_file(0, false)
+        back.push(now() - t)
+        let _ = turn(mut d)
+        back_all.push(now() - t)
+        ready(mut d)
+        let t = now()
+        let _ = d.p.r.command(.Undo, now())
+        undone.push(now() - t)
+        let _ = turn(mut d)
+        undone_all.push(now() - t)
+        ready(mut d)
+        let t = now()
+        let _ = d.p.r.decide_file(0, true)
+        taken.push(now() - t)
+        ready(mut d)
+        let _ = d.p.r.command(.Undo, now())
+        ready(mut d)
+    }
+    say("$name: reject all", mut back)
+    say("$name: reject all, with the frame", mut back_all)
+    say("$name: undo of it", mut undone)
+    say("$name: undo of it, with the frame", mut undone_all)
+    say("$name: accept all", mut taken)
+}
+
+/// Half of the text is replaced by other lines.
+priv fn too_large(b: Vec<u8>, lines: u64, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let old = repeated(b, lines)
+    let (paste, step, run, took): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for _ in 0..3u64 {
+        let d = desk(.Two, 3)
+        d.p.r.edits = true
+        d.p.r.add(sheet(old, rewritten(old, 100), .Two, 3))
+        ready(mut d)
+        let _ = d.p.r.edit_at(0, 0, d.p.r.sheet(0).code(.New).text().len())
+        let other = std.text.from_utf8_lossy(rewritten(old, 3))
+        let t = now()
+        let _ = d.p.r.paste(other)
+        let _ = turn(mut d)
+        paste.push(now() - t)
+        loop {
+            let t = now()
+            let _ = turn(mut d)
+            step.push(now() - t)
+            let .Some(j) = d.p.r.take_job() else { continue }
+            let j = move j
+            let t = now()
+            j.run()
+            run.push(now() - t)
+            let t = now()
+            d.p.r.took_job(j)
+            let _ = turn(mut d)
+            took.push(now() - t)
+            break
+        }
+    }
+    say("$name replaced: paste, right rows, frame", mut paste)
+    say("$name replaced: steps that copy, with the frame", mut step)
+    say("$name replaced: the comparison, in another thread", mut run)
+    say("$name replaced: its result comes in, with the frame", mut took)
+}
+
+priv fn wrapped(patch: Vec<u8>, name: str) needs { std.sys.Stdio, ui.WindowHost } {
+    let d = desk(.Two, 3)
+    d.p.r.push(patch)
+    d.p.r.finish()
+    ready(mut d)
+    let (on, off, step, all): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for i in 0..5u64 {
+        d.p.r.apply(.Scroll { dx: 0.0, dy: (d.p.r.height() / 7.0).to_f32() })
+        ready(mut d)
+        let t = now()
+        d.p.r.set_wrap(true)
+        let _ = turn(mut d)
+        on.push(now() - t)
+        loop { let at = now(); let done = turn(mut d); step.push(now() - at); if done { break } }
+        all.push(now() - t)
+        if i == 4 { break }
+        let t = now()
+        d.p.r.set_wrap(false)
+        let _ = turn(mut d)
+        off.push(now() - t)
+    }
+    say("$name: wrap on, with the frame", mut on)
+    say("$name: wrap off, with the frame", mut off)
+    say("$name: a step that counts rows, with the frame", mut step)
+    say("$name: wrap on, all rows counted", mut all)
+    std.sys.Stdio.eprintln("$name, wrapped: kept in ${d.p.r.memory()}")
+    scrolled(mut d, "$name, wrapped")
+    let (find, steps, next): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for _ in 0..3u64 {
+        let t = now()
+        let _ = d.p.r.look_for(monacula.find.Query { text: "return" })
+        loop { let at = now(); let done = turn(mut d); steps.push(now() - at); if done { break } }
+        find.push(now() - t)
+    }
+    std.sys.Stdio.eprintln("$name: ${d.p.r.found().0} hits of return")
+    for _ in 0..300u64 { let t = now(); d.p.r.find_next(false); let _ = turn(mut d); next.push(now() - t) }
+    say("$name: find a word, all of it", mut find)
+    say("$name: a step of it, with the frame", mut steps)
+    say("$name: to the next hit, with the frame", mut next)
+}
+
+fn reviews(small: Vec<u8>, large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    writing(large, 100_000, 100, "100k lines, edited")
+    writing(large, 100_000, 5, "100k lines, every 5th changed")
+    too_large(large, 100_000, "100k lines")
+    wrapped(patch_of(small, 1000), "patch of 1,000 files")
+}

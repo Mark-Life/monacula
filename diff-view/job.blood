@@ -1,0 +1,39 @@
+/// A change that is too large to be compared while a frame waits: the rows are right at once, but only count the lines.
+/// `Review.work` copies the texts in steps, the app runs the comparison in another thread, or right there if it may wait, and gives it back.
+namespace monacula.diff_view
+
+pub struct Job { file: u64, fresh: monacula.diff.Fresh, copied: bool = false }
+
+/// Compares. It touches nothing of the review, so it can run anywhere.
+pub fn Job.run(mut j: Job) { j.fresh.run() }
+
+/// The next comparison to run, once its texts are copied. Ask after `work`; then call `Review.took_job` with it.
+pub fn Review.take_job(mut r: Review) -> Option<Job> {
+    if r.job.is_empty() || !r.job[0].copied { return .None }
+    r.away = .Some((r.job[0].file, r.sheets[r.job[0].file].new.text().rev(), r.sheets[r.job[0].file].old.text().rev()))
+    r.job.try_pop()
+}
+
+/// Puts the result of a job in. Nothing outside of the change moves. If the texts have been edited since, `work` prepares another one.
+pub fn Review.took_job(mut r: Review, j: Job) {
+    if j.file >= r.sheets.len() { return }
+    r.away = .None
+    let m = r.first_line()
+    if !r.sheets[j.file].file.diff.take(r.sheets[j.file].old.text(), r.sheets[j.file].new.text(), j.fresh) { return }
+    r.recount(j.file)
+    r.back_to(m, false)
+}
+
+/// Copies more of the texts of a file that needs it. True when there is nothing left to copy.
+fn Review.prepare(mut r: Review, bytes: u64) -> bool {
+    if r.job.is_empty() {
+        while r.rough.len() > 0 && !r.sheets[r.rough[0]].file.diff.is_rough() { let _ = r.rough.try_remove(0) }
+        if r.rough.is_empty() { return true }
+        let f = r.rough[0]
+        if r.away == .Some((f, r.sheets[f].new.text().rev(), r.sheets[f].old.text().rev())) { return true }
+        r.job.push(Job { file: f, fresh: r.sheets[f].file.diff.fresh() })
+    }
+    let f = r.job[0].file
+    r.job[0].copied = r.job[0].fresh.fill(r.sheets[f].old.text(), r.sheets[f].new.text(), bytes)
+    r.job[0].copied
+}
