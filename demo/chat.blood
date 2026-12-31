@@ -23,6 +23,7 @@ pub struct Chat {
     copied: Option<str> = .None
     priv pulling: bool = false
     priv working: bool = false
+    wants: Wants = Wants {}
 }
 
 const SPACE: f64 = 14.0
@@ -92,6 +93,15 @@ pub fn Chat.lay_out(mut s: Chat) -> bool {
     done
 }
 
+/// What the user has set in the system, and the words for a screen reader since the last call.
+fn Chat.heed(mut s: Chat, now: Wants) -> str {
+    now.dress(s.wants, mut s.theme, s.chosen)
+    s.wants = now
+    let words = ""
+    for p in mut s.parts { p.pane.read_aloud = now.read_aloud; words.push(p.pane.take_words()) }
+    words
+}
+
 priv fn Part.measure(mut p: Part, wide: f32) { let look = p.look; p.high = p.pane.height_for(p.code, look, wide) }
 
 /// The block starts `y` points below the top edge of a window that is `high` points high.
@@ -116,12 +126,13 @@ pub fn on_chat(mut s: Chat, move m: ChatMsg, mut cmds: ui.Cmds<ChatMsg>) {
     if !s.pulling && std.slice.any(s.parts.view_of(), { p => p.pane.pulls(p.code, p.look) }) { s.pulling = true; cmds.after(std.time.millis(16), .Pull) }
 }
 
+priv fn Part.wish(mut p: Part, e: monacula.view.Event) -> monacula.view.Wish { let look = p.look; p.pane.wish(p.code, look, e) }
 priv fn Part.pull(mut p: Part) -> f64 { let look = p.look; p.pane.pull(p.code, look, 0.016); p.pane.wants() }
 priv fn Part.apply(mut p: Part, e: monacula.view.Event) -> f64 { let look = p.look; p.pane.apply(p.code, look, e); p.pane.wants() }
 
 fn Chat.event(mut s: Chat, i: u64, e: monacula.view.Event) {
-    if e is .Key { key: .Char { ch }, mods } { if mods.cmd && ch == 't' { s.chosen += 1; s.theme = theme_at(s.chosen); return } }
-    match s.parts[i].pane.wish(s.parts[i].code, s.parts[i].look, e) {
+    if e is .Key { key: .Char { ch }, mods } { if chord(mods) && ch == 't' { s.chosen += 1; s.theme = s.wants.theme_at(s.chosen); return } }
+    match s.parts[i].wish(e) {
         .Copy => s.copied = .Some(s.parts[i].pane.selected(s.parts[i].code))
         .CopyAll => s.copied = .Some(monacula.view.whole_text(s.parts[i].code))
         _ => ()

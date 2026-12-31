@@ -14,12 +14,12 @@ Early. Typing, selection, mouse and clipboard work on four systems:
 | macOS, arm64 | Daily work is done here. Tests, and a check in a real window | |
 | Linux, x86-64 | Tests, gate, and a check in a window under X11: 27 of 27. Under Wayland (Weston) tried by hand. Both without a graphics card, drawn by the processor | Emoji: most show as empty boxes, a few simple ones without color. Scrolling sideways, screen readers, input methods under Wayland. `ui` 0.0.28 has none of these. Speed on a real screen: not known |
 | Windows, x86-64 | Tests, and a check in a window on a GitHub machine without a graphics card: 23 of 23 | A person with a real screen, keyboard and touchpad: [please try it](docs/windows-test.md). |
-| Web, Wasm | Check in Chrome 33 of 33, first picture after 0.1 s. A key takes 2.6 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
+| Web, Wasm | Check in Chrome 33 of 33, first picture after 0.1 s. A key takes 2.4 ms of script; the time until Chrome shows it is not in that | Screen readers, touch, find in the page. Other browsers: not run |
 | Linux and Windows on arm64, Mac with Intel | The parts without a window compile for Linux arm64 and macOS arm64 from Linux. Never run | |
 
 ![The demo under Linux, in Chrome and under Windows](docs/platforms.png)
 
-Not built yet: input methods (Chinese, Japanese), caret blink, exact caret places in right-to-left text.
+Input methods (Chinese, Japanese), dead keys and a tree for screen readers are there. Nobody has listened to it with VoiceOver yet: [docs/voiceover-test.md](docs/voiceover-test.md). In Arabic words the caret stands only near its letter.
 
 ## Packages
 
@@ -118,6 +118,30 @@ The wheel goes on to your scroll view, a turn sideways stays in the block. The f
 
 ![An answer with three code blocks, each with a button that copies it](docs/chat.png)
 
+## Editing, for everyone
+
+![Letters of a Japanese input method on their way, Hebrew and Arabic in strings](docs/people.png)
+
+```blood
+if pane.finish(code, look, e) is .Some(x) { put(x.0, x.1) }         // for each event: letters of an input method that it ends. Code.edit, Pane.moved, Pane.go
+match pane.wish(code, look, e) {
+    .Replace { at, text } => replace(at, text)                      // the same, then Pane.reveal
+    .Nothing => pane.apply(code, look, e)
+    ...                                                             // clipboard and undo
+}
+
+pane.tell_host(code, look, place, mut window)                       // once a turn, or dead keys and input methods do not work on macOS
+if pane.beat(now, monacula.view.Beat {}) is .Some(ns) { ... }       // the caret blinks: call it again after so many nanoseconds
+
+pane.read_aloud = true                                              // a screen reader is on
+let _ = window.a11y_announce(pane.take_words(), false)              // once a turn: the letter, word or line of the last move
+
+pane.keys = [monacula.view.Bind { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true }, act: .DeleteWordRight }]
+theme.sharpen(7.0)                                                  // more contrast
+```
+
+`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `demo/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [demo/user.blood](demo/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
+
 ## Find
 
 `monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of at most about 2 ms, and what is on screen comes first.
@@ -213,7 +237,7 @@ blood build monacula.demo.main -o .deps/demo
 .deps/demo --shot demo.png docs/sample/queue.ts docs/sample/answer.md    # a picture without a window, macOS
 ```
 
-On Linux and Windows press Ctrl where this text says Command, and Alt for Option. The usual keys of these systems work: Ctrl and Left for a word, Ctrl and Home, Ctrl and Y, Shift and Insert. `monacula.view.pc_key` turns them into those of the Mac.
+On Linux and Windows press Ctrl where this text says Command, and Alt for Option. The usual keys of these systems work: Ctrl and Left for a word, Ctrl and Home, Ctrl and Y, Shift and Insert.
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
@@ -278,7 +302,7 @@ The browser keeps Ctrl and T for itself, and Ctrl and F. In the page the keys of
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks; or: file python FILE
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks, people; or: file python FILE
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
@@ -289,6 +313,7 @@ On macOS. A window opens, takes the focus and gets keys and scrolling from the p
 ```sh
 sh bench/build.sh .deps/stock
 sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
+sh bench/run.sh ".deps/stock|people"                                  # an input method; with READER=1 the tree for screen readers
 F="fling 1,fling 1,fling 1,fling 1"
 FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 30,fast 250,steady 4,steady 4,$F,$F,resize 3" >.deps/times.txt
 bun bench/report.ts .deps/times.txt
@@ -296,6 +321,7 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 ```
 
 - `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `STILL=1`: a caret that does not blink. `SHOT=file.png` with `people` keeps a picture.
 - `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
 - `VIEW=changes FILE=old STREAM=new` shows a diff, `VIEW=changes FILE=patch` a patch. Its `check` needs `docs/sample/before/queue.ts` and `docs/sample/queue.ts`.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.

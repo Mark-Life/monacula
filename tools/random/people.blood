@@ -1,0 +1,146 @@
+/// An input method, the keys of both tables, what a screen reader gets, the blink of the caret and letters from right to left.
+namespace monacula.random
+
+const DRAFTS: [str; 9] = ["n", "ni", "nihon", "\u{65e5}\u{672c}", "\u{b4}", "\u{ac00}", "a b\nc", "\u{1f469}\u{200d}\u{1f4bb}", "a long text that goes over the end of a row"]
+const RIGHT: [str; 8] = ["\u{5d0}\u{5d1}", "\u{633}\u{644}\u{627}\u{645}", " ", "12", "\u{660}\u{661}", "x", "\u{5d2}.\u{5d3}", ";"]
+
+const ACTS: [monacula.view.Act; 36] = [
+    .Left, .Right, .WordLeft, .WordRight, .LineStart, .LineEnd, .ParagraphStart, .ParagraphEnd, .ParagraphUp, .ParagraphDown, .Up, .Down, .PageUp, .PageDown, .Top, .Bottom, .SelectAll
+    .ScrollUp, .ScrollDown, .Copy, .Cut, .Paste, .Undo, .Redo, .Enter, .Space, .Indent, .DeleteLeft, .DeleteRight, .DeleteWordLeft, .DeleteWordRight, .DeleteToLineStart, .DeleteToLineEnd, .Kill, .Yank, .Transpose
+]
+
+fn people_turn(mut d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Option<str> needs { ui.WindowHost } {
+    let wrong: Option<str> = match next(mut seed, 4) {
+        0 => compose(mut d, theme, mut seed)
+        1 => right_to_left(mut d, theme, mut seed)
+        _ => act_turn(mut d, mut seed)
+    }
+    if wrong is .None { heard_is_wrong(mut d, mut seed) } else { wrong }
+}
+
+/// Any act, or any key with any others held down.
+priv fn act_turn(mut d: Doc, mut seed: u64) -> Option<str> {
+    d.pane.platform = if one_in(mut seed, 2) { .Mac } else { .Pc }
+    let ch = 'a' + next(mut seed, 26).to_u32()
+    let keys: Vec<ui.KeyIn> = [.Char { ch }, .Char { ch }, .Home, .End, .Up, .Down, .Left, .Right, .Backspace, .Delete, .Enter, .Tab, .Space, .Insert]
+    let mods = ui.Mods { shift: one_in(mut seed, 3), cmd: one_in(mut seed, 3), opt: one_in(mut seed, 3), ctrl: one_in(mut seed, 3) }
+    let e: monacula.view.Event = if one_in(mut seed, 2) { .Do { act: ACTS[next(mut seed, 36)], extend: one_in(mut seed, 3) } } else { .Key { key: keys[next(mut seed, 14)].clone(), mods } }
+    answered(mut d, e)
+}
+
+priv fn Doc.finish(mut d: Doc, e: monacula.view.Event) -> Option<(monacula.text.Range, str)> { d.pane.finish(d.c, d.look, e) }
+
+priv fn Doc.wish(mut d: Doc, e: monacula.view.Event) -> monacula.view.Wish { d.pane.wish(d.c, d.look, e) }
+
+/// What an app does with an event of an editor.
+priv fn answered(mut d: Doc, e: monacula.view.Event) -> Option<str> {
+    if d.finish(e) is .Some(x) { if put(mut d, x.0, x.1, false) is .Some(w) { return .Some(w) } }
+    if d.wish(e) is .Replace { at, text } { return put(mut d, at, text, true) }
+    d.pane.apply(d.c, d.look, e)
+    // A row of scrolling leaves the caret where it is.
+    if !(e is .Do { act: .ScrollUp | .ScrollDown | .Copy | .Cut | .Paste | .Undo | .Redo, .. }) { d.opened(d.pane.caret()) }
+    d.folds = d.pane.folds().to_vec()
+    .None
+}
+
+priv fn put(mut d: Doc, at: monacula.text.Range, text: str, show: bool) -> Option<str> {
+    if at.from > at.to || at.to > d.bytes.len() { return .Some("an edit from ${at.from} to ${at.to}") }
+    let wrong = edited(mut d, at.from, at.to, std.bytes.of_str(text))
+    let to = at.from + text.len()
+    d.pane.go(to, to)
+    if show { d.pane.reveal(d.c, d.look); d.opened(to) }
+    wrong
+}
+
+/// Some letters on their way, with a stream, a scroll or another width between them; at the end they are taken or not.
+priv fn compose(mut d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Option<str> needs { ui.WindowHost } {
+    let was = d.pane.select
+    for _ in 0..1 + next(mut seed, 4) {
+        let text: str = DRAFTS[next(mut seed, 9)]
+        d.pane.apply(d.c, d.look, .Compose { text: text.clone(), caret: next(mut seed, text.len() + 2) })
+        d.opened(d.pane.select.from)
+        if all_of(d.c.text()) != d.bytes { return .Some("a draft is in the text") }
+        let r = d.pane.caret_rect(d.c, d.look)
+        if !(r.x >= 0.0 && r.y >= 0.0 && r.x <= d.size.w && r.y <= d.size.h) { return .Some("the caret of a draft at ${r.x} ${r.y}") }
+        painted(d, theme)
+        match next(mut seed, 6) {
+            0 => {
+                let new = bits(mut seed, next(mut seed, 12), false)
+                let (x, end) = (d.c.push(new), d.bytes.len())
+                d.undos = []
+                d.olds = []
+                if changed(mut d, x, end, end, new) is .Some(w) { return .Some("$w, with a draft") }
+            }
+            1 => d.pane.apply(d.c, d.look, .Scroll { dx: 0.0, dy: next(mut seed, 900).to_f32() - 450.0 })
+            2 => { let _ = resize(mut d, mut seed) }
+            _ => {}
+        }
+    }
+    let now = d.pane.select
+    if now.to - now.from != was.to - was.from { return .Some("a draft changed the selection") }
+    let wrong: Option<str> = match next(mut seed, 4) {
+        0 => answered(mut d, .Type("\u{65e5}\u{672c}"))
+        1 => answered(mut d, .Focus(false))
+        2 => answered(mut d, .Key { key: .Left, mods: ui.Mods {} })
+        _ => { d.pane.apply(d.c, d.look, .Compose { text: "", caret: 0 }); .None }
+    }
+    d.pane.focused = true
+    if wrong is .None { rows_are_wrong(d, all_rows(d)) } else { wrong }
+}
+
+/// Draws without a look at the result: nothing may trap.
+priv fn painted(d: Doc, theme: monacula.colors.Theme) needs { ui.WindowHost } {
+    let scene = ui.Scene.new<Msg>(d.size.w, d.size.h)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_outline_with(d, mut host, ui.OutlineText {}, { d, mut v => monacula.view.edit(mut v, "code", d.c, d.pane, d.look, theme, { move _ => Msg {} }) })
+}
+
+/// Text in both directions goes in, is drawn, selected and clicked, and goes out again: the other checks know columns from left to right only.
+priv fn right_to_left(mut d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Option<str> needs { ui.WindowHost } {
+    let new: Vec<u8> = []
+    let most = if one_in(mut seed, 8) { 400 } else { 12u64 }
+    for _ in 0..1 + next(mut seed, most) { new.push_str(RIGHT[next(mut seed, 8)]) }
+    let at = d.pane.caret()
+    let _ = edited(mut d, at, at, new)
+    d.pane.go(at + next(mut seed, new.len() + 1), at)
+    d.pane.reveal(d.c, d.look)
+    d.opened(at)
+    painted(d, theme)
+    d.pane.apply(d.c, d.look, .Compose { text: "\u{5d0} 12 \u{5d1}", caret: next(mut seed, 8) })
+    painted(d, theme)
+    d.pane.apply(d.c, d.look, .Compose { text: "", caret: 0 })
+    for _ in 0..6u64 {
+        let y = next(mut seed, d.size.h.to_u64() + 1).to_f32()
+        let hit = d.pane.at(d.c, d.look, next(mut seed, d.size.w.to_u64() + 1).to_f32(), y)
+        let t = d.c.text()
+        let l = t.line(t.line_of(hit))
+        if hit > t.len() || l.from + monacula.view.seek(t, l, 1, hit - l.from, std.u64.MAX).at != hit { return .Some("a click in text from right to left: byte $hit") }
+    }
+    // Right alone gets through it.
+    d.pane.go(at, at)
+    for _ in 0..new.len() + 1 {
+        let was = d.pane.caret()
+        if was >= at + new.len() { break }
+        d.pane.apply(d.c, d.look, .Key { key: .Right, mods: ui.Mods {} })
+        if d.pane.caret() <= was && was < d.bytes.len() { return .Some("Right stays at byte $was") }
+    }
+    let wrong = edited(mut d, at, at + new.len(), [])
+    // An undo would bring it back.
+    d.undos = []
+    d.olds = []
+    d.pane.go(at, at)
+    d.pane.reveal(d.c, d.look)
+    wrong
+}
+
+/// The part of the text that a reader gets holds the caret and is never large, and the caret blinks as it is told.
+priv fn heard_is_wrong(mut d: Doc, mut seed: u64) -> Option<str> {
+    d.pane.read_aloud = one_in(mut seed, 2)
+    let _ = d.pane.take_words()
+    let (r, at) = (d.pane.heard(d.c.text()), d.pane.caret())
+    if r.from > at || r.to < at || r.to > d.bytes.len() || r.to - r.from > 13_000 { return .Some("a reader gets ${r.from} to ${r.to}, the caret is at $at") }
+    let now = 1 + next(mut seed, 100_000_000_000)
+    if d.pane.beat(now, monacula.view.Beat { off: 0 }) is .Some(_) { return .Some("a caret that must not blink") }
+    if d.pane.beat(now, monacula.view.Beat {}) is .Some(ns) { if ns == 0 || ns > 530_000_000 { return .Some("the next beat in $ns ns") } } else if d.pane.focused && one_in(mut seed, 2) { d.pane.apply(d.c, d.look, .Focus(true)) }
+    .None
+}

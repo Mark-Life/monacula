@@ -1,15 +1,46 @@
-/// Steps over characters, words and lines, and what a key asks for.
+/// Steps over characters, words and lines.
 namespace monacula.view
 
 /// More than any one character needs, and enough for a word.
 const AROUND: u64 = 256
 
+/// An ASCII letter, digit or `_`, or a part of a longer character.
 fn is_word(b: u8) -> bool {
     let low = b | 32u8
     b >= 0x80u8 || b == '_' || (b >= '0' && b <= '9') || (low >= 'a' && low <= 'z')
 }
 
-priv fn class_of(b: u8) -> u8 { if is_word(b) { 2 } else if b == ' ' || b == '\t' { 1 } else { 0 } }
+@derive(Copy, Eq)
+enum Class { Sign, Blank, Letter }
+
+/// The class of the character at `at` and the byte after it. Letters are those of `monacula.find`: what `\w` is.
+priv fn class_at(s: str, at: u64) -> (Class, u64) {
+    let c = std.text.decode_char(s, at)
+    (if c.c == ' ' || c.c == 9 { .Blank } else if regex.is_word_scalar(c.c) { .Letter } else { .Sign }, at + c.len)
+}
+
+/// Where the characters of one class that end at `end` start, and the class.
+priv fn same_left(s: str, end: u64) -> (u64, Class) {
+    let k = std.text.floor_char_boundary(s, end - 1)
+    let class = class_at(s, k).0
+    while k > 0 {
+        let j = std.text.floor_char_boundary(s, k - 1)
+        if class_at(s, j).0 != class { break }
+        k = j
+    }
+    (k, class)
+}
+
+/// Where the characters of one class that start at `from` end, and the class.
+priv fn same_right(s: str, from: u64) -> (u64, Class) {
+    let (class, k) = class_at(s, from)
+    while k < s.len() {
+        let (next, end) = class_at(s, k)
+        if next != class { break }
+        k = end
+    }
+    (k, class)
+}
 
 /// The bytes before `at` in its line. Starts on a character.
 priv fn before(t: monacula.text.Text, at: u64) -> str {
@@ -83,47 +114,44 @@ pub fn right_of(t: monacula.text.Text, place: u64) -> u64 {
     if s.is_empty() { t.line(t.line_of(at)).next } else { at + cell_end(s, 0) }
 }
 
+/// The place `from` of a word that ends at `last` or later, put between two cells. The sign that ends in the middle of an emoji is no letter of the word.
+priv fn word_start(t: monacula.text.Text, from: u64, last: u64) -> u64 {
+    let at = snap(t, from)
+    if at == from { return at }
+    let next = right_of(t, at)
+    if next <= last { next } else { at }
+}
+
 /// The start of the word before `at`; at the start of a line the end of the line above.
 pub fn word_left(t: monacula.text.Text, place: u64) -> u64 {
     let at = std.num.min(place, t.len())
     let s = before(t, at)
-    let b: [u8] = s
-    let k = b.len
-    while k > 0 && (b[k - 1] == ' ' || b[k - 1] == '\t') { k -= 1 }
-    if k == 0 { return if b.len > 0 { snap(t, at - b.len) } else { left_of(t, at) } }
-    let word = is_word(b[k - 1])
-    while k > 0 && is_word(b[k - 1]) == word && b[k - 1] != ' ' && b[k - 1] != '\t' { k -= 1 }
-    snap(t, at - (b.len - k))
+    if s.is_empty() { return left_of(t, at) }
+    let (k, class) = same_left(s, s.len())
+    if class == .Blank && k > 0 { k = same_left(s, k).0 }
+    word_start(t, at - (s.len() - k), at - 1)
 }
 
 pub fn word_right(t: monacula.text.Text, place: u64) -> u64 {
     let at = std.num.min(place, t.len())
     let s = behind(t, at)
-    let b: [u8] = s
-    let k: u64 = 0
-    while k < b.len && (b[k] == ' ' || b[k] == '\t') { k += 1 }
-    if k < b.len {
-        let word = is_word(b[k])
-        while k < b.len && is_word(b[k]) == word && b[k] != ' ' && b[k] != '\t' { k += 1 }
-    }
+    if s.is_empty() { return right_of(t, at) }
+    let (k, class) = same_right(s, 0)
+    if class == .Blank && k < s.len() { k = same_right(s, k).0 }
     std.num.max(snap(t, at + k), right_of(t, at))
 }
 
 /// Letters, blanks or signs around the character at `at`; at the end of a line those before it.
 pub fn word_at(t: monacula.text.Text, place: u64) -> monacula.text.Range {
-    let at = std.num.min(place, t.len())
+    let at = snap(t, std.num.min(place, t.len()))
     let l = t.line(t.line_of(at))
     if at >= l.to && l.to > l.from { return word_at(t, left_of(t, l.to)) }
     let (left, right) = (before(t, at), behind(t, at))
-    let a: [u8] = left
-    let b: [u8] = right
-    if b.len == 0 { return monacula.text.Range { from: at, to: at } }
-    let class = class_of(b[0])
-    let i = a.len
-    while i > 0 && class_of(a[i - 1]) == class { i -= 1 }
-    let k: u64 = 1
-    while k < b.len && class_of(b[k]) == class { k += 1 }
-    monacula.text.Range { from: snap(t, at - (a.len - i)), to: std.num.max(snap(t, at + k), right_of(t, at)) }
+    if right.is_empty() { return monacula.text.Range { from: at, to: at } }
+    let (k, class) = same_right(right, 0)
+    let i = left.len()
+    if i > 0 { let (from, same) = same_left(left, i); if same == class { i = from } }
+    monacula.text.Range { from: word_start(t, at - (left.len() - i), at), to: std.num.max(snap(t, at + k), right_of(t, at)) }
 }
 
 /// The first character of the line that is not blank; from there the start of the line.
@@ -140,51 +168,4 @@ fn indent(t: monacula.text.Text, l: monacula.text.Line) -> str {
     let k: u64 = 0
     while k < b.len && (b[k] == ' ' || b[k] == '\t') { k += 1 }
     s[0..k].clone()
-}
-
-/// What a key asks of the app. The view never changes a text itself.
-pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, CopyAll, Cut, Paste, Undo, Redo }
-
-/// The change that an event asks for, if the pane shows an editor.
-pub fn Pane.wish(p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
-    let t = c.text()
-    let at = p.chosen(t)
-    let empty = at.from == at.to
-    match e {
-        .Down { x, y, .. } if p.on_button(look, x, y) => .CopyAll
-        .Type(s) => Wish.Replace { at, text: s.clone() }
-        .Key { key, mods } => match key {
-            .Space if !mods.cmd => Wish.Replace { at, text: " " }
-            .Enter => {
-                let l = t.line(t.line_of(at.from))
-                let blank = indent(t, l)
-                Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from.saturating_sub(l.from))]}" }
-            }
-            .Tab => Wish.Replace { at, text: std.text.repeat(" ", look.stop()) }
-            .Backspace => {
-                let from = if mods.cmd { t.line(t.line_of(at.from)).from } else if mods.opt { word_left(t, at.from) } else { left_of(t, at.from) }
-                Wish.Replace { at: if empty { monacula.text.Range { from, to: at.to } } else { at }, text: "" }
-            }
-            .Delete => Wish.Replace { at: if empty { monacula.text.Range { from: at.from, to: if mods.opt { word_right(t, at.to) } else { right_of(t, at.to) } } } else { at }, text: "" }
-            .Char { ch } if mods.cmd => {
-                if ch == 'z' { if mods.shift { .Redo } else { .Undo } } else if ch == 'c' { .Copy } else if ch == 'x' { .Cut } else if ch == 'v' { .Paste } else { .Nothing }
-            }
-            _ => .Nothing
-        }
-        _ => .Nothing
-    }
-}
-
-/// The whole text, always UTF-8.
-pub fn whole_text(c: monacula.code.Code) -> str {
-    let b: Vec<u8> = []
-    c.text().read(monacula.text.Range { from: 0, to: c.text().len() }, mut b)
-    lossy(move b)
-}
-
-/// The selected text, exactly as it is stored, but always UTF-8.
-pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str {
-    let b: Vec<u8> = []
-    c.text().read(p.chosen(c.text()), mut b)
-    lossy(move b)
 }

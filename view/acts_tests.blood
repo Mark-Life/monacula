@@ -1,0 +1,207 @@
+/// The keys of both tables, keys of the app, and what the deleting ones ask for.
+namespace monacula.view.acts
+
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const OPT: ui.Mods = ui.Mods { opt: true }
+const CTRL: ui.Mods = ui.Mods { ctrl: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+const TWO: str = "one two\n  three fo|ur\nfive"
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, numbers: false } }
+fn char(ch: u32) -> ui.KeyIn { ui.KeyIn.Char { ch } }
+
+/// `|` is the caret of the text, or both ends of the selection.
+struct Box { c: monacula.code.Code, p: monacula.view.Pane }
+
+fn box(s: str, platform: monacula.view.Platform) -> Box {
+    let parts = std.text.split(s, "|")
+    let whole = ""
+    for x in parts { whole.push(x) }
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(whole))
+    let p = monacula.view.Pane.new()
+    p.platform = platform
+    p.apply(c, look(), .Size(ui.Size { w: 400.0, h: 90.0 }))
+    p.apply(c, look(), .Focus(true))
+    p.go(parts[0].len(), parts[0].len() + if parts.len() > 2 { parts[1].len() } else { 0 })
+    Box { c: move c, p: move p }
+}
+
+fn Box.put(mut b: Box, at: monacula.text.Range, text: str) {
+    let x = b.c.edit(at, std.bytes.of_str(text))
+    b.p.moved(b.c, look(), x.change)
+    b.p.go(x.change.new_to, x.change.new_to)
+}
+
+/// As an app does.
+fn Box.event(mut b: Box, e: monacula.view.Event) {
+    if b.p.finish(b.c, look(), e) is .Some(x) { b.put(x.0, x.1) }
+    match b.p.wish(b.c, look(), e) { .Replace { at, text } => { b.put(at, text); b.p.reveal(b.c, look()) }, _ => b.p.apply(b.c, look(), e) }
+}
+
+fn Box.press(mut b: Box, key: ui.KeyIn, mods: ui.Mods) { b.event(.Key { key, mods }) }
+
+fn Box.shows(b: Box) -> str {
+    let s = monacula.view.whole_text(b.c)
+    let (from, to) = (b.p.select.from, b.p.select.to)
+    if from == to { "${s[0..from]}|${s[from..s.len()]}" } else { "${s[0..from]}|${s[from..to]}|${s[to..s.len()]}" }
+}
+
+fn after(platform: monacula.view.Platform, s: str, key: ui.KeyIn, mods: ui.Mods) -> str {
+    let b = box(s, platform)
+    b.press(key, mods)
+    b.shows()
+}
+
+test "the keys of macOS" {
+    for x in [
+        (TWO, ui.KeyIn.Left, OPT, "one two\n  three |four\nfive")
+        (TWO, ui.KeyIn.Right, OPT, "one two\n  three four|\nfive")
+        (TWO, ui.KeyIn.Left, CMD, "one two\n  |three four\nfive")
+        (TWO, ui.KeyIn.Home, SHIFT, "one two\n  |three fo|ur\nfive")
+        (TWO, ui.KeyIn.Up, CMD, "|one two\n  three four\nfive")
+        (TWO, ui.KeyIn.Down, ui.Mods { cmd: true, shift: true }, "one two\n  three fo|ur\nfive|")
+        (TWO, ui.KeyIn.Up, OPT, "one two\n|  three four\nfive")
+        ("one\n|two", ui.KeyIn.Up, OPT, "|one\ntwo")
+        (TWO, ui.KeyIn.Down, OPT, "one two\n  three four|\nfive")
+        ("one|\ntwo\n", ui.KeyIn.Down, OPT, "one\ntwo|\n")
+        (TWO, char('a'), CTRL, "one two\n|  three four\nfive")
+        (TWO, char('e'), CTRL, "one two\n  three four|\nfive")
+        (TWO, char('f'), ui.Mods { ctrl: true, shift: true }, "one two\n  three fo|u|r\nfive")
+        (TWO, char('b'), CTRL, "one two\n  three f|our\nfive")
+        (TWO, char('p'), CTRL, "one two|\n  three four\nfive")
+        ("|a\nb", char('n'), CTRL, "a\n|b")
+        (TWO, char('h'), CTRL, "one two\n  three f|ur\nfive")
+        (TWO, char('d'), CTRL, "one two\n  three fo|r\nfive")
+        (TWO, char('k'), CTRL, "one two\n  three fo|\nfive")
+        ("a|\nb", char('k'), CTRL, "a|b")
+        ("ab|cd", char('t'), CTRL, "acb|d")
+        ("abcd|\n", char('t'), CTRL, "abdc|\n")
+        ("|abcd", char('t'), CTRL, "|abcd")
+        (TWO, ui.KeyIn.Backspace, OPT, "one two\n  three |ur\nfive")
+        (TWO, ui.KeyIn.Delete, OPT, "one two\n  three fo|\nfive")
+        (TWO, ui.KeyIn.Backspace, CMD, "one two\n|ur\nfive")
+        ("a\n|b", ui.KeyIn.Backspace, CMD, "a|b")
+        (TWO, ui.KeyIn.Backspace, SHIFT, "one two\n  three f|ur\nfive")
+        ("a |b c| d", ui.KeyIn.Delete, OPT, "a | d")
+    ] { assert after(.Mac, x.0, x.1, x.2) == x.3 }
+    let b = box("one| two", .Mac)
+    b.press(char('k'), CTRL)
+    b.press(.Left, ui.Mods {})
+    b.press(char('y'), CTRL)
+    assert b.shows() == "on two|e"
+}
+
+test "the keys of Linux and Windows, where `ui` gives Ctrl as cmd" {
+    for x in [
+        (TWO, ui.KeyIn.Left, CMD, "one two\n  three |four\nfive")
+        (TWO, ui.KeyIn.Right, ui.Mods { cmd: true, shift: true }, "one two\n  three fo|ur|\nfive")
+        (TWO, ui.KeyIn.Home, CMD, "|one two\n  three four\nfive")
+        (TWO, ui.KeyIn.End, CMD, "one two\n  three four\nfive|")
+        (TWO, ui.KeyIn.Home, ui.Mods {}, "one two\n  |three four\nfive")
+        (TWO, ui.KeyIn.Up, CMD, TWO)
+        (TWO, ui.KeyIn.Backspace, CMD, "one two\n  three |ur\nfive")
+        (TWO, ui.KeyIn.Delete, CMD, "one two\n  three fo|\nfive")
+        (TWO, char('a'), CMD, "|one two\n  three four\nfive|")
+        (TWO, char('k'), CTRL, TWO)
+    ] { assert after(.Pc, x.0, x.1, x.2) == x.3 }
+    let b = box("a|b", .Pc)
+    for x in [(ui.KeyIn.Insert, CMD, monacula.view.Act.Copy), (ui.KeyIn.Insert, SHIFT, monacula.view.Act.Paste), (ui.KeyIn.Delete, SHIFT, monacula.view.Act.Cut), (char('y'), CMD, monacula.view.Act.Redo), (char('z'), ui.Mods { cmd: true, shift: true }, monacula.view.Act.Redo)] { assert b.p.act(x.0, x.1).0 == x.2 }
+}
+
+test "a sign that needs AltGr or Option is no shortcut, on any platform" {
+    // AltGr is Ctrl and Alt on Windows: with C, V, Z, A and X it types letters of Polish and signs of other layouts.
+    for platform in [monacula.view.Platform.Mac, monacula.view.Platform.Pc] {
+        let b = box("a|b", platform)
+        let signs: [u32; 8] = ['a', 'c', 'x', 'v', 'z', 'y', 'q', 'e']
+        for ch in signs {
+            for mods in [ui.Mods { cmd: true, opt: true }, ui.Mods { ctrl: true, opt: true }, OPT, ui.Mods { opt: true, shift: true }] { assert b.p.act(char(ch), mods) == (monacula.view.Act.Nothing, false) }
+        }
+        b.event(.Type("@"))
+        assert b.shows() == "a@|b"
+    }
+}
+
+test "an app changes keys, frees them, and asks for an act without a key" {
+    let b = box("one two|", .Mac)
+    b.p.keys = [
+        monacula.view.Bind { key: char('j'), mods: CTRL, act: .Left }
+        monacula.view.Bind { key: .Left, act: .Nothing }
+    ]
+    b.press(char('j'), CTRL)
+    b.press(.Left, ui.Mods {})
+    assert b.shows() == "one tw|o"
+    b.press(char('j'), ui.Mods { ctrl: true, shift: true })
+    assert b.shows() == "one t|w|o"
+    b.event(.Do { act: .DeleteWordLeft, extend: false })
+    b.event(.Do { act: .Top, extend: true })
+    assert b.shows() == "|one t|o"
+    assert monacula.view.keys_of(.Mac).len() > monacula.view.keys_of(.Pc).len()
+    assert monacula.view.act_for(monacula.view.keys_of(.Pc), .Home, CMD) == .Some(monacula.view.Act.Top)
+}
+
+test "each key of the tables does something at every place, and nothing traps" {
+    let s = "a e\u{301} \u{65e5}\u{672c}\r\n\n  \u{5d0}\u{5d1} x\t\u{1f469}\u{200d}\u{1f4bb}\n"
+    for platform in [monacula.view.Platform.Mac, monacula.view.Platform.Pc] {
+        for k in monacula.view.keys_of(platform) {
+            for at in 0..s.len() + 1 {
+                for shift in [false, true] {
+                    let b = box(s, platform)
+                    b.p.go(monacula.view.snap(b.c.text(), at), monacula.view.snap(b.c.text(), at))
+                    b.press(k.key, ui.Mods { shift: shift || k.mods.shift, ..k.mods })
+                    assert b.p.caret() <= b.c.text().len() && monacula.view.snap(b.c.text(), b.p.caret()) == b.p.caret()
+                }
+            }
+        }
+    }
+}
+
+test "a double click takes the letters that find takes for a word" {
+    let s = "x = caf\u{e9}_1\u{2014}na\u{ef}ve \u{201c}\u{65e5}\u{672c}\u{201d} e\u{301}te \u{1f600}ok"
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(s))
+    let t = c.text()
+    for word in ["caf\u{e9}_1", "na\u{ef}ve", "\u{65e5}\u{672c}", "e\u{301}te", "ok"] {
+        let from = std.text.find(s, word) catch { _ => 0 }
+        for at in from..from + word.len() { assert monacula.view.word_at(t, at) == monacula.text.Range { from, to: from + word.len() } }
+        assert monacula.view.word_right(t, from) == from + word.len() && monacula.view.word_left(t, from + word.len()) == from
+    }
+    let dash = std.text.find(s, "\u{2014}") catch { _ => 0 }
+    assert monacula.view.word_at(t, dash) == monacula.text.Range { from: dash, to: dash + 3 }
+}
+
+test "Shift with a letter is a key of its own, Shift with a named key is not" {
+    let p = monacula.view.Pane.new()
+    for on in [monacula.view.Platform.Mac, .Pc] {
+        p.platform = on
+        assert p.act(char('c'), CMD).0 == .Copy && p.act(char('c'), ui.Mods { cmd: true, shift: true }).0 == .Nothing
+        assert p.act(.Backspace, SHIFT).0 == .DeleteLeft && p.act(.Enter, SHIFT).0 == .Enter
+    }
+}
+
+test "Tab leaves an editor after the keys that each platform can send" {
+    for x in [(monacula.view.Platform.Mac, ui.Mods { ctrl: true, shift: true }), (.Pc, CMD), (.Pc, ui.Mods { cmd: true, shift: true })] {
+        let b = box("a|b", x.0)
+        b.press(char('m'), x.1)
+        assert b.p.tab_moves
+        b.press(char('m'), x.1)
+        assert !b.p.tab_moves
+    }
+}
+
+test "a sign of two parts before a word is no part of it" {
+    // A warning sign with the mark that makes it an emoji: six bytes.
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str("\u{26a0}\u{fe0f}abc \u{26a0}\u{fe0f}"))
+    let t = c.text()
+    for at in [6u64, 7, 8] { assert monacula.view.word_at(t, at) == monacula.text.Range { from: 6, to: 9 } }
+    assert monacula.view.word_at(t, 0) == monacula.text.Range { from: 0, to: 6 }
+    assert monacula.view.word_left(t, 9) == 6 && monacula.view.word_left(t, 6) == 0 && monacula.view.word_left(t, 16) == 10
+    assert monacula.view.word_right(t, 0) == 6 && monacula.view.word_right(t, 6) == 9
+}
+
+test "Up after a jump to the end starts from the column of the end" {
+    let b = box("|abc\nabcdef", .Pc)
+    b.press(.Down, SHIFT)
+    b.press(.End, CMD)
+    b.press(.Up, SHIFT)
+    assert b.p.select == monacula.text.Range { from: 3, to: 10 }
+}

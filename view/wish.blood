@@ -1,0 +1,75 @@
+/// What an event asks of the app: a change of the text, or work with the clipboard. The view never changes a text itself.
+namespace monacula.view
+
+pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, CopyAll, Cut, Paste, Undo, Redo }
+
+/// What an event asks for, if the pane shows an editor. Without a wish the event goes to `Pane.apply`.
+pub fn Pane.wish(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
+    p.gone = .None
+    match e {
+        .Type(s) => {
+            let at = p.taken(c.text())
+            p.drop_draft(c, look)
+            Wish.Replace { at, text: s.clone() }
+        }
+        .Key { key, mods } => p.wish_of(c, look, p.act(key, mods).0)
+        .Do { act, .. } => p.wish_of(c, look, act)
+        _ => .Nothing
+    }
+}
+
+/// What `text` goes in the place of.
+fn Pane.taken(p: Pane, t: monacula.text.Text) -> monacula.text.Range { if p.draft is .Some(d) { d.place(t) } else { p.chosen(t) } }
+
+priv fn Pane.wish_of(mut p: Pane, c: monacula.code.Code, look: Look, act: Act) -> Wish {
+    let t = c.text()
+    let at = p.chosen(t)
+    let l = t.line(t.line_of(at.from))
+    let other = match act {
+        .Copy => return .Copy
+        .CopyAll => return .CopyAll
+        .Cut => return .Cut
+        .Paste => return .Paste
+        .Undo => return .Undo
+        .Redo => return .Redo
+        .Space => return Wish.Replace { at, text: " " }
+        .Indent => return Wish.Replace { at, text: std.text.repeat(" ", look.stop()) }
+        .Enter => {
+            let blank = indent(t, l)
+            return Wish.Replace { at, text: "\n${blank[0..std.num.min(blank.len(), at.from.saturating_sub(l.from))]}" }
+        }
+        .Yank => return if p.killed.is_empty() { .Nothing } else { Wish.Replace { at, text: p.killed.clone() } }
+        .Transpose => return if at.from == at.to { swap(t, l, at.from) } else { .Nothing }
+        .DeleteLeft => left_of(t, at.from)
+        .DeleteWordLeft => word_left(t, at.from)
+        .DeleteToLineStart => if at.from > l.from { l.from } else { left_of(t, at.from) }
+        .DeleteRight => right_of(t, at.to)
+        .DeleteWordRight => word_right(t, at.to)
+        .DeleteToLineEnd | .Kill => if at.to < l.to { l.to } else { right_of(t, at.to) }
+        _ => return .Nothing
+    }
+    let gone = if at.from < at.to { at } else { monacula.text.Range { from: std.num.min(at.from, other), to: std.num.max(at.to, other) } }
+    if p.read_aloud { p.gone = .Some((gone, spoken(piece(t, cropped(gone))))) }
+    if act == .Kill { p.killed = piece(t, gone) }
+    Wish.Replace { at: gone, text: "" }
+}
+
+/// The characters beside a place change places; at the end of a line the two before it.
+priv fn swap(t: monacula.text.Text, l: monacula.text.Line, at: u64) -> Wish {
+    let middle = if at < l.to { at } else { std.num.max(left_of(t, l.to), l.from) }
+    if middle <= l.from || middle >= l.to { return .Nothing }
+    let (from, to) = (left_of(t, middle), right_of(t, middle))
+    Wish.Replace { at: monacula.text.Range { from, to }, text: "${piece(t, monacula.text.Range { from: middle, to })}${piece(t, monacula.text.Range { from, to: middle })}" }
+}
+
+fn piece(t: monacula.text.Text, r: monacula.text.Range) -> str {
+    let b: Vec<u8> = []
+    t.read(r, mut b)
+    lossy(move b)
+}
+
+/// The whole text, always UTF-8.
+pub fn whole_text(c: monacula.code.Code) -> str { piece(c.text(), monacula.text.Range { from: 0, to: c.text().len() }) }
+
+/// The selected text, exactly as it is stored, but always UTF-8.
+pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str { piece(c.text(), p.chosen(c.text())) }
