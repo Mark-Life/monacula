@@ -966,6 +966,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **The panels for a path** are own code (`native/panels.*`): `ui.desktop` 0.0.28 cannot be linked on Windows. Linux has a box with a field. While a panel is open the loop stands still, so the drafts go out first.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
 - **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
+- **Limit:** on Linux a file that is open already comes to the front, but `ui` 0.0.28 cannot give its window the keys: click it.
 - **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
 
 ## Tests
