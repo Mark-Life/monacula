@@ -120,6 +120,31 @@ test "a selection is painted in its own side only" {
     assert quads(r) == before + 1
 }
 
+test "a selection in Blood is red with white letters also over changed words, and apart from a removed line" {
+    let options = monacula.diff.Options {}
+    let r = monacula.diff_view.Review.new(look(), options)
+    for name in ["a.blood", "a.ts"] {
+        r.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: std.bytes.of_str(name), new_path: std.bytes.of_str(name) }, std.bytes.of_str(OLD), std.bytes.of_str(NEW), options))
+    }
+    r.apply(.Size(ui.Size { w: 480.0, h: 280.0 }))
+    let e = monacula.colors.Engine.new()
+    while !r.work(mut e, 65_536) {}
+    let white = monacula.colors.Rgb.hex(0xffffff)
+    for side in [monacula.diff_view.Side.Old, .New] { for file in 0..2u64 {
+        // `= 1` or `= 2`, in the changed line.
+        r.select = monacula.diff_view.Select { file, side, anchor: 8, caret: 11 }
+        let (fb, text) = painted(r, theme())
+        let seen = ""
+        for x in fb.runs { if (monacula.colors.Rgb { r: x.rgba[0], g: x.rgba[1], b: x.rgba[2] }) == white { seen.push(text[x.byte_off.to_u64()..x.byte_off.to_u64() + x.byte_len.to_u64()]) } }
+        // A function is white without a selection too.
+        assert seen.replace("more", "") == if file == 1 { "" } else if side is .Old { "=1" } else { "=2" }
+    } }
+    for t in [monacula.colors.Theme.dark(), monacula.colors.Theme.light()] { for focused in [true, false] { for line in [t.removed, monacula.diff_view.word_ground(t.removed, t.ground)] {
+        let on = t.selection(monacula.colors.BLOOD, focused).0
+        assert std.num.max(on.g.to_i64() - line.g.to_i64(), line.g.to_i64() - on.g.to_i64()) + std.num.max(on.r.to_i64() - line.r.to_i64(), line.r.to_i64() - on.r.to_i64()) >= 70
+    } } }
+}
+
 fn quads(r: monacula.diff_view.Review) -> u64 { let (fb, _) = painted(r, theme()); fb.quads.len() }
 
 test "the marks of a line that still grows follow it" {
@@ -171,4 +196,15 @@ test "in one diff Blood wears its style and TypeScript the inks of the theme" {
     let seen: Vec<monacula.colors.Rgb> = []
     for x in fb.runs { if text[x.byte_off.to_u64()..x.byte_off.to_u64() + x.byte_len.to_u64()] == "if" { seen.push(monacula.colors.Rgb { r: x.rgba[0], g: x.rgba[1], b: x.rgba[2] }) } }
     assert seen == [theme().ink_in(monacula.colors.BLOOD, k).color, theme().ink(k).color] && seen[0] != seen[1]
+}
+
+test "in all themes of the add-on a red selection is apart from changed words, less so without focus" {
+    for id in monacula.themes.IDS {
+        let t = monacula.themes.named(id) ?? monacula.colors.Theme.dark()
+        let word = monacula.diff_view.word_ground(t.removed, t.ground)
+        for focused in [true, false] {
+            let on = t.selection(monacula.colors.BLOOD, focused).0
+            assert std.slice.any([(on.r, word.r), (on.g, word.g), (on.b, word.b)]) { x => std.num.max(x.0.to_i64() - x.1.to_i64(), x.1.to_i64() - x.0.to_i64()) >= if focused { 110 } else { 45 } }
+        }
+    }
 }
