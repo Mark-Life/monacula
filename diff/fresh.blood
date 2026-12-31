@@ -1,0 +1,34 @@
+/// A whole comparison that can run outside the drawing thread, for an edit that is too large to be looked at at once.
+/// It has its own copies of both texts, made in steps. What it finds goes into the diff if nobody has edited since.
+namespace monacula.diff
+
+pub struct Fresh { old: Vec<u8> = [], new: Vec<u8> = [], revs: Option<(monacula.text.Rev, monacula.text.Rev)> = .None, space: Space, found: Found = Found {}, ran: bool = false }
+
+pub fn Diff.fresh(d: Diff) -> Fresh { Fresh { space: d.options.space } }
+
+/// Copies about `bytes` bytes. True when both texts are there. It starts again when one has changed.
+pub fn Fresh.fill(mut f: Fresh, old: monacula.text.Text, new: monacula.text.Text, bytes: u64) -> bool {
+    let revs = (old.rev(), new.rev())
+    if f.revs != .Some(revs) { f.revs = .Some(revs); f.old = Vec.with_capacity(old.len()); f.new = Vec.with_capacity(new.len()); f.ran = false }
+    let left = bytes
+    let n = std.num.min(old.len() - f.old.len(), left)
+    old.read(monacula.text.Range { from: f.old.len(), to: f.old.len() + n }, mut f.old)
+    left -= n
+    let m = std.num.min(new.len() - f.new.len(), left)
+    new.read(monacula.text.Range { from: f.new.len(), to: f.new.len() + m }, mut f.new)
+    f.old.len() == old.len() && f.new.len() == new.len()
+}
+
+/// The work. It touches nothing but its own copies.
+pub fn Fresh.run(mut f: Fresh) {
+    f.found = find(f.old, f.new, f.space, true)
+    f.ran = true
+}
+
+/// Puts the result in, as `refresh` does. False when the texts are others now: then start again.
+pub fn Diff.take(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, f: Fresh) -> bool {
+    if !f.ran || f.revs != .Some((old.rev(), new.rev())) { return false }
+    d.adopt(Block { old_len: old.lines(), new_len: new.lines() }, f.found)
+    d.rough = false
+    true
+}

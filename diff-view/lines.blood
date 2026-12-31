@@ -1,31 +1,34 @@
 /// Which rows and heads are on screen, and where.
 namespace monacula.diff_view
 
-/// A row on screen. `note`: the last row of a file whose lines are not all there.
+/// A row on screen: `rows` lines of text on the taller side, then blocks of the app, all together `high` points.
+/// `note`: the last row of a file whose lines are not all there.
 @derive(Copy)
-struct Shown { file: u64, n: u64, y: f32, row: monacula.diff.Row, note: bool = false }
+struct Shown { file: u64, n: u64, y: f32, row: monacula.diff.Row, note: bool = false, rows: u64 = 1, high: f32 }
 
 /// The rows from the top edge, or the end of a head that stays there, to `more` points below the screen.
 fn Review.lines(r: Review, more: f64) -> Vec<Shown> {
     let out: Vec<Shown> = []
     if r.sheets.is_empty() { return out }
-    let height = r.look.row().to_f64()
+    let line = r.look.row()
     let end = r.top + r.size.h.to_f64() + more
     r.tree.each(.C, monacula.view.whole(r.top)) { h =>
         let start = h.before.c.to_f64() + r.head()
         let file = h.item.d
-        let n = monacula.view.whole((r.top - h.before.c.to_f64()) / height)
         let s = r.sheets[file]
         if s.open {
+            let n = s.heights.at(r.top - h.before.c.to_f64()).0
+            let y = start + s.heights.above(n).to_f64()
+            let plain = s.heights.is_plain()
             s.file.diff.each(n) { row =>
-                let y = start + n.to_f64() * height
                 if y >= end { return false }
-                out.push(Shown { file, n, y: (y - r.top).to_f32(), row })
+                let high = if plain { line } else { (s.heights.above(n + 1) - s.heights.above(n)).to_f32() }
+                out.push(Shown { file, n, y: (y - r.top).to_f32(), row, rows: if high > line { s.text_rows(row) } else { 1 }, high })
                 n += 1
+                y += high.to_f64()
                 true
             }
-            let y = start + n.to_f64() * height
-            if n + 1 == h.item.a && n == s.file.diff.rows() && y < end { out.push(Shown { file, n, y: (y - r.top).to_f32(), row: monacula.diff.Row { kind: .Gap }, note: true }) }
+            if n + 1 == h.item.a && n == s.file.diff.rows() && y < end { out.push(Shown { file, n, y: (y - r.top).to_f32(), row: monacula.diff.Row { kind: .Gap }, note: true, high: line }) }
         }
         h.before.c.to_f64() + h.item.c.to_f64() < end
     }
@@ -87,3 +90,6 @@ fn Review.halves(r: Review) -> Vec<Half> {
 }
 
 fn Review.slot(r: Review, h: Half) -> monacula.view.Slot { monacula.view.Slot { left: r.left, width: h.w - h.gutter } }
+
+/// Where the rows of a line start.
+fn Sheet.cuts(s: Sheet, side: Side, n: u64) -> monacula.view.Cuts { monacula.view.Cuts.line(s.code(side).text(), n, s.rulers(side), s.heights.wrap) }

@@ -40,14 +40,18 @@ priv fn Paints.of(theme: monacula.colors.Theme) -> Paints {
     }
 }
 
-/// The review as large as `Event.Size` said. The app gives each event to `Review.wish` and `Review.apply`.
-pub fn show<Msg>(mut v: ui.View<Msg>, key: str, r: Review, theme: monacula.colors.Theme, send: |move monacula.view.Event| -> Msg) {
+/// The review as large as `Event.Size` said. The app gives each event to `Review.on`, or to `Review.wish` and `Review.apply` if nothing can be changed.
+pub fn show<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, r: Review, theme: monacula.colors.Theme, send: |move monacula.view.Event| -> Msg) { show_with(mut v, key, r, theme, send, { _, _ => () }) }
+
+/// The same with the blocks of the app: `block` draws what belongs into the block with this `id`, as wide and high as it is. Each comes when it is on screen.
+pub fn show_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, r: Review, theme: monacula.colors.Theme, send: |move monacula.view.Event| -> Msg, block: |mut ui.View<Msg>, u64| -> ()) {
     let p = Paints.of(theme)
     let (w, h) = (r.size.w, r.size.h)
     let ground = v.style(ui.Style { bg: .Some(monacula.view.color(theme.ground)), clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
     let rows = r.lines(0.0)
     let halves = r.halves()
+    let writes = r.writes is .Some(_)
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
         v.row("rows", ui.Box { h: .Fixed(h) }) { mut v =>
             for i in 0..halves.len() {
@@ -58,11 +62,32 @@ pub fn show<Msg>(mut v: ui.View<Msg>, key: str, r: Review, theme: monacula.color
             }
         }
         v.stack("over", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v => over(mut v, r, rows, halves[0].gutter, theme, p) }
-        if r.read_aloud { say(mut v, r, rows) }
+        if r.edits {
+            // One field for all files, so that the focus stays while the caret goes from one to the next.
+            let s = r.sheets.view_of()
+            if s.len > 0 { let i = r.writes ?? 0; monacula.view.field(mut v, s[i].new, s[i].pane, r.size); monacula.view.listen_pane(mut v, s[i].pane, r.look, r.drag.on, writes, send) }
+        }
+        if r.read_aloud && !writes { say(mut v, r, rows) }
+        for c in r.chips(rows) { chip_node(mut v, c, r.chip_words(c), send) }
+        for b in r.blocks_shown() { block_box(mut v, r, b, clip, block) }
     }
+    if r.edits { return }
     v.describe(ui.READ_ONLY, "")
     v.describe_label("Changes in ${counted(r.sheets.len(), "file", "files")}")
     monacula.view.listen(mut v, r.drag.on, send)
+}
+
+/// Where a block can be seen: not under the head that stays at the top edge.
+priv fn block_box<Msg: std.Storable>(mut v: ui.View<Msg>, r: Review, b: Block, clip: ui.StyleId, block: |mut ui.View<Msg>, u64| -> ()) {
+    let top = std.num.max(b.at.y, 0.0)
+    for h in r.heads_shown() { if h.y <= b.at.y || h.y <= 0.0 { top = std.num.max(top, h.y + r.head().to_f32()) } }
+    let end = b.at.y + b.at.h
+    if end <= top { return }
+    v.col("block ${b.id}", ui.Box { w: .Fixed(b.at.w), h: .Fixed(end), pad: ui.Insets { left: 0.0, right: 0.0, top, bottom: 0.0 } }) { mut v =>
+        v.col("part", ui.Box { w: .Fixed(b.at.w), h: .Fixed(end - top), style: clip, justify: .End }) { mut v =>
+            v.stack("block", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h) }) { mut v => block(mut v, b.id) }
+        }
+    }
 }
 
 /// The point on screen below the last row of all.
@@ -84,8 +109,9 @@ priv fn gutter<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, half: Half
     let current = r.here_rows()
     for x in rows {
         let c = cell_of(x.row, r.options.layout, half.side)
-        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, half.gutter, look.row(), fill, 0.0) }
-        if current is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to && half.x == 0.0 { monacula.view.rect(mut v, 0.0, x.y, 3.0, look.row(), p.text, 0.0) } }
+        let high = x.rows.to_f32() * look.row()
+        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, half.gutter, high, fill, 0.0) }
+        if current is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to && half.x == 0.0 { monacula.view.rect(mut v, 0.0, x.y, 3.0, high, p.text, 0.0) } }
         let .Some(c) = c else { continue }
         let (sign, ink) = match c.tone { .Plain => ("", p.number), .Added => ("+", p.plus), .Removed => ("-", p.minus) }
         if look.numbers {
@@ -104,33 +130,52 @@ priv fn number<Msg>(mut v: ui.View<Msg>, n: u64, right: f32, y: f32, look: monac
     monacula.view.put(mut v, s, right + look.wide() / 2.0 - w, y, w + look.wide(), look, look.face, ink)
 }
 
+/// The rows of a line of text in a half. `out` is used again for each line.
+fn Review.rows_in(r: Review, x: Shown, side: Side, n: u64, slot: monacula.view.Slot, mut out: Vec<monacula.view.Shown>) {
+    let s = r.sheets[x.file]
+    out.clear()
+    if x.rows == 1 { out.push(monacula.view.Shown { line: n, k: 0, ends: true, y: x.y, slot }) } else if side is .New && s.draft is .Some(_) { out = s.pane.shown_line(s.new, r.pane_look(), n, slot, x.y, r.size.h) } else { out = s.cuts(side, n).shown(s.code(side).text(), n, s.rulers(side), r.look, slot, x.y, r.size.h) }
+}
+
 /// The text of one half.
 priv fn code<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, half: Half, theme: monacula.colors.Theme, p: Paints) {
     let look = r.look
     let slot = r.slot(half)
     let chosen = monacula.view.color(if r.focused { theme.select } else { theme.select_idle })
     let all: Vec<monacula.view.Run> = []
+    let lines: Vec<monacula.view.Shown> = []
+    // None or one.
+    let brush: Vec<monacula.view.Brush> = []
+    if r.writes is .Some(f) { if r.options.layout is .One || half.side is .New { brush.push(monacula.view.Brush.of(r.sheets[f].new, r.sheets[f].pane, theme, true)) } }
     for x in rows {
         let c = cell_of(x.row, r.options.layout, half.side)
-        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, slot.width, look.row(), fill, 0.0) }
+        if tone_of(c, x.row, p) is .Some(fill) { monacula.view.rect(mut v, 0.0, x.y, slot.width, x.rows.to_f32() * look.row(), fill, 0.0) }
         let .Some(c) = c else { continue }
         let s = r.sheets[x.file]
         let .Some(n) = s.line_in(c.side, c.line) else { continue }
         let t = s.code(c.side).text()
-        let part = monacula.view.Part.of(t, n, s.rulers(c.side), look, slot)
-        if pair_of(x.file, x.row) is .Some(pair) {
-            if r.known.get_view(pair) is .Some(k) {
-                let from = t.line(n).from
-                for m in if c.side is .Old { k.old } else { k.new } {
-                    part.band(mut v, x.y, look, slot, monacula.text.Range { from: from + m.from, to: from + m.to }, if c.side is .Old { p.removed_word } else { p.added_word }, true)
-                }
-            }
-        }
-        if r.select.file == x.file && r.select.side == c.side { part.band(mut v, x.y, look, slot, r.select.range(), chosen) }
-        part.paint(mut v, s.code(c.side), x.y, look, theme, slot, [], mut all)
+        let writes = r.writes == .Some(x.file) && c.side is .New && brush.len() > 0
+        let marks: [monacula.text.Range] = []
+        if pair_of(x.file, x.row) is .Some(pair) { if r.known.get_view(pair) is .Some(k) { marks = if c.side is .Old { k.old } else { k.new } } }
+        let found = if r.search.len() > 0 { r.found_in(x.file, c.side, n) } else { [] }
         let note = s.break_note(c, x.row)
-        let end = part.end(look, slot) + 2.0 * look.wide()
-        if !note.is_empty() && end < slot.width { monacula.view.put(mut v, note, end, x.y, (note.len() + 2).to_f32() * look.wide(), look, look.face, p.dim) }
+        let noted = !note.is_empty()
+        let (end, low) = (slot.width, x.y)
+        r.rows_in(x, c.side, n, slot, mut lines)
+        for y in lines {
+            low = y.y
+            if writes && c.tone is .Plain { brush[0].under(mut v, s.new, s.pane, y, look, theme, slot.width) }
+            if writes && marks.len == 0 && found.is_empty() { end = brush[0].row(mut v, s.new, s.pane, y, look, theme, noted); continue }
+            let part = monacula.view.Part.of(t, n, s.rulers(c.side), look, y.slot)
+            for m in marks { part.band(mut v, y.y, look, y.slot, monacula.text.Range { from: part.at.from + m.from, to: part.at.from + m.to }, if c.side is .Old { p.removed_word } else { p.added_word }, true) }
+            for m in found { part.band(mut v, y.y, look, y.slot, m.at, monacula.view.color(if m.here { theme.find_here } else { theme.find })) }
+            if writes { end = brush[0].row(mut v, s.new, s.pane, y, look, theme, noted); continue }
+            if r.select.file == x.file && r.select.side == c.side { part.band(mut v, y.y, look, y.slot, r.select.range(), chosen) }
+            part.paint(mut v, s.code(c.side), y.y, look, theme, y.slot, [], mut all)
+            if noted && y.ends { end = part.end(look, y.slot) }
+        }
+        end += 2.0 * look.wide()
+        if noted && end < slot.width { monacula.view.put(mut v, note, end, low, (note.len() + 2).to_f32() * look.wide(), look, look.face, p.dim) }
     }
 }
 
@@ -139,6 +184,7 @@ priv fn over<Msg>(mut v: ui.View<Msg>, r: Review, rows: Vec<Shown>, gutter: f32,
     for x in rows {
         if x.note { monacula.view.put(mut v, r.sheets[x.file].note(), gutter, x.y, r.size.w - gutter, r.look, r.look.face, p.dim) } else if x.row.kind is .Fold | .Gap | .Wait { bar(mut v, r, x, gutter, p) }
     }
+    for c in r.chips(rows) { chip(mut v, r, c, p) }
     // The file at the top lies over the next one, which pushes it out.
     for h in r.heads_shown() { head(mut v, r, h, p) }
     monacula.view.thumb(mut v, r.size.w, r.size.h.to_f64(), r.top, r.lowest(), theme)
@@ -198,7 +244,7 @@ priv fn head<Msg>(mut v: ui.View<Msg>, r: Review, h: Head, p: Paints) {
         right -= cell
     }
     let name = s.names()
-    let word = s.word()
+    let word = r.word(h.file)
     let x = look.beside() + 3.0 * cell
     let room = monacula.view.whole(((right - x) / cell).to_f64()).saturating_sub(word.len() + 3)
     let file = shortened(name.1, room)
@@ -224,7 +270,14 @@ fn Sheet.names(s: Sheet) -> (str, str) {
 
 fn Sheet.word(s: Sheet) -> str {
     if s.file.body is .Binary { return "binary" }
-    match s.file.head.change { .Edit => "", .Add => "new", .Delete => "deleted", .Rename => "renamed", .Copy => "copied" }
+    match s.file.head.change { .Edit => "", .Add => "new", .Delete => if s.whole && s.new.text().len() > 0 { "put back" } else { "deleted" }, .Rename => "renamed", .Copy => "copied" }
+}
+
+/// With a note for those who want to edit.
+fn Review.word(r: Review, file: u64) -> str {
+    let s = r.sheets[file]
+    let word = s.word()
+    if !r.edits || s.can_edit() || s.grows { word } else if word.is_empty() { "read only" } else { "$word, read only" }
 }
 
 /// Without its start if it is too long.

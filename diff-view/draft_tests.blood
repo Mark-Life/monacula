@@ -1,0 +1,105 @@
+/// Drafts of an input method while other things happen: another width, edits of others, clicks and decisions.
+namespace monacula.diff_view.drafts
+
+const WORDS: str = "some words and more words and even more words "
+
+/// File 0 has a line of many rows and one that ends in a change; file 1 is another one.
+fn two_files(layout: monacula.diff.Layout, wrap: bool) -> monacula.diff_view.Review {
+    let long = std.text.repeat(WORDS, 6)
+    let r = monacula.diff_view.Review.new(monacula.view.Look { cell: 8.0, wrap }, monacula.diff.Options { layout })
+    r.edits = true
+    r.buttons = true
+    r.add(monacula.diff_view.tests.sheet("a\n$long\nb\nc\n", "a\n$long\nb\nd\n", layout))
+    r.add(monacula.diff_view.tests.sheet("x\ny\n", "x\nz\n", layout))
+    r.apply(.Size(ui.Size { w: 800.0, h: 900.0 }))
+    r.apply(.Focus(true))
+    r
+}
+
+fn compose(mut r: monacula.diff_view.Review, text: str) { let _ = r.on(.Compose { text: text.clone(), caret: text.len() }, 1) }
+
+/// Each row is as high as its taller side, that with the draft counted as the pane cuts it.
+fn right(r: monacula.diff_view.Review) {
+    for x in r.lines(0.0) {
+        let s = r.sheet(x.file)
+        let k: u64 = 1
+        for side in [(monacula.diff_view.Side.Old, x.row.old), (monacula.diff_view.Side.New, x.row.new)] {
+            let .Some(n) = s.line_in(side.0, side.1) else { continue }
+            let own: Option<u64> = if side.0 is .New && s.pane.composed(s.code(.New).text()) is .Some(d) { if d.line == n { .Some(d.cuts(r.pane_look(), r.wrap).rows) } else { .None } } else { .None }
+            k = std.num.max(k, own ?? s.cuts(side.0, n).rows)
+        }
+        assert x.rows == k && x.high == k.to_f32() * 18.0
+    }
+}
+
+test "a draft keeps its rows at another width, in another layout, and when others write above it" {
+    let r = two_files(.Two, true)
+    let at = r.sheet(0).code(.New).text().line(3).to
+    assert r.edit_at(0, at, at)
+    compose(mut r, std.text.repeat("draft ", 30))
+    right(r)
+    r.apply(.Size(ui.Size { w: 500.0, h: 900.0 }))
+    right(r)
+    r.set_layout(.One)
+    right(r)
+    r.set_wrap(false)
+    right(r)
+    r.set_wrap(true)
+    right(r)
+    let x = r.change(0, [monacula.text.Cut { at: monacula.text.Range {}, from: 0, to: 4 }], "p\nq\n")
+    assert x.changes.len() == 1 && r.sheet(0).draft is .Some(d) && d.0 == 5
+    right(r)
+    compose(mut r, "")
+    assert r.sheet(0).draft is .None
+    right(r)
+}
+
+test "a draft that hides a selection makes only its own side shorter" {
+    let r = two_files(.Two, true)
+    let l = r.sheet(0).code(.New).text().line(1)
+    assert r.edit_at(0, l.from, l.to)
+    compose(mut r, "n")
+    right(r)
+    assert r.sheet(0).draft == .Some((1, 1)) && r.lines(0.0)[1].rows > 3
+}
+
+test "a click in another file puts the draft in, and the reply says where" {
+    let r = two_files(.One, false)
+    assert r.edit_at(0, 1, 1)
+    compose(mut r, "ni")
+    let y = monacula.diff_view.tests.y_of(r, 1, 0)
+    let h = r.half_of(.New)
+    let x = r.on(monacula.diff_view.tests.down(h.x + h.gutter + 1.0, y + 3.0), 1)
+    assert r.writes_in() == .Some(1) && x.file == 1 && x.changes.is_empty()
+    let s = x.settled ?? { assert false; return }
+    assert s.0 == 0 && s.1.len() == 1 && s.1[0].from == 1 && s.1[0].new_to == 3
+    assert r.sheet(0).code(.New).text().line(0).to == 3
+}
+
+test "a button at a change of the same file: the reply has the draft and the decision" {
+    let r = two_files(.One, false)
+    assert r.edit_at(0, 1, 1)
+    compose(mut r, "ni")
+    let c = r.chips(r.lines(0.0))[0]
+    assert !c.accept && c.file == 0
+    let x = r.on(monacula.diff_view.tests.down(c.at.x + 3.0, c.at.y + 3.0), 1)
+    assert x.file == 0 && x.settled is .None && x.decisions.len() == 1 && x.changes.len() == 2
+    let t = r.sheet(0).code(.New).text()
+    assert t.line(0).to == 3 && x.changes[0].new_to == 3 && x.changes[1].line == 3 && x.changes[1].new_to == t.line(3).to
+}
+
+test "a draft in a very long line goes away with the caret" {
+    let long = std.text.repeat(WORDS, 2000)
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.edits = true
+    r.add(monacula.diff_view.tests.sheet("a\n$long\n", "b\n$long\n", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 300.0 }))
+    assert r.edit_at(0, 10, 10)
+    compose(mut r, "ni")
+    assert r.sheet(0).draft is .None && r.sheet(0).pane.draft is .Some(_)
+    r.leave()
+    assert r.sheet(0).pane.draft is .None
+    let was = r.sheet(0).code(.New).text().len()
+    let _ = r.command(.Redo, 1)
+    assert r.sheet(0).code(.New).text().len() == was
+}

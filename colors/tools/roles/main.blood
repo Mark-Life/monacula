@@ -1,4 +1,4 @@
-/// usage: roles FILE...: our kind and the role of the compiler for each word and sign of real files of Blood. Prints where the two differ; fails at a pair that is not in `accepted.blood`.
+/// usage: roles LIST: our kind and the role of the compiler for each word and sign of the files named in LIST. Prints where the two differ; fails at a pair that is not in `accepted.blood`. All words of a pair with a keyword are printed, as they are few: `differences.txt` holds their counts.
 namespace monacula.colors.roles
 
 struct Pair { role: str, kind: str, words: u64 = 0, seen: Map<str, u64> = Map.new(), first: str = "" }
@@ -56,7 +56,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let all: Map<str, Pair> = Map.new()
         let e = monacula.colors.Engine.new()
         let (files, lines, words, skipped): (u64, u64, u64, u64) = (0, 0, 0, 0)
-        for path in std.os.args() {
+        for path in std.text.lines(std.sys.Fs.read_text(std.os.args()[0])?) {
             let src = std.text.from_utf8(std.sys.Fs.read(path)?) catch { _ => { skipped += 1; continue } }
             let .Some(want) = roles(src) else { skipped += 1; continue }
             let got = kinds(mut e, src)
@@ -82,16 +82,17 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let list: Vec<Pair> = []
         let unknown: u64 = 0
         all.for_each() { _, p => list.push(p.clone()) }
-        list.sort_by() { a, b => b.words.cmp(a.words) }
+        list.sort_by() { a, b => if a.words == b.words { "${a.role}|${a.kind}".cmp("${b.role}|${b.kind}") } else { b.words.cmp(a.words) } }
         for p in list {
             let why = reason(p.role, p.kind)
             if why is .Some(x) && x.is_empty() { continue }
             if why is .None { unknown += 1 }
             let top: Vec<(str, u64)> = []
             p.seen.for_each() { w, n => top.push((w.clone(), n)) }
-            top.sort_by() { a, b => b.1.cmp(a.1) }
+            top.sort_by() { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
             let s = ""
-            for i in 0..std.num.min(top.len(), 8) { s.push(" ${top[i].0}:${top[i].1}") }
+            let most: u64 = if p.role == "keyword" || p.role == "effect" { 1000 } else { 8 }
+            for i in 0..std.num.min(top.len(), most) { s.push(" ${top[i].0}:${top[i].1}") }
             std.sys.Stdio.write_out("${p.words} ${p.role} is ${p.kind} here:$s\n    ${why ?? "UNKNOWN, first in ${p.first}"}\n")?
         }
         if unknown == 0 && files > 0 { 0 } else { 1 }

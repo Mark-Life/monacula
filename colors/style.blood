@@ -22,8 +22,10 @@ struct Worn { lang: Lang, style: Style, inks: Vec<Ink> }
 
 /// More contrast than this no text needs.
 priv const ENOUGH: f64 = 4.5
-/// On the line of the caret and on the lines of a diff an ink may lose this part of its contrast.
-priv const SPARED: f64 = 0.7
+/// An ink keeps this part of its contrast on the line of the caret and on the lines of a diff.
+priv const ON_LINE: f64 = 0.7
+/// And this part on a selection, a match and a bracket.
+priv const ON_MARK: f64 = 0.6
 
 /// Paints the code of `lang` in `style`. A style without rows is the look of the theme itself.
 pub fn Theme.wear(mut t: Theme, lang: Lang, style: Style) {
@@ -43,8 +45,10 @@ pub fn Theme.ink_in(t: Theme, lang: Lang, k: Kind) -> Ink {
     t.ink(k)
 }
 
-/// Fits the styles again after a change of the ground, of an ink or of the lines of a diff.
+/// Call it after a change of an ink or of a ground: that of the text, a line, a selection or a match.
+/// It fits the styles again, and keeps the contrast that `sharpen` asked for.
 pub fn Theme.refit(mut t: Theme) {
+    if t.least > 0.0 { t.lift() }
     let old = move t.worn
     t.worn = []
     for w in old { t.wear(w.lang, w.style) }
@@ -56,8 +60,8 @@ pub fn Style.theme(s: Style, dark: bool) -> Theme {
     let text: Rgb = .hex(if dark { 0xffffffu32 } else { 0u32 })
     for r in s.rows { if r.kind == "none" { text = r.ink(dark).color } }
     let t = colored(Theme.plain(s.name, dark, ground, text))
-    t.inks = t.inks_of(s)
     t.worn = []
+    for r in s.rows { set_below(mut t.inks, r.kind, r.ink(dark)) }
     t
 }
 
@@ -67,11 +71,15 @@ priv fn Theme.inks_of(t: Theme, s: Style) -> Vec<Ink> {
     for r in s.rows {
         let ink = r.ink(t.dark)
         let least = std.num.min(ink.color.contrast(home), ENOUGH)
-        ink.color = away(ink.color, t.dark, [(t.ground, least), (t.line, least * SPARED), (t.added, least * SPARED), (t.removed, least * SPARED)])
-        for k in 0..Kind.count() { if is_below(monacula.colors.gen.KINDS[k], r.kind) { inks[k] = ink } }
+        let (line, mark) = (least * ON_LINE, least * ON_MARK)
+        ink.color = away(ink.color, t.dark, [(t.ground, least), (t.line, line), (t.added, line), (t.removed, line), (t.select, mark), (t.find, mark), (t.find_here, mark), (t.bracket, mark)])
+        if t.least > 0.0 { ink.color = t.sharp(ink.color) }
+        set_below(mut inks, r.kind, ink)
     }
     inks
 }
+
+priv fn set_below(mut inks: Vec<Ink>, kind: str, ink: Ink) { for k in 0..Kind.count() { if is_below(monacula.colors.gen.KINDS[k], kind) { inks[k] = ink } } }
 
 /// `string.escape` for `string`, and `string` itself.
 fn is_below(kind: str, top: str) -> bool { kind == top || (kind.starts_with(top) && kind.byte(top.len()) == '.') }

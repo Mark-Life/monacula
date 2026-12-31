@@ -1,0 +1,200 @@
+/// Lines that wrap, blocks of the app, and changes too large for one frame.
+namespace monacula.diff_view.heights
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, wrap: true } }
+
+/// A line of `n` words of four letters.
+fn words(mut seed: u64, n: u64) -> str { let s = ""; for _ in 0..n { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); s.push("w${100 + (seed >> 40) % 900} ") }; s }
+
+fn texts(lines: u64) -> (str, str) {
+    let (a, b, seed) = ("", "", 7u64)
+    for i in 0..lines {
+        let s = words(mut seed, 1 + i * 7 % 60)
+        a.push("$s\n")
+        if i % 9 == 4 { b.push("$s and more\n") } else if i % 31 == 7 { b.push("$s\nnew ${words(mut seed, 40)}\n") } else if i % 37 != 5 { b.push("$s\n") }
+    }
+    (a, b)
+}
+
+fn review(lines: u64, layout: monacula.diff.Layout) -> monacula.diff_view.Review {
+    let (a, b) = texts(lines)
+    let r = monacula.diff_view.Review.new(look(), monacula.diff.Options { layout })
+    r.edits = true
+    r.add(monacula.diff_view.tests.sheet(a, b, layout))
+    r.apply(.Size(ui.Size { w: 900.0, h: 400.0 }))
+    r
+}
+
+/// Each row that is measured is as high as its lines, cut one by one, and rows on screen lie one below the other.
+fn right(r: monacula.diff_view.Review) {
+    let y: Option<f32> = .None
+    for x in r.lines(0.0) {
+        if y is .Some(y) { assert x.y == y }
+        y = .Some(x.y + x.high)
+    }
+    for f in 0..r.files() {
+        let s = r.sheet(f)
+        let (n, sum): (u64, u64) = (0, 0)
+        s.diff().each(0) { row =>
+            assert s.heights.above(n) == sum
+            let known = s.heights.rows.next_guess(n, n + 1).is_none()
+            let high = s.heights.above(n + 1) - s.heights.above(n)
+            if known && !(row.kind is .Fold | .Gap | .Wait) {
+                let k: u64 = 1
+                for z in [(monacula.diff_view.Side.Old, row.old), (monacula.diff_view.Side.New, row.new)] {
+                    if z.1 != monacula.diff.NO_LINE { let t = s.code(z.0).text(); k = std.num.max(k, monacula.view.Cuts.line(t, z.1, [], r.wrap).rows) }
+                }
+                assert high == k * 18 + s.notes_high(row)
+            }
+            n += 1
+            sum += high
+            true
+        }
+    }
+}
+
+fn counted(mut r: monacula.diff_view.Review) { while !r.measure_more(5000) { right(r) } }
+
+test "both sides of a pair are as high as the taller one, and the place at the top stays while the rest is counted" {
+    for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
+        let r = review(300, l)
+        right(r)
+        r.apply(.Scroll { dx: 50.0, dy: 2000.0 })
+        assert r.left == 0.0
+        let was = r.lines(0.0)
+        counted(mut r)
+        right(r)
+        let now = r.lines(0.0)
+        assert was.len() == now.len() && was[0].y == now[0].y && was[0].row == now[0].row
+        r.apply(.Scroll { dx: 0.0, dy: 1.0e9 })
+        let end = r.lines(0.0)
+        assert end[end.len() - 1].y + end[end.len() - 1].high <= 400.0
+    }
+}
+
+fn top(r: monacula.diff_view.Review) -> (u64, monacula.diff_view.Within) { let m = r.first_line(); (m.new, m.in_row) }
+
+test "the row of a wrapped line that stands at the top stays there: width, layout and wrap off and on" {
+    let r = review(300, .Two)
+    counted(mut r)
+    r.apply(.Scroll { dx: 0.0, dy: 3000.0 })
+    let was = top(r)
+    r.apply(.Size(ui.Size { w: 700.0, h: 400.0 }))
+    right(r)
+    r.apply(.Size(ui.Size { w: 900.0, h: 400.0 }))
+    assert top(r).0 == was.0
+    r.set_layout(.One)
+    right(r)
+    assert top(r).0 == was.0
+    r.set_layout(.Two)
+    r.set_wrap(false)
+    assert top(r).0 == was.0 && r.sheets[0].heights.is_plain()
+    r.set_wrap(true)
+    assert top(r).0 == was.0
+    right(r)
+}
+
+test "a click, a key and a draft in the second row of a wrapped line" {
+    let r = review(100, .Two)
+    let hit: Option<monacula.diff_view.Shown> = .None
+    for x in r.lines(0.0) { if hit is .None && x.rows > 2 && x.row.kind is .Same && x.y > 60.0 { hit = .Some(x) } }
+    let x = hit ?? { assert false; return }
+    let h = r.half_of(.New)
+    let _ = r.on(monacula.diff_view.tests.down(h.x + h.gutter + 60.0, x.y + 20.0), 1)
+    let _ = r.on(.Up, 1)
+    let (line, k, _) = r.sheets[0].pane.caret_place(r.sheets[0].new, r.pane_look())
+    assert line == x.row.new
+    assert k == 1
+    let y = r.caret_spot(0).1
+    assert y == x.y + 18.0
+    let _ = r.on(.Key { key: .Down, mods: ui.Mods {} }, 1)
+    assert r.caret_spot(0).1 == y + 18.0
+    let _ = r.on(.Key { key: .Up, mods: ui.Mods {} }, 1)
+    let long = std.text.repeat("draft ", 30)
+    let high = x.high
+    let _ = r.on(.Compose { text: long.clone(), caret: 3 }, 1)
+    for z in r.lines(0.0) { if z.n == x.n { assert z.high > high && z.y == x.y } }
+    let _ = r.on(.Compose { text: "", caret: 0 }, 1)
+    for z in r.lines(0.0) { if z.n == x.n { assert z.high == high && z.y == x.y } }
+    let _ = r.on(.Type(long), 1)
+    right(r)
+    let _ = r.on(.Do { act: .Undo, extend: false }, 1)
+    counted(mut r)
+    right(r)
+}
+
+test "a block of the app stays with its line: edits, folds, layouts, reject" {
+    for wrap in [false, true] {
+        let r = monacula.diff_view.Review.new(monacula.view.Look { cell: 8.0, wrap }, monacula.diff.Options {})
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet(monacula.diff_view.tests.OLD, monacula.diff_view.tests.NEW, .One))
+        r.apply(.Size(ui.Size { w: 800.0, h: 600.0 }))
+        r.put_block(7, monacula.diff_view.Anchor { file: 0, side: .New, line: 4 }, 50.0)
+        r.put_block(8, monacula.diff_view.Anchor { file: 0, side: .Old, line: 3 }, 30.5)
+        r.put_block(9, monacula.diff_view.Anchor { file: 0, side: .New, line: 10 }, 20.0)
+        let b = r.blocks_shown()
+        assert b.len() == 2 && b[0].id == 8 && b[0].at.h == 31.0 && b[1].id == 7
+        assert b[1].at.y == monacula.diff_view.tests.y_of(r, 0, 4) + 18.0 && monacula.diff_view.tests.y_of(r, 0, 5) == b[1].at.y + 50.0
+        // A new line above, then one at the start of the line itself.
+        assert r.edit_at(0, 0, 0)
+        let _ = r.on(.Do { act: .Enter, extend: false }, 1)
+        assert r.block_at(7) == .Some(monacula.diff_view.Anchor { file: 0, side: .New, line: 5 })
+        let at = r.sheet(0).code(.New).text().line(5).from
+        assert r.edit_at(0, at, at)
+        let _ = r.on(.Type("\n"), 1)
+        assert r.block_at(7) == .Some(monacula.diff_view.Anchor { file: 0, side: .New, line: 6 })
+        assert r.blocks_shown().len() == 2
+        let _ = r.on(.Do { act: .Undo, extend: false }, 1)
+        let _ = r.on(.Do { act: .Undo, extend: false }, 1)
+        assert r.block_at(7) == .Some(monacula.diff_view.Anchor { file: 0, side: .New, line: 4 }) && r.block_at(8) == .Some(monacula.diff_view.Anchor { file: 0, side: .Old, line: 3 })
+        r.set_layout(.Two)
+        assert r.blocks_shown().len() == 2 && r.blocks_shown()[1].at.y == monacula.diff_view.tests.y_of(r, 0, 4) + 18.0
+        for x in r.lines(0.0) { if x.row.kind is .Fold { r.expand(0, x.n, 0, .All) } }
+        assert r.blocks_shown().len() == 3
+        r.put_block(9, monacula.diff_view.Anchor { file: 0, side: .New, line: 10 }, 40.0)
+        assert r.drop_block(8) && !r.drop_block(8) && r.blocks_shown().len() == 2
+        assert r.height() == 32.0 + (r.sheet(0).rows() * 18 + 90 + 14).to_f64()
+        let _ = r.command(.RejectFile, 1)
+        // Its line is gone: it stays where that was.
+        assert r.block_at(7) == .Some(monacula.diff_view.Anchor { file: 0, side: .New, line: 3 }) && r.block_at(9) == .Some(monacula.diff_view.Anchor { file: 0, side: .New, line: 9 })
+    }
+}
+
+test "a change too large for one frame: right rows at once, the rest by a job, and none if the text has changed since" {
+    let (a, b) = ("", "")
+    for i in 0..9000u64 { a.push("old line $i\n"); b.push(if i % 10 == 0 { "old line $i\n" } else { "new $i\n" }) }
+    let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options {})
+    r.edits = true
+    r.add(monacula.diff_view.tests.sheet("x\n$a", "x\n", .One))
+    r.apply(.Size(ui.Size { w: 800.0, h: 400.0 }))
+    let e = monacula.colors.Engine.new()
+    assert r.edit_at(0, 2, 2)
+    let _ = r.paste(b)
+    assert r.sheet(0).diff().is_rough() && r.sheet(0).diff().added() >= 9000
+    let job = make_job(mut r, mut e)
+    let _ = r.on(.Type("!"), 1)
+    r.took_job(job)
+    assert r.sheet(0).diff().is_rough()
+    let next = make_job(mut r, mut e)
+    let _ = r.work(mut e, 65_536)
+    assert r.take_job().is_none()
+    r.took_job(next)
+    assert !r.sheet(0).diff().is_rough() && r.take_job().is_none()
+    let s = r.sheet(0)
+    assert s.diff().blocks() == monacula.diff.Diff.of(s.code(.Old).text(), s.code(.New).text(), monacula.diff.Options {}).blocks()
+}
+
+fn make_job(mut r: monacula.diff_view.Review, mut e: monacula.colors.Engine) -> monacula.diff_view.Job {
+    loop { let _ = r.work(mut e, 4096); if r.take_job() is .Some(j) { let j = move j; j.run(); return move j } }
+}
+
+test "a patch in pieces with CR LF: its end cuts the last line anew" {
+    for n in 20..120 {
+        let r = monacula.diff_view.Review.new(look(), monacula.diff.Options {})
+        r.apply(.Size(ui.Size { w: 400.0, h: 400.0 }))
+        r.push(std.bytes.of_str("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\r\n+${std.text.repeat("x", n)}\r\n").view_of())
+        right(r)
+        r.finish()
+        right(r)
+    }
+}

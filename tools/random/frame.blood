@@ -26,7 +26,7 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
         let x = shown[i]
         if part == "\u{2026}" && std.slice.any(d.folds.view_of(), { f => f.line == x.line }) { continue }
         painted[i] += part.len
-        if run_is_wrong(d, theme, x.line, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
+        if run_is_wrong(d, theme, x.line, x.slot, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
     }
     let i = next(mut seed, shown.len())
     let least = letters_on_screen(d, shown[i])
@@ -43,11 +43,12 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
 priv fn rgb(c: monacula.colors.Rgb) -> [u8; 3] { [c.r, c.g, c.b] }
 
 /// `x` is counted from the start of the line, in points.
-priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, x: f64, part: str, color: [u8; 3]) -> Option<str> {
+priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, slot: monacula.view.Slot, x: f64, part: str, color: [u8; 3]) -> Option<str> {
     let t = d.c.text()
     let l = t.line(line)
     let column = std.f64.round(x / d.look.cell.to_f64()).to_u64()
     if std.num.max(x - column.to_f64() * d.look.cell.to_f64(), column.to_f64() * d.look.cell.to_f64() - x) > 0.3 { return .Some("a run between two columns, at $x") }
+    column = unmirrored(monacula.view.turns_in(t, l, d.look, slot.from, slot.to), column, monacula.view.width(part))
     let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, column)
     if s.column != column { return .Some("a run in the middle of a character, column $column") }
     let b: Vec<u8> = []
@@ -63,6 +64,17 @@ priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, x: f64, pa
         return .Some("the color of byte ${s.at + i} in \"$part\", column $column")
     }
     .None
+}
+
+/// The column of the first letter of what is painted from column `at` on: in a stretch from right to left it stands at the other end.
+fn unmirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
+    for x in turns {
+        if at < x.from || at >= x.to { continue }
+        let back = x.from + x.to - at
+        for n in x.numbers { if back > n.from && back <= n.to { return n.from + n.to - back } }
+        return back - std.num.min(wide, back)
+    }
+    at
 }
 
 /// The character that a block caret covers: after an edit by another view the caret can be inside it.

@@ -1,12 +1,12 @@
 /// Scroll, go from change to change, open folds and files.
 namespace monacula.diff_view
 
-/// Also for a menu or a button. `Copy` is a wish: see `Review.wish`.
+/// Also for a menu or a button. `Copy` is a wish: see `Review.wish`. What changes a text is for `Review.command`.
 pub fn Review.run(mut r: Review, act: Act) {
     let row = r.look.row().to_f64()
     let page = std.num.max(r.size.h.to_f64() - r.head() - row, row)
     match act {
-        .NextChange | .PriorChange => if r.go(act == .PriorChange) { r.tell_change() }
+        .NextChange | .PriorChange => if r.go(act == .PriorChange) { if r.writes is .Some(_) { r.write_here() }; r.tell_change() }
         .Down => r.scroll(row)
         .Up => r.scroll(-row)
         .PageDown => r.scroll(page)
@@ -18,7 +18,7 @@ pub fn Review.run(mut r: Review, act: Act) {
         .Right => r.sideways(4.0 * r.look.wide().to_f64())
         .More | .MoreAll => r.more(act == .MoreAll)
         .SelectAll => r.select_all()
-        .Copy | .Nothing => ()
+        .Copy | .Nothing | .Edit | .Accept | .Reject | .AcceptFile | .RejectFile | .Undo | .Redo => ()
     }
 }
 
@@ -48,14 +48,17 @@ fn Review.here_rows(r: Review) -> Option<(u64, monacula.text.Range)> {
 /// if that can be seen, else from the top of the screen. False when there is none.
 pub fn Review.go(mut r: Review, back: bool) -> bool {
     if r.sheets.is_empty() { return false }
-    let height = r.look.row().to_f64()
     let file = r.first_line().file
-    let row = monacula.view.whole((r.top - r.start_of(file)) / height)
+    let row = r.sheets[file].heights.at(r.top - r.start_of(file)).0
     // A change that starts at this row counts, but for the current one.
     let too = !back
-    if r.here_rows() is .Some(h) {
-        let y = r.start_of(h.0) + r.head() + h.1.from.to_f64() * height - r.top
-        if y + (h.1.to - h.1.from).to_f64() * height > r.head() && y < r.size.h.to_f64() { file = h.0; row = h.1.from; too = false }
+    if r.writes is .Some(f) {
+        file = f
+        row = r.sheets[f].caret_row()
+        if r.sheets[f].file.diff.change_at(row) is .Some(c) { row = c.from }
+        too = false
+    } else if r.here_rows() is .Some(h) {
+        if r.start_of_row(h.0, h.1.to) - r.top > r.head() && r.start_of_row(h.0, h.1.from) - r.top < r.size.h.to_f64() { file = h.0; row = h.1.from; too = false }
     }
     loop {
         let d = r.sheets[file].file.diff
@@ -70,18 +73,18 @@ pub fn Review.go(mut r: Review, back: bool) -> bool {
     }
 }
 
-priv fn starts_change(d: monacula.diff.Diff, row: u64) -> bool { row < d.rows() && d.row(row).kind is .Old | .New | .Both && (row == 0 || d.row(row - 1).kind is .Same | .Fold | .Gap) }
+fn starts_change(d: monacula.diff.Diff, row: u64) -> bool { row < d.rows() && d.row(row).kind is .Old | .New | .Both && (row == 0 || d.row(row - 1).kind is .Same | .Fold | .Gap) }
 
 /// Makes the change that starts in a row the current one. If it cannot be seen as a whole, it goes to the upper part of the screen.
-priv fn Review.stand(mut r: Review, file: u64, row: u64) -> bool {
+fn Review.stand(mut r: Review, file: u64, row: u64) -> bool {
     let line = r.sheets[file].file.diff.row(row)
     r.here = .Some(Stop { file, old: line.old, new: line.new })
     let height = r.look.row().to_f64()
     let to = match r.here_rows() { .Some(h) => h.1.to, .None => row + 1 }
-    let y = r.start_of(file) + r.head() + row.to_f64() * height
+    let y = r.start_of_row(file, row)
     let room = r.size.h.to_f64()
     r.follow = false
-    if y - r.top < r.head() + height || y + (to - row + 1).to_f64() * height > r.top + room { r.top = y - r.head() - std.f64.round((room - r.head()) / 4.0) }
+    if y - r.top < r.head() + height || r.start_of_row(file, to) + height > r.top + room { r.top = y - r.head() - std.f64.round((room - r.head()) / 4.0) }
     r.settle()
     true
 }
@@ -92,7 +95,7 @@ fn Review.more(mut r: Review, all: bool) {
         for x in r.lines(0.0) { if x.row.kind is .Fold { r.expand(x.file, x.n, STEP, if all { .All } else { r.edges(x)[1] }); return } }
         return
     }
-    let y = r.start_of(h.0) + r.head() + h.1.from.to_f64() * r.look.row().to_f64() - r.top
+    let y = r.start_of_row(h.0, h.1.from) - r.top
     let d = r.sheets[h.0].file.diff
     let line = d.row(h.1.from)
     let (above, below) = (d.next_fold(h.1.from, true), d.next_fold(h.1.to - 1, false))

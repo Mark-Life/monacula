@@ -1,0 +1,184 @@
+/// How high the rows of a file are when not all are one line high: lines that wrap, and blocks of the app under a line.
+/// A row not measured counts as one line. Without wrap and blocks nothing is kept.
+namespace monacula.diff_view
+
+/// `rows`: points of each row; its `guess` is a line on screen.
+struct Heights { wrap: monacula.view.Wrap = monacula.view.Wrap {}, rows: Runs = Runs { guess: 18 } }
+
+@inline
+fn Heights.is_plain(h: Heights) -> bool { h.rows.is_empty() }
+
+/// Rows not measured yet.
+fn Heights.left(h: Heights) -> u64 { h.rows.left() }
+
+/// Points above a row; `n` may be past the last one.
+fn Heights.above(h: Heights, n: u64) -> u64 { h.rows.above(n) }
+
+/// The row at a point, and how far below its top edge the point is.
+fn Heights.at(h: Heights, y: f64) -> (u64, f64) { let (n, top) = h.rows.at(monacula.view.whole(y)); (n, y - top.to_f64()) }
+
+/// Call when the rows have changed, or what decides their height.
+fn Sheet.fit(mut s: Sheet, line: u64, wrap: monacula.view.Wrap) {
+    if s.heights.rows.guess != line || s.heights.wrap != wrap { s.heights.rows.forget() }
+    s.heights.rows.guess = line
+    s.heights.wrap = wrap
+    let plain = !wrap.is_on() && s.notes.is_empty()
+    if plain { s.heights.rows.forget() }
+    if plain && s.finds.is_empty() { return }
+    let rows = s.file.diff.rows()
+    let log = s.file.diff.take_log()
+    if s.finds.len() > 0 { s.gone.follow(log, rows, .None) }
+    if plain { return }
+    let known = !s.heights.is_plain()
+    s.heights.rows.follow(log, rows, if wrap.is_on() { .None } else { .Some(line) })
+    if wrap.is_on() { return }
+    let hit: Vec<monacula.text.Range> = []
+    if log is .Some(list) && known {
+        for x in list {
+            for h in mut hit { if h.from >= x.at + x.old { h = monacula.text.Range { from: h.from - x.old + x.new, to: h.to - x.old + x.new } } else if h.to > x.at { h = monacula.text.Range { from: std.num.min(h.from, x.at), to: std.num.max(h.to, x.at + x.old) - x.old + x.new } } }
+            hit.push(monacula.text.Range { from: x.at, to: x.at + x.new })
+        }
+    } else { hit.push(monacula.text.Range { from: 0, to: rows }) }
+    for n in s.notes.clone() {
+        let row = s.row_of(n.side, n.line)
+        if std.slice.any(hit.view_of(), { h => row >= h.from && row < h.to }) { s.remeasure(row) }
+    }
+}
+
+/// The row that shows a line, or hides it.
+fn Sheet.row_of(s: Sheet, side: Side, line: u64) -> u64 { if side is .Old { s.file.diff.row_of_old(line) } else { s.file.diff.row_of_new(line) } }
+
+/// Call when a row has the same lines but they, or what is under them, may have another height.
+fn Sheet.remeasure(mut s: Sheet, row: u64) {
+    if s.heights.is_plain() || row >= s.file.diff.rows() { return }
+    let (_, high) = s.measured(s.file.diff.row(row))
+    s.heights.rows.set(row, high)
+}
+
+/// Measures rows `[from, to)`, about `bytes` bytes of them. Gives the bytes that are left.
+fn Sheet.measure(mut s: Sheet, from: u64, to: u64, bytes: u64) -> u64 {
+    let left = bytes
+    let at = from
+    loop {
+        let .Some(r) = s.heights.rows.next_guess(at, to) else { return left }
+        let list: Vec<monacula.text.tree.Item> = []
+        let n = r.from
+        s.file.diff.each(n) { row =>
+            if n == r.to || left == 0 { return false }
+            let (cost, high) = s.measured(row)
+            s.heights.rows.add(mut list, 1, high)
+            left = left.saturating_sub(cost)
+            n += 1
+            true
+        }
+        s.heights.rows.put(r.from, n, list)
+        if left == 0 { return 0 }
+        at = n
+    }
+}
+
+/// About the bytes that were read, and the height.
+priv fn Sheet.measured(s: Sheet, row: monacula.diff.Row) -> (u64, u64) {
+    if row.kind is .Fold | .Gap | .Wait { return (32, s.heights.rows.guess) }
+    let (cost, rows) = s.lines_high(row)
+    (cost, rows * s.heights.rows.guess + s.notes_high(row))
+}
+
+/// The lines on screen that a row takes: those of its taller side.
+fn Sheet.text_rows(s: Sheet, row: monacula.diff.Row) -> u64 { if row.kind is .Fold | .Gap | .Wait || !s.heights.wrap.is_on() { 1 } else { s.lines_high(row).1 } }
+
+priv fn Sheet.lines_high(s: Sheet, row: monacula.diff.Row) -> (u64, u64) {
+    let (cost, rows): (u64, u64) = (32, 1)
+    if !s.heights.wrap.is_on() { return (cost, rows) }
+    let options = s.file.diff.options()
+    // Equal lines have the same rows, unless blanks do not count, the new one is not all there yet or has a draft. Without LF behind it a CR is a letter.
+    let both = !(row.kind is .Same) || (options.layout is .Two && (s.grows || s.draft.is_some() || !(options.space is .Exact) || row.old + 1 == s.file.diff.old_lines() || row.new + 1 == s.file.diff.new_lines()))
+    for x in [(Side.Old, row.old), (Side.New, row.new)] {
+        if x.1 == NO_LINE || (x.0 is .Old && !both) { continue }
+        let .Some(n) = s.line_in(x.0, x.1) else { continue }
+        let l = s.code(x.0).text().line(n)
+        cost += l.to - l.from
+        rows = std.num.max(rows, s.rows_of(x.0, n))
+    }
+    (cost, rows)
+}
+
+/// The rows of a line of the text of one side.
+fn Sheet.rows_of(s: Sheet, side: Side, n: u64) -> u64 {
+    if side is .New && s.draft is .Some(d) && d.0 == n { return d.1 }
+    s.heights.wrap.rows(s.code(side).text(), n, s.rulers(side))
+}
+
+fn Review.line_high(r: Review) -> u64 { r.look.row().to_u64() }
+
+/// The wrap that the size of the view asks for. Both sides have the same.
+fn Review.wrap_now(r: Review) -> monacula.view.Wrap {
+    if !r.look.wrap || r.size.w <= 0.0 { return monacula.view.Wrap.none(r.look) }
+    let w = r.size.w
+    for h in r.halves() { w = std.num.min(w, h.w - h.gutter) }
+    monacula.view.Wrap.of(r.look, w)
+}
+
+/// Cuts all lines anew when there is another width for them. True when it did.
+fn Review.fit(mut r: Review) -> bool {
+    let w = r.wrap_now()
+    if w == r.wrap { return false }
+    r.wrap = w
+    r.recount_all()
+    true
+}
+
+/// Measures what is on screen and a screen around it, until nothing there can move any more. The marked place stays.
+fn Review.ready(mut r: Review, m: Mark, old_first: bool) {
+    if !r.wrap.is_on() { return }
+    loop {
+        let h = r.size.h.to_f64()
+        let (from, to) = (r.top - h, r.top + 2.0 * h)
+        let near: Vec<(u64, u64, u64)> = []
+        r.tree.each(.C, monacula.view.whole(from)) { x =>
+            let s = r.sheets[x.item.d]
+            let start = x.before.c.to_f64() + r.head()
+            if s.open && s.heights.left() > 0 {
+                let lo = s.heights.at(from - start).0
+                let hi = s.heights.at(to - start).0 + 1
+                if to > start && s.heights.rows.next_guess(lo, hi).is_some() { near.push((x.item.d, lo, hi)) }
+            }
+            x.before.c.to_f64() + x.item.c.to_f64() < to
+        }
+        if near.is_empty() { return }
+        for x in near {
+            r.rule_rows(x.0, x.1, x.2)
+            let _ = r.sheets[x.0].measure(x.1, x.2, std.u64.MAX)
+            r.recount(x.0)
+        }
+        r.top = r.place_of(m, old_first)
+    }
+}
+
+/// Measures the rows of a marked place: how far a place in a row is from its start counts only then.
+fn Review.measure_at(mut r: Review, m: Mark) {
+    if !r.wrap.is_on() { return }
+    for x in [(Side.Old, m.old), (Side.New, m.new)] { if x.1 != NO_LINE { let row = r.sheets[m.file].row_of(x.0, x.1); r.rule_rows(m.file, row, row + 1); let _ = r.sheets[m.file].measure(row, row + 1, std.u64.MAX) } }
+    r.recount(m.file)
+}
+
+/// Measures more rows, about `bytes` bytes, from the file on screen on. What is on screen stays. True when nothing is left.
+fn Review.measure_more(mut r: Review, bytes: u64) -> bool {
+    if !r.wrap.is_on() || r.sheets.is_empty() { return true }
+    let m = r.first_line()
+    let (left, moved) = (bytes, false)
+    let n = r.sheets.len()
+    if r.measuring >= n { r.measuring = 0 }
+    for _ in 0..n {
+        let i = r.measuring
+        if r.sheets[i].heights.left() > 0 {
+            left = r.sheets[i].measure(0, std.u64.MAX, left)
+            r.recount(i)
+            moved = true
+        }
+        if left == 0 { break }
+        r.measuring = (i + 1) % n
+    }
+    if moved { r.back_to(m, false) }
+    left > 0
+}

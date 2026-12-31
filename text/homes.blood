@@ -1,0 +1,36 @@
+/// Where a byte is stored. That never changes: not when the text around it does, and an undo puts back the same byte.
+/// So what belongs to a line can find it again after the line was gone.
+namespace monacula.text
+
+/// Text put in at many places by one call of `edit_all` is stored once, so equal bytes there have the same home.
+@derive(Copy, Eq)
+pub struct Home { priv n: u64 }
+
+/// None at the end of the text.
+@overflow(wrap)
+pub fn Text.home(t: Text, at: u64) -> Option<Home> {
+    if at >= t.len() { return .None }
+    let h = t.pieces.seek(.A, at)
+    .Some(Home { n: h.item.d + at - h.before.a })
+}
+
+/// The places in `r` of bytes with these homes, as (number in `list`, place), in the order of the text.
+@overflow(wrap)
+pub fn Text.places_of(t: Text, r: Range, list: [Home]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if list.len == 0 || r.from >= std.num.min(r.to, t.len()) { return out }
+    let sorted: Vec<(u64, u64)> = Vec.with_capacity(list.len)
+    for i in 0..list.len { sorted.push((list[i].n, i)) }
+    sorted.sort_by_key() { x => x.0 }
+    t.pieces.each(.A, r.from) { h =>
+        let (from, to) = (h.item.d, h.item.d + h.item.a)
+        let k = std.slice.partition_point(sorted.view_of()) { x => x.0 < from }
+        while k < sorted.len() && sorted[k].0 < to {
+            let at = h.before.a + sorted[k].0 - from
+            if at >= r.from && at < r.to { out.push((sorted[k].1, at)) }
+            k += 1
+        }
+        h.before.a + h.item.a < r.to
+    }
+    out
+}
