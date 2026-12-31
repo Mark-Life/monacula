@@ -7,12 +7,12 @@ enum Hand { No, Json, Json5, Lines, Script }
 priv const JSON: u32 = number_of("json")
 priv const JSON5: u32 = number_of("json5")
 priv const LINES: u32 = number_of("jsonl")
-priv const TYPESCRIPT: u32 = number_of("typescript")
-priv const JAVASCRIPT: u32 = number_of("javascript")
+const TYPESCRIPT: u32 = number_of("typescript")
+const JAVASCRIPT: u32 = number_of("javascript")
 priv const TSX: u32 = number_of("tsx")
 priv const JSX: u32 = number_of("jsx")
 
-priv fn number_of(name: str) -> u32 {
+fn number_of(name: str) -> u32 {
     let i: u64 = 0
     while monacula.colors.gen.LANGS[i] != name { i += 1 }
     i.to_u32()
@@ -33,7 +33,7 @@ const HAND_IMAGES: u32 = 0xf100_0000
 fn Engine.load(mut e: Engine, image: [u8], first: bool) {
     match e.hand {
         .Script => {
-            let id = e.lang.id
+            let id = if e.guest.is_on() { e.guest.lang.id } else { e.lang.id }
             e.js.types = id == TYPESCRIPT || id == TSX
             e.js.markup_on = id == TSX || id == JSX
             e.js.load(image, first)
@@ -53,24 +53,27 @@ fn Engine.rest(mut e: Engine) {
     e.js.rest()
 }
 
+fn Engine.begin_hand(mut e: Engine) {
+    e.size = e.filled
+    e.begun = true
+    e.refuel()
+    std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
+    e.pen.ink = e.ink_end()
+}
+
 fn Engine.run_hand(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> bool {
-    if !e.begun {
-        e.size = e.filled
-        e.begun = true
-        e.refuel()
-        std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + e.size)
-        e.pen.ink = e.ink_end()
-    }
-    let script = e.hand == .Script
-    let at = if script { e.js.at } else { e.json.at }
-    let until = if bytes >= e.size { std.u64.MAX } else { at + std.num.max(bytes, 1) }
-    let done = if script { e.run_script(until, mut out) } else { e.json.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut e.pen, mut out) }
+    let at = if e.hand == .Script { e.js.at } else { e.json.at }
+    let done = e.run_hand_to(if bytes >= e.size { std.u64.MAX } else { at + std.num.max(bytes, 1) }, mut out)
     if e.g.fuel == 0 {
         e.done = e.pen.done
         e.give_up(mut out)
         return true
     }
     done
+}
+
+fn Engine.run_hand_to(mut e: Engine, until: u64, mut out: Vec<Token>) -> bool {
+    if e.hand == .Script { e.run_script(until, mut out) } else { e.json.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut e.pen, mut out) }
 }
 
 priv fn Engine.run_script(mut e: Engine, until: u64, mut out: Vec<Token>) -> bool {
@@ -111,7 +114,14 @@ priv fn Engine.fill_hole(mut e: Engine, mut out: Vec<Token>) {
 }
 
 fn Engine.close_hand(mut e: Engine, mut states: States) -> StateId {
-    e.image.clear()
-    if e.hand == .Script { e.js.save(mut e.image) } else { e.json.save(mut e.image) }
+    if e.guest.is_on() {
+        e.guest.first = e.guest.first && e.size == 0
+        e.guest_image()
+    } else {
+        e.image.clear()
+        e.save_hand()
+    }
     e.keep_state(mut states)
 }
+
+fn Engine.save_hand(mut e: Engine) { if e.hand == .Script { e.js.save(mut e.image) } else { e.json.save(mut e.image) } }

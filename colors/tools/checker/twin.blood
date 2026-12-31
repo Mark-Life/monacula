@@ -11,6 +11,12 @@ priv const WORDS: [str; 64] = ["break", "case", "catch", "class", "const", "cont
     "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield", "as", "async", "await", "from", "get", "of", "set",
     "abstract", "declare", "infer", "is", "keyof", "namespace", "override", "readonly", "satisfies", "type", "module", "global"]
 
+/// Languages with bodies of the above in them.
+priv const HOSTS: [str; 5] = ["markdown", "mdx", "html", "vue", "svelte"]
+priv const OPENERS: [str; 24] = ["```ts\n", "```json\n", "~~~~jsx\n", "```js\r\n", "- ```tsx\n", "1. a\n   ```js\n", "    ```json5\n", "> ```ts\n", "\t```ts x\n", "```jsonl", "```\n", "```py\n",
+    "<script>\n", "<script lang=\"ts\">\n", "<script>", "<SCRIPT type=module>\n\n", "<script setup lang='ts'>\r\n", "<script>// a\n", "<script>/* a\n", "<script context=\"module\">\n", "<style>\n", "<script type=\"application/json\">\n", "```html\n<script>\n", "<div>\n"]
+priv const CLOSERS: [str; 16] = ["```\n", "```", "  ```  \n", "~~~~\n", "`````\n", "- a\n", "x\n", "   ```\n", "      ```\n", "</script>\n", "</script>", "  </SCRIPT >\n", "</scriptx>\n", "</script", "\r```\r\n", "``` a\n"]
+
 /// Languages whose lexers a template in a script calls, or that call them. Their texts run in the engine between two others.
 priv const OTHERS: [str; 5] = ["css", "scss", "html", "markdown", "vue"]
 
@@ -56,6 +62,30 @@ priv fn mixed(mut r: Random, all: Vec<Vec<u8>>) -> Vec<u8> {
     t
 }
 
+/// Bodies that open and close, and what is between them.
+priv fn nested(mut r: Random, hosts: Vec<Vec<u8>>, guests: Vec<Vec<u8>>) -> Vec<u8> {
+    let t: Vec<u8> = []
+    for _ in 0..1 + below(mut r, 4) {
+        if below(mut r, 2) == 0 { t.push_bytes(cut_out(mut r, hosts)) }
+        if below(mut r, 4) > 0 { t.push('\n') }
+        t.push_str(OPENERS[below(mut r, OPENERS.len)])
+        for _ in 0..below(mut r, 4) {
+            t.push_bytes(if below(mut r, 3) == 0 { mixed(mut r, guests) } else { cut_out(mut r, guests) })
+            if below(mut r, 3) > 0 { t.push('\n') }
+            if below(mut r, 6) == 0 { t.push_str(CLOSERS[below(mut r, CLOSERS.len)]) }
+        }
+        if below(mut r, 3) > 0 { t.push('\n') }
+        if below(mut r, 5) > 0 { t.push_str(CLOSERS[below(mut r, CLOSERS.len)]) }
+    }
+    t
+}
+
+priv fn cut_out(mut r: Random, all: Vec<Vec<u8>>) -> Vec<u8> {
+    let s = all[below(mut r, all.len())].view_of()
+    let from = below(mut r, s.len + 1)
+    s[from..std.num.min(from + below(mut r, 400), s.len)].to_vec()
+}
+
 /// Real code that lost, doubled or gained something in a few places.
 priv fn broken(mut r: Random, all: Vec<Vec<u8>>) -> Vec<u8> {
     let s = all[below(mut r, all.len())].view_of()
@@ -98,15 +128,18 @@ pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.
     let r = Random { at: seed * 0x9E37 + 1 }
     let all = sources(cases, HAND)
     let foreign = sources(cases, OTHERS)
+    let hosts = sources(cases, HOSTS)
     let e = monacula.colors.Engine.new()
     let old = monacula.colors.Engine.new().translated()
-    let (texts, lines, bad, split): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let (texts, lines, bad, split, apart): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
     for i in 0..rounds {
-        for name in HAND {
+        for k in 0..HAND.len + HOSTS.len {
+            let host = k >= HAND.len
+            let name = if host { HOSTS[k - HAND.len] } else { HAND[k] }
             let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
-            let t = if i % 4 == 0 { broken(mut r, all) } else { mixed(mut r, all) }
+            let t = if host { nested(mut r, hosts, all) } else if i % 4 == 0 { broken(mut r, all) } else { mixed(mut r, all) }
             // One text in five as a single long line.
-            if below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
+            if !host && below(mut r, 5) == 0 { for k in 0..t.len() { if t[k] == '\n' { t[k] = ' ' } } }
             let s = monacula.colors.States.new()
             let s_old = monacula.colors.States.new()
             // A text of another language that stops anywhere, then one that stops in a string.
@@ -117,7 +150,8 @@ pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.
             let want = pass(mut old, mut s_old, lang, cut(t))
             texts += 1
             lines += got.lines.len()
-            split += finer(want, got)
+            let more = finer(want, got)
+            if host { apart += more } else { split += more }
             let same_tokens = got.tokens == want.tokens
             let same_alone = alone(mut e, mut s, lang, got)
             let same_paused = paused(mut r, mut e, mut s, lang, got)
@@ -126,5 +160,6 @@ pub fn twin(cases: [u8], seed: u64, rounds: u64) -> (str, bool) needs { std.sys.
             if bad <= 5 { std.sys.Stdio.eprintln("BAD $name tokens $same_tokens alone $same_alone paused $same_paused\n${std.enc.hex_str(t)}\n${first(t, got.tokens, want.tokens, false)}") }
         }
     }
-    ("by hand against translated: $texts texts, $lines lines, differ: $bad, states finer than before: $split\n", bad == 0 && split == 0)
+    // In one text two scripts can meet in an equal place, one with a guest and one without: `<script>` and `<script>/* a`.
+    ("by hand against translated: $texts texts, $lines lines, differ: $bad, states finer than before: $split, in hosts: $apart\n", bad == 0 && split == 0 && apart * 1000 <= texts)
 }
