@@ -174,7 +174,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested. No difference to Pierre is known, so there is no list of exceptions.
+- They give the same tokens as the translated ones on every text tested, with one known exception, older than these lexers for Markdown, Rust, Go and Blood: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
