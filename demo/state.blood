@@ -4,7 +4,7 @@ namespace monacula.demo
 @derive(Eq)
 pub enum Need { Copy(str), Paste, Measure }
 
-pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work, Pull }
+pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work, Pull, Blink }
 
 pub struct Block {
     pub title: str
@@ -35,6 +35,8 @@ pub struct State {
     pub needs_host: Vec<Need> = []
     priv working: bool = false
     priv pulling: bool = false
+    priv blinking: bool = false
+    pub wants: Wants = Wants {}
 }
 
 pub const FILE: u64 = 0
@@ -90,6 +92,11 @@ priv fn Block.pull(mut b: Block, look: monacula.view.Look) { b.pane.pull(b.code,
 
 priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { b.pane.apply(b.code, look, e) }
 
+priv fn Block.wish(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> monacula.view.Wish { b.pane.wish(b.code, look, e) }
+
+/// Text of an input method that this event ends goes into the text first.
+priv fn Block.finish(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { if b.pane.finish(b.code, look, e) is .Some(x) { b.replace(look, x.0, x.1) } }
+
 priv fn Block.work(mut b: Block, look: monacula.view.Look, mut e: monacula.languages.Engine) -> bool {
     let done = b.pane.work(mut b.code, look, mut e, STEP)
     b.hunt(look) && done
@@ -100,7 +107,7 @@ priv fn Block.restyle(mut b: Block, was: monacula.view.Look, now: monacula.view.
 /// Command and `[`: folds the block of the line with the caret, or opens it. Command and `]`: folds all, or opens all.
 priv fn Block.folds(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) -> bool {
     let .Key { key: .Char { ch }, mods } = e else { return false }
-    if !mods.cmd || (ch != '[' && ch != ']') { return false }
+    if !chord(mods) || (ch != '[' && ch != ']') { return false }
     if ch == '[' { b.pane.toggle_fold(b.code, look, b.code.text().line_of(b.pane.caret())) } else if b.pane.folds().len > 0 { b.pane.open_all(b.code, look) } else { b.pane.fold_all(b.code, look) }
     true
 }
@@ -116,7 +123,7 @@ priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.C
 
 pub fn Block.replace(mut b: Block, look: monacula.view.Look, at: monacula.text.Range, text: str) {
     let x = b.code.edit(at, std.bytes.of_str(text))
-    let letter = text.len() == 1 && text.byte(0) > ' '
+    let letter = !text.is_empty() && text.byte(0) > ' ' && std.text.decode_char(text, 0).len == text.len()
     let joins = letter && at.from == at.to && at.from == b.typed && b.undo.len() > 0
     if !joins { b.undo.push([]) }
     let last = b.undo.len() - 1
@@ -146,11 +153,35 @@ priv fn State.undo(mut s: State, i: u64, again: bool) {
     if again { s.blocks[i].undo.push(move r) } else { s.blocks[i].redo.push(move r) }
 }
 
+/// Where a pane is in the window.
+priv fn State.place(s: State, i: u64) -> ui.Rect {
+    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
+    ui.Rect { x: i.to_f32() * (w + GAP), y: HEAD, w, h: std.num.max(s.size.h - HEAD, 0.0) }
+}
+
+/// Once a turn: the caret for input methods, and words for a screen reader.
+fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    let (look, place) = (s.look, s.place(EDITOR))
+    s.blocks[EDITOR].tell(look, place, mut sh)
+    for i in 0..s.blocks.len() { announce(sh, s.blocks[i].pane.take_words()) }
+}
+
+priv fn Block.tell(mut b: Block, look: monacula.view.Look, place: ui.Rect, mut sh: ui.Window) needs { ui.WindowHost } { if !b.search.open { b.pane.tell_host(b.code, look, place, mut sh) } }
+
+/// Call when they may have changed. True if they have.
+fn State.heed(mut s: State, now: Wants) -> bool {
+    if s.wants == now { return false }
+    now.dress(s.wants, mut s.theme, s.chosen)
+    s.wants = now
+    for i in 0..s.blocks.len() { s.blocks[i].pane.read_aloud = now.read_aloud }
+    true
+}
+
 /// The next theme, or the one before. No text and no color of a token changes.
 pub fn State.turn_theme(mut s: State, back: bool) {
     let n = monacula.themes.IDS.len + 2
     s.chosen = (s.chosen + (if back { n - 1 } else { 1 })) % n
-    s.theme = theme_at(s.chosen)
+    s.theme = s.wants.theme_at(s.chosen)
 }
 
 /// The two of the core, then those of the add-on, round and round.
@@ -182,11 +213,12 @@ priv fn State.style(mut s: State, ch: u32, back: bool) -> bool {
 
 fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     if e is .Key { key, mods } {
-        if key is .Char { ch } && mods.cmd && s.style(ch, mods.shift) { return }
+        if key is .Char { ch } && chord(mods) && s.style(ch, mods.shift) { return }
     }
     let look = s.look
     if s.blocks[i].searches(e) || s.blocks[i].folds(look, e) { return }
-    let wish = s.blocks[i].pane.wish(s.blocks[i].code, look, e)
+    s.blocks[i].finish(look, e)
+    let wish = s.blocks[i].wish(look, e)
     let chosen = s.blocks[i].pane.select
     let editable = s.blocks[i].editable
     match move wish {
@@ -228,9 +260,11 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Chunk => if s.receive() { cmds.after(std.time.millis(16), .Chunk) }
         .Work => s.working = false
         // The mouse is held outside of a pane.
+        .Blink => s.blinking = false
         .Pull => { s.pulling = false; for i in 0..s.blocks.len() { s.blocks[i].pull(s.look) } }
     }
     if !s.pulling && std.slice.any(s.blocks.view_of(), { b => b.pane.pulls(b.code, s.look) }) { s.pulling = true; cmds.after(std.time.millis(16), .Pull) }
+    if s.blocks[EDITOR].pane.beat(std.perf.now_ns(), s.wants.beat) is .Some(ns) && !s.blinking { s.blinking = true; cmds.after(std.time.nanos(ns), .Blink) }
     // One wait for all panes together.
     let (done, end) = (!sizing, std.perf.now_ns() + PATIENCE)
     if !sizing { for i in 0..s.blocks.len() { done = s.color_until(i, end) && done } }

@@ -1,0 +1,35 @@
+/// How well a color can be told from the one behind it, and themes for those who need more of that.
+namespace monacula.colors
+
+priv fn channel(c: u8) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn light(c: Rgb) -> f64 { 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b) }
+
+/// 1 for equal colors, 21 for black on white, as WCAG counts. Text needs 4.5, signs and the caret 3.
+pub fn Rgb.contrast(a: Rgb, b: Rgb) -> f64 {
+    let (x, y) = (light(a), light(b))
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+/// `c` on its way to white or black, as far as it needs for `least` on each ground.
+priv fn away(c: Rgb, dark: bool, grounds: [(Rgb, f64)]) -> Rgb {
+    let end = if dark { Rgb.hex(0xffffff) } else { Rgb.hex(0) }
+    for step in 0..52u64 {
+        let x = c.mix(end, (step * 5).to_u8())
+        if !(std.slice.any(grounds) { g => x.contrast(g.0) < g.1 }) { return x }
+    }
+    end
+}
+
+/// For a system that asks for more contrast: text and caret have `least` on their ground and 4.5 on a selection, line numbers 4.5.
+/// Colors that have it already stay. 7 is what WCAG calls enhanced.
+pub fn Theme.sharpen(mut t: Theme, least: f64) {
+    let (ground, dark, line, select, find) = (t.ground, t.dark, t.line, t.select, t.find_here)
+    for x in mut t.inks { x.color = away(x.color, dark, [(ground, least), (line, least), (select, 4.5), (find, 4.5)]) }
+    t.caret = away(t.caret, dark, [(ground, least), (t.line, least)])
+    t.number = away(t.number, dark, [(ground, 4.5), (t.gutter ?? ground, 4.5)])
+    t.number_here = away(t.number_here, dark, [(ground, least), (t.gutter ?? ground, 4.5)])
+}

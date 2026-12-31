@@ -11,7 +11,7 @@ namespace monacula.demo
 const WINDOW: u64 = 0
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, ui.WindowHost, Refresh, Screen.Real } {
+    provide { std.sys.Host, ui.WindowHost, Refresh, User, Screen.Real } {
         let args = std.os.args()
         let plain = args.len() > 0 && args[0] == "--plain"
         if plain { args = args.slice(1, args.len()) }
@@ -80,7 +80,7 @@ fn with_faces(was: monacula.view.Look, sh: ui.Window) -> monacula.view.Look need
 }
 
 /// See demo/diff.blood.
-fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Screen } fails { std.sys.IoError } {
+fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, Screen, User } fails { std.sys.IoError } {
     let mode = args[0].clone()
     let files = args.slice(if mode == "--diff-shot" { 2 } else { 1 }, args.len())
     if files.is_empty() || (files.len() > 1 && files.len() % 2 == 1) {
@@ -93,7 +93,7 @@ fn changes(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 need
 }
 
 /// With `turns` above 0 there is no window, and the loop ends after so many turns.
-fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen } {
+fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Screen, User } {
     let r = if turns > 0 { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
     let fonts = ui.app.FontSet.new()
@@ -118,11 +118,13 @@ fn window(mut s: State, turns: u64, plain: bool) -> u8 needs { ui.WindowHost, Sc
             ready = true
             let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
             r.send(mut s, WINDOW, .Chunk, { mut s, move m, mut c =>
-                c.focus(ui.key("root").index(EDITOR).child("pane"))
+                c.focus(monacula.view.focus_id(ui.key("root").index(EDITOR).child("pane")))
                 on(mut s, move m, mut c)
             })
             r.invalidate(WINDOW)
         }
+        if s.heed(Wants.now()) { r.invalidate(WINDOW) }
+        let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
         for need in std.mem.take(mut s.needs_host) {
             match need {
                 .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
