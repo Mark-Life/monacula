@@ -891,7 +891,7 @@ system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ─�
 - **Asked again for an open file,** it reads the file again and changes what lies between the first and the last difference. So caret and scroll stay with their text when one place has changed. It watches no file.
 - **Read only.** `Editor.read_only` until files can be saved. A test runs each command of `ACTS` against the text.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
-- With more than one window `ui.app.Runner` looks for events each 16 ms, not when they come. That takes 4 to 9% of a core on an M4 while nothing happens.
+- With more than one window `ui.app.Runner` looks for events each 16 ms, not when they come. That takes 3 to 9% of a core on an M4 while nothing happens.
 
 ## Tests
 

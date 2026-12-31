@@ -229,14 +229,14 @@ M4, 60 Hz, each way 20 starts in one go, the program and the file already in mem
 
 | Start | Median | Slowest |
 |---|---:|---:|
-| The program itself, small file | 149 and 162 | 177 and 186 |
+| The program itself, small file | 146 to 162 | 173 to 186 |
 | The program itself, 113,300 lines, 2.7 MB | 155 | 173 |
-| Through `open`, small file | 216 and 215 | 236 and 233 |
+| Through `open`, small file | 215 to 216 | 233 to 236 |
 | Through `open`, 113,300 lines | 231 | 244 |
-| A second file through `open`, the app runs | 100 and 103 | 124 and 139 |
-| The same, from the moment when macOS asks the app | 46 and 44 | 53 and 58 |
+| A second file through `open`, the app runs | 97 to 103 | 113 to 139 |
+| The same, from the moment when macOS asks the app | 40 to 46 | 47 to 58 |
 
-Two numbers: two runs of 20 on the same Mac. The program itself moves most between them, so do not count on its goal of 150 ms.
+Small file: three runs of 20 on the same Mac, the lowest and the highest result. The program itself had medians of 149, 162 and 146 ms, so it is right at its goal of 150, not safely below.
 
 Where the time goes, small file, first run:
 
@@ -255,11 +255,11 @@ Where the time goes, small file, first run:
 | It is on the screen | 149 | 216 |
 
 - **The rare languages cost nothing here:** with the core languages only 145 and 214 ms, which is within the noise.
-- **The first start of a new build is slower,** 407, 421 and 429 ms (single starts): macOS checks a program that it has not seen. The first start after a reboot is not measured.
+- **The first start of a new build is slower,** 407 to 429 ms (four single starts): macOS checks a program that it has not seen. The first start after a reboot is not measured.
 - Most of the time is AppKit's own: 59 of the 149 ms are between `main` and "AppKit is ready".
 - What helped: a flush after the window is ordered to the front (`open`: 726 to 239 ms, medians of 12), and one frame less before it (the program itself: 176 to 142 ms, medians of 12).
 
-**Left alone,** in 6 s: 0.04 to 0.22 s of CPU with one window, 0.25 to 0.56 s with two. So two open windows take some 4 to 9% of a core all the time, as `ui.app.Runner` then looks for events each 16 ms.
+**Left alone,** in 6 s: 0.04 to 0.22 s of CPU with one window, 0.18 to 0.56 s with two. So two open windows take 3 to 9% of a core all the time, as `ui.app.Runner` then looks for events each 16 ms.
 
 How to run it: [app/README](../app/README.md#how-long-the-start-takes).
 
