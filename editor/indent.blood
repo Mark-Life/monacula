@@ -9,10 +9,11 @@ priv const WIDEST: u64 = 1024
 /// The blanks a line starts with.
 fn blanks(t: monacula.text.Text, l: monacula.text.Line) -> Vec<u8> {
     let b: Vec<u8> = []
-    t.read(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + WIDEST) }, mut b)
-    let n: u64 = 0
-    while n < b.len() && is_blank(b[n]) { n += 1 }
-    b.truncate(n)
+    t.parts(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + WIDEST) }) { x =>
+        let n: u64 = 0
+        while n < x.len && is_blank(x[n]) { b.push(x[n]); n += 1 }
+        n == x.len
+    }
     b
 }
 
@@ -43,15 +44,14 @@ fn Editor.unit(mut e: Editor, t: monacula.text.Text, look: monacula.view.Look) -
     match e.options.indent ?? e.found_indent ?? .Spaces(look.stop()) { .Tabs => b"\t".to_vec(), .Spaces(n) => Vec.filled(std.num.clamp(n, 1, 64), ' ') }
 }
 
-/// Does the text before this place end with a bracket that is still open there, or with the colon of a block in Python?
-fn ends_open(c: monacula.code.Code, at: u64) -> bool {
-    let t = c.text()
-    let from = t.line(t.line_of(at)).from
-    let k = at
-    while k > from && at - k < 64 && is_blank(byte_at(t, k - 1)) { k -= 1 }
-    if k == from { return false }
-    let b = byte_at(t, k - 1)
-    (opens(b) || (b == ':' && raises_by_colon(c.lang()))) && !in_words(c, k)
+/// Does line `n`, which is `l`, up to this place end with a bracket that is still open there, or with the colon of a block in Python?
+fn ends_open(c: monacula.code.Code, n: u64, l: monacula.text.Line, at: u64) -> bool {
+    let s = bytes_of(c.text(), std.num.max(l.from, at.saturating_sub(64)), at)
+    let k = s.len()
+    while k > 0 && is_blank(s[k - 1]) { k -= 1 }
+    if k == 0 { return false }
+    let b = s[k - 1]
+    (opens(b) || (b == ':' && raises_by_colon(c.lang()))) && !words_in(c, n, l, at - (s.len() - k))
 }
 
 /// A line break at each caret. Two of them between a bracket and the one that closes it.
@@ -65,10 +65,11 @@ fn Editor.enter(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, 
     }
     let unit = e.unit(t, look)
     for x in all {
-        let l = t.line(t.line_of(x.at.from))
+        let n = t.line_of(x.at.from)
+        let l = t.line(n)
         let own = blanks(t, l)
         own.truncate(std.num.min(own.len(), x.at.from - l.from))
-        let raised = ends_open(c, x.at.from)
+        let raised = ends_open(c, n, l, x.at.from)
         let b: Vec<u8> = []
         b.push_str(end)
         b.append_copy(own)
