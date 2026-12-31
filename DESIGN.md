@@ -153,6 +153,20 @@ One pass over all lines with states, AMD EPYC 9645 (shared), both builds taking 
 | JSON in one line, 160 KB (mime-db 1.54.0) | 301 → 170 | 417 → 232 |
 | HTML, 485 KB, not changed | 2,537 → 2,432 | 3,068 → 2,788 |
 
+The same on a MacBook Air M4, AC power, Low Power Mode off, 7 rounds, median of the medians:
+
+| File | Before → after | Times faster |
+|---|---:|---:|
+| TypeScript, 529 KB | 3,071 → 1,468 | 2.1 |
+| TypeScript, 31 KB | 214 → 92 | 2.3 |
+| JavaScript, 328 KB | 2,310 → 1,144 | 2.0 |
+| TSX, 674 KB | 5,220 → 2,531 | 2.1 |
+| Minified JavaScript, 45 KB | 358 → 231 | 1.5 |
+| Minified JavaScript, 122 KB | 899 → 527 | 1.7 |
+| JSONC, 299 KB | 1,308 → 389 | 3.4 |
+| JSON, 34 KB | 164 → 54 | 3.0 |
+| JSON in one line, 160 KB | 240 → 110 | 2.2 |
+
 Minified code and JSON in one line gain less: 1.5 to 1.8 times, against 2 to 3.4 times.
 
 ## Long lines
@@ -194,20 +208,20 @@ Other rules:
 - A character of more than 128 bytes, a letter under a heap of accents, is cut there.
 - **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Stylus after `{`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 23 ms. `check slope` looks for more: in 96,500 random parts none is left, the slowest 128 KB take 20 ms (one run of 30 ms did not repeat). Timings on a busy machine give false alarms: run it alone.
 
-One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests, before the last changes to the states. Two runs on Linux since then gave numbers of the same size. `bench/times`, part `lines`. "Accents": one letter in five has one.
+One line of TypeScript, caret at its end, microseconds, median, before and after rulers and rests. Linux after: before the last changes to the states; two runs since then gave numbers of the same size. Mac after: MacBook Air M4, the version with folds and wrap, 3 runs. `bench/times`, part `lines`. "Accents": one letter in five has one.
 
 | Line | Key Left, Linux | Mac | Click, Linux | Mac | Letter to colors, Linux | Mac | Frame, Linux | Mac |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 MB, plain | 35.4 → 2.69 | 31.4 → 1.2 | 34.9 → 2.34 | 31.5 → 1.08 | 5,948 → 10.6 | 3,868 → 5.12 | 407 → 18.3 | 274 → 7.62 |
-| 1 MB, tabs | 3,390 → 4.23 | 2,044 → 3 | 3,306 → 4.14 | 2,039 → 2.95 | 7,164 → 7.54 | 4,067 → 5.41 | 13,892 → 20.7 | 8,353 → 14.7 |
-| 1 MB, accents | 5,766 → 2.86 | 3,149 → 3.29 | 5,867 → 2.6 | 3,146 → 3.16 | 6,325 → 6.77 | 4,251 → 4.79 | 23,083 → 15.3 | 12,736 → 15.9 |
-| 1 MB, Chinese | 7,231 → 3 | 4,410 → 3.54 | 7,105 → 2.97 | 4,409 → 3.5 | 3,479 → 30.1 | 2,551 → 21.9 | 29,294 → 17.3 | 17,662 → 17.2 |
-| 1 MB, joined emoji | 5,451 → 23.3 | 3,200 → 15.4 | 5,346 → 23 | 3,191 → 15.3 | 7,103 → 6.95 | 4,364 → 5.12 | 23,647 → 99 | 12,857 → 65.2 |
-| 16 MB, plain | 1,296 → 7.26 | 496 → 3.54 | 1,414 → 9.97 | 495 → 3.37 | 111,202 → 127 | 61,658 → 49.8 | 10,244 → 67.9 | 4,335 → 17.1 |
-| 16 MB, tabs | 67,619 → 26.1 | 32,832 → 14.6 | 68,230 → 25.2 | 32,730 → 14.3 | 102,406 → 106 | 62,223 → 49 | 267,965 → 135 | 133,498 → 61.4 |
-| 16 MB, accents | 99,035 → 7.82 | 50,454 → 5.87 | 100,952 → 7 | 50,445 → 5.62 | 106,558 → 98 | 63,762 → 48.8 | 390,114 → 50.5 | 204,386 → 26.2 |
-| 16 MB, Chinese | 134,323 → 10.8 | 71,057 → 7.16 | 143,191 → 7.57 | 70,909 → 7.04 | 63,286 → 60.1 | 37,672 → 29.2 | 534,746 → 45.9 | 284,138 → 31.9 |
-| 16 MB, joined emoji | 93,611 → 41 | 51,333 → 17.4 | 93,483 → 27.2 | 50,937 → 17.1 | 112,745 → 86.8 | 66,570 → 49.1 | 393,940 → 147 | 207,696 → 72 |
+| 1 MB, plain | 35.4 → 2.69 | 31.4 → 1.08 | 34.9 → 2.34 | 31.5 → 1.2 | 5,948 → 10.6 | 3,868 → 5.04 | 407 → 18.3 | 274 → 5.79 |
+| 1 MB, tabs | 3,390 → 4.23 | 2,044 → 2.25 | 3,306 → 4.14 | 2,039 → 2.45 | 7,164 → 7.54 | 4,067 → 5.12 | 13,892 → 20.7 | 8,353 → 8.04 |
+| 1 MB, accents | 5,766 → 2.86 | 3,149 → 3.29 | 5,867 → 2.6 | 3,146 → 3.45 | 6,325 → 6.77 | 4,251 → 5.12 | 23,083 → 15.3 | 12,736 → 10.3 |
+| 1 MB, Chinese | 7,231 → 3 | 4,410 → 3.54 | 7,105 → 2.97 | 4,409 → 3.87 | 3,479 → 30.1 | 2,551 → 22.2 | 29,294 → 17.3 | 17,662 → 11.2 |
+| 1 MB, joined emoji | 5,451 → 23.3 | 3,200 → 12.4 | 5,346 → 23 | 3,191 → 12.7 | 7,103 → 6.95 | 4,364 → 5.04 | 23,647 → 99 | 12,857 → 28.8 |
+| 16 MB, plain | 1,296 → 7.26 | 496 → 1.08 | 1,414 → 9.97 | 495 → 1.12 | 111,202 → 127 | 61,658 → 51.9 | 10,244 → 67.9 | 4,335 → 6.75 |
+| 16 MB, tabs | 67,619 → 26.1 | 32,832 → 2.25 | 68,230 → 25.2 | 32,730 → 2.33 | 102,406 → 106 | 62,223 → 52 | 267,965 → 135 | 133,498 → 8.29 |
+| 16 MB, accents | 99,035 → 7.82 | 50,454 → 3.45 | 100,952 → 7 | 50,445 → 3.66 | 106,558 → 98 | 63,762 → 51 | 390,114 → 50.5 | 204,386 → 11.1 |
+| 16 MB, Chinese | 134,323 → 10.8 | 71,057 → 4.75 | 143,191 → 7.57 | 70,909 → 5.04 | 63,286 → 60.1 | 37,672 → 29.9 | 534,746 → 45.9 | 284,138 → 14.1 |
+| 16 MB, joined emoji | 93,611 → 41 | 51,333 → 12.3 | 93,483 → 27.2 | 50,937 → 12.5 | 112,745 → 86.8 | 66,570 → 51.8 | 393,940 → 147 | 207,696 → 29.6 |
 
 The first look at a line, one walk for the ruler, ms on Linux and Mac: 1 MB plain 0.176 and 0.112, 16 MB plain 3.41 and 1.61, 16 MB of joined emoji 80.9 and 49.1.
 
@@ -310,7 +324,30 @@ folds: lines that are hidden ─────────────────
 - **The tree** has one item for each run of lines with equal numbers of rows. So the n-th row and the row of a line take log time, also with a million lines.
 - **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
+- **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. Three panes with 108,251 lines each, M4: 18 ms on the main thread for a frame before, 5 now, and 5 without wrap.
 - The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
+
+A million lines, 48.9 MB, one pane, `times view`, us, median / slowest 1%. M4: as above, middle one of three runs. EPYC 9645: shared, one run:
+
+| What | M4, no wrap | M4, wrap | EPYC, no wrap | EPYC, wrap |
+|---|---:|---:|---:|---:|
+| Scroll by 3 rows | 0.7 / 0.9 | 1 / 1.6 | 0.7 / 1.6 | 1.1 / 2.3 |
+| A key, text and pane | 2.9 / 4.5 | 7 / 10 | 4.1 / 16 | 11 / 32 |
+| Describe a frame | 51 / 65 | 60 / 84 | 83 / 147 | 109 / 200 |
+| Another width: the event | - | 29 / 45 | - | 68 / 123 |
+| Until all rows are counted | - | 67,000 / 155,000 | - | 142,000 |
+| One line of 16 MB: a key | - | 46 / 55 | - | 65 |
+| One line of 16 MB: describe a frame | - | 410 / 468 | - | 492 |
+
+In a window, M4, 60 Hz, three panes with 108,251 lines each, two runs with and two without wrap, taking turns:
+
+| What | No wrap | Wrap |
+|---|---:|---:|
+| Single keys, event to screen, p50 | 33.6, 34.2 ms | 33.2, 33.8 ms |
+| Fast typing, p50 / p99 | 34.8, 35.1 / 43.5, 43.2 ms | 35.5, 35.5 / 43.5, 43.5 ms |
+| Steady scroll: refreshes missed | 1 and 0 of 234 | 0 and 1 of 234 |
+| Fling: refreshes missed | 0 and 0 of 234 | 0 and 0 of 234 |
+| Steady scroll: main thread for a frame, p50 / p99 | 1.5 / 2.2 ms | 1.7 / 2.6 ms |
 
 ### Mouse
 
@@ -322,14 +359,14 @@ Held outside of the text the mouse pulls at it: 60 points a second at the edge, 
 
 A chat has hundreds of texts in one scroll view. `block` draws one of them in a box of its full height, but only the part on screen is described. The app asks for the heights (`height_for`), places the blocks, and tells each pane its part (`show_part`). The pane never scrolls by itself: `wants` says how far a key or a drag went past the edge.
 
-500 blocks of 60 lines, 700 points wide, wrapped, Linux, AMD EPYC 9645, shared, `times blocks`, us, two runs (the machine was busier in the second):
+500 blocks of 60 lines, 700 points wide, wrapped, Linux, AMD EPYC 9645, shared, `times blocks`, us, two runs (the machine was busier in the second); M4 as below, three runs:
 
-| What | Median | Slowest 1% |
-|---|---:|---:|
-| A chunk in the last block, its colors, heights and places of all | 146, 265 | 241, 379 |
-| Scroll: heights and places of all | 109, 195 | 170, 248 |
-| Another width: all rows counted anew | 1,255, 2,141 | 1,462, 2,231 |
-| Describe a frame of one block | 96 | 179 |
+| What | Median | Slowest 1% | M4, median | Slowest 1% |
+|---|---:|---:|---:|---:|
+| A chunk in the last block, its colors, heights and places of all | 146, 265 | 241, 379 | 89 | 99 |
+| Scroll: heights and places of all | 109, 195 | 170, 248 | 65 | 74 |
+| Another width: all rows counted anew | 1,255, 2,141 | 1,462, 2,231 | 841 | 860 |
+| Describe a frame of one block | 96 | 179 | 29 | 44 |
 
 An app with thousands of blocks keeps their heights and asks only for those that changed.
 
@@ -343,22 +380,23 @@ click on a sign ──> Code.find_blocks, in steps ──> Fold: line, last line
 - **Brackets** in strings, comments and plain text between tags do not count: the tokens tell. All kinds of brackets count as one, so `(]` is a pair. In a line over 4 KB they start no block.
 - **Nothing waits for a long search.** The end of a block, all blocks and the other bracket of a pair are looked for in steps, by `Pane.work`, and only in lines whose colors are sure. A sign needs only the lines on screen and 8 more.
 - **One fold is inside of another or beside it,** never across. Closing one that crosses another opens that one.
+- **In another language** the search for folds and pairs starts anew: `Code.round` tells, as the text stays the same.
 - **What opens a fold:** a click on the sign or on the dots, a key that moves the caret into it, `show_range` for a hit in it, an edit of a line in it. Closing one moves a caret in it to the end of the line that stays.
 - Folded text is still text: it is copied, searched and lexed.
 - `Look.guides` draws a line in the indent each so many columns. The app chooses the number: the view does not guess the indent of a file.
 
-1M lines, 48.7 MB, Linux, AMD EPYC 9645, shared, `times folds`, us:
+1M lines, 48.7 MB, Linux, AMD EPYC 9645, shared, `times folds`, us; M4: MacBook Air on AC power, Low Power Mode off, middle one of three runs:
 
-| What | Median | Slowest 1% |
-|---|---:|---:|
-| Describe a frame of one pane, 480 x 900 | 110 | 198 |
-| The same with signs and guide lines | 155 | 254 |
-| Fold or open a block | 24 | 141 |
-| A block that holds all lines: one step | 751 | 1,681 |
-| The same, until it is folded | 146,000 | 257,000 |
-| All blocks: one step, the last one | 786, 3,666 | 1,135, 4,561 |
-| All blocks, until they are folded | 159,000 | 171,000 |
-| The other bracket, a million lines away: one step | 535 | 774 |
+| What | Median | Slowest 1% | M4, median | Slowest 1% |
+|---|---:|---:|---:|---:|
+| Describe a frame of one pane, 480 x 900 | 110 | 198 | 78 | 87 |
+| The same with signs and guide lines | 155 | 254 | 104 | 113 |
+| Fold or open a block | 24 | 141 | 16 | 58 |
+| A block that holds all lines: one step | 751 | 1,681 | 347 | 590 |
+| The same, until it is folded | 146,000 | 257,000 | 66,000 | 107,000 |
+| All blocks: one step, the last one | 786, 3,666 | 1,135, 4,561 | 357, 1,286 | 436, 1,370 |
+| All blocks, until they are folded | 159,000 | 171,000 | 69,000 | 72,000 |
+| The other bracket, a million lines away: one step | 535 | 774 | 203 | 225 |
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
 
@@ -397,6 +435,8 @@ change ──> pages near it are not searched again ─────────�
 | Pattern `a\|a.*\x01`, made to be slow | 2,164,284 | 736 us | 552 us | 1.2 ms | 403 ms | 262 us |
 | `return` in one line of 16 MB | 45,660 | 67 us | 362 us | 509 us | 5.9 ms | 11 us |
 | Pattern `\w+\(` in one line of 16 MB | 165,909 | 307 us | 60 us | 303 us | 27 ms | 17 ms, in steps |
+
+On the M4 (AC power, Low Power Mode off, middle one of three runs) all of it takes: a word that is not there 3.3 ms, `return` 7.4, `e` 28, pattern `return` 23, `\w+\(` 90, the slow one 170. One step: 0.05 to 0.6 ms, the slowest 1% under 0.7.
 
 "A new search" is `Find.set`: it reads the pattern and frees the old hits. Four million hits take 33 MB, `return` 1.3 MB.
 
@@ -510,7 +550,20 @@ After opening, microseconds, median and slowest 1% (3,000 edits, highest of thre
 - Hostile patches, one run: 200,000 header lines without a hunk (3.6 MB) 85 ms and 177 MB; 200,000 files with one changed line each 0.7 s and 758 MB.
 - The largest real patch we made, Blood 0.0.20 to 0.0.28: 149 MB, 6,556 files, 2.9 million lines. Read whole or in pieces of 64 KB in 0.27 to 0.40 s, in pieces of 100 bytes in 0.62 to 0.79 s. Peak memory 373 MB whole, with the patch itself in it, and 403 MB in pieces. Added and removed lines equal git's own count.
 
-Not measured: Mac. Memory of the rows and times on the Mac: see "Diff view".
+MacBook Air M4, AC power, Low Power Mode off, three runs, the middle one. `compare`, milliseconds:
+
+| Text | `compare` | Blood's `diff` |
+|---|---:|---:|
+| 100,000 lines, 3 changed | 0.12 | 0.1 |
+| 100,000 lines, 10,000 of them other code | 1.9 | 1.2 |
+| 1,000,000 lines (50 MB), 1,000 changes | 9 | 48 |
+| 1,000,000 lines, a blank added to 30% | 130 | 61 |
+| 500,000 lines, each one changed | 27 | 17 |
+| Noise: 300,000 lines of 31 kinds | 82 | 8.6 |
+
+One run there: a key at a random line of the million 8 us, slowest 1% 12; 60 rows from anywhere 0.3; `marks` of two lines of 4,000 random bytes 0.5 to 0.6 ms; 200,000 header lines without a hunk 72 ms, 200,000 files with one changed line 96 ms.
+
+Memory of the rows: see "Diff view".
 
 ## Diff view
 
@@ -543,21 +596,21 @@ Taken from others, as ideas: fold bars that open from both ends and heads that s
 
 ### Measured without a window
 
-Work, description and layout of a frame of 1440 x 900 points, no graphics. `bench/times changes`, three runs, the median of their medians and of their slowest, milliseconds. M4: MacBook on power, Low Power Mode off, 31 Dec 2026, before the last changes (line breaks, room for numbers, places between files). EPYC 9645 (shared) with other work on it, after them:
+Work, description and layout of a frame of 1440 x 900 points, no graphics. `bench/times changes`, three runs, the median of their medians and of their slowest, milliseconds. M4: MacBook on power, Low Power Mode off. EPYC 9645: shared, with other work on it. 31 Dec 2026:
 
 | What | M4 | EPYC 9645 |
 |---|---:|---:|
 | 10,000 lines, a word more in each: two texts to the first picture | 1.1 / 1.1 | 2.1 / 3.1 |
 | 10,000 lines in turned order: the same | 2.0 / 2.2 | 4.2 / 5.1 |
 | The 30 frames after that, 30 lines further each time | 0.2 / 0.3 | 0.4 / 0.9 |
-| 1,000,000 lines, one of 20 changed, nothing folded: compare | 132 / 136 | 223 / 289 |
-| In it: a frame at a far place | 0.10 / 0.14 | 0.21 / 0.34 |
+| 1,000,000 lines, one of 20 changed, nothing folded: compare | 105 / 108 | 223 / 289 |
+| In it: a frame at a far place | 0.11 / 0.14 | 0.21 / 0.34 |
 | Patch of 1,000 files, 15 MB: first picture | 0.5 / 0.5 | 0.9 / 0.9 |
 | A frame that also reads 128 KB of it | 0.3 / 0.5 | 0.6 / 1.2 |
 | A frame at a far place in it | 0.2 / 0.3 | 0.5 / 0.7 |
-| Close or open one file | 0.07 / 0.08 | 0.1 / 0.2 |
+| Close or open one file | 0.08 / 0.09 | 0.1 / 0.2 |
 | The other layout for all of them | 2.0 / 2.1 | 5.8 / 6.2 |
-| A piece of 20 bytes, colors and frame, reader in the middle | 0.07 / 0.09 | 0.1 / 0.6 |
+| A piece of 20 bytes, colors and frame, reader in the middle | 0.07 / 0.08 | 0.1 / 0.6 |
 
 The first two rows are side by side; "slowest" is of 15 openings. In 3,000 pieces of 20 bytes no line on screen moved.
 
@@ -569,7 +622,7 @@ The first two rows are side by side; "slowest" is of 15 openings. In 3,000 piece
 
 ### Measured with graphics
 
-MacBook with M4, on power, Low Power Mode off, 60 Hz. Before the last changes, as above.
+MacBook with M4, on power, Low Power Mode off, 60 Hz. Before the last changes of the diff view (line breaks, room for numbers, places between files); not measured again with these texts.
 
 `demo --diff-time`, no window, each frame waits for the graphics system. Median / slowest 1% of 250 frames, milliseconds, middle one of three runs for the first column, one run for the second:
 
@@ -605,14 +658,14 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **A theme needs only two colors.** `Theme.plain` mixes all parts from the ground and the text color. The themes of the core and of both add-ons start there and set what they know.
 - **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
-- No view uses yet: marks for find, pairs of brackets, errors and warnings. The theme has them, so themes need no second version later.
+- No view uses yet: errors and warnings. The theme has them, so themes need no second version later.
 - **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower.
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
 
 Zed's own fields that we have no place for are left out: more players, the look of the window, terminal colors.
 
-| Program with one code view, Linux | Bytes |
+| Program with one code view, Linux, when themes came | Bytes |
 |---|---:|
 | Before themes | 2,590,352 |
 | Now, no add-on | 2,592,392 |
@@ -627,7 +680,7 @@ Zed's own fields that we have no place for are left out: more players, the look 
 | Describe and lay out the next frame, three panes | 442 to 445 |
 | The same frame while nothing changes | 305 to 314 |
 
-Not measured: the time to the screen. This machine has only a software GPU, and no window was opened.
+On the M4 with graphics, 108,251 lines open, 250 switches, 3 runs: 2.4 ms for the first frame with another theme, slowest 1% 3.1. A frame in which nothing changes takes 2.2.
 
 The richer view costs a little. One pane of 900 x 700 that scrolls, time to describe and lay out a frame, 10 runs of 3,500 frames each, taking turns with the version before: the fastest tenth of the frames went from 48.3 to 49.0 us (median of the runs). The medians swung from 51 to 72 us before and from 52 to 78 us now, because of other work on the machine, and say nothing. An earlier build of this version, on a calmer machine, had medians of 54.1 us against 52.6.
 
@@ -637,30 +690,32 @@ Not built: text from an input method while it is composed (Chinese, Japanese), c
 
 ## Measured
 
-Microseconds, median, TypeScript, the build before rulers, rests and the new store of states and the one with them taking turns, 31 Dec 2026. Linux: AMD EPYC 9645, shared, with other work on it, 11 runs each. Mac: MacBook Air M4, AC power, Low Power Mode off, macOS 27.0.1, 3 runs each, **with an earlier store of states that was slower on Linux; not measured again since.** Blood 0.0.28. The program is `bench/times`.
+Microseconds, median, TypeScript, the build before rulers, rests and the new store of states and the one with them taking turns, 31 Dec 2026. Linux: AMD EPYC 9645, shared, with other work on it, 11 runs each. Mac: MacBook Air M4, AC power, Low Power Mode off, macOS 27.0.1, 3 runs each; "now" there is the version with wrap, find and folds. Blood 0.0.28. The program is `bench/times`.
 
 | What | Linux, before | Now | Mac, before | Now |
 |---|---:|---:|---:|---:|
 | Chunk of 20 bytes to colors, 100k lines | 1.38 | 1.38 | 0.58 | 0.62 |
-| Key at a random place to colors, 10k lines | 3.45 | 3.63 | 1.7 | 1.79 |
+| Key at a random place to colors, 10k lines | 3.45 | 3.63 | 1.7 | 1.75 |
 | The same, 100k lines | 4.37 | 4.51 | 1.95 | 2.04 |
-| Open and color all, 10k lines | 3,495 | 3,537 | 1,736 | 1,750 |
-| The same, 100k lines | 34,561 | 34,262 | 16,865 | 17,383 |
-| The same, 1M lines | 329,881 | 345,666 | 160,377 | 166,205 |
-| 1M lines: open only | 1,985 | 1,956 | 1,526 | 1,526 |
-| 1M lines: first colors of a far screen | 368 | 349 | 8.83 | 9.62 |
-| Backtick in line 3 of 100k: screen right | 229 | 232 | 147 | 145 |
-| The same: slowest step | 436 | 453 | 175 | 173 |
-| The same: whole file | 31,676 | 34,819 | 16,518 | 16,947 |
-| 10k lines: the pane follows one scroll event | 0.04 | 1.05 | 0.00 | 0.7 |
-| 10k lines: a key, text and pane without colors | 2.13 | 3.85 | 1.16 | 2.75 |
-| 10k lines: describe a frame of one pane | 68.1 | 69 | 38.1 | 38.5 |
-| 1 MB line: open and color | 4,810 | 5,873 | 2,531 | 3,067 |
-| 1 MB line: key in the middle | 4,909 | 77.9 | 2,496 | 32 |
-| 1 MB line: slowest step | 709 | 55 | 266 | 28.8 |
-| 100 KB line streamed: one chunk | 134 | 18.6 | 82.2 | 11.4 |
+| Open and color all, 10k lines | 3,495 | 3,537 | 1,736 | 1,731 |
+| The same, 100k lines | 34,561 | 34,262 | 16,865 | 17,137 |
+| The same, 1M lines | 329,881 | 345,666 | 160,377 | 162,746 |
+| 1M lines: open only | 1,985 | 1,956 | 1,526 | 1,523 |
+| 1M lines: first colors of a far screen | 368 | 349 | 8.83 | 8.79 |
+| Backtick in line 3 of 100k: screen right | 229 | 232 | 147 | 147 |
+| The same: slowest step | 436 | 453 | 175 | 182 |
+| The same: whole file | 31,676 | 34,819 | 16,518 | 17,180 |
+| 10k lines: the pane follows one scroll event | 0.04 | 1.05 | 0.00 | 0.75 |
+| 10k lines: a key, text and pane without colors | 2.13 | 3.85 | 1.16 | 2.87 |
+| 10k lines: describe a frame of one pane | 68.1 | 69 | 38.1 | 39.3 |
+| 1 MB line: open and color | 4,810 | 5,873 | 2,531 | 3,225 |
+| 1 MB line: key in the middle | 4,909 | 77.9 | 2,496 | 33.5 |
+| 1 MB line: slowest step | 709 | 55 | 266 | 30 |
+| 100 KB line streamed: one chunk | 134 | 18.6 | 82.2 | 12.1 |
 
-What got slower: the pane checks its numbers and its place on each event, also in files without a long line. That takes up to 2 us, against 65 to 95 us for a frame. A 1 MB line takes a fifth to a third longer to open, for the rests. A whole file on Linux: no difference that can be told from noise. 10,000 and 100,000 lines, 400 runs in each round: the fastest runs differ by -3 to +2%. A million lines, one run a round: 292 and 293 ms in the last 5 rounds, with the machine calmer, 5% apart over all 11. The Mac numbers show 1 to 4%, from the earlier store.
+What got slower: the pane checks its numbers and its place on each event, also in files without a long line. That takes up to 2 us, against 65 to 95 us for a frame. A 1 MB line takes a fifth to a third longer to open, for the rests. A whole file on Linux: no difference that can be told from noise. 10,000 and 100,000 lines, 400 runs in each round: the fastest runs differ by -3 to +2%. A million lines, one run a round: 292 and 293 ms in the last 5 rounds, with the machine calmer, 5% apart over all 11. 
+
+Wrap, find and folds came later. On the M4, old and new version taking turns, 3 rounds: a whole file takes 3% longer (400 runs in each round: 1,671 and 1,722 us in the median, the fastest 1,651 and 1,708), a scroll event 0.7 and 0.75 us, a key in text and pane 2.75 and 2.87. The lexers are the same code, and with the old loop around them it was as slow, so we do not know the cause; the program is larger. On the EPYC there is no difference that can be told from noise in files of 10,000 and 100,000 lines. A million lines took 266 to 284 ms before and 315 to 331 now, one run a round and the new one always second; on the M4 it is 3%.
 
 Headless frame on the Mac, three panes, 1440 x 900 at 2x: 2.2 to 2.4 ms, slowest 1% 2.7 to 4.6 ms. Describe and lay out is 0.06 to 0.11 ms of it.
 
@@ -785,9 +840,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 215 pass, on Linux and on the Mac |
+| `tools/test.sh` | 274 pass on Linux. 271 of them were there for the last run on the Mac: all pass |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
-| `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. Not run on the Mac |
+| `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up; each of these fails the gate. |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
 | Patches of real changes, by a program that is not in this repo | 2,496 changed files from Pierre's history and 1,974 from Blood's: `git apply` gives the right file for all |
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |

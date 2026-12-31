@@ -92,6 +92,8 @@ list_top += pane.wants()                                 // a key or a drag went
 
 The wheel goes on to your scroll view, a turn sideways stays in the block. The full example, with an answer that arrives: [demo/chat.blood](demo/chat.blood).
 
+![An answer with three code blocks, each with a button that copies it](docs/chat.png)
+
 ## Find
 
 `monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of 0.1 to 2 ms, and what is on screen comes first.
