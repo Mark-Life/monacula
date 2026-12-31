@@ -70,7 +70,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 
 Packages name each other without a folder: Blood refuses a package from outside whose `package.blood` has a path in it, and finds the others in `workspace.blood`. Blood takes only the folder of a package, so each has a copy of its licenses. `bun tools/release.ts` checks both.
 
-A window has one part that knows time and the system: `run` of `monacula.window`. `Page` and `Changes` have the same calls: `put`, `draw`, `on`, `turn`. Only `turn` sees the window, so all else can be tested without one. `run` opens the window and gives the focus before its first turn: `ui` draws and then reads keys in one turn, so with a slow first frame all keys typed until then would be lost. `diff-window` is apart from `window`, or an app that only shows a file would fetch the packages for diffs too.
+A window has one part that knows time and the system: `run` of `monacula.window`. `Page` and `Changes` have the same calls: `put`, `draw`, `on`, `turn`. Only `turn` sees the window, so all else can be tested without one. So the clipboard has to wait for it, and all events that come after a copy or a paste wait too: a cut, a paste and letters of one slow moment keep their order. `run` opens the window and gives the focus before its first turn: `ui` draws and then reads keys in one turn, so with a slow first frame all keys typed until then would be lost. `diff-window` is apart from `window`, or an app that only shows a file would fetch the packages for diffs too.
 
 ## Main types
 

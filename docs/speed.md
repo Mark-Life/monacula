@@ -373,11 +373,11 @@ A project outside of this repository that shows a file in a window, as in the [R
 
 | Project | Packages fetched, with those of `ui` | Program |
 |---|---:|---:|
-| [show](../examples/show/README.md) | 21 | 3,335,112 bytes |
+| [show](../examples/show/README.md) | 21 | 3,333,888 bytes |
 | The same; `languages`, `themes`, `lsp` and `diff` are in `package.blood` and not used | 25 | the same file, byte for byte |
-| The same, with all 192 languages | 22 | 4,351,560 bytes |
-| The same, with all 71 themes to choose from | 22 | 3,376,456 bytes |
-| [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,291,088 bytes |
+| The same, with all 192 languages | 22 | 4,380,224 bytes |
+| The same, with all 71 themes to choose from | 22 | 3,375,168 bytes |
+| [print](../examples/print/README.md): colors only, no `ui` | 5 | 1,293,992 bytes |
 
 ## How it is measured
 

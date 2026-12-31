@@ -39,7 +39,16 @@ The README itself keeps `branch: "main"`: its program and its packages are then 
 blood pkg add github:Mark-Life/monacula@v0.1.0 --path=rich --name=monacula.rich
 ```
 
-This writes the package and its address into `package.blood`. @@
+This writes the package and its address into `package.blood`. It works so for all packages without a window; three need more words:
+
+| Package | Add |
+|---|---|
+| `files` | `--caps Clock,Fs,Random,Scheduler --allow-ffi` |
+| `lsp-run` | `--caps Env,Fs,Process,Scheduler` |
+| `rich-copy` | `--allow-ffi` |
+
+For `view`, `editor`, `host`, `window`, `diff-view`, `diff-window` and `hints` the command of Blood 0.0.28 is refused, also with `--allow-ffi`: they need `ui`, which has to be allowed too. Write them into `package.blood` by hand, with `ui`, as in the [README](../README.md#five-minute-start) or in the `package.blood` of an [example](../examples).
+
 Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
 
 Each package brings its own `LICENSE`. `colors`, `languages` and `themes` hold work of others: they bring `NOTICE` and `licenses/` too. Whoever hands on a program with them hands on these files as well.
