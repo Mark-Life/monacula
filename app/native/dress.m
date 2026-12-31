@@ -24,16 +24,25 @@ static NSView *text_view(NSView *v) {
     return nil;
 }
 
-// Once for each change. `path`: empty for a text without a file.
+// The icon comes from the disk, and it would hold up the first picture of the window: so a moment later.
+static void give_icon(NSWindow *w) {
+    NSURL *file = w.representedURL;
+    if (!file) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:file.path];
+        dispatch_async(dispatch_get_main_queue(), ^{ if ([w.representedURL isEqual:file]) [w standardWindowButton:NSWindowDocumentIconButton].image = icon; });
+    });
+}
+
+// Once for each change, the first time before the window is seen. `path`: empty for a text without a file.
 void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed) {
     @autoreleasepool {
         NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
         if (!w) return;
+        NSURL *file = n ? [NSURL fileURLWithPath:[[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding] ?: @"" isDirectory:NO] : nil;
         w.titleVisibility = NSWindowTitleVisible;
         w.documentEdited = changed != 0;
-        w.representedURL = n ? [NSURL fileURLWithPath:[[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding] ?: @""] : nil;
-        // The second window of an app came without a picture.
-        if (n) [w standardWindowButton:NSWindowDocumentIconButton].image = [NSWorkspace.sharedWorkspace iconForFile:w.representedURL.path];
+        if (file != w.representedURL && ![file isEqual:w.representedURL]) { w.representedURL = file; give_icon(w); }
         NSView *v = text_view(w.contentView);
         if (!v || v.registeredDraggedTypes.count) return;
         class_addMethod(v.class, @selector(draggingEntered:), (IMP)entered, "Q@:@");
