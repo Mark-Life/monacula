@@ -1,6 +1,6 @@
 #!/bin/sh
 # app/check.sh PROGRAM [PNG]: does the app save what is typed, just that, and lose nothing? In a window on Linux.
-# Starts an X server of its own, as tools/window.sh does, and needs the same programs.
+# Starts an X server of its own, as tools/window.sh does, and needs the same programs, and Clang.
 set -eu
 app=$(realpath "$1") png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/app-check/$$
@@ -37,7 +37,7 @@ want() {
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$(brief "$2")', found '$(brief "$3")'"; bad=$((bad + 1)); fi
 }
 # `ui` 0.0.28 writes the old name of a window wrong when it is not ASCII, so the new one is read.
-titles() { for w in $(xdotool search --onlyvisible --name '^(.* )?(one.ts|two.md|three.txt|Untitled)$' 2>/dev/null); do xprop -id "$w" -f _NET_WM_NAME 8u ' $0\n' _NET_WM_NAME | sed 's/.*"\(.*\)"/\1/'; done | sort | tr '\n' ' '; }
+titles() { for w in $(xdotool search --onlyvisible --name '^(.* )?(one.ts|two.md|three.txt|slow.txt|well.txt|Untitled)$' 2>/dev/null); do xprop -id "$w" -f _NET_WM_NAME 8u ' $0\n' _NET_WM_NAME | sed 's/.*"\(.*\)"/\1/'; done | sort | tr '\n' ' '; }
 # The close button of openbox stands at the right end of its bar, above our window.
 shut() { xdotool mousemove --window "$id" -- 950 -10; xdotool click 1; sleep 1; }
 # Sets `end`.
@@ -106,6 +106,23 @@ type ' x'; sleep 0.2; before=$(ls "$work/state/drafts" | wc -l); keys ctrl+s; sl
 keys ctrl+q; ends; want 'and it ends' 'ended well' "$end"
 want 'no draft is left' '' "$(find "$work/state/drafts" -type f -size +0 -name '*.draft')"
 want 'a wrong name: no window, a message' "monacula: $work/none: There is no such file." "$("$app" "$work/none" 2>&1 || true)"
+
+# A disk that hangs: all calls for a path with /far/ in it wait while the flag is there.
+"${BLOOD_CC:-clang}" -shared -fPIC -o "$work/hang.so" "$(dirname "$0")/hang.c"
+export HANG_FLAG="$work/flag" HANG_PATH=/far/
+far() { LD_PRELOAD="$work/hang.so" "$app" "$@" >"$work/app.log" 2>&1 & run=$!; }
+mkdir "$work/far"; echo slow >"$work/far/slow.txt"; echo well >"$work/well.txt"
+far "$work/far/slow.txt" "$work/well.txt"
+window slow.txt; window well.txt; type 'B '; touch "$HANG_FLAG"
+window slow.txt; type 'A '; sleep 2
+kill -9 $run; wait $run 2>/dev/null || true
+far "$work/well.txt"
+window slow.txt; window well.txt; keys ctrl+a; want 'one file hangs: the draft of another comes' 'B well' "$(copied)"
+keys ctrl+s; want 'and that one is saved' 'B well' "$(until_same "$work/well.txt" 'B well')"
+window slow.txt; keys ctrl+a; want 'the draft of the hanging one comes too' 'A slow' "$(copied)"
+rm "$HANG_FLAG"; keys ctrl+s; want 'the disk answers again: saved' 'A slow' "$(until_same "$work/far/slow.txt" 'A slow')"
+shut; window well.txt; shut; ends; want 'and it ends well' 'ended well' "$end"
+
 mkfifo "$work/pipe"
 want 'a pipe does not hold it up' "monacula: $work/pipe: This is a device or a pipe, not a file." "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
 want 'a device does not either' 'monacula: /dev/zero: This is a device or a pipe, not a file.' "$(timeout 10 "$app" /dev/zero 2>&1 || true)"

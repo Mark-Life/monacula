@@ -3,9 +3,10 @@ namespace monacula.app
 
 pub linear struct Store {
     disk: Disk
-    /// None until the first frame, or when the system gives no thread.
+    /// None until the first frame, or while the system gives no thread.
     keeper: Option<monacula.files.Keeper>
-    tried: bool = false
+    /// When to ask again for the threads. 0: nobody has asked yet.
+    again: u64 = 0
 }
 
 pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None } }
@@ -19,10 +20,11 @@ priv const AT_ONCE: u64 = 1_000_000
 priv const SOON: u64 = 10_000_000
 priv const LATER: u64 = 250_000_000
 
-/// After the first frame. `dir` is None when there is no place for it.
+/// Each turn after the first frame. `dir` is empty when there is no place for drafts.
 pub fn Store.start(mut x: Store, dir: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, monacula.files.Extras } {
-    if x.keeper is .Some(_) || x.tried || dir.is_empty() { return }
-    x.tried = true
+    let now = std.perf.now_ns()
+    if x.keeper is .Some(_) || now < x.again { return }
+    x.again = now + QUIT_AFTER
     match move std.mem.replace(mut x.keeper, monacula.files.Keeper.start(dir, monacula.files.Pace {})) { .Some(k) => { let _ = k.finish() }, .None => () }
 }
 
@@ -34,30 +36,46 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
         for n in k.news() { if s.learn(k, n, now) { changed = true } }
         for i in 0..s.docs.len() { guard(mut s.docs[i], k, now, s.quitting is .Some(_)) }
         loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
-    }
+    } else if x.again > 0 { for i in 0..s.docs.len() { if s.docs[i].unkept.is_empty() { s.docs[i].unkept = NO_THREAD; changed = true } } }
     for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
     for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
     if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     if s.leave(now) { changed = true }
+    if s.post() { changed = true }
     changed
 }
 
 priv fn guard(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool) needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
     if d.loading { return }
-    if d.guard.is_empty() { d.give_guard(k.guard(d.header(), d.code.text()), now) }
+    if d.guard.is_empty() { d.give_guard(k.guard(d.header(), d.code.text()), now); d.unkept = "" }
     k.keep(mut d.guard[0], d.code.text(), now, all && (d.changed || d.unsure))
 }
 
-/// Saves go one after the other, so one that hangs holds up those behind it. The drafts do not wait for it.
+/// Does the disk answer? Saves go one after the other, so one that hangs holds up those behind it. The drafts do not wait for it.
 priv fn waits(mut d: Doc, now: u64) -> bool {
-    if !(d.saving is .Some(x) && now > x.since + SLOW) || d.note == NO_ANSWER { return false }
-    d.note = NO_ANSWER
-    true
+    let slow = d.saving is .Some(x) && now > x.since + SLOW
+    let late = d.guard.len() > 0 && d.guard[0].waited(now) > SLOW
+    let news = slow != d.slow || late != d.late
+    d.slow = slow
+    d.late = late
+    news
 }
 
 priv const SLOW: u64 = 3_000_000_000
-const NO_ANSWER: str = "Not saved yet: the disk does not answer. Your text is in a draft"
+const SILENT: str = "The disk does not answer."
+const NO_THREAD: str = "The system gives no thread for the drafts. Close some programs."
+
+/// Why there is no draft. The words of the trouble itself are about a file of the user.
+fn why_unkept(t: monacula.files.Trouble) -> str {
+    match t {
+        .Full => "The disk is full."
+        .Denied => "There is no right to write into the folder for drafts."
+        .BadName => "There is no place for drafts: is ${if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }} set?"
+        .Missing | .NoFolder | .Folder | .NoFile | .Exists => "The folder for drafts cannot be made."
+        _ => t.say()
+    }
+}
 
 priv fn look(mut d: Doc, now: u64) -> Option<Ask> {
     if d.looking || d.loading || d.saving is .Some(_) || now < d.looked + LOOK_EACH { return .None }
@@ -103,8 +121,8 @@ fn State.learn(mut s: State, k: monacula.files.Keeper, n: monacula.files.News, n
 priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> bool {
     hear(mut s.docs[i], n, now)
     match n {
-        .Kept { .. } => { let had = s.docs[i].unkept.is_some(); s.docs[i].unkept = .None; return had }
-        .NotKept { trouble, .. } => s.docs[i].unkept = .Some(trouble.clone())
+        .Kept { .. } => { let shown = !s.docs[i].unkept.is_empty() || s.docs[i].slow; s.docs[i].unkept = ""; return shown }
+        .NotKept { trouble, .. } => s.docs[i].unkept = why_unkept(trouble)
         .Saved { .. } => {
             let again = std.mem.replace(mut s.docs[i].again, false)
             if s.docs[i].closing { s.docs[i].closing = false; s.ask_to_close(i) } else if again && s.docs[i].changed { s.save(i) }
@@ -270,25 +288,27 @@ priv fn reread(mut d: Doc, look: monacula.view.Look, move file: Result<monacula.
 fn State.leave(mut s: State, now: u64) -> bool {
     let .Some(since) = s.quitting else { return false }
     let late = now > since + QUIT_AFTER
-    let open = false
+    let (open, lost, names, why): (bool, Vec<u64>, Vec<str>, str) = (false, [], [], "")
     for i in 0..s.docs.len() {
+        if s.losing.contains(s.docs[i].id) { continue }
         if s.docs[i].saving is .Some(_) && !late { open = true }
         if !s.docs[i].changed && !s.docs[i].unsure { continue }
         let kept = s.docs[i].guard.len() > 0 && !s.docs[i].guard[0].is_open()
         if kept { continue }
-        open = true
-        let why: Option<str> = match s.docs[i].unkept { .Some(t) => .Some(t.say()), .None => if late { .Some("The disk does not answer.") } else { .None } }
-        if why is .Some(why) && now > since + SOON {
-            s.quitting = .None
-            s.front = s.docs[i].id
-            s.docs[i].box = [ask_quit(s.docs[i].title(), why)]
-            aim(mut s.docs[i], .Box)
-            s.todo.push(.Front(s.front))
-            return true
-        }
+        let reason = if late && s.docs[i].unkept.is_empty() { SILENT } else { s.docs[i].unkept.clone() }
+        if reason.is_empty() || now <= since + SOON { open = true; continue }
+        lost.push(s.docs[i].id)
+        names.push(s.docs[i].title())
+        if why.is_empty() { why = reason }
     }
-    if !open { s.done = true }
-    false
+    if open { return false }
+    if lost.is_empty() { s.done = true; return false }
+    s.quitting = .None
+    if !lost.contains(s.front) { s.front = lost[0] }
+    if s.place(s.front) is .Some(i) { s.docs[i].box = [ask_quit(names, why)]; aim(mut s.docs[i], .Box) }
+    s.losing = move lost
+    s.todo.push(.Front(s.front))
+    true
 }
 
 /// How long nothing has to be done, in nanoseconds.

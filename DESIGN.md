@@ -85,7 +85,7 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
 | `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
 | `files.Was` | What a file was when it was read or saved: a later look tells if somebody else changed it |
-| `files.Keeper` | Two threads: one keeps drafts, one saves. One for the app, which has to call `finish` |
+| `files.Keeper` | Threads for the disk: one keeps drafts, one saves, one looks at what was left at the start. One for the app, which has to call `finish` |
 | `files.Guard` | What of one text is not on the disk yet. The app keeps one beside each text |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
 | `view.Act`, `Bind`, `Platform` | What a key does, and the tables of macOS and of Linux and Windows |
@@ -758,7 +758,8 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 **Drafts.** A draft is one file that only grows: the whole text, then each change with a check sum. It is written 1 s after the last key, and at the latest 4 s after the first one. A new draft takes over when the changes are longer than twice the text and 1 MB. Only then the old one goes.
 
 - The window's thread copies the changed bytes, a thread of the `Keeper` writes and flushes them.
-- Saves, and all looks at files of the user, are on another thread. So a save on a disk that hangs stops no draft.
+- Saves are on another thread. So a save on a disk that hangs stops no draft.
+- At the start a draft is dropped if its file has the same text. Each such file is looked at on a thread of its own, for 250 ms at most. After that the draft is shown, so a file that hangs hides no other draft, and no save waits for it.
 - A change names the whole text it goes on from. If that one did not reach the disk, the change is refused and the whole text comes next.
 - Paths are kept whole, so a draft finds its file from any folder.
 - A lock on the draft says that its process lives. So a second Monacula leaves it alone, and a kill sets it free.
@@ -769,7 +770,7 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 **What is left**
 
 - **Programs that take no lock,** which is most of them. Beside the file: a change between the last look and the rename is lost. That is the time of two calls to the system. In place: a change while we write and flush the file is lost or mixed with ours.
-- **A disk that hangs.** No news comes from a save on it, `finish` waits for it, and `Ready` at the start too. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true.
+- **A disk that hangs.** No news comes from a save on it, and the saves behind that one wait. `finish` waits for it, and `Ready` at the start can come late or never. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true, and `Guard.waited` tells for how long.
 - A kill does not prove a power cut: after a kill the system still writes what it holds. For that there is a disk in memory which forgets what was not flushed. It knows the rules of flush and rename, not the faults of real drives. No machine lost its power for a test.
 - macOS writes its own time and an empty name into the mark of a downloaded file (`com.apple.quarantine`) when Monacula saves it. The flags and the id stay. A small C program with the same steps keeps all of it. The cause is not known.
 - A disk without locks, as some on a network: a save works, but two at the same time can lose a change or mix a file in place, and what a killed one leaves there stays. A folder for drafts there is refused, and the app is told. No test has such a disk.
@@ -935,12 +936,13 @@ Checks of the parts, from programs that are not in this repo:
 keys, mouse ──> on (state.blood, acts.blood) ──> Todo, Ask ──> the loop (window.blood)
                  no window, no file, no wait                     │
                                                                  ├─ Disk: one thread for each file that is read or looked at
-Doc <── State.keep (keep.blood) <── Answer, News <───────────────┴─ files.Keeper: one thread for drafts, one for saves
+Doc <── State.keep (keep.blood) <── Answer, News <───────────────┴─ files.Keeper: threads for drafts, saves, and what is left from before
 ```
 
-- **No typed letter is lost.** Each change of a text goes to its `files.Guard`, so it is in a draft on the disk at most 5 seconds later. To quit asks nothing: it waits until the drafts are written, and the next start brings the texts back. Only when that fails for 5 seconds, a box asks. To close one window with unsaved text asks: Save, Discard, Cancel.
-- **The thread of the window reads and writes no file.** A disk that hangs stops the texts on it, nothing else. At the end the app waits 2 seconds for its threads, then it goes: the drafts are safe before that.
-- **News never takes the keys.** What comes by itself (not saved, changed outside, a wrong name) stands in a strip above the text with its answers. A box over the text comes only when the user asks for something.
+- **No typed letter is lost.** Each change of a text goes to its `files.Guard`, so it is in a draft on the disk at most 5 seconds later. To quit asks nothing: it waits until the drafts are written, and the next start brings the texts back. When drafts cannot be written, or the disk does not answer for 5 seconds, a box names the texts that would be lost. A yes is only for these. To close one window with unsaved text asks: Save, Discard, Cancel.
+- **The thread of the window reads and writes no file.** A disk that hangs stops the reads and drafts on it, and all saves until it answers. At the end the app waits 2 seconds for its threads, then it goes: before that the drafts are safe, or the user has said yes.
+- **What is not safe stands in the status bar.** If a draft fails or takes over 3 seconds, it says that the last text is only in memory, and why. It speaks of a draft only when there is one. Without a folder for drafts (no `HOME`) files are saved all the same.
+- **News never takes the keys.** What comes by itself (not saved, changed outside, a wrong name) stands in a strip above the text with its answers. Words about files of before wait in `State.notices` until each is read. A box over the text comes only when the user asks for something.
 - **A command first ends the text of an input method.** Letters typed before a new field is there go into its words. The focus moves with the message, so a letter right after Escape is for the text, also when the app was busy.
 - **Changed outside.** Each file is looked at every 2 seconds and when its window comes to the front. Without own text the new one is loaded as one step of undo: only the lines that differ change, so caret and scroll stay. With own text the user picks: keep mine, load theirs, compare. Until then nothing is saved. To load theirs is one step of undo too. The answer of a look counts only if the file was not read or saved meanwhile (`Doc.turn`).
 - **Opened again,** a file comes to the front. Its unsaved text stays.
@@ -956,7 +958,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
 - **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
 - **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
-- **Limit:** `files` has one thread for saves, so one save that hangs holds up the others. The strip says so, and the texts are in their drafts.
+- **Limit:** `files` has one thread for saves, so one save that hangs holds up the others. The status bar says so. The texts are in their drafts, unless the folder of the drafts is on the same disk.
 
 ## Tests
 

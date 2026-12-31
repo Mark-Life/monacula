@@ -102,7 +102,7 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
     let now = std.perf.now_ns()
     let id = s.docs[i].id
     match x {
-        .Save => { s.docs[i].closing = true; s.save(i) }
+        .Save => if s.docs[i].changed || s.docs[i].unsure { s.docs[i].closing = true; s.save(i) } else { s.close(id) }
         .Discard => s.close(id)
         .SaveAs => s.todo.push(.AskSave(id))
         .OpenWords => if !words.is_empty() { s.ask_open(s.at_home(words)) }
@@ -110,7 +110,7 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
         .Over => s.save_as(i, path, true)
         .AsUtf8 => { set_form(mut s.docs[i], monacula.files.Form { encoding: .Utf8, ending: s.docs[i].form.ending }, now); s.save(i) }
         .Read(e) => { s.docs[i].reread = true; s.asks.push(.Open { path: s.docs[i].path.clone(), encoding: .Some(e) }) }
-        .QuitAnyway => s.done = true
+        .QuitAnyway => { let lost = std.mem.take(mut s.losing); s.quit(now); s.losing = move lost }
         .Act(a) => s.act(id, a)
         _ => answer(mut s.docs[i], look, x, words, now)
     }
@@ -126,11 +126,7 @@ priv fn answer(mut d: Doc, look: monacula.view.Look, x: Does, words: str, now: u
         .Write(e) => set_form(mut d, monacula.files.Form { encoding: e, ending: d.form.ending }, now)
         .End(e) => {
             // A mixed text has its CR in it. In the others only the save knows about them.
-            if d.form.ending == .Mixed {
-                let (cuts, bytes) = turned(d.code.text(), monacula.files.even(d.bytes()))
-                let r = d.editor.replace(mut d.code, mut d.pane, look, move cuts, move bytes)
-                let _ = d.told(r, now)
-            }
+            if d.form.ending == .Mixed { d.become(look, monacula.files.even(d.bytes()), now) }
             set_form(mut d, monacula.files.Form { encoding: d.form.encoding, ending: e }, now)
         }
         .Indent(i) => { d.editor.options.indent = i; d.shown_indent = d.indent() }

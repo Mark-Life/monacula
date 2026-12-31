@@ -214,7 +214,7 @@ let g = k.guard(monacula.files.Header { path: .Some(path.clone()), form: o.form,
 g.changed(change, now)                                  // after each edit
 k.keep(mut g, code.text(), now, false)                  // each turn; g.due() says when it is needed next
 k.save(mut g, code.text(), monacula.files.Order { path: path.clone(), form: g.header().form, was: g.header().was.clone() }, now)
-for n in k.news() { ... g.heard(n, now) }               // Found: a draft of before. Saved, NotSaved, NotKept: tell the user
+for n in k.news() { ... g.heard(n, now) }               // Found: a draft of before. Saved, NotSaved, NotKept: tell the user. No answer for long: g.waited(now)
 k.finish()                                              // waits until all is written
 ```
 

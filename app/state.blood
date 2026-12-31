@@ -35,11 +35,13 @@ pub struct State {
     pub asks: Vec<Ask> = []
     /// Their texts are closed: the drafts can go.
     gone: Vec<monacula.files.Guard> = []
-    /// News for which no window was free.
+    /// News for the user, until each is read. The first one stands in a window: `Doc.notice`.
     notices: Vec<Box> = []
     /// Since then the app wants to end, as soon as all drafts are on the disk.
     pub quitting: Option<u64> = .None
     pub done: bool = false
+    /// The texts that the user was told would be lost. The answer yes is only for these.
+    losing: Vec<u64> = []
     /// The last time that the disk was asked for something.
     stirred: u64 = 0
     /// Files that were asked for and are not here yet.
@@ -127,7 +129,8 @@ fn State.save_as(mut s: State, i: u64, path: str, over: bool) {
 fn State.quit(mut s: State, now: u64) {
     if s.quitting is .Some(_) { return }
     s.quitting = .Some(now)
-    for i in 0..s.docs.len() { s.docs[i].unkept = .None; s.docs[i].box = [] }
+    s.losing = []
+    for i in 0..s.docs.len() { s.docs[i].unkept = ""; s.docs[i].box = [] }
 }
 
 fn State.at_home(s: State, path: str) -> str { if path.starts_with("~/") && !s.home.is_empty() { "${s.home}${path[1..path.len()]}" } else { path.clone() } }
@@ -147,9 +150,14 @@ pub fn State.expect(mut s: State, path: str) {
     let _ = s.put(move d)
 }
 
-/// Words for the user, in a window where there is room.
-fn State.tell_user(mut s: State, move b: Box) {
-    if s.place(s.front) is .Some(i) && s.docs[i].strip.is_empty() { s.docs[i].strip = [move b] } else { s.notices.push(move b) }
+fn State.tell_user(mut s: State, move b: Box) { s.notices.push(move b) }
+
+/// Puts the first notice into the window in front, unless one shows it already. True when it did.
+fn State.post(mut s: State) -> bool {
+    if s.notices.is_empty() || s.docs.any({ d => !d.notice.is_empty() }) { return false }
+    let .Some(i) = s.place(s.front) else { return false }
+    s.docs[i].notice = [s.notices[0].clone()]
+    true
 }
 
 fn State.place(s: State, id: u64) -> Option<u64> {
@@ -313,6 +321,7 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
         .With(_, words) => s.docs[i].search.with = move words
         .PickStrip(_, x) => {
             let b = s.docs[i].strip.try_pop()
+            if b is .None && s.docs[i].notice.try_pop() is .Some(_) { let _ = try s.notices.remove(0) }
             aim(mut s.docs[i], .Text)
             s.does(i, x, match b { .Some(b) => b.path.clone(), .None => "" }, "")
         }
@@ -351,7 +360,8 @@ priv fn State.on_box(mut s: State, i: u64, move m: Msg) {
     }
     let .Some(b) = s.docs[i].box.try_pop() else { return }
     aim(mut s.docs[i], .Text)
-    s.docs[i].closing = false
+    // Saved under a new name first, then it closes.
+    s.docs[i].closing = s.docs[i].closing && does is .Some(.SaveWords) && !b.words.is_empty()
     if does is .Some(x) { s.does(i, x, b.path, b.words) }
 }
 

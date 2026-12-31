@@ -1,0 +1,137 @@
+/// What the user is told when something does not work, and that it is true.
+namespace monacula.app
+
+test "drafts cannot be written: quit names each text that would go, and only these go" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, no) = (t.join("a.txt")?, t.join("file")?)
+        put_file(a, "a")
+        put_file(no, "")
+        let (s, x) = start([a.clone()], "$no/drafts")
+        kind(mut s, FIRST, "b")
+        does(mut s, .Act(FIRST, .New))
+        let second = s.front
+        kind(mut s, second, "no name")
+        assert until(mut s, mut x, { s => s.docs.all({ d => d.words().1 }) })
+        assert s.docs[0].words().0 == "What you typed last is only in memory. The folder for drafts cannot be made."
+        does(mut s, .Quit)
+        assert until(mut s, mut x, { s => s.quitting is .None }) && !s.done && s.front == second
+        assert s.docs[1].box[0].title == "Quit now, and the unsaved texts of \"a.txt\" and \"Untitled\" are lost. The folder for drafts cannot be made."
+        // Typed in another window while the box asks.
+        let third = s.put(Doc.blank())
+        kind(mut s, third, "later")
+        does(mut s, .Pick(second, .QuitAnyway))
+        assert until(mut s, mut x, { s => s.quitting is .None }) && !s.done
+        assert s.docs[2].box[0].title.starts_with("Quit now, and the unsaved text of \"Untitled\" is lost.")
+        does(mut s, .Cancel(third))
+        does(mut s, .Quit)
+        assert until(mut s, mut x, { s => s.quitting is .None }) && s.docs[2].box[0].title.contains("\"a.txt\", \"Untitled\" and \"Untitled\"")
+        does(mut s, .Pick(third, .QuitAnyway))
+        assert until(mut s, mut x, { s => s.done })
+        s.shut(move x)
+    }
+    let many: Vec<str> = []
+    for i in 0..10 { many.push("$i") }
+    assert listed(many) == "\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\" and 3 more"
+}
+
+test "no place for drafts: files are saved all the same, and the words say why" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.txt")?
+        put_file(a, "a")
+        let (s, x) = start([a.clone()], "")
+        kind(mut s, FIRST, "b")
+        assert until(mut s, mut x, { s => s.docs[0].words().1 }) && s.docs[0].words().0.contains("There is no place for drafts")
+        does(mut s, .Act(FIRST, .Save))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == "ba" && !s.docs[0].words().1
+        assert quit(mut s, move x)
+    }
+}
+
+test "each notice is shown until it is read, also when its window goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (s, x) = start([], t.join("drafts")?)
+        s.tell_user(notice("first"))
+        s.tell_user(notice("second"))
+        turn(mut s, mut x)
+        assert said(s.docs[0]) == "first"
+        let other = s.put(Doc { id: 0, path: "/b", code: monacula.code.Code.of(monacula.colors.PLAIN, []) })
+        turn(mut s, mut x)
+        assert s.docs.len() == 1 && said(s.docs[0]) == "first"
+        does(mut s, .PickStrip(other, .Nothing))
+        turn(mut s, mut x)
+        assert said(s.docs[0]) == "second"
+        does(mut s, .PickStrip(other, .Nothing))
+        turn(mut s, mut x)
+        assert said(s.docs[0]).is_empty() && s.notices.is_empty()
+        s.shut(move x)
+    }
+}
+
+test "a text without the right to write: theirs is loaded, and line breaks are made equal" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.txt")?
+        put_file(a, "old\r\nx\n")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        s.docs[0].editor.read_only = true
+        does(mut s, .Act(FIRST, .Ending))
+        does(mut s, .Pick(FIRST, .End(.Lf)))
+        assert text_of(s.docs[0]) == "old\nx\n" && s.docs[0].changed
+        put_file(a, "new text of others")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Changed(_) })
+        does(mut s, .PickStrip(FIRST, .Act(.LoadTheirs)))
+        assert text_of(s.docs[0]) == "new text of others" && !s.docs[0].changed && s.docs[0].editor.read_only
+        kind(mut s, FIRST, "no")
+        assert text_of(s.docs[0]) == "new text of others"
+        assert quit(mut s, move x)
+    }
+}
+
+test "close, save, a path for a new text: saved, and the window goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let n = t.join("n.txt")?
+        let (s, x) = start([], t.join("drafts")?)
+        kind(mut s, FIRST, "text")
+        does(mut s, .Act(FIRST, .Close))
+        does(mut s, .Enter(FIRST))
+        assert s.todo[0] is .AskSave(_)
+        s.todo = []
+        s.ask_for_path(FIRST, true)
+        // Escape: it stays, and a later save does not close it.
+        does(mut s, .Cancel(FIRST))
+        assert !s.docs[0].closing
+        does(mut s, .Act(FIRST, .Close))
+        does(mut s, .Enter(FIRST))
+        s.todo = []
+        s.ask_for_path(FIRST, true)
+        does(mut s, .Words(FIRST, n.clone()))
+        does(mut s, .Enter(FIRST))
+        assert until(mut s, mut x, { s => s.docs.is_empty() }) && file_of(n) == "text"
+        s.shut(move x)
+    }
+}
+
+test "a slow save says that there is a draft only when there is one" {
+    let d = Doc.blank()
+    d.changed = true
+    d.slow = true
+    assert d.words() == ("Not saved yet: the disk does not answer.", false)
+    d.late = true
+    assert d.words() == ("Not saved yet: the disk does not answer. What you typed last is only in memory.", true)
+    d.slow = false
+    assert d.words() == ("What you typed last is only in memory. The disk does not answer.", true)
+    d.unkept = why_unkept(.Full)
+    assert d.words() == ("What you typed last is only in memory. The disk is full.", true)
+    d.changed = false
+    assert !d.words().1
+}
