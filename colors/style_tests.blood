@@ -1,0 +1,64 @@
+/// Styles of one language over a theme.
+namespace monacula.colors
+
+priv fn kind(name: str) -> Kind { Kind.named(name) ?? NONE }
+
+test "Blood wears the colors of its website in every theme, and other languages stay" {
+    for t in [Theme.dark(), Theme.light(), Theme.plain("a", true, .hex(0x282a36), .hex(0xf8f8f2))] {
+        assert t.style(BLOOD).name == "Website"
+        let (red, plain) = (t.ink_in(BLOOD, kind("keyword.control")).color, t.ink_in(BLOOD, NONE).color)
+        assert red != t.ink(kind("keyword.control")).color && red == t.ink_in(BLOOD, kind("boolean")).color
+        assert red.r > 180 && red.g < 100 && plain == t.ink_in(BLOOD, kind("keyword.wildcard")).color && t.ink_in(BLOOD, kind("comment")).italic
+        let rust = Lang.named("rust") ?? PLAIN
+        for k in 0..Kind.count() { assert t.ink_in(rust, Kind.at(k)) == t.ink(Kind.at(k)) }
+    }
+}
+
+test "on the ground it was made for a style has its exact colors" {
+    for s in Style.for_blood() { for dark in [true, false] {
+        let t = s.theme(dark)
+        for r in s.rows {
+            let (want, last) = (r.ink(dark), true)
+            for later in s.rows { if later.kind == r.kind && later != r { last = false } }
+            assert !last || t.ink(kind(r.kind)) == want
+        }
+        if !s.rows.is_empty() { assert t.ground == (if dark { s.dark } else { s.light }) && t.text() == t.ink(NONE).color }
+        assert t.ink(kind("diff.plus")).color != t.text()
+    } }
+}
+
+test "an ink is lifted where the ground makes it weaker, and never more than needed" {
+    let signs = kind("operator")
+    for ground in [0x15171cu32, 0x282a36, 0x404040] {
+        let t = Theme.plain("a", true, .hex(ground), .hex(0xf8f8f2))
+        let had = Rgb.hex(0x686868).contrast(.hex(0x0a0a0a))
+        let has = t.ink_in(BLOOD, signs).color.contrast(t.ground)
+        assert has >= had && has < had + 0.5
+    }
+}
+
+test "a style can be changed, taken off, given to any language, and follows a new ground and more contrast" {
+    let t = Theme.dark()
+    let rust = Lang.named("rust") ?? PLAIN
+    t.wear(rust, Style { name: "one", rows: [Row { kind: "string", dark: Ink { color: .hex(0xffffff) } }] })
+    assert t.ink_in(rust, kind("string.escape")).color == .hex(0xffffff) && t.ink_in(rust, kind("number")) == t.ink(kind("number")) && t.ink_in(BLOOD, kind("string")).color != .hex(0xffffff)
+    t.wear(BLOOD, Style.compiler())
+    assert t.style(BLOOD).name == "Compiler" && t.ink_in(BLOOD, kind("function.definition")).bold
+    t.wear(BLOOD, Style { name: "App theme" })
+    for k in 0..Kind.count() { assert t.ink_in(BLOOD, Kind.at(k)) == t.ink(Kind.at(k)) }
+    t.wear(BLOOD, Style.website())
+    t.ground = .hex(0x404040)
+    let was = t.ink_in(BLOOD, kind("comment")).color
+    t.refit()
+    assert t.ink_in(BLOOD, kind("comment")).color.contrast(t.ground) > was.contrast(t.ground)
+    t.sharpen(7.0)
+    for k in 0..Kind.count() { assert t.ink_in(BLOOD, Kind.at(k)).color.contrast(t.ground) >= 6.9 }
+}
+
+test "each kind of Blood has a row in each of its styles" {
+    let names = ["none", "attribute", "comment", "comment.doc", "constant", "variant", "type", "type.builtin", "namespace", "function", "function.method", "function.definition", "property", "variable", "variable.parameter", "variable.special", "keyword", "keyword.control", "keyword.declaration", "keyword.effect", "keyword.wildcard", "boolean", "number", "operator", "punctuation.bracket", "punctuation.delimiter", "punctuation.special", "string", "string.escape", "string.special.symbol"]
+    for s in Style.for_blood() {
+        if s.rows.is_empty() { continue }
+        for name in names { assert std.slice.any(s.rows.view_of()) { r => is_below(name, r.kind) } }
+    }
+}
