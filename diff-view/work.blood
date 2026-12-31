@@ -1,0 +1,106 @@
+/// Heavy work in small steps, for what is on screen: rulers of long lines, marks inside changed lines, colors.
+namespace monacula.diff_view
+
+/// A changed line and its partner, as numbers in the file.
+@derive(Copy, Eq, Hash)
+struct Pair { file: u64, old: u64, new: u64 }
+
+/// What changed inside the two. Good while both have so many bytes.
+struct Known { old_len: u64, new_len: u64, marks: monacula.diff.Marks }
+
+/// Remembered pairs. One screen has far fewer.
+const MOST_KNOWN: u64 = 4096
+/// Remembered rulers of a text.
+const MOST_RULERS: u64 = 64
+/// The lines of a longer pair get no marks inside.
+const WIDEST: u64 = 1_048_576
+/// A text gets at least so many bytes of a step.
+const LEAST: u64 = 4096
+/// Hidden lines that are worked on with those around them.
+const CLOSE: u64 = 64
+/// Rows below the screen that are made ready with it.
+const AHEAD: f64 = 400.0
+
+fn pair_of(file: u64, r: monacula.diff.Row) -> Option<Pair> {
+    if r.mate == NO_LINE { return .None }
+    .Some(if r.kind is .New { Pair { file, old: r.mate, new: r.new } } else { Pair { file, old: r.old, new: r.mate } })
+}
+
+/// Lines of one text that are on screen, without a long fold between them.
+@derive(Copy)
+struct Seen { file: u64, side: Side, lines: monacula.text.Range }
+
+/// Makes what is on screen ready to draw. `bytes` limits the step: 64 KB take about a millisecond.
+/// True when nothing is left. Until then lines have no colors, those of a guess, or no marks inside; their place never changes.
+/// Files that are not on screen wait.
+pub fn Review.work(mut r: Review, mut e: monacula.colors.Engine, bytes: u64) -> bool {
+    let left = bytes
+    let seen: Vec<Seen> = []
+    let pairs: Vec<Pair> = []
+    for x in r.lines(AHEAD) {
+        see(mut seen, r, x.file, .Old, x.row)
+        see(mut seen, r, x.file, .New, x.row)
+        if pair_of(x.file, x.row) is .Some(p) { pairs.push(p) }
+    }
+    r.rule(seen)
+    if r.known.len() > MOST_KNOWN { r.known = Map.new() }
+    let done = true
+    for p in pairs {
+        if left == 0 { done = false; break }
+        left = left.saturating_sub(r.compare(p))
+    }
+    if seen.is_empty() { return done }
+    let part = std.num.max(left / seen.len(), LEAST)
+    for x in seen { done = r.color(mut e, x, part) && done }
+    done
+}
+
+priv fn Review.color(mut r: Review, mut e: monacula.colors.Engine, x: Seen, bytes: u64) -> bool {
+    if x.side is .Old { r.sheets[x.file].old.work(mut e, x.lines, bytes) } else { r.sheets[x.file].new.work(mut e, x.lines, bytes) }
+}
+
+/// Adds the line of a row to what is seen of its text.
+priv fn see(mut all: Vec<Seen>, r: Review, file: u64, side: Side, row: monacula.diff.Row) {
+    if row.kind is .Fold | .Gap | .Wait { return }
+    let .Some(n) = r.sheets[file].line_in(side, if side is .Old { row.old } else { row.new }) else { return }
+    for k in 1..=std.num.min(all.len(), 2) {
+        let i = all.len() - k
+        if all[i].file == file && all[i].side == side && n >= all[i].lines.from && n < all[i].lines.to + CLOSE {
+            all[i].lines.to = std.num.max(all[i].lines.to, n + 1)
+            return
+        }
+    }
+    all.push(Seen { file, side, lines: monacula.text.Range { from: n, to: n + 1 } })
+}
+
+/// Long lines on screen get a ruler.
+priv fn Review.rule(mut r: Review, seen: Vec<Seen>) {
+    let look = r.look
+    for x in seen {
+        let old = x.side is .Old
+        let t = r.sheets[x.file].code(x.side).text()
+        if t.line(x.lines.to - 1).to - t.line(x.lines.from).from < monacula.view.LONG { continue }
+        if r.sheets[x.file].rulers(x.side).len() > MOST_RULERS { if old { r.sheets[x.file].old_rulers = [] } else { r.sheets[x.file].new_rulers = [] } }
+        for n in x.lines.from..x.lines.to {
+            if old { monacula.view.rule(mut r.sheets[x.file].old_rulers, r.sheets[x.file].old.text(), n, look) } else { monacula.view.rule(mut r.sheets[x.file].new_rulers, r.sheets[x.file].new.text(), n, look) }
+        }
+    }
+}
+
+/// Finds what changed inside a pair, unless it is known. Gives about what it cost, in bytes.
+priv fn Review.compare(mut r: Review, p: Pair) -> u64 {
+    let s = r.sheets[p.file]
+    let (Some(i), Some(j)) = (s.line_in(.Old, p.old), s.line_in(.New, p.new)) else { return 0 }
+    let (x, y) = (s.old.text().line(i), s.new.text().line(j))
+    let (n, m) = (x.to - x.from, y.to - y.from)
+    if r.known.get_view(p) is .Some(k) { if k.old_len == n && k.new_len == m { return 0 } }
+    let marks = monacula.diff.Marks { alike: false }
+    if n + m <= WIDEST {
+        let (a, b): (Vec<u8>, Vec<u8>) = ([], [])
+        s.old.text().read(monacula.text.Range { from: x.from, to: x.to }, mut a)
+        s.new.text().read(monacula.text.Range { from: y.from, to: y.to }, mut b)
+        marks = monacula.diff.marks(a, b, .Word)
+    }
+    r.known.insert(p, Known { old_len: n, new_len: m, marks: move marks })
+    n + m + std.num.min(n * m / 4, 65_536)
+}

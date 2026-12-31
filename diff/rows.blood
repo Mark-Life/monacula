@@ -77,12 +77,11 @@ fn plain(kind: u64, n: u64) -> monacula.text.tree.Item { monacula.text.tree.Item
 fn Diff.change(mut d: Diff, a: u64, b: u64, list: [Mate]) -> monacula.text.tree.Item {
     let at = d.mates.len()
     for m in list { d.mates.push(m) }
-    let rows = match d.options.layout {
-        .One => a + b,
-        .Two => row_in(list, a, b, NO_LINE, false),
-    }
-    monacula.text.tree.Item { a, b, c: rows, d: CHANGE | (list.len << 3) | (at << 10) }
+    monacula.text.tree.Item { a, b, c: d.rows_of(a, b, list), d: CHANGE | (list.len << 3) | (at << 10) }
 }
+
+/// Rows of a change.
+fn Diff.rows_of(d: Diff, a: u64, b: u64, list: [Mate]) -> u64 { if d.options.layout is .One { a + b } else { row_in(list, a, b, NO_LINE, false) } }
 
 /// Side by side: the row of old line `at` (or new line, by `new_side`) in a change, or the number of rows when there is no such line.
 @overflow(wrap)
@@ -168,9 +167,15 @@ fn Diff.row_at(d: Diff, h: monacula.text.tree.Hit, at: u64) -> Row {
     Row { kind: .New, new: b + at - i.a, mate: plus(a, mate_of(d.list(i), i.a, i.b, at - i.a, true)) }
 }
 
+/// A diff without lines.
+pub fn Diff.empty() -> Diff { Diff {} }
 pub fn Diff.rows(d: Diff) -> u64 { d.tree.sum.c }
 pub fn Diff.added(d: Diff) -> u64 { d.added }
 pub fn Diff.removed(d: Diff) -> u64 { d.removed }
+/// Lines counted so far, those of folds and gaps too.
+pub fn Diff.old_lines(d: Diff) -> u64 { d.tree.sum.a }
+pub fn Diff.new_lines(d: Diff) -> u64 { d.tree.sum.b }
+pub fn Diff.memory(d: Diff) -> u64 { d.tree.memory() + d.mates.cap() * std.mem.size_of<Mate>() }
 pub fn Diff.options(d: Diff) -> Options { d.options }
 
 /// Row `n`, or the last one. A diff with no lines gives a `Same` row without numbers.
@@ -217,9 +222,9 @@ pub fn Diff.next_change(d: Diff, row: u64, up: bool) -> Option<monacula.text.Ran
 pub fn Diff.next_fold(d: Diff, row: u64, up: bool) -> Option<monacula.text.Range> { d.next(row, up, FOLD) }
 
 fn Diff.next(d: Diff, row: u64, up: bool, want: u64) -> Option<monacula.text.Range> {
-    let at = row
+    let at = std.num.min(row, d.rows())
     while if up { at > 0 } else { at < d.rows() } {
-        let h = d.tree.seek(.C, if up { std.num.min(at, d.rows()) - 1 } else { at })
+        let h = d.tree.seek(.C, if up { at - 1 } else { at })
         let r = monacula.text.Range { from: h.before.c, to: h.before.c + h.item.c }
         if up || r.from > row {
             if kind(h.item) == want { return .Some(r) }
@@ -252,6 +257,14 @@ pub fn Diff.expand(mut d: Diff, row: u64, lines: u64, edge: Edge) -> bool {
     if n < h.item.a && !(edge is .Bottom) { out.push(plain(FOLD, h.item.a - n)) }
     d.put(row, row + 1, move out)
     true
+}
+
+/// The other layout. Folds stay as they are.
+pub fn Diff.relayout(mut d: Diff, layout: Layout) {
+    d.options.layout = layout
+    let items = d.items()
+    for i in mut items { if kind(i) == CHANGE { i.c = d.rows_of(i.a, i.b, d.list(i)) } }
+    d.load(items)
 }
 
 /// The other layout, or another number of visible lines around a change. All folds close.

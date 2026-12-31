@@ -1,0 +1,47 @@
+/// Changes without a window: the picture of both layouts and frame times.
+namespace monacula.demo
+
+/// Both layouts of the same files.
+struct Both { one: Changes, two: Changes }
+
+priv fn draw_both(b: Both, mut v: ui.View<DiffMsg>) {
+    let edge = v.style(ui.Style { bg: .Some(monacula.view.color(b.one.theme.ground.mix(b.one.theme.text(), 40))) })
+    v.row("both", ui.Box { h: .Fill, gap: 2.0, style: edge }) { mut v =>
+        v.col("one", ui.Box { w: .Fixed(b.one.size.w) }) { mut v => draw_diff(b.one, mut v) }
+        v.col("two", ui.Box { w: .Fixed(b.two.size.w) }) { mut v => draw_diff(b.two, mut v) }
+    }
+}
+
+priv fn stage(w: f32, h: f32) -> ui.Window needs { ui.WindowHost } {
+    let window = ui.Window.open(w, h, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w, h } }.headless_mode(.Retina2x))
+    for f in faces() { let _ = window.font(f.0, f.1, 0u8) }
+    window
+}
+
+fn diff_shot(move one: Changes, move two: Changes, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let (w, h): (f32, f32) = (1560.0, 900.0)
+    let window = stage(w, h)
+    let b = Both { one: move one, two: move two }
+    b.one.size = ui.Size { w: 600.0, h }
+    b.two.size = ui.Size { w: w - 602.0, h }
+    ready(mut b.one, window)
+    ready(mut b.two, window)
+    let scene = ui.Scene.open<DiffMsg>(256, w, h)
+    for _ in 0..6u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(b, mut window, { b, mut v => draw_both(b, mut v) })
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    let ok = window.screenshot(png)
+    window.close()
+    std.sys.Stdio.eprintln("saved $ok")
+    if ok { 0 } else { 1 }
+}
+
+priv fn ready(mut s: Changes, window: ui.Window) needs { ui.WindowHost } {
+    s.measure(window)
+    s.review.apply(.Size(s.size))
+    s.review.focused = true
+    while !s.work() {}
+    let _ = s.review.go(false)
+}
