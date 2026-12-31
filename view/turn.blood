@@ -15,7 +15,8 @@ priv enum Way { Right, Number, Between, Left }
 /// Right to left, or a number, or what may stand between two words of it, or anything else.
 priv fn way(b: [u8], at: u64) -> Way {
     let c = b[at]
-    if is_digit(b, at) { return .Number }
+    // Also the sign in 1.5, 1,000 and 12:30.
+    if is_digit(b, at) || (at > 0 && ((c >= ',' && c <= '.') || c == ':') && b[at - 1] >= '0' && b[at - 1] <= '9' && is_digit(b, at + 1)) { return .Number }
     if c >= 0xD6u8 && c <= 0xDFu8 { return .Right }
     // A quote belongs to a word only between two of its letters, so the strings of a list stay in their order.
     if c == '"' || c == 39u8 { return if at > 0 && b[at - 1] >= 0x80u8 && at + 1 < b.len && b[at + 1] >= 0xD6u8 && b[at + 1] <= 0xDFu8 { .Between } else { .Left } }
@@ -25,6 +26,7 @@ priv fn way(b: [u8], at: u64) -> Way {
 
 /// Also those of Arabic and Persian, which go from left to right too.
 priv fn is_digit(b: [u8], at: u64) -> bool {
+    if at >= b.len { return false }
     let c = b[at]
     if c >= '0' && c <= '9' { return true }
     at + 1 < b.len && ((c == 0xD9u8 && b[at + 1] >= 0xA0u8 && b[at + 1] <= 0xA9u8) || (c == 0xDBu8 && b[at + 1] >= 0xB0u8 && b[at + 1] <= 0xB9u8))
@@ -36,21 +38,14 @@ fn turns_of(s: str, from: Spot, tab: u64) -> Vec<Turn> {
     if !has_rtl(s) { return out }
     let b: [u8] = s
     let (open, number) = (false, false)
-    // Numbers since the last letter that belong to the stretch only if another letter follows.
-    let waiting: Vec<monacula.text.Range> = []
     cells(s, from, tab) { c =>
         let kind = way(b, c.at - from.at)
         let end = c.column + c.width
-        if kind == .Right {
-            if !open { out.push(Turn { from: c.column, to: end }); open = true } else {
-                let last = out.len() - 1
-                out[last].to = end
-                out[last].numbers.append_copy(waiting)
-            }
-            waiting.clear()
-        } else if kind == .Left { open = false; waiting.clear() } else if kind == .Number && open {
-            let n = waiting.len()
-            if number && n > 0 { waiting[n - 1].to = end } else { waiting.push(monacula.text.Range { from: c.column, to: end }) }
+        if kind == .Right && !open { out.push(Turn { from: c.column, to: end }); open = true } else if kind == .Left { open = false } else if open && kind != .Between {
+            let last = out.len() - 1
+            out[last].to = end
+            let n = out[last].numbers.len()
+            if kind == .Number { if number && n > 0 { out[last].numbers[n - 1].to = end } else { out[last].numbers.push(monacula.text.Range { from: c.column, to: end }) } }
         }
         number = kind == .Number
         true

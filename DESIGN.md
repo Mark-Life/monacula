@@ -27,11 +27,11 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff` | `monacula.diff` | `std`, `text` | caps, FFI, a clock, `ui`, changing a text |
 | `find` | `monacula.find` | `std`, `text`, Blood's own `regex` | caps, FFI, a clock, `ui`, being used by `code` or `view` |
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
-| `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
+| `view` | `monacula.view` | the three above, `ui`, `ui.doc`, `regex` for what a letter is | own C code, a clock, changing a text |
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
-| `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen | being used by another package but `bench` |
+| `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 ## Main types
@@ -53,6 +53,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
+| `view.Act`, `Bind`, `Platform` | What a key does, and the tables of macOS and of Linux and Windows |
 | `view.Pane` | Scroll, size, selection, folds, marks, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
 ## One pass over a line
@@ -362,8 +363,9 @@ One node with `paint_rect` and `paint_text`, visible lines only. `view.runs` cut
 The app owns the `Pane` and the `Code`:
 
 ```
-ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
-                     └─> Pane.wish ──> Wish ──> app changes the Code ──> Pane.moved
+ui event ──> Event ──┬─> Pane.finish  text of an input method that this event ends: the app puts it in first
+                     ├─> Pane.wish ──> Wish ──> app changes the Code ──> Pane.moved
+                     └─> Pane.apply   if there was no wish: scroll, caret, selection, letters on their way
 ```
 
 - `view.read` shows, `view.edit` also takes keys and text. The view never changes a text.
@@ -722,6 +724,89 @@ This was before the window used the loop of the demo. With it, in a text of 100,
 
 The 9.5 ms are in the first block of steady scrolling; its cause was not looked for. No refresh was missed there.
 
+## For everyone
+
+### Input methods
+
+Letters of an input method, a dead key, a held key and the emoji window come the same way: `Compose` with the text so far, then `Type`.
+
+```
+Compose ──> Draft in the pane, drawn at the caret with a line below, the text does not know it
+Type ─────> Wish.Replace of the draft's place: one change, one step of undo
+Compose "" ──> the draft is gone
+click, key, loss of focus ──> Pane.finish: the draft is taken as it is, then the event goes on
+```
+
+- **In the line.** The line of the caret is drawn from a small text of its own (`Composed`) with the draft in it, so the rest of the line, wrap, selection and marks move as they will when it is taken. In a line of 16 KB or more the draft lies over the text.
+- **Under edits.** The draft goes in the place of a range that follows each change, so a stream or another view may edit meanwhile.
+- **The list of words** stands at `Pane.caret_rect`. `Pane.tell_host` gives it to the system once a turn. `ui` 0.0.28 does that only for its own fields of one line, and without it macOS sends no dead keys and no signs with Option.
+- **Limit:** the part that is chosen right now has no thicker line. `ui` drops where it starts.
+
+### Screen readers
+
+`ui` makes its tree from nodes, and painted text is none. So with `Pane.read_aloud` the view adds nodes that are not painted:
+
+| View | A reader gets |
+|---|---|
+| Editor | A text field: language, lines, the text around the caret as its value, caret and selection. The value moves in steps of 50 lines and is 12 KB at most, so a file of any size costs the same |
+| Text to read, block in a chat | Its language, one node for each line on screen: "12: let a", "3 lines folded" behind a closed fold, and the button "Copy code" |
+| Diff | One node for each row on screen: "removed 4: ...", "changed 5: ..., now 5: ...", "8 unchanged lines", and the heads of the files |
+
+`take_words` gives words for the last move: the letter, word or line, "selected", names of signs. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
+
+`ui` does not say that a reader is on. The demo asks macOS (`demo/user.blood`). On Linux and Windows it does not ask yet, and `ui` has no reader support on Linux.
+
+What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md). Not done yet.
+
+### Keys
+
+`view/acts.blood` has a table for macOS, with the Control keys of its text fields, and one for Linux and Windows. `Platform.here()` picks. `Pane.keys` goes before the table, so an app can change or free any key. `diff_view.Review.keys` is the same for diffs.
+
+- Shift with a move selects. Option or AltGr with a letter is never a shortcut: it is how many keyboards type a sign.
+- Tab puts in blanks in an editor. Control, Shift and M (on Linux and Windows also Control and M) lets it go to the next field instead, and back. In all other views Tab always moves on.
+- Not in the table of macOS: Control and O, Control and L.
+- In a diff, text can be selected without a mouse only as a whole side.
+- A word for a double click, Option and arrows and `find` is the same: letters are what `\w` is in `regex`.
+
+### Blink
+
+`Pane.beat` gets the time and says when the caret changes next. It stays on for one beat after each key, click and edit, and for good after a minute without any. With `off: 0` it does not blink and asks for nothing. The demo takes the times of macOS and `off: 0` for a user who wants less motion.
+
+| Demo on the M4 for 10 s, nobody does anything, 60 Hz, 2 runs | Frames | CPU |
+|---|---:|---:|
+| The caret blinks | 19 | 78, 81 ms |
+| It does not | 0 | 3.1, 3.4 ms |
+
+`ui` draws the whole window for a blink: 1.6 to 1.7 ms on the main thread each.
+
+### Contrast
+
+`Theme.sharpen(least)` moves the text, all kinds, the caret and the line numbers away from the ground until they reach a contrast (WCAG). The demo uses 7 when the user asks macOS for more contrast. Of the 71 themes of the add-on 2 have text below 4.5 on the ground, 10 a caret below 3, and 4 text on the selection below 4.5. After `sharpen(7.0)` a test finds text and caret at 6.9 or more in all of them, text on the selection at 4.4 or more.
+
+### Text from right to left
+
+`view/turn.blood`. Lines go from left to right, as in code. A stretch of Hebrew or Arabic takes the columns it has, but mirrored. Numbers in it keep their order. Signs of code and quotes end a stretch, so two strings in a list stay in their order. Caret, click and selection use the same places as the drawing. A line without such letters pays one look at its bytes, 32 at a time.
+
+- Arabic letters join, so a word is drawn as a whole. Inside of it the caret goes by even steps, not by the real letters: `ui` gives those places only with the window at hand.
+- Left and Right go through the text, not over the screen: in a stretch they move the other way.
+- Only the first 4 KB of a row are looked at.
+- No full rules of Unicode (UAX #9): no marks for direction, no stretch in another stretch.
+
+### Measured
+
+One pane of 480 x 900 points, 100,000 lines, `bench/times people`, median of 400 in microseconds. EPYC 9645: one run, other work on the machine. M4: middle of three runs, on power.
+
+| | EPYC | EPYC, wrap | M4 | M4, wrap |
+|---|---:|---:|---:|---:|
+| Describe a frame, no reader | 82 | 83 | 45 | 46 |
+| The same, a reader is on | 143 | 101 | 63 | 65 |
+| Describe a block, no reader | 82 | 86 | 44 | 46 |
+| The same, a reader is on | 108 | 93 | 66 | 57 |
+| A letter of an input method, pane only | 1.6 | 8.0 | 1.1 | 3.6 |
+| Describe a frame with a draft | 89 | 115 | 49 | 47 |
+
+Against the version before, taking turns, 3 rounds on the EPYC: a frame of one pane 80 to 83 us before and 86 to 88 now, a key in text and pane 4.1 to 4.3 and 5.5 to 6.0, one step of counting rows after a new width 0.94 to 0.97 ms and 0.86 to 0.91.
+
 ## Themes
 
 ```
@@ -735,7 +820,7 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **The color of the text has one home:** the ink of the kind `none`. `theme.text()` reads it, `recolor_text` changes it together with all kinds that looked the same. The gutter is `None` until a theme gives it a color, so it follows the ground.
 - `paint("string", ink)` takes along what looked the same below it (`string.special`), not what had its own color (`string.escape`).
 - No view uses yet: errors and warnings. The theme has them, so themes need no second version later.
-- **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower.
+- **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
 
@@ -762,7 +847,7 @@ The richer view costs a little. One pane of 900 x 700 that scrolls, time to desc
 
 One line of 2.3 MB with the caret near its end: 543 us a frame before, 520 us now (median of 5 runs taking turns), so no difference that can be told from noise. A block or an underline looks for the width of its character too and takes longer: not measured.
 
-Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, copy as rich text (`ui` 0.0.28 puts only plain text, files and PNG on the clipboard), exact caret places in right-to-left text.
+Not built: copy as rich text (`ui` 0.0.28 puts only plain text, files and PNG on the clipboard).
 
 ## Measured
 
@@ -916,7 +1001,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 298 pass on Linux; 297 on the Mac, before the test for Down in a wide tab came |
+| `tools/test.sh` | 328 pass on Linux. On the Mac those of `view`, `diff-view` and `demo`: 150 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -926,6 +1011,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
 | `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
 | `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
+| `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 12,663 sessions, 880,394 steps in 120 s on Linux: nothing wrong. It found one mistake: a draft that went away at the end of a text could leave the scroll place too low |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
@@ -935,6 +1021,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
 `bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
+With the plan `people` it asks the window what the system asks: 12 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere, a real dead key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
 With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass, with and without the loop.
 
 More runs by hand, after `tools/gate.sh`:
