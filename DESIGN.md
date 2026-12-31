@@ -19,7 +19,7 @@ find ──> text                        (hits of words or a pattern)
 
 editor ──> find, view                (add-on: changes the text at all carets, undo, indent, comments)
 
-diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
+diff-view ──> diff, editor, find     (add-on: changes of many files; the core does not know it)
 ```
 
 | Folder | Package | May use | Never |
@@ -491,6 +491,10 @@ One tree from `text`, with three sums: old lines, new lines, rows. Items are equ
 - **A new diff may differ.** Equal lines can be matched in more than one way, and the edit sees only its surroundings. In 112,500 random edits 9% had other blocks than a new diff, with 0.5% more changed lines in all. Each was right. `refresh` gives what a new diff gives, and leaves equal parts alone.
 - **A change of over 8,000 lines, or of over 1 MB** (both sides together, so a line of over 0.5 MB) is only counted while you type in it, and `edited` gives false. Rows and numbers are right. Call `refresh` when there is time.
 
+- **Either side, many at once.** `edited_all` takes all changes of a step, of the new text or of the old one. Over 64 of them: a whole new diff if both texts hold under 1 MB together, else the lines are only counted.
+- **What changed.** `take_log` tells which rows were replaced since the last call, so a view measures those again and no others.
+- **Outside the drawing thread.** `Diff.fresh` gives a copy to fill in steps. `Fresh.run` compares and touches nothing else. `take` puts the result in, unless a text has changed since.
+
 ### Streams
 
 `Diff.stream` starts with an empty new text. `grow` compares only the lines that are not settled. Old lines that were not reached are one `Wait` row, so they never look removed.
@@ -525,17 +529,42 @@ two texts ───────────────────────�
 - **The drawing is that of `view`:** runs, tabs, wide letters, long lines, selection and scroll thumb come from the same code (`Slot`, `Part`, `Ruler`, `listen`).
 - **Not only color says what changed:** a plus or minus sign and the numbers do too. Changed words have a ground one step further from the ground of the text. In the core themes text on it has 4.5 or more contrast. Themes of others: not checked.
 - **Line breaks.** When the break of a changed line is not that of its partner, `CR LF` or `LF` stands behind it. A changed last line without a break says so. From two whole texts a break added at the end is one more, empty line, as in `text`, with "line break at the end" behind it: counted as +1 -0, where git counts +1 -1.
-- **Selection** belongs to one side of one file. Copied text comes from that text, so it has no signs, numbers or lines of the other side. A click on a number gives `Wish.Line`, with Shift as the end of a range: for comments later.
+- **Selection** belongs to one side of one file. Copied text comes from that text, so it has no signs, numbers or lines of the other side. A click on a number gives `Wish.Line`, with Shift as the end of a range: the place for a comment.
 
 Taken from others, as ideas: fold bars that open from both ends and heads that stay on top (GitHub), one scroll view over all files with real editor lines (Zed), marks that join words and stay away from lines that are not alike (Pierre).
 
 | Not there | Now |
 |---|---|
-| Editing in the new side | Later. `Diff.edited` and `Code.edit` are ready; remembered marks of the file must go with an edit |
 | Lines hidden between two parts of a patch | Cannot be opened: the patch does not have them |
-| Soft wrap | Not built. `Cuts` already cuts a line at any width, but a file here is a list of rows of one height: each sheet needs a second tree, screen rows for each row of the diff (side by side the higher of the two halves), kept right under `expand`, edits and streams, and `Review` needs heights and places from it |
+| Editing the old side | Not built. Its text changes only when a change is accepted |
+| Editing a patch | Its files are read only, and the head says so: the lines between its parts are not known |
 | Moved blocks, the layout chosen by the width | Not built |
 | Another layout | All files at once: 2 ms for 1,000 files on the M4 |
+
+### Edits inside a diff
+
+```
+event ──> Review.on ──> Editor + Pane of the file ──> changes ──> Diff.edited_all, rulers, blocks, marks, hits
+                        (the pane draws nothing)                  └──> rows, heights; the place at the top stays
+```
+
+- **It is the editor.** With `Review.edits` each file whose texts are both there has a `Pane` and an `Editor`: many carets, undo, brackets, input methods and keys work as they do there. A point on screen becomes one in the pane by its line and row. `Brush` of `view` draws carets and selections in the rows of the diff.
+- **Rows without a new line** are passed over: the caret goes from new line to new line. Up and Down jump over a fold. A key, a hit or a caret in a fold shows that one line; the rest stays folded.
+- **Accept** puts the new lines into the old text, **reject** the old ones into the new text: one change, the selected lines, or a file. Each is one step of undo of the file, together with what was typed. `Reply.decisions` tells the app. In a patch the texts stay as they are, `applied` is false, and the app only hears of it.
+- **Too large for a frame:** the rows are right at once, but show the lines as removed and added. `work` copies the texts in steps, `take_job` gives the comparison to the app, which runs it where it wants, and `took_job` puts the result in. The demo has one thread for it. A result for older texts is thrown away.
+- **Another writer,** such as an agent, uses `Review.change`: the steps of undo of the user stay, and so does the view.
+
+### Heights: wrap and blocks
+
+Without wrap and blocks all rows have one height and `Heights` is empty. Else each file has one more tree: runs of rows of the same height, with rows, points and rows not measured yet as sums. So a row and a point find each other in log time.
+
+- A pair is as high as its taller side. Both halves are cut at the same width, that of the narrower one.
+- A row that is not measured counts as one line. What is on screen, and a screen above and below, is measured before it is drawn; the rest in `work`, in steps. The byte at the top edge stays where it is meanwhile, also when the layout, the width or the font changes.
+- **Blocks.** `put_block(id, Anchor { file, side, line }, high)` gives room under a line, for a comment. The app draws in it (`show_with`). It goes with its line through edits, undo and layouts, and waits while a fold or a closed file hides the line. When the line is deleted it goes to the last line that took its place.
+
+### Find in a diff
+
+`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
 ## For everyone
 
@@ -565,7 +594,7 @@ click, key, loss of focus ──> Pane.finish: the draft is taken as it is, noth
 |---|---|
 | Editor | A text field: language, lines, the text around the caret as its value, caret and selection. The value moves in steps of 50 lines and is 12 KB at most, so a file of any size costs the same |
 | Text to read, block in a chat | Its language, one node for each line on screen: "12: let a", "3 lines folded" behind a closed fold, and the button "Copy code" |
-| Diff | One node for each row on screen: "removed 4: ...", "changed 5: ..., now 5: ...", "8 unchanged lines", and the heads of the files |
+| Diff | One node for each row on screen: "removed 4: ...", "changed 5: ..., now 5: ...", "8 unchanged lines", and the heads of the files. The buttons: "Accept change, 2 added, 1 removed, line 8". While the text is edited: the field of the editor |
 
 `take_words` gives words for the last move: the letter, word or line, "selected", names of signs. Deleted letters are said once the text has lost them. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
 
@@ -689,7 +718,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 399 pass on Linux and on the Mac, 31 Dec 2026 |
+| `tools/test.sh` | 428 pass on Linux, 31 Dec 2026. The 288 of the packages that changed last pass on the Mac too |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -701,6 +730,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. After the last changes of the lexers 8,919 in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
 | `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 11,439 sessions, 795,679 steps in 120 s on Linux: nothing wrong. A version before found one mistake: a draft that went away at the end of a text could leave the scroll place too low. It does not check where text from right to left is drawn; unit tests do |
 | `tools/random` with the editor: many carets, each key and command, undo and redo among changes of others, pastes, replacements, folds in the way, against a list of bytes and one caret at a time | 9,387 sessions, 591,220 steps in 90 s on Linux: nothing wrong. Four mistakes put in on purpose were found: an undo that ignores changes of others, a wrong place for "in a comment", folds that follow an undo of many steps in the wrong order, and another main caret after "delete lines". Before that it found two real ones, now fixed: two deletions side by side came back with their letters mixed, and a new width after very many changes scrolled away |
+| `tools/random` with edits inside a diff, accept, reject, undo, changes of others, wrap, find and blocks, against a list of all texts so far, lines counted one by one and a plain search | 8,537 sessions of all kinds, 536,002 steps in 100 s on Linux, 6,886 in 45 s on the Mac: nothing wrong. 15,524 sessions of this kind alone in 300 s before: nothing wrong. It found eight mistakes on the way, now fixed. One was older: two long lines in one text, with a fold between them, threw away each other's colors for ever |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
@@ -712,7 +742,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 `bench` also has a check in a real window, on macOS: 38 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, find, Escape, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
 With the plan `people` it asks the window what the system asks: 16 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere and in another pane, a real dead key, Escape behind it, a held key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
-With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass, with and without the loop.
+With `VIEW=changes` it does 23 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change; then in the new text a click, a letter, an input method, a new line, undo, reject and undo, wrap, Escape): all pass, with the loop.
 
 More runs by hand, after `tools/gate.sh`:
 

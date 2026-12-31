@@ -13,7 +13,7 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28, commit `3b98e8a`. After it only texts changed. The table of diffs against others is older.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28, commit `3b98e8a`. The table "Edits, wrap and find in a diff" is of a later one. The table of diffs against others is older.
 
 ## Without a window
 
@@ -100,6 +100,27 @@ Replace all, 100,000 hits in 100,000 lines, ms, medians of 9, M4 / EPYC:
 | A pattern with a group | 54.2 / 90.7 | 1.0 / 1.7 | 4.4 / 12.8 | 4.7 / 16.3 |
 
 One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a bracket 3.8 µs, text and pane without colors.
+
+### Edits, wrap and find in a diff
+
+`times reviews`: two texts of 100,000 lines with 1,000 changes, side by side, then a patch of 1,000 files, 15 MB. Milliseconds, median / slowest 1%, the middle one of three runs, 31 Dec 2026:
+
+| What | M4 | EPYC |
+|---|---:|---:|
+| A letter, rows | 0.02 / 0.03 | 0.04 / 0.12 |
+| The same with colors and the frame | 0.14 / 0.24 | 0.32 / 0.62 |
+| The same, long lines wrapped | 0.18 / 0.28 | 0.35 / 0.67 |
+| Reject all 1,000 changes, with the frame | 1.8 / 1.9 | 4.8 / 5.9 |
+| Undo of it, with the frame | 1.1 / 1.1 | 3.2 / 3.6 |
+| Paste 100,000 other lines: right rows, with the frame | 3.9 / 4.4 | 6.5 / 10.0 |
+| The comparison after it, in another thread | 25 / 25 | 51 / 53 |
+| Its result comes in, with the frame | 1.2 / 1.3 | 2.5 / 3.0 |
+| Patch of 1,000 files: wrap on, with the frame | 1.0 / 1.2 | 1.8 / 2.1 |
+| One step that counts the other rows, with the frame | 0.95 / 1.1 | 1.6 / 2.4 |
+| All of these steps | 118 / 122 | 212 / 219 |
+| The same, wrapped: a frame three lines on | 0.11 / 0.27 | 0.24 / 0.69 |
+| Find `return` in it, 26,900 hits, all steps with their frames | 27 / 142 | 63 / 284 |
+| To the next hit, with the frame | 0.15 / 0.24 | 0.34 / 0.69 |
 
 ## In a real window
 
