@@ -17,6 +17,8 @@ priv struct Group {
     /// Changes in it. Letters in a row are one step.
     count: u64 = 1
     size: u64 = 0
+    /// See `Editor.mark`.
+    mark: Option<u64> = .None
 }
 
 /// `rev`: the text that the last groups belong to.
@@ -65,9 +67,21 @@ fn History.did(mut h: History, move undo: monacula.text.Undos, rev: monacula.tex
     h.back.push(move g)
 }
 
+/// A step without a change of the text.
+fn History.marked(mut h: History, rev: monacula.text.Rev, move at: monacula.view.Carets, id: u64) {
+    if h.rev != rev { h.clear() }
+    h.rev = rev
+    for g in h.forth { h.size -= g.size }
+    h.forth = []
+    let g = Group { steps: [], before: at.clone(), after: move at, mark: .Some(id) }
+    g.size = g.weigh()
+    h.size += g.size
+    h.back.push(move g)
+}
+
 /// Letters of one word and the blanks behind it, or deleting without a rest.
 priv fn Group.takes(g: Group, how: How, typed: [u8], before: monacula.view.Carets, now: u64, pause: u64) -> bool {
-    if how == .Alone || g.how != how || g.over.len() > 0 || now.saturating_sub(g.at) > pause || g.count >= LONG_GROUP || g.after != before { return false }
+    if how == .Alone || g.how != how || g.mark.is_some() || g.over.len() > 0 || now.saturating_sub(g.at) > pause || g.count >= LONG_GROUP || g.after != before { return false }
     how == .Erase || !(g.blank && typed.len > 0 && typed[0] > ' ')
 }
 
@@ -143,8 +157,8 @@ priv fn carried(move x: monacula.view.Carets, over: [monacula.text.Shift]) -> mo
     monacula.view.Carets { list: std.mem.take(mut plan.carets), main: x.main }
 }
 
-/// Takes the last group back, or puts it in again. The pane moves with each step, while the text is the one of that step. Gives the changes and the carets that belong there.
-fn History.turn(mut h: History, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, again: bool) -> Option<(Vec<monacula.text.Change>, monacula.view.Carets)> {
+/// Takes the last group back, or puts it in again. The pane moves with each step, while the text is the one of that step. Gives the changes, the carets that belong there, and the mark of the step.
+fn History.turn(mut h: History, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, again: bool) -> Option<(Vec<monacula.text.Change>, monacula.view.Carets, Option<u64>)> {
     if h.rev != c.text().rev() { h.clear(); return .None }
     let changes: Vec<monacula.text.Change> = []
     loop {
@@ -163,11 +177,11 @@ fn History.turn(mut h: History, mut c: monacula.code.Code, mut p: monacula.view.
         let then = carried(move g.before, g.over)
         if g.over.len() > 0 { let _ = if again { pass_on(mut h.forth, g.over, mut h.size) } else { pass_on(mut h.back, g.over, mut h.size) } }
         // What others have deleted since is no step for the user.
-        if changes.is_empty() { continue }
-        let back = Group { steps: move steps, before: move here, after: then.clone(), how: .Alone }
+        if changes.is_empty() && g.mark.is_none() { continue }
+        let back = Group { steps: move steps, before: move here, after: then.clone(), how: .Alone, mark: g.mark }
         back.size = back.weigh()
         h.size += back.size
         if again { h.back.push(move back) } else { h.forth.push(move back) }
-        return .Some((move changes, move then))
+        return .Some((move changes, move then, g.mark))
     }
 }

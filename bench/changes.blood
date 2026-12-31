@@ -3,11 +3,12 @@ namespace monacula.bench
 
 priv fn row_of(r: monacula.diff_view.Review) -> u64 { if r.here_rows() is .Some(h) { h.1.from + 1 } else { 0 } }
 
-/// As length the height of all, as caret the first row of the current change, as anchor the selected bytes.
+/// As length the height of all, as caret the first row of the current change, as anchor the selected bytes. While the text is edited: its caret and its length.
 priv fn draw_changes(s: monacula.demo.Changes, mut v: ui.View<monacula.demo.DiffMsg>) needs { Probe } {
     monacula.demo.draw_diff(s, mut v)
     let r = s.review
-    let _ = Probe.drawn(milli(r.top), milli(r.left), r.height().to_u64(), row_of(r), r.select.range().to - r.select.range().from)
+    let (caret, anchor) = if r.writes_in() is .Some(f) { (r.sheets[f].pane.caret(), r.sheet(f).code(.New).text().len()) } else { (row_of(r), r.select.range().to - r.select.range().from) }
+    let _ = Probe.drawn(milli(r.top), milli(r.left), r.height().to_u64(), caret, anchor)
 }
 
 /// As editor and file the left edge of the text in both halves, as lines the number that was clicked last.
@@ -31,10 +32,11 @@ fn changes(files: [str], plain: bool) -> u8 needs { std.sys.Fs, ui.WindowHost, P
         sh.window_with(WINDOW, "Monacula bench", ui.app.WindowSpec.standard(1440.0, 820.0))
         sh.on_change() { w => .Window(w) }
     }, { _, s, mut v => draw_changes(s, mut v) }, { mut s, move m, mut c => monacula.demo.on_diff(mut s, move m, mut c); place_changes(s) }) {
+        let _ = r.with_window(WINDOW) { mut sh => { let _ = s.serve(mut sh) } }
         if ready { continue }
         ready = true
         let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
-        r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => c.focus(ui.key("changes").child("review")); monacula.demo.on_diff(mut s, move m, mut c) })
+        r.send(mut s, WINDOW, .Work, { mut s, move m, mut c => c.focus(monacula.view.focus_id(ui.key("changes").child("review"))); monacula.demo.on_diff(mut s, move m, mut c) })
         place_changes(s)
         r.invalidate(WINDOW)
         let _ = Probe.start()

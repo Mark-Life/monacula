@@ -1,0 +1,116 @@
+/// Draws the rows of a pane with all that belongs to them: carets, selections, found words, brackets, a draft.
+/// A view that places the rows itself, such as a diff, uses it too.
+namespace monacula.view
+
+/// What is the same for all rows of a frame.
+pub struct Brush {
+    /// Carets are drawn.
+    caret: bool
+    /// The main caret has no selection.
+    bare: bool
+    place: u64
+    line: u64
+    select: monacula.text.Range
+    chosen: ui.Color
+    draft: Option<Composed>
+    pair: Option<monacula.code.Pair>
+    /// Kept from row to row for their memory.
+    spots: Vec<(Spot, Spot)> = []
+    all: Vec<Run> = []
+    /// Parts of notes that may still be drawn.
+    left: u64 = PARTS
+}
+
+pub fn Brush.of(c: monacula.code.Code, p: Pane, theme: monacula.colors.Theme, caret: bool) -> Brush {
+    let t = c.text()
+    let select = p.chosen(t)
+    let place = p.caret_byte(t)
+    Brush {
+        caret, place, line: t.line_of(place), select
+        bare: select.from == select.to || p.draft is .Some(_)
+        chosen: color(if p.focused { theme.select } else { theme.select_idle })
+        draft: p.composed(t)
+        pair: if caret && p.focused && p.draft is .None { p.pair(c) } else { .None }
+    }
+}
+
+/// The ground of a line with a caret.
+pub fn Brush.under<Msg>(b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, x: Shown, look: Look, theme: monacula.colors.Theme, width: f32) {
+    if !b.caret { return }
+    let any = x.line == b.line && b.bare
+    if !any && p.others.len() > 0 { let l = c.text().line(x.line); any = std.slice.any(p.others_in(monacula.text.Range { from: l.from, to: l.to })) { o => o.is_empty() } }
+    if any { rect(mut v, 0.0, x.y, width, look.row(), color(theme.line), 0.0) }
+}
+
+/// One row. `end`: gives where its text ends, or a point behind the right edge.
+pub fn Brush.row<Msg>(mut b: Brush, mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, x: Shown, look: Look, theme: monacula.colors.Theme, end: bool) -> f32 {
+    let t = c.text()
+    let slot = x.slot
+    let here = b.caret && x.line == b.line
+    let own = b.draft is .Some(d) && d.line == x.line
+    let part = match b.draft { .Some(d) if own => Part.of(d.text, 0, [], look, slot), _ => Part.of(t, x.line, p.rulers, look, slot) }
+    let l = part.at
+    let others = if p.others.is_empty() { p.others.view_of() } else { let whole = t.line(x.line); p.others_in(monacula.text.Range { from: whole.from, to: whole.to }) }
+    let seen = if own || others.len == 0 { others } else { p.others_in(part.seen()) }
+    let marks = p.marks_in(if own { monacula.text.Range { from: t.line(b.line).from, to: t.line(b.line).next } } else { part.seen() })
+    for m in marks { if !m.here { part.band(mut v, x.y, look, slot, on_line(b.draft, own, m.at), color(theme.find)) } }
+    part.band(mut v, x.y, look, slot, on_line(b.draft, own, b.select), b.chosen)
+    for o in seen { part.band(mut v, x.y, look, slot, on_line(b.draft, own, o.at), b.chosen) }
+    for m in marks { if m.here { part.band(mut v, x.y, look, slot, on_line(b.draft, own, m.at), color(theme.find_here)) } }
+    if b.pair is .Some(two) { for at in [two.open, two.close] { part.band(mut v, x.y, look, slot, monacula.text.Range { from: at, to: at + 1 }, color(theme.bracket)) } }
+    if !own && !c.notes().is_empty() { part.note_lines(mut v, c.notes(), x.y, look, slot, theme, mut b.left) }
+    // Between CR and LF the caret stands at the end of the line.
+    let byte = if b.draft is .Some(d) && own { d.caret } else { std.num.min(b.place, l.to).saturating_sub(l.from) }
+    let bytes: Vec<u64> = if here { [byte] } else { [] }
+    for o in seen { if b.caret && o.head() >= l.from && o.head() <= l.to { bytes.push(if b.draft is .Some(d) && own { d.at(o.head()) } else { o.head() - l.from }) } }
+    if bytes.len() > 1 { bytes.sort(); bytes.dedup() }
+    b.spots.clear()
+    for at in bytes {
+        if !p.focused || !p.blink.lit || at < slot.from.at || (at >= slot.to && !x.ends) { continue }
+        let found = match b.draft { .Some(d) if own => caret_spots(d.text, 0, [], l, look, part.last, at), _ => caret_spots(t, x.line, p.rulers, l, look, part.last, at) }
+        let .Some(two) = found else { continue }
+        let (start, next) = two
+        let (cells, right) = caret_cells(part.turns, monacula.text.Range { from: start.column, to: std.num.max(next.column, start.column + 1) })
+        caret_mark(mut v, look, slot.x(look, if right && look.caret == .Bar { cells.to } else { cells.from }), x.y, (cells.to - cells.from).to_f32() * look.wide(), color(theme.caret))
+        if look.caret == .Block && next.at > start.at { b.spots.push(two) }
+    }
+    match b.draft {
+        .Some(d) if own => {
+            part.paint_with(mut v, d.tokens(c), 0, d.at(c.hold()), x.y, look, theme, slot, b.spots, mut b.all)
+            part.underline(mut v, x.y, look, slot, monacula.text.Range { from: d.from, to: d.to }, color(theme.text()))
+        }
+        _ => part.paint(mut v, c, x.y, look, theme, slot, b.spots, mut b.all)
+    }
+    if here && !own && p.draft is .Some(d) { if caret_spots(t, x.line, p.rulers, l, look, part.last, byte) is .Some(two) { draft_over(mut v, d, slot.x(look, two.0.column), x.y, look, theme) } }
+    if end && x.ends { part.end(look, slot) } else { slot.width }
+}
+
+/// Lies under the text, so a block does not hide its character.
+priv fn caret_mark<Msg>(mut v: ui.View<Msg>, look: Look, x: f32, y: f32, w: f32, ink: ui.Color) {
+    match look.caret {
+        .Bar => rect(mut v, x - 1.0, y + 1.0, 2.0, look.row() - 2.0, ink, 1.0)
+        .Block => rect(mut v, x, y + 1.0, w, look.row() - 2.0, ink, 1.0)
+        .Underline => rect(mut v, x, y + look.row() - 3.0, w, 2.0, ink, 0.0)
+    }
+}
+
+priv fn on_line(draft: Option<Composed>, own: bool, r: monacula.text.Range) -> monacula.text.Range { match draft { .Some(d) if own => d.range(r), _ => r } }
+
+/// Where the caret at a byte of a line stands, and the character after it. None past column `last`.
+priv fn caret_spots(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, l: monacula.text.Line, look: Look, last: u64, byte: u64) -> Option<(Spot, Spot)> {
+    let at = seek_in(rulers, t, line, l, look, byte, last)
+    // Past that column the search stops before the caret.
+    if snap(t, l.from + byte) != l.from + at.at { return .None }
+    if look.caret == .Bar || at.at >= l.to - l.from { return .Some((at, Spot { at: at.at, column: at.column })) }
+    .Some((at, seek_in(rulers, t, line, l, look, right_of(t, l.from + byte) - l.from, last + look.stop())))
+}
+
+/// A draft in a very long line: it hides what stands behind the caret.
+priv fn draft_over<Msg>(mut v: ui.View<Msg>, d: Draft, x: f32, y: f32, look: Look, theme: monacula.colors.Theme) {
+    let cell = look.wide()
+    let wide = width(d.text).to_f32() * cell
+    rect(mut v, x, y, wide + cell, look.row(), color(theme.ground), 0.0)
+    cells(d.text, Spot {}, 1) { c => put(mut v, d.text[c.at..c.at + c.len], x + c.column.to_f32() * cell, y, (c.width + 2).to_f32() * cell, look, look.face, color(theme.text())); true }
+    rect(mut v, x, y + look.row() - 2.0, wide, 1.0, color(theme.text()), 0.0)
+    rect(mut v, x + width(d.text[0..d.caret]).to_f32() * cell - 1.0, y + 1.0, 2.0, look.row() - 2.0, color(theme.caret), 1.0)
+}

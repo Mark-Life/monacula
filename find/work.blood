@@ -5,7 +5,7 @@ namespace monacula.find
 /// A pattern costs more for each byte, so it gets fewer. True when nothing is left. 1 MB of words takes about 0.2 ms.
 pub fn Find.work(mut f: Find, t: monacula.text.Text, seen: [monacula.text.Range], bytes: u64) -> bool {
     if f.rev != t.rev() { f.restart(t) }
-    let left = if f.pattern.is_empty() { bytes } else { std.num.max(bytes / 8, 1) }
+    let left = if !f.query.regex { bytes } else { std.num.max(bytes / 8, 1) }
     while left > 0 && f.tree.sum.c > 0 {
         let at = f.wanted() ?? f.unseen(seen) ?? f.next_blank(if seen.len > 0 { seen[0].from } else { 0 }) ?? f.next_blank(0) ?? 0
         left = left.saturating_sub(f.search(t, at))
@@ -77,10 +77,10 @@ priv fn Find.check(mut f: Find, at: u64) {
 
 /// Hits that start in `[from, to)`, counted from the place that comes second; first what it cost, last where it stopped.
 priv fn Find.scan(mut f: Find, t: monacula.text.Text, from: u64, to: u64, enter: u64, mut out: Vec<Hit>) -> (u64, u64, u64) {
-    let base = (if f.pattern.is_empty() { from } else { block_start(t, from) }).saturating_sub(SIDE)
+    let base = (if !f.query.regex { from } else { block_start(t, from) }).saturating_sub(SIDE)
     let b: Vec<u8> = []
     t.read(monacula.text.Range { from: base, to: to + f.ahead() }, mut b)
-    if f.pattern.len() > 0 {
+    if f.query.regex {
         let (cost, end) = f.pattern[0].scan(b, block_start(t, from) - base, to - base, enter - base, f.most, mut out)
         return (cost, base, base + end)
     }
@@ -114,7 +114,7 @@ pub fn Find.hits(f: Find, r: monacula.text.Range) -> Vec<monacula.text.Range> {
 }
 
 /// The hit with number `n`, counted from 0, and the bytes not searched before it.
-priv fn Find.nth(f: Find, n: u64) -> (monacula.text.Range, u64) {
+fn Find.nth(f: Find, n: u64) -> (monacula.text.Range, u64) {
     let h = f.tree.seek(.B, n)
     let x = f.pages[h.item.d].hits[n - h.before.b]
     let from = h.before.a + x.at.to_u64()
@@ -122,7 +122,7 @@ priv fn Find.nth(f: Find, n: u64) -> (monacula.text.Range, u64) {
 }
 
 /// Known hits that start before byte `at`, and the bytes before it that are not searched.
-priv fn Find.before(f: Find, at: u64) -> (u64, u64) {
+fn Find.before(f: Find, at: u64) -> (u64, u64) {
     if f.tree.sum.a == 0 { return (0, 0) }
     let h = f.tree.seek(.A, at)
     if h.item.d == BLANK { return (h.before.b, h.before.c + std.num.min(at - h.before.a, h.item.a)) }

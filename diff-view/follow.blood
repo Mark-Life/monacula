@@ -1,0 +1,156 @@
+/// Lines of a text while it changes: where they go, and which one a block of the app belongs to after an edit or an undo.
+namespace monacula.diff_view
+
+/// How a block knows its line: by its first byte, wherever that goes. `after`: the line that starts behind it, for an empty line at the end.
+@derive(Copy, Eq)
+struct Stand { home: Option<monacula.text.Home> = .None, after: bool = false }
+
+fn Stand.of(t: monacula.text.Text, line: u64) -> Stand {
+    let from = t.line(line).from
+    if t.home(from) is .Some(h) { return Stand { home: .Some(h) } }
+    Stand { home: if from > 0 { t.home(from - 1) } else { .None }, after: true }
+}
+
+/// A block whose line was deleted, and stands `up` lines above the place it had. An undo brings the byte back, and the block goes there again.
+@derive(Copy)
+struct Lost { id: u64, side: Side, stand: Stand, up: u64 }
+
+/// The oldest of these are forgotten.
+priv const MOST_LOST: u64 = 4096
+
+/// Where line `at` is after a change. `pushed`: lines were put in before the first letter of the line, which goes down with its text then.
+/// A line that is gone: the last one that took its place.
+priv fn line_after(x: monacula.text.Change, at: u64, pushed: bool) -> u64 {
+    if at >= x.line + x.old_lines || (at == x.line && pushed) { at + x.new_lines - x.old_lines } else if at > x.line { std.num.min(at, x.line + x.new_lines - 1) } else { at }
+}
+
+/// The bytes that these changes put in, from the last change to the first, as places in the text after all of them.
+/// If they were not made in one go: one range around everything that changed.
+priv fn put_in(xs: [monacula.text.Change]) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = Vec.with_capacity(xs.len)
+    let (more, less, once): (u64, u64, bool) = (0, 0, true)
+    for i in 0..xs.len {
+        // The later ones of a step lie before the earlier ones.
+        let x = xs[xs.len - 1 - i]
+        if i > 0 && xs[xs.len - i].old_to > x.from { once = false; break }
+        out.push(monacula.text.Range { from: x.from + more - less, to: x.new_to + more - less })
+        more += x.new_to - x.from
+        less += x.old_to - x.from
+    }
+    if once { out } else { [span_of(xs)] }
+}
+
+priv fn span_of(xs: [monacula.text.Change]) -> monacula.text.Range {
+    let r = monacula.text.Range { from: std.u64.MAX, to: 0 }
+    for x in xs { r = monacula.text.Range { from: std.num.min(r.from, x.from), to: std.num.max(r.to, x.old_to) - x.old_to + x.new_to } }
+    r
+}
+
+/// Where line `at` is after these changes. `t` is the text after them.
+fn followed(t: monacula.text.Text, xs: [monacula.text.Change], at: u64) -> u64 {
+    let into = put_in(xs)
+    let n = at
+    for i in 0..xs.len {
+        let x = xs[i]
+        if n < x.line { continue }
+        // Lines came in right at the start of this one.
+        let from = into[std.num.min(xs.len - 1 - i, into.len() - 1)].from
+        n = line_after(x, n, into.len() == xs.len && x.new_lines > 1 && x.old_to == x.from && t.line(t.line_of(from)).from == from)
+    }
+    n
+}
+
+/// A line, how far a deletion has pulled it up, and if a change has touched it.
+@derive(Copy)
+priv struct Pulled { line: u64, up: u64 = 0, touched: bool = false }
+
+priv fn pulled(xs: [monacula.text.Change], at: u64) -> Pulled {
+    let p = Pulled { line: at }
+    for x in xs {
+        if p.line < x.line { continue }
+        let n = line_after(x, p.line, false)
+        if p.line < x.line + x.old_lines { p.touched = true; p.up += p.line - n }
+        p.line = n
+    }
+    p
+}
+
+/// The blocks go along with the text.
+fn Sheet.move_notes(mut s: Sheet, xs: [monacula.text.Change], side: Side) {
+    if xs.len == 0 || s.notes.is_empty() { return }
+    let list: Vec<(u64, Pulled)> = []
+    for i in 0..s.notes.len() {
+        if s.notes[i].side != side { continue }
+        let p = pulled(xs, s.notes[i].line)
+        s.notes[i].line = p.line
+        // What comes back can come in beside the line that the block has now.
+        if p.touched || std.slice.any(s.lost.view_of(), { y => y.id == s.notes[i].id }) { list.push((i, p)) }
+    }
+    if list.is_empty() { return }
+    let lost: Vec<Lost> = []
+    let found = Vec.filled(s.lost.len(), false)
+    for x in s.stands_after(xs, side, list) {
+        s.notes[x.i].line = x.line
+        s.notes[x.i].stand = x.stand
+        if x.back is .Some(b) { for k in b..found.len() { if s.lost[k].id == s.notes[x.i].id { found[k] = true } } }
+        if x.lost is .Some(y) { lost.push(y) }
+    }
+    let k: u64 = 0
+    s.lost.retain() { _ => k += 1; !found[k - 1] }
+    s.lost.append_copy(lost)
+    if s.lost.len() > MOST_LOST { let k: u64 = 0; s.lost.retain() { _ => k += 1; k > MOST_LOST / 2 } }
+    s.notes.sort_by() { a, b => if comes_first(a, b) { .Less } else if comes_first(b, a) { .Greater } else { .Equal } }
+}
+
+/// Where block `i` is now. `back`: at the line of this entry of `Sheet.lost`. `lost`: its line has just gone.
+@derive(Copy)
+priv struct Settled { i: u64, line: u64, stand: Stand, back: Option<u64> = .None, lost: Option<Lost> = .None }
+
+priv fn Sheet.stands_after(s: Sheet, xs: [monacula.text.Change], side: Side, list: Vec<(u64, Pulled)>) -> Vec<Settled> {
+    let t = s.code(side).text()
+    // Of the blocks first, then of what they have lost.
+    let homes: Vec<monacula.text.Home> = []
+    let from: Vec<u64> = []
+    for x in list { if s.notes[x.0].stand.home is .Some(h) { homes.push(h); from.push(x.0) } }
+    let own = homes.len()
+    for i in 0..s.lost.len() { if s.lost[i].side == side && s.lost[i].stand.home is .Some(h) { homes.push(h); from.push(i) } }
+    let (r, into) = (span_of(xs), put_in(xs))
+    let (kept, back): (Vec<(u64, u64)>, Vec<(u64, u64)>) = ([], [])
+    for p in t.places_of(monacula.text.Range { from: t.line(t.line_of(r.from)).from.saturating_sub(1), to: t.line(t.line_of(r.to)).next }, homes) {
+        if p.0 < own { kept.push((from[p.0], p.1)); continue }
+        // Only bytes that have come in now: another one with the same home can have been there before.
+        let k = std.slice.partition_point(into.view_of()) { x => x.to <= p.1 }
+        if k < into.len() && into[k].from <= p.1 { back.push((from[p.0], p.1)) }
+    }
+    let out: Vec<Settled> = Vec.with_capacity(list.len())
+    for x in list {
+        let n = s.notes[x.0]
+        let up: u64 = 0
+        for y in s.lost { if y.id == n.id { up += y.up } }
+        let found: Option<Settled> = .None
+        for i in 0..s.lost.len() {
+            let y = s.lost[i]
+            if y.id != n.id { continue }
+            if nearest(t, back, i, y.stand, n.line + up) is .Some(line) { found = .Some(Settled { i: x.0, line, stand: y.stand, back: .Some(i) }); break }
+            up -= y.up
+        }
+        // An untouched line is where the changes have put it. A copy of it can be nearer to them.
+        if found is .None && x.1.touched { if nearest(t, kept, x.0, n.stand, n.line) is .Some(line) { found = .Some(Settled { i: x.0, line, stand: n.stand }) } }
+        if found is .None && !x.1.touched { continue }
+        out.push(found ?? Settled { i: x.0, line: n.line, stand: Stand.of(t, n.line), lost: if n.stand.home.is_some() { .Some(Lost { id: n.id, side, stand: n.stand, up: x.1.up }) } else { .None } })
+    }
+    out
+}
+
+/// The line nearest to line `want` that has the byte of a stand, by `places` with number `i`.
+priv fn nearest(t: monacula.text.Text, places: Vec<(u64, u64)>, i: u64, s: Stand, want: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for p in places {
+        if p.0 != i { continue }
+        let line = t.line_of(p.1) + if s.after { 1 } else { 0 }
+        if best is .None || best is .Some(b) && far(line, want) < far(b, want) { best = .Some(line) }
+    }
+    best
+}
+
+priv fn far(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }

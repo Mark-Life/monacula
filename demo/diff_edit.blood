@@ -1,0 +1,77 @@
+/// Work inside changes: the text, what an agent or a person did, and find over all files.
+namespace monacula.demo
+
+fn Changes.event(mut s: Changes, e: monacula.view.Event) {
+    if s.finds(e) { return }
+    if e is .Key { key: .Char { ch }, mods } {
+        // In the text it is the next same word.
+        if monacula.host.chord(mods) && ch == 'd' && s.review.writes_in() is .None { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
+        if monacula.host.chord(mods) && ch == 't' { s.chosen += 1; s.theme = theme_for(s.wants, s.chosen); return }
+        if monacula.host.chord(mods) && ch == 'r' { s.look.wrap = !s.look.wrap; s.review.set_wrap(s.look.wrap); return }
+    }
+    let r = s.review.on(e, std.perf.now_ns())
+    s.did(r)
+}
+
+priv fn Changes.did(mut s: Changes, r: monacula.diff_view.Reply) {
+    match r.need { .Nothing => (), .Copy(text) => s.needs.push(.Copy(text.clone())), .Paste => s.needs.push(.Paste) }
+    if r.wish is .Line { file, side, line, extend } { s.clicked = .Some(.Line { file, side, line, extend }) }
+    // Here an app tells its agent.
+    for d in r.decisions { if d.accept { s.accepted += 1 } else { s.rejected += 1 } }
+}
+
+fn Changes.pasted(mut s: Changes, text: str) { let r = s.review.paste(text); s.did(r) }
+
+/// Command and F, then type. Enter: next, with Shift the one before, as Command and G. Escape ends it. True if the event was for it.
+priv fn Changes.finds(mut s: Changes, e: monacula.view.Event) -> bool {
+    let chars = if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) { ch } else { 0 } } else { 0 }
+    if chars == 'f' { s.find = .Some(s.find.unwrap_or("")); return true }
+    let .Some(was) = s.find.clone() else { return false }
+    let q = move was
+    match e {
+        .Type(letters) => { s.look_for("$q$letters"); return true }
+        .Compose { .. } => return true
+        .Key { key, mods } => match key {
+            .Enter => s.review.find_next(mods.shift)
+            .Char { ch } if monacula.host.chord(mods) && ch == 'g' => s.review.find_next(mods.shift)
+            .Backspace => s.look_for(shorter(q))
+            .Escape => { s.find = .None; let _ = s.review.look_for(monacula.find.Query {}) }
+            _ => return false
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn Changes.look_for(mut s: Changes, move q: str) {
+    let _ = s.review.look_for(monacula.find.Query { text: q.clone() })
+    if !q.is_empty() { s.review.find_next(false) }
+    s.find = .Some(move q)
+}
+
+/// What stands in the title.
+fn Changes.title(s: Changes) -> str {
+    if s.find is .Some(q) {
+        let (n, all) = s.review.found()
+        let error = s.review.find_error()
+        return "find: $q : ${if !error.is_empty() { error } else { "${if s.review.hit_number() is .Some(i) { "${i + 1} of " } else { "" }}$n${if all { "" } else { " so far" }}" }}"
+    }
+    let n = s.review.files()
+    let done = if s.accepted + s.rejected == 0 { "" } else { ", ${s.accepted} accepted, ${s.rejected} rejected" }
+    "${n} changed file${if n == 1 { "" } else { "s" }}, ${if s.review.layout() is .One { "one column" } else { "side by side" }}$done, ${s.theme.name}"
+}
+
+/// What the window does for it after a turn. True if something has to be drawn.
+fn Changes.serve(mut s: Changes, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    monacula.host.announce(sh, s.review.take_words())
+    s.review.tell_host(ui.Rect { x: 0.0, y: HEAD, w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }, mut sh)
+    let again = false
+    for need in std.mem.take(mut s.needs) {
+        match need {
+            .Copy(text) => { let _ = sh.clipboard_write(text) }
+            .Paste => if sh.clipboard_read() is .Some(text) { s.pasted(text); let _ = s.work(); again = true }
+            .Measure => ()
+        }
+    }
+    again
+}

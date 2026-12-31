@@ -1,0 +1,65 @@
+/// Buttons at the right end of the first row of a change that is on screen, and what a screen reader says of them.
+namespace monacula.diff_view
+
+@derive(Copy)
+struct Chip { file: u64, row: u64, accept: bool, at: ui.Rect }
+
+priv const WORDS: [str; 2] = ["Accept", "Reject"]
+
+fn Review.chips(r: Review, rows: Vec<Shown>) -> Vec<Chip> {
+    let out: Vec<Chip> = []
+    if !r.buttons { return out }
+    let (cell, line) = (r.look.wide(), r.look.row())
+    let open = false
+    let file: u64 = 0
+    for x in rows {
+        let changed = x.row.kind is .Old | .New | .Both
+        if x.file != file { open = false; file = x.file }
+        if !changed { open = false; continue }
+        if open { continue }
+        // The first line that can be seen, also of a wrapped one.
+        let y = x.y
+        while y < r.head_end(x) && y + line < x.y + x.rows.to_f32() * line { y += line }
+        if y + 0.5 < r.head_end(x) { continue }
+        open = true
+        let right = r.size.w - 14.0
+        for k in 0..2u64 {
+            let w = (WORDS[1 - k].len() + 2).to_f32() * cell
+            right -= w
+            out.push(Chip { file: x.file, row: x.n, accept: k == 1, at: ui.Rect { x: right, y: y + 1.0, w, h: line - 2.0 } })
+            right -= cell / 2.0
+        }
+    }
+    out
+}
+
+/// Where the head over a row ends, if one lies over it.
+priv fn Review.head_end(r: Review, x: Shown) -> f32 { if r.heads { (r.head_y(x.file) + r.head()).to_f32() } else { 0.0 } }
+
+fn chip<Msg>(mut v: ui.View<Msg>, r: Review, c: Chip, p: Paints) {
+    if !c.accept {
+        // The end of a long line does not show between and beside the two.
+        let row = r.sheets[c.file].file.diff.row(c.row)
+        let from = c.at.x - (WORDS[0].len() + 3).to_f32() * r.look.wide()
+        if tone_of(cell_of(row, r.options.layout, .New), row, p) is .Some(fill) { monacula.view.rect(mut v, from, c.at.y - 1.0, r.size.w - from, c.at.h + 2.0, fill, 0.0) }
+    }
+    monacula.view.rect(mut v, c.at.x, c.at.y, c.at.w, c.at.h, p.edge, 4.0)
+    monacula.view.put(mut v, if c.accept { WORDS[0] } else { WORDS[1] }, c.at.x + r.look.wide(), c.at.y - 1.0, c.at.w, r.look, r.look.face, if c.accept { p.plus } else { p.minus })
+}
+
+fn Review.chip_words(r: Review, c: Chip) -> str {
+    let d = r.sheets[c.file].file.diff
+    let .Some(rows) = d.change_at(c.row) else { return "" }
+    let x = d.changes_in(rows)[0]
+    "${if c.accept { WORDS[0] } else { WORDS[1] }} change, ${x.new_len} added, ${x.old_len} removed, line ${x.new + 1}"
+}
+
+/// A button for a screen reader and for Tab. A press on it is a click in its middle.
+fn chip_node<Msg>(mut v: ui.View<Msg>, c: Chip, words: str, send: |move monacula.view.Event| -> Msg) {
+    let pad = ui.Insets { left: c.at.x, right: 0.0, top: std.num.max(c.at.y, 0.0), bottom: 0.0 }
+    v.row("chip ${c.file} ${c.row} ${c.accept}", ui.Box { w: .Fixed(c.at.x + c.at.w), h: .Fixed(std.num.max(c.at.y, 0.0) + c.at.h), pad }) { mut v =>
+        v.stack("button", ui.Box { w: .Fixed(c.at.w), h: .Fixed(c.at.h) }) { _ => () }
+        v.on_click(send(.Down { x: c.at.x + c.at.w / 2.0, y: c.at.y + c.at.h / 2.0, clicks: 1, extend: false }))
+        v.describe_label(words)
+    }
+}

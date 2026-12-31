@@ -48,7 +48,11 @@ pub fn Editor.new() -> Editor { Editor {} }
 pub enum Need { Nothing, Copy(str), Paste }
 
 /// `changes`: all changes of the text, in their order, for whatever else follows it, such as a search or language tools. The pane knows them already.
-pub struct Reply { pub changes: Vec<monacula.text.Change> = [], pub need: Need = .Nothing }
+pub struct Reply { pub changes: Vec<monacula.text.Change> = [], pub need: Need = .Nothing, pub mark: Option<Mark> = .None }
+
+/// A step of `Editor.mark` that an undo took back, or a redo (`again`) made again.
+@derive(Copy, Eq)
+pub struct Mark { pub id: u64, pub again: bool }
 
 /// Does what the user wants. `now`: a clock in nanoseconds, for the steps of undo.
 pub fn Editor.on(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Reply {
@@ -171,8 +175,12 @@ priv fn Editor.turn(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.vi
     e.closers.clear()
     let .Some(r) = e.history.turn(mut c, mut p, look, again) else { return }
     p.set_carets(r.1.clone())
+    if r.2 is .Some(id) { out.mark = .Some(Mark { id, again }) }
     out.changes.append_copy(r.0)
 }
+
+/// One step of undo for something that the app did elsewhere, such as in the other text of a diff. When its turn comes, `Reply.mark` says so.
+pub fn Editor.mark(mut e: Editor, c: monacula.code.Code, p: monacula.view.Pane, id: u64) { e.history.marked(c.text().rev(), p.carets(), id) }
 
 /// Is there something to take back, or to put in again?
 pub fn Editor.can_undo(e: Editor) -> bool { e.history.back.len() > 0 }

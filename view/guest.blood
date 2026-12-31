@@ -1,0 +1,76 @@
+/// A pane as a part of another view that draws its lines itself, each where it wants, as the new side of a diff does.
+/// The pane keeps the carets, the drag, the draft and the columns; the other view asks it for places by line and row.
+namespace monacula.view
+
+/// Where in the pane row `k` of a line is, in points below its top edge: for the events that the pane gets. It scrolls there first.
+pub fn Pane.point(mut p: Pane, c: monacula.code.Code, look: Look, line: u64, k: u64) -> f32 {
+    let t = c.text()
+    p.fit(c, look)
+    p.near(t, look, line)
+    let row = p.rows.above(t, line) + std.num.min(k, std.num.max(p.rows.of_line(t, line), 1) - 1)
+    p.top = row.to_f64() * look.row().to_f64()
+    p.follow = false
+    p.settle(c, look)
+    ((row.to_f64() + 0.5) * look.row().to_f64() + look.above() - p.top).to_f32()
+}
+
+/// How far the lines are scrolled to the right. In a view with other text beside the pane that view knows it.
+pub fn Pane.set_left(mut p: Pane, left: f64) { p.left = left }
+
+/// The line of the main caret or its draft, its row in the line, and the cells between the left edge and the caret.
+pub fn Pane.caret_place(p: Pane, c: monacula.code.Code, look: Look) -> (u64, u64, u64) {
+    let at = p.caret_at(c, look)
+    (at.line, at.row - std.num.min(p.rows.above(c.text(), at.line), at.row), at.column)
+}
+
+/// The line with a draft, and its rows with the draft in it, when lines are cut like this.
+pub fn Pane.draft_rows(p: Pane, c: monacula.code.Code, w: Wrap) -> Option<(u64, u64)> {
+    let .Some(d) = p.composed(c.text()) else { return .None }
+    .Some((d.line, Cuts.line(d.text, 0, [], w).rows))
+}
+
+/// After a move up or down: carets in lines that the other view hides go on, in their column.
+/// `over(line)`: none if the line can be seen, else the next one in that direction that can. `extend`: the move selected.
+pub fn Pane.pass_over(mut p: Pane, c: monacula.code.Code, look: Look, up: bool, extend: bool, over: |u64| -> Option<u64>) {
+    let t = c.text()
+    let all = p.carets()
+    let moved = false
+    for x in mut all.list {
+        let .Some(line) = over(t.line_of(x.head())) else { continue }
+        moved = true
+        p.near(t, look, line)
+        let row = p.rows.above(t, line) + if up { std.num.max(p.rows.of_line(t, line), 1) - 1 } else { 0 }
+        let to = p.in_row(c, look, row, if x.goal == std.u64.MAX { p.spot(c, look, x.head()).column } else { x.goal })
+        x = Caret { goal: x.goal, ..Caret.of(if extend || !x.is_empty() { x.anchor() } else { to }, to) }
+    }
+    if moved { p.set_carets(move all) }
+}
+
+/// The rows of a line that can be seen, the first of them at `y`, in a view `high` points high.
+pub fn Cuts.shown(c: Cuts, t: monacula.text.Text, n: u64, rulers: Vec<Ruler>, look: Look, slot: Slot, y: f32, high: f32) -> Vec<Shown> {
+    if c.rows == 1 { return [Shown { line: n, k: 0, ends: true, y, slot }] }
+    let out: Vec<Shown> = []
+    let row = look.row()
+    for k in (if y < 0.0 { whole(((0.0 - y) / row).to_f64()) } else { 0 })..c.rows {
+        let at = y + k.to_f32() * row
+        if at >= high { break }
+        out.push(Shown { line: n, k, ends: k + 1 == c.rows, y: at, slot: slot.of(look, c.show(t, n, rulers, k)) })
+    }
+    out
+}
+
+/// The same for a line of the pane, with the draft that is in it.
+pub fn Pane.shown_line(p: Pane, c: monacula.code.Code, look: Look, n: u64, slot: Slot, y: f32, high: f32) -> Vec<Shown> {
+    let t = c.text()
+    if p.composed(t) is .Some(d) {
+        if d.line == n {
+            let list = d.cuts(look, p.rows.wrap).shown(d.text, 0, [], look, slot, y, high)
+            for x in mut list { x.line = n }
+            return list
+        }
+    }
+    Cuts.line(t, n, p.rulers, p.rows.wrap).shown(t, n, p.rulers, look, slot, y, high)
+}
+
+/// The width of a pane that cuts lines like this, with room for its gutter.
+pub fn Wrap.width(w: Wrap, look: Look) -> f32 { (w.cols.to_f32() + 1.5) * look.wide() }
