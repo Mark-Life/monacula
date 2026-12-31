@@ -95,7 +95,7 @@ try {
   Want 'Ctrl and X copies' "日本 한국 👩‍💻${nl}next" (Copied '^x')
   Keys 'z'; Want 'Ctrl and X deletes' 'z' (All)
 
-  Fresh; Keys 'one two one', '^f', 'two', '{ESC}'; Want 'Ctrl and F finds a word' 'two' (Copied)
+  Fresh; Keys 'one two one', '^f', 'two', '{ESC}'; Want 'Ctrl and F finds a word, Escape ends it' 'two' (Copied)
 
   Fresh; Keys 'alpha beta', '{ENTER}', 'gamma delta'
   Click ($left + 14) $top 2; Want 'double click' 'alpha' (Copied)

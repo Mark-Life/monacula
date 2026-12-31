@@ -371,6 +371,7 @@ ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
 - `Pane.top` and `left` are `f64`: `f32` loses pixels in a file with a million lines.
 - Sideways, scrolling stops at the end of the widest line on screen, not of the whole text: the view does not know the other lines. Scrolling up or down never moves the text sideways.
 - Attach input handlers after the container closes. Inside it they do nothing.
+- Escape comes to the app as an `Event`, the pane does nothing with it. Left to `ui`, it takes the focus away, and a search in the app never ends.
 
 ### Rows
 
@@ -930,7 +931,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 10 packages
+sh tools/test.sh    # blood test, all 11 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
