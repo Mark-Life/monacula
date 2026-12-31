@@ -22,6 +22,7 @@ pub struct Code {
     /// Lines that do not go on from the line before, in order.
     heads: Vec<u64> = []
     fit: Fit = .Enough
+    priv notes: monacula.notes.Notes = monacula.notes.Notes.new()
     /// Bytes taken out of the text since unused states were dropped.
     gone: u64 = 0
 }
@@ -47,10 +48,16 @@ pub fn Code.text(c: Code) -> view monacula.text.Text from { c } { c.text }
 pub fn Code.lang(c: Code) -> monacula.colors.Lang { c.lang }
 pub fn Code.is_open(c: Code) -> bool { c.open }
 
-/// Text, colors and states; a paused line counts with its engine.
-pub fn Code.memory(c: Code) -> u64 { c.text.memory() + c.color_memory() }
+/// Marks on the text, such as errors. They follow each change of the text by themselves.
+pub fn Code.notes(c: Code) -> view monacula.notes.Notes from { c } { c.notes }
 
-/// Without the text.
+/// All notes of one source, in place of those it had: see `monacula.notes.Notes.set`.
+pub fn Code.set_notes(mut c: Code, source: str, show: monacula.notes.Show, move notes: Vec<monacula.notes.Note>) { c.notes.set(source, show, move notes) }
+
+/// Text, colors, states and notes; a paused line counts with its engine.
+pub fn Code.memory(c: Code) -> u64 { c.text.memory() + c.color_memory() + c.notes.memory() }
+
+/// Without text and notes.
 pub fn Code.color_memory(c: Code) -> u64 {
     let n = c.pages.memory() + c.states.memory() + c.todo.memory()
     if c.paused is .Some(p) { n += p.view().engine.memory() }
@@ -60,6 +67,7 @@ pub fn Code.color_memory(c: Code) -> u64 {
 
 pub fn Code.push(mut c: Code, bytes: [u8]) -> monacula.text.Change {
     let x = c.text.push(bytes)
+    c.notes.moved(x)
     if x.new_lines > 1 { c.changed(x, false) } else if c.paused.is_some() && c.paused_line == x.line {
         c.outgrown = true
         c.todo.change(x.line, 1, 1)
@@ -100,6 +108,7 @@ pub fn Code.finish(mut c: Code) { c.open = false }
 
 pub fn Code.edit(mut c: Code, at: monacula.text.Range, bytes: [u8]) -> monacula.text.Edited {
     let e = c.text.edit(at, bytes)
+    c.notes.moved(e.change)
     c.move_gaps(e.change)
     c.changed(e.change, true)
     e
@@ -107,6 +116,7 @@ pub fn Code.edit(mut c: Code, at: monacula.text.Range, bytes: [u8]) -> monacula.
 
 pub fn Code.undo(mut c: Code, move u: monacula.text.Undo) -> monacula.text.Edited {
     let e = c.text.undo(move u)
+    c.notes.moved(e.change)
     c.move_gaps(e.change)
     c.changed(e.change, true)
     e

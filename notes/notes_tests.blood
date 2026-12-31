@@ -1,0 +1,138 @@
+/// monacula.notes.Notes against a slow simple model, under random edits.
+namespace monacula.notes.tests
+
+/// Places as `monacula.notes.Notes` promises them, each moved for itself.
+@derive(Copy, Eq)
+struct Slow { from: u64, to: u64, empty: bool, gone: bool, level: monacula.notes.Level }
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+fn Slow.moved(mut s: Slow, x: monacula.text.Change) {
+    let by = x.new_to.wrapping_sub(x.old_to)
+    if !s.empty && s.from >= x.from && s.to <= x.old_to && x.old_to > x.from { s.gone = true }
+    s.from = if s.from >= x.old_to { s.from.wrapping_add(by) } else if s.from >= x.from { x.new_to } else { s.from }
+    s.to = if s.empty { s.from } else if s.to > x.old_to { s.to.wrapping_add(by) } else if s.to > x.from { x.from } else { s.to }
+}
+
+fn some(mut seed: u64, count: u64, len: u64) -> (Vec<monacula.notes.Note>, Vec<Slow>) {
+    let notes: Vec<monacula.notes.Note> = []
+    for i in 0..count {
+        let from = next(mut seed, len + 1)
+        let long = match next(mut seed, 8) { 0 => 0, 1 => len, _ => next(mut seed, 12) }
+        notes.push(monacula.notes.Note { at: monacula.text.Range { from, to: std.num.min(from + long, len) }, level: monacula.notes.LEVELS[next(mut seed, 7)], message: "$i" })
+    }
+    notes.sort_by_key() { x => x.at.from }
+    let slow = notes.map() { x => Slow { from: x.at.from, to: x.at.to, empty: x.at.from == x.at.to, gone: false, level: x.level } }
+    (move notes, move slow)
+}
+
+fn check(n: monacula.notes.Notes, slow: [Slow], mut seed: u64, len: u64) {
+    for _ in 0..4u64 {
+        let from = next(mut seed, len + 1)
+        let r = monacula.text.Range { from, to: from + 1 + next(mut seed, len + 1) }
+        let want: Vec<monacula.text.Range> = []
+        let (sign, start): (u32, u32) = (0, 0)
+        for early in [true, false] {
+            for s in slow {
+                if s.gone || (s.from < r.from) != early { continue }
+                if s.from < r.to && (s.to > r.from || s.from >= r.from) { want.push(monacula.text.Range { from: s.from, to: s.to }); sign = std.num.max(sign, s.level.rank()) }
+                if s.from < r.to && s.from >= r.from { start = std.num.max(start, s.level.rank()) }
+            }
+        }
+        let got: Vec<monacula.text.Range> = []
+        n.each(r) { x => got.push(x.at); true }
+        assert std.slice.eq(got.view_of(), want.view_of())
+        assert n.worst_mark(r) == monacula.notes.level_of(start)
+        let ahead: Option<u64> = .None
+        let behind: Option<u64> = .None
+        for s in slow { if !s.gone && s.level.rank() >= 5 { if s.from > from && ahead is .None { ahead = .Some(s.from) }; if s.from < from { behind = .Some(s.from) } } }
+        assert n.next(from, false, .Info).map() { move x => x.at.from } == ahead
+        assert n.next(from, true, .Info).map() { move x => x.at.from } == behind
+    }
+    let alive: u64 = 0
+    for s in slow { if !s.gone { alive += 1 } }
+    let sum: u64 = 0
+    for l in monacula.notes.LEVELS { sum += n.count(l) }
+    assert sum == alive
+}
+
+fn session(first: u64, count: u64, size: u64) {
+    let seed = first
+    let t = monacula.text.Text.of(Vec.filled(size, 'a'))
+    let (notes, slow) = some(mut seed, count, size)
+    let n = monacula.notes.Notes.new()
+    n.set("a", monacula.notes.Show { signs: .All }, move notes)
+    check(n, slow, mut seed, size)
+    for _ in 0..40u64 {
+        if next(mut seed, 8) == 0 {
+            let (cuts, at): (Vec<monacula.text.Cut>, u64) = ([], 0)
+            for _ in 0..next(mut seed, 600) {
+                let from = at + next(mut seed, 4)
+                let to = from + next(mut seed, 3)
+                if to > t.len() { break }
+                let bytes = next(mut seed, 3)
+                cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to }, from: 0, to: bytes })
+                at = to
+            }
+            let e = t.edit_all(cuts, std.bytes.of_str("xyz"))
+            for x in e.changes { for s in mut slow { s.moved(x) } }
+            n.moved_all(e.changes)
+        } else {
+            let from = next(mut seed, t.len() + 1)
+            let to = std.num.min(from + (if next(mut seed, 3) == 0 { next(mut seed, 40) } else { 0 }), t.len())
+            let x = t.edit(monacula.text.Range { from, to }, std.bytes.of_str("hello"[0..next(mut seed, 6)])).change
+            for s in mut slow { s.moved(x) }
+            n.moved(x)
+        }
+        check(n, slow, mut seed, t.len())
+    }
+}
+
+test "notes move as each alone would, one by one and many at once" {
+    for i in 0..60u64 { session(i + 1, 1 + i * 3, 40 + i * 20) }
+    session(99, 3000, 4000)
+}
+
+fn note(from: u64, to: u64, message: str) -> monacula.notes.Note { monacula.notes.Note { at: monacula.text.Range { from, to }, message: message.clone() } }
+
+fn ids(n: monacula.notes.Notes) -> Vec<u64> { let out: Vec<u64> = []; n.each(monacula.text.Range { from: 0, to: 1000 }) { x => out.push(x.id); true }; out }
+
+test "a note that comes again keeps its id, and a source leaves the others alone" {
+    let n = monacula.notes.Notes.new()
+    n.set("ts", monacula.notes.Show {}, [note(5, 8, "b"), note(1, 3, "a"), note(5, 8, "c")])
+    n.set("git", monacula.notes.Show { lines: false }, [note(0, 20, "")])
+    let was = ids(n)
+    assert was.len() == 4
+    n.moved(monacula.text.Change { from: 0, old_to: 0, new_to: 2 })
+    n.set("ts", monacula.notes.Show {}, [note(7, 10, "c"), note(7, 10, "new"), note(3, 5, "a")])
+    let now = ids(n)
+    assert now[0] == was[0] && now[1] == was[2] && now[2] > was[3] && now[3] == was[3]
+    let .Some(x) = n.find(now[1]) else { assert false; return }
+    assert x.at == (monacula.text.Range { from: 7, to: 10 }) && n.message(x) == "c" && n.source(x) == "ts"
+    n.set("ts", monacula.notes.Show {}, [])
+    assert ids(n).len() == 1 && n.find(now[1]) is .None
+    n.set("git", monacula.notes.Show {}, [])
+    assert n.is_empty()
+}
+
+test "a note goes with its text, one without text stays" {
+    let n = monacula.notes.Notes.new()
+    n.set("a", monacula.notes.Show {}, [note(4, 6, "word"), note(5, 5, "here"), note(6, 4, "turned")])
+    let rev = n.rev()
+    n.moved(monacula.text.Change { from: 4, old_to: 6, new_to: 4 })
+    assert n.rev() > rev && ids(n).len() == 2 && n.count(.Error) == 2
+    assert n.sign(monacula.text.Range { from: 4, to: 5 }) == .Some(.Error)
+    assert n.sign(monacula.text.Range { from: 5, to: 9 }) is .None
+}
+
+test "any change and any range, and nothing traps" {
+    let n = monacula.notes.Notes.new()
+    n.moved(monacula.text.Change { from: 9, old_to: 99, new_to: 9 })
+    n.each(monacula.text.Range { from: 0, to: std.u64.MAX }) { _ => true }
+    n.set("a", monacula.notes.Show {}, [note(0, 0, ""), note(3, std.u64.MAX - 1, "far")])
+    n.moved(monacula.text.Change { from: 0, old_to: 2, new_to: 0 })
+    let got: u64 = 0
+    n.each(monacula.text.Range { from: 0, to: std.u64.MAX - 1 }) { _ => got += 1; true }
+    n.each(monacula.text.Range { from: 9, to: 2 }) { _ => true }
+    assert got == 2 && n.next(std.u64.MAX, false, .Added) is .None
+}

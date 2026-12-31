@@ -8,9 +8,9 @@ cd "$(dirname "$0")/.."
 dir=.deps/build/$(basename "$out").src
 rm -rf "$dir"
 mkdir -p "$dir/bench"
-cp -R text diff colors languages code zed-theme themes find view editor diff-view demo package.lock "$dir"
+cp -R text notes diff colors languages code zed-theme themes find view editor diff-view demo package.lock "$dir"
 cp -R bench/times "$dir/bench"
-echo 'Workspace { members: ["text", "diff", "colors", "languages", "code", "zed-theme", "themes", "find", "view", "editor", "diff-view", "demo", "bench/times"] }' >"$dir/workspace.blood"
+echo 'Workspace { members: ["text", "notes", "diff", "colors", "languages", "code", "zed-theme", "themes", "find", "view", "editor", "diff-view", "demo", "bench/times"] }' >"$dir/workspace.blood"
 cd "$dir"
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"

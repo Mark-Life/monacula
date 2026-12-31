@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 dir=.deps/build/web.src
 rm -rf "$dir"
 mkdir -p "$dir"
-cp -R text diff colors languages code find themes zed-theme view editor diff-view demo web package.lock "$dir"
-echo 'Workspace { members: ["text", "diff", "colors", "languages", "code", "find", "themes", "zed-theme", "view", "editor", "diff-view", "demo", "web"] }' >"$dir/workspace.blood"
+cp -R text notes diff colors languages code find themes zed-theme view editor diff-view demo web package.lock "$dir"
+echo 'Workspace { members: ["text", "notes", "diff", "colors", "languages", "code", "find", "themes", "zed-theme", "view", "editor", "diff-view", "demo", "web"] }' >"$dir/workspace.blood"
 cd "$dir"
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}-web"
