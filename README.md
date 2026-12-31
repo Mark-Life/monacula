@@ -36,6 +36,7 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
+| `vscode-theme` | `monacula.vscode_theme` | Add-on: reads VS Code theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
 | `web` | `monacula.web` | The demo in a browser |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
@@ -68,6 +69,7 @@ let _ = theme.paint("string", monacula.colors.Ink { color: .hex(0xf1fa8c), itali
 
 let theme = monacula.themes.dracula()                          // from the add-on
 let all = monacula.zed_theme.read(file)?                       // all themes of a Zed file
+let one = monacula.vscode_theme.read(file)?                    // the theme of a VS Code file, `None` if there is none in it
 
 let look = monacula.view.Look { size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block }
 look.face = ui.FACE_USER                                       // your fonts, as registered with the window
@@ -83,7 +85,7 @@ The other parts keep their colors when you change the ground. For a very differe
 
 Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
 
-Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). VS Code theme files cannot be read yet.
+Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). A VS Code theme that takes colors from a second file (`include`) is refused: the error `Elsewhere` names that file.
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
@@ -382,6 +384,6 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
-Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS and Less are written by hand after the same sources.
+Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, Blood and the text of Markdown are written by hand after the same sources.
 The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
