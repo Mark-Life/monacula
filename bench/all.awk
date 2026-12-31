@@ -13,7 +13,7 @@ FNR == 1 { run++ }
 END {
     print "| Lexer, MB/s | Line by line, with the state after each line | The whole text at once |\n|---|---:|---:|"
     lexer("TypeScript", "typescript"); lexer("JSON with comments", "json"); lexer("CSS", "css"); lexer("Python", "python"); lexer("Shell", "shellscript")
-    lexer("HTML, translated", "html"); lexer("Rust, translated", "rust"); lexer("Markdown chat with code, translated", "markdown")
+    lexer("Rust", "rust"); lexer("Go", "go"); lexer("Blood", "blood"); lexer("Markdown chat with code", "markdown"); lexer("HTML, translated", "html")
     print "\n| What | Median | Slowest 1% |\n|---|---:|---:|"
     row("1,000,000 lines: open, ready to draw", "1M lines: open only")
     row("The same: first colors of a far screen", "1M lines: first colors of a far screen")
