@@ -7,7 +7,7 @@ const canvas = document.querySelector('canvas')!
 const typed = document.querySelector('textarea')!
 const ink = canvas.getContext('2d', { alpha: false })!
 const encoder = new TextEncoder(), decoder = new TextDecoder()
-const FOCUS = 2, NUDGE = 0xf8ff
+const FOCUS = 2
 
 const load = async (path: string) => {
   const r = await fetch(path)
@@ -39,7 +39,12 @@ function room(stride: number) {
     if (n > size) { fit(n); n = give(handle, at, size) }
     return { at, n }
   }
-  const put = (b: Uint8Array): [number, number] => { new Uint8Array(e.memory.buffer, fit(b.length), b.length).set(b); return [at, b.length] }
+  const put = (b: Uint8Array): [number, number] => {
+    fit(b.length)
+    // Only now: more memory is another buffer.
+    new Uint8Array(e.memory.buffer, at, b.length).set(b)
+    return [at, b.length]
+  }
   return { fit, read, put }
 }
 const input = room(1), second = room(1), head = room(HEADER_BYTES)
@@ -78,21 +83,26 @@ function letters(): boolean {
   if (now === size) return false
   size = now
   e.web_cell(handle, cellOf(ink, size))
-  nudge()
+  step()
   return true
 }
 
-/** A key that means nothing: the program looks at its texts again. */
-const nudge = () => step(EV.key, 1, NUDGE)
-
 const point = (x: number) => Math.round(x * 16)
+
+/** Moves and turns of the wheel wait for the next picture. */
+function waiting() {
+  if (moved) { const [x, y] = moved; moved = undefined; step(EV.move, 0, x, y) }
+  if (wheel[0] || wheel[1]) { const [x, y] = wheel; wheel = [0, 0]; step(EV.scroll, 0, x, y) }
+}
+/** Any other event comes after what waits. */
+const act: typeof step = (...event) => { waiting(); step(...event) }
 
 function draw() {
   if (asked) return
   asked = true
   requestAnimationFrame(() => {
-    if (moved) { const [x, y] = moved; moved = undefined; step(EV.move, 0, x, y) }
-    if (wheel[0] || wheel[1]) { const [x, y] = wheel; wheel = [0, 0]; step(EV.scroll, 0, x, y) }
+    if (devicePixelRatio !== scale) resize()
+    waiting()
     asked = false
     const from = performance.now()
     const all = { quads: planes.quads.read(e.web_quads), runs: planes.runs.read(e.web_runs), clips: planes.clips.read(e.web_clips), words: planes.words.read(e.web_words) }
@@ -113,12 +123,14 @@ function resize() {
   canvas.height = Math.round(height * scale)
   e.web_size(handle, width, height)
   step(EV.resize, 0, point(width), point(height))
-  // `ui.web` 0.0.28 finds what is under the mouse in the boxes from before the change, until the next frame.
-  nudge()
 }
 
 function text(s: string) {
-  if (s && e.web_text(handle, ...input.put(encoder.encode(s.replaceAll('\r\n', '\n'))))) nudge()
+  waiting()
+  const from = performance.now()
+  const taken = s && e.web_text(handle, ...input.put(encoder.encode(s.replaceAll('\r\n', '\n'))))
+  log.work += performance.now() - from
+  if (taken) step()
 }
 function selected(): string {
   const { at, n } = input.read(e.web_selected)
@@ -135,7 +147,7 @@ typed.addEventListener('keydown', ev => {
   const key = keyOf(ev)
   if (!key) return
   ev.preventDefault()
-  step(EV.key, key.mods, key.code)
+  act(EV.key, key.mods, key.code)
 })
 typed.addEventListener('input', ev => {
   if ((ev as InputEvent).isComposing) return
@@ -145,7 +157,7 @@ typed.addEventListener('input', ev => {
 typed.addEventListener('compositionstart', () => typed.classList.add('open'))
 typed.addEventListener('compositionend', () => { typed.classList.remove('open'); text(typed.value); typed.value = '' })
 typed.addEventListener('copy', clip)
-typed.addEventListener('cut', ev => { clip(ev); step(EV.key, 1, 'x'.charCodeAt(0)) })
+typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
 typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain')); ev.preventDefault() })
 
 canvas.addEventListener('pointerdown', ev => {
@@ -153,11 +165,11 @@ canvas.addEventListener('pointerdown', ev => {
   ev.preventDefault()
   typed.focus()
   canvas.setPointerCapture(ev.pointerId)
-  step(EV.down, ev.shiftKey ? 2 : 0, point(ev.clientX), point(ev.clientY))
+  act(EV.down, ev.shiftKey ? 2 : 0, point(ev.clientX), point(ev.clientY))
 })
 canvas.addEventListener('pointermove', ev => { moved = [point(ev.clientX), point(ev.clientY)]; draw() })
-canvas.addEventListener('pointerup', ev => { step(EV.up, 0, point(ev.clientX), point(ev.clientY)) })
-canvas.addEventListener('pointercancel', () => step(EV.blur))
+canvas.addEventListener('pointerup', ev => { act(EV.up, 0, point(ev.clientX), point(ev.clientY)) })
+canvas.addEventListener('pointercancel', () => act(EV.blur))
 canvas.addEventListener('wheel', ev => {
   if (ev.ctrlKey) return
   ev.preventDefault()
@@ -167,6 +179,9 @@ canvas.addEventListener('wheel', ev => {
   draw()
 }, { passive: false })
 addEventListener('resize', resize)
+/** A window that goes to a screen with another scale keeps its size, so no `resize` comes. */
+const scaled = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); scaled() }, { once: true })
+scaled()
 
 resize()
 const id: bigint = BigInt.asUintN(64, e.web_id())

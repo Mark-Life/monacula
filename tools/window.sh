@@ -7,12 +7,14 @@ demo=$1 png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/window
 mkdir -p "$work"
 unset WAYLAND_DISPLAY XAUTHORITY
-export DISPLAY=:${SCREEN_NUMBER:-97}
-Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >"$work/x.log" 2>&1 &
+rm -f "$work/screen"
+Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
 server=$!
 app= manager= bad=0 steps=0
 trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
-until xdotool getdisplaygeometry >/dev/null 2>&1; do kill -0 $server; sleep 0.1; done
+# The server takes a free number and writes it when it is ready.
+until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
+export DISPLAY=:$(cat "$work/screen")
 openbox >/dev/null 2>&1 &
 manager=$!
 until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done

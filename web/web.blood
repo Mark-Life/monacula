@@ -13,7 +13,7 @@ priv fn faces(was: monacula.view.Look, cell: f32) -> monacula.view.Look {
 
 fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
     monacula.demo.on(mut s, move m, mut cmds)
-    // The page gives the editor the focus at the start: the first message.
+    // The first message comes with the size of the page.
     if s.sent == 0 { monacula.demo.on(mut s, .Chunk, mut cmds) }
     move cmds
 }
@@ -23,6 +23,9 @@ priv fn with(handle: u64, f: |mut App| -> u32) -> u32 {
     defer { std.hot.box_put<App>(handle, move a) }
     f(mut a)
 }
+
+/// The demo is not as before, and `ui` saw no event: color and search what is new, and draw again.
+priv fn changed(mut a: App) { ui.dispatch_with(mut a.surface.win, mut a.demo, monacula.demo.Msg.Work, monacula.demo.draw, act) }
 
 /// Copies when there is room, and says how much there is.
 priv fn give(b: [u8], mut out: [u8]) -> u32 {
@@ -49,7 +52,7 @@ pub fn web_step(handle: u64, now: u64, kind: u32, mods: u32, a: i32, b: i32, mut
 /// The page has another size. A `web_step` with that size follows.
 @export("web_size")
 pub fn web_size(handle: u64, w: f32, h: f32) -> u32 {
-    with(handle) { mut s => s.demo.size = ui.Size { w, h }; s.demo.lay_out(); 1 }
+    with(handle) { mut s => s.demo.size = ui.Size { w, h }; s.demo.lay_out(); changed(mut s); 1 }
 }
 
 /// The size of the letters, times 64: the page measures them after each change.
@@ -57,7 +60,7 @@ pub fn web_size(handle: u64, w: f32, h: f32) -> u32 {
 pub fn web_letters(handle: u64) -> u32 { with(handle) { mut s => (s.demo.look.size_pt * 64.0).to_u32() } }
 
 @export("web_cell")
-pub fn web_cell(handle: u64, cell: f32) -> u32 { with(handle) { mut s => s.demo.set_look(faces(s.demo.look, cell)); s.demo.needs_host.clear(); 1 } }
+pub fn web_cell(handle: u64, cell: f32) -> u32 { with(handle) { mut s => s.demo.set_look(faces(s.demo.look, cell)); s.demo.needs_host.clear(); changed(mut s); 1 } }
 
 /// Text from keys, the clipboard or an input method, for the pane with the focus: its search, or the editor. 0 when it takes none.
 @export("web_text")
@@ -66,8 +69,8 @@ pub fn web_text(handle: u64, text: [u8]) -> u32 {
         let words = std.text.from_utf8_slice(text) catch { std.Malformed => "" }
         for i in 0..s.demo.blocks.len() {
             if !s.demo.blocks[i].pane.focused { continue }
-            if s.demo.blocks[i].search.open { s.demo.event(i, .Type(words)); return 1 }
-            if i == monacula.demo.EDITOR { s.demo.pasted(words); return 1 }
+            if s.demo.blocks[i].search.open { s.demo.event(i, .Type(words)); changed(mut s); return 1 }
+            if i == monacula.demo.EDITOR { s.demo.pasted(words); changed(mut s); return 1 }
         }
         0
     }

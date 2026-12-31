@@ -17,7 +17,10 @@ export type Key = { code: number, mods: number }
 /** Undefined: the browser keeps the key, or it becomes text. */
 export function keyOf(e: KeyboardEvent): Key | undefined {
   const cmd = mac ? e.metaKey : e.ctrlKey && !e.getModifierState('AltGraph')
-  const shift = e.shiftKey ? SHIFT : 0
+  // Copy, paste and cut under their old names: the browser has the clipboard. A Mac does not have them.
+  const old = e.key === 'Insert' ? cmd || e.shiftKey : e.key === 'Delete' && e.shiftKey
+  if (old && !mac) return undefined
+  const shift = e.shiftKey && !old ? SHIFT : 0
   const word = mac ? e.altKey : cmd
   if (mac && e.metaKey && OF_MAC[e.key]) {
     const [key, all] = OF_MAC[e.key]

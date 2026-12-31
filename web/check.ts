@@ -5,7 +5,7 @@ import { chrome } from './chrome.ts'
 const [folder, png] = process.argv.slice(2)
 const server = Bun.spawn(['bun', `${import.meta.dir}/serve.ts`, resolve(folder), '0'], { stdout: 'pipe' })
 const url = new TextDecoder().decode((await server.stdout.getReader().read()).value).trim()
-const c = await chrome(process.env.CHROME ?? 'google-chrome', resolve('.deps/chrome'), 1440, 900)
+const c = await chrome(process.env.CHROME ?? 'google-chrome', resolve('.deps/chrome'), 1440, 900).catch(e => { server.kill(); throw e })
 const wait = (ms: number) => Bun.sleep(ms)
 const until = async (test: string) => { for (let i = 0; i < 400; i++) { if (await c.run(test)) return; await wait(100) } throw new Error(`never: ${test}`) }
 const CTRL = 2, SHIFT = 8, ALT = 1
@@ -63,6 +63,15 @@ try {
   await put('nothing was cut'); await key('x', CTRL); await wait(30)
   want('Ctrl and X copies', '日本 한국 👩‍💻\nnext', await c.run('navigator.clipboard.readText()'))
   await type('z'); want('Ctrl and X deletes', 'z', await all())
+  await key('a', CTRL); await put('old'); await key('Insert', CTRL); await wait(30)
+  want('Ctrl and Insert copies', 'z', await c.run('navigator.clipboard.readText()'))
+  await put('pasted'); await key('Insert', SHIFT); await wait(50); want('Shift and Insert pastes', 'pasted', await all())
+  await put('old'); await key('Delete', SHIFT); await wait(30)
+  want('Shift and Delete copies', 'pasted', await c.run('navigator.clipboard.readText()'))
+  await type('y'); want('Shift and Delete deletes', 'y', await all())
+  await fresh(); await c.run(`navigator.clipboard.writeText('const wide = 1\\n'.repeat(140000))`); await key('v', CTRL); await wait(300)
+  await key('a', CTRL); await key('c', CTRL); await wait(300)
+  want('paste 2 MB', 2100000, await c.run('navigator.clipboard.readText().then(s => s.length)'))
   await fresh()
   await c.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 })
   await c.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 })
@@ -82,6 +91,9 @@ try {
   for (const n of [7, 8, 10]) await mouse('mouseMoved', left + n * cell, line(0))
   await mouse('mouseReleased', left + 10 * cell, line(0), 1); await wait(50)
   want('drag', 'beta', await copied())
+  await wait(600); await mouse('mousePressed', left, line(0), 1); await mouse('mouseMoved', left + 3 * cell, line(0)); await wait(100)
+  await Promise.all([mouse('mouseMoved', left + 10 * cell, line(0)), mouse('mouseReleased', left + 10 * cell, line(0), 1)]); await wait(50)
+  want('drag, let go before the next picture', 'alpha beta', await copied())
   await wait(600)
   await click(100, line(1), 3); const second = await copied()
   want('second line of the file', 'export type Job<T> = () => Promise<T>\n', second)
@@ -97,6 +109,13 @@ try {
   await c.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 600, deviceScaleFactor: 2, mobile: false }); await until('document.querySelector("canvas").width === 2000')
   await click(2 * 333 + 60, 300); await fresh(); await type('small'); want('typing after another size and scale', 'small', await all())
   await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }); await until('document.querySelector("canvas").width === 1440')
+
+  const size = async (width: number, height: number, deviceScaleFactor: number) => { await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false }); await wait(200) }
+  await size(1440, 900, 2); await mouse('mouseMoved', 100, 300); await wait(100); want('another scale alone', 2880, await c.run('document.querySelector("canvas").width'))
+  await size(1440, 900, 1)
+  await mouse('mouseMoved', 1007, 300); await size(500, 20, 1); await size(1440, 900, 1)
+  want('a very low window, then high again', dark, await colour())
+  await click(left, line(0)); await wait(600); await click(100, line(1), 3); want('and the mouse finds its place', second, await copied()); await click(left, line(0))
 
   const times = async (name: string, act: () => Promise<unknown>, n: number) => {
     await c.run('monacula.frames.length = 0')
