@@ -1,0 +1,89 @@
+/// What a command changes, before anything is changed: cuts in the order of the text, their new bytes, and where the carets go.
+namespace monacula.editor
+
+struct Plan {
+    cuts: Vec<monacula.text.Cut> = []
+    bytes: Vec<u8> = []
+    carets: Vec<monacula.view.Caret> = []
+    /// Brackets and quotes that this puts in by itself, in the new text.
+    closers: Vec<u64> = []
+    /// How far the new text runs ahead behind the last cut, and the end of that.
+    by: u64 = 0
+    least: u64 = 0
+}
+
+/// Longer pieces are not compared with the one before.
+priv const SHORT: u64 = 64
+
+/// Replaces bytes of the old text, without those that a cut before took already. Gives the start of the new bytes in the new text.
+fn Plan.put(mut p: Plan, at: monacula.text.Range, b: [u8]) -> u64 {
+    let n = p.cuts.len()
+    if n > 0 && b.len <= SHORT {
+        let x = p.cuts[n - 1]
+        if p.bytes.view_of()[x.from..x.to] == b { return p.cut(at, x.from, x.to) }
+    }
+    let from = p.keep(b)
+    p.cut(at, from, from + b.len)
+}
+
+/// Bytes for `cut`. Gives where they start.
+fn Plan.keep(mut p: Plan, b: [u8]) -> u64 { let from = p.bytes.len(); p.bytes.push_bytes(b); from }
+
+/// The same with bytes `[lo, hi)` of those kept.
+@overflow(wrap)
+fn Plan.cut(mut p: Plan, at: monacula.text.Range, lo: u64, hi: u64) -> u64 {
+    let from = std.num.max(at.from, p.least)
+    let to = std.num.max(at.to, from)
+    let start = from + p.by
+    if from == to && lo == hi { return start }
+    p.cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to }, from: lo, to: hi })
+    p.by += hi - lo - (to - from)
+    p.least = to
+    start
+}
+
+/// The end of the bytes of the last cut, in the new text.
+@overflow(wrap)
+fn Plan.end(p: Plan) -> u64 { p.least + p.by }
+
+/// Where a place behind all cuts so far comes to stand.
+@overflow(wrap)
+fn Plan.place(p: Plan, at: u64) -> u64 { std.num.max(at, p.least) + p.by }
+
+fn Plan.stand(mut p: Plan, at: u64) { p.carets.push(monacula.view.Caret.of(at, at)) }
+
+/// Places that move with the text around them: one right behind new bytes goes on, one in bytes that go is lost.
+@overflow(wrap)
+fn follow(places: Vec<u64>, cuts: [monacula.text.Cut]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(places.len())
+    let (k, by) = (0u64, 0u64)
+    for at in places {
+        while k < cuts.len && cuts[k].at.to <= at { by += cuts[k].to - cuts[k].from - (cuts[k].at.to - cuts[k].at.from); k += 1 }
+        if k >= cuts.len || at < cuts[k].at.from { out.push(at + by) }
+    }
+    out
+}
+
+/// Carets through cuts at the same places or elsewhere, as `Pane.moved` does it: one at the start of a cut stays, one in it goes to its end.
+@overflow(wrap)
+fn Plan.carry(mut p: Plan, carets: Vec<monacula.view.Caret>) {
+    let (a, b) = (Walk {}, Walk {})
+    for x in carets {
+        let (from, to) = (a.place(p.cuts, x.at.from), b.place(p.cuts, x.at.to))
+        p.carets.push(if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) })
+    }
+}
+
+@derive(Copy)
+priv struct Walk { k: u64 = 0, by: u64 = 0 }
+
+@overflow(wrap)
+priv fn Walk.place(mut w: Walk, cuts: [monacula.text.Cut], at: u64) -> u64 {
+    while w.k < cuts.len && cuts[w.k].at.from < at {
+        let x = cuts[w.k]
+        if at <= x.at.to { return x.at.from + w.by + x.to - x.from }
+        w.by += x.to - x.from - (x.at.to - x.at.from)
+        w.k += 1
+    }
+    at + w.by
+}

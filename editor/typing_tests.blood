@@ -1,0 +1,132 @@
+/// Letters, brackets, quotes and deleting, with one caret and with many.
+namespace monacula.editor.typings
+
+test "a letter, a deletion and a selection work at all carets, and those that meet are one" {
+    assert monacula.editor.box.typed("ts", "a|b\n|c\n<<dd>>", "xy") == "axy|b\nxy|c\nxy|"
+    assert monacula.editor.box.after("ts", "ab|c|d", .DeleteLeft) == "a|d"
+    assert monacula.editor.box.after("ts", "one two|\nthree|", .DeleteWordLeft) == "one |\n|"
+    assert monacula.editor.box.after("ts", "|one\n|two", .DeleteRight) == "|ne\n|wo"
+    assert monacula.editor.box.after("ts", "a|b\nc|d", .DeleteToLineEnd) == "a|\nc|"
+    assert monacula.editor.box.after("ts", "a|b\nc|d", .DeleteToLineStart) == "|b\n|d"
+    assert monacula.editor.box.after("ts", "ab|cd ef|", .Transpose) == "acb|d fe|"
+    assert monacula.editor.box.after("ts", "a|b", .Yank) == "a|b"
+    let b = monacula.editor.box.box("ts", "a|bc\nd|ef")
+    b.act(.Kill)
+    b.act(.Left)
+    b.act(.Yank)
+    assert b.shows() == "bc|a\nef|d"
+}
+
+test "brackets and quotes close, are typed over, go around a selection and go away together" {
+    for x in [
+        ("|", "(", "(|)"), ("|", "f(a)", "f(a)|"), ("|", "[{", "[{|}]"), ("|", "[{}]", "[{}]|"), ("|x", "(", "(|x"), ("|)", ")", ")|)")
+        ("|", "\"", "\"|\""), ("|", "'a'", "'a'|"), ("a|", "\"", "a\"|"), ("<<ab>>", "(", "(<<ab>>)"), ("<<ab>> <<c>>", "\"", "\"<<ab>>\" \"<<c>>\"")
+        ("|\n|", "(a", "(a|)\n(a|)"), ("|\n|", "(a)b", "(a)b|\n(a)b|"), ("a = |;", "(", "a = (|);")
+    ] { assert monacula.editor.box.typed("ts", x.0, x.1) == x.2 }
+    assert monacula.editor.box.after("ts", "(|) \"|\" (| )", .DeleteLeft) == "| | | )"
+    // One that the user wrote is not typed over, and after a move neither is one that came by itself.
+    let b = monacula.editor.box.box("ts", "|")
+    b.type_in("(")
+    b.act(.Left)
+    b.act(.Right)
+    b.type_in(")")
+    assert b.shows() == "()|)"
+}
+
+test "in strings and comments, by the colors, nothing closes" {
+    for x in [
+        ("ts", "// a |", "(", "// a (|"), ("ts", "x = \"a |\"", "(", "x = \"a (|\""), ("ts", "x = \"a\"|", "(", "x = \"a\"(|)"), ("ts", "/* a */|", "(", "/* a */(|)"), ("ts", "/*\n|\n*/", "(", "/*\n(|\n*/")
+        ("ts", "/*\n a |", "'", "/*\n a '|"), ("ts", "x = `a $$|`", "{", "x = `a $${|}`"), ("ts", "x = \"|", "[", "x = \"[|"), ("rust", "&|", "'", "&'|"), ("python", "|", "'", "'|'"), ("python", "\"\"|", "\"", "\"\"\"|")
+        ("plain", "it|", "'", "it'|"), ("plain", "|", "(", "(|)"), ("css", "a { b: c; /* | */ }", "(", "a { b: c; /* (| */ }")
+    ] { assert monacula.editor.box.typed(x.0, x.1, x.2) == x.3 }
+}
+
+test "each part can be turned off" {
+    let off = monacula.editor.Options { close_brackets: false, close_quotes: false, type_over: false, wrap: false, delete_pairs: false, indent_lines: false }
+    let b = monacula.editor.box.box("ts", "  {| <<a>>")
+    b.e.options = off
+    b.type_in("(\"")
+    b.act(.Enter)
+    assert b.shows() == "  {(\"\n| (\"\n|"
+    let c = monacula.editor.box.box("ts", "(|)")
+    c.e.options = off
+    c.act(.DeleteLeft)
+    assert c.shows() == "|)"
+    let d = monacula.editor.box.box("ts", "|")
+    d.e.options = monacula.editor.Options { type_over: false }
+    d.type_in("()")
+    assert d.shows() == "()|)"
+}
+
+test "a paste gives each caret a line if the counts match, else all, and takes the line breaks of the file" {
+    let b = monacula.editor.box.box("ts", "<<ab>> <<c>> <<d>>|")
+    b.act(.Copy)
+    assert b.copied == "ab\nc\nd"
+    let c = monacula.editor.box.box("ts", "x|\r\ny|\r\nz|")
+    c.copied = b.copied
+    c.act(.Paste)
+    assert c.shows() == "xab|\r\nyc|\r\nzd|"
+    c.copied = "1\n2\r\n"
+    c.act(.Paste)
+    assert c.shows() == "xab1\r\n2\r\n|\r\nyc1\r\n2\r\n|\r\nzd1\r\n2\r\n|"
+    c.act(.Undo)
+    assert c.shows() == "xab|\r\nyc|\r\nzd|"
+    // One line has no break to follow.
+    let d = monacula.editor.box.box("ts", "a|")
+    d.copied = "1\r\n2"
+    d.act(.Paste)
+    assert d.shows() == "a1\r\n2|"
+    let e = monacula.editor.box.box("ts", "a<<b>>c<<d>>|")
+    e.act(.Cut)
+    assert e.shows() == "a|c|" && e.copied == "b\nd"
+}
+
+test "an input method shows its letters at the main caret, and puts them in at all" {
+    let b = monacula.editor.box.box("ts", "a|\nb|")
+    b.event(.Compose { text: "ni", caret: 2 })
+    assert b.shows() == "a|\nb|"
+    b.event(.Type("\u{4f60}"))
+    assert b.shows() == "a\u{4f60}|\nb\u{4f60}|"
+    b.event(.Compose { text: "x", caret: 1 })
+    b.act(.Left)
+    assert b.shows() == "a\u{4f60}|x\nb\u{4f60}|x"
+    b.act(.Undo)
+    assert b.shows() == "a|\nb|"
+}
+
+test "a read-only editor moves and copies, and changes nothing with any key" {
+    let s = "if a {\n  b\n}|\n"
+    for platform in [monacula.view.Platform.Mac, monacula.view.Platform.Pc] {
+        for k in monacula.view.keys_of(platform) {
+            let b = monacula.editor.box.box("ts", "<<if>> a {\n  b\n}|\n")
+            b.p.platform = platform
+            b.e.read_only = true
+            b.copied = "x"
+            b.event(.Key { key: k.key, mods: k.mods })
+            b.event(.Compose { text: "x", caret: 1 })
+            b.event(.Type("x"))
+            let _ = b.e.paste(mut b.c, mut b.p, monacula.editor.box.look(), "y")
+            let _ = b.e.replace(mut b.c, mut b.p, monacula.editor.box.look(), [monacula.text.Cut { at: monacula.text.Range { from: 0, to: 1 }, from: 0, to: 0 }], [])
+            assert b.changes == 0 && b.c.text().rev().n == 0 && b.c.text().len() == s.len() - 1
+        }
+    }
+}
+
+test "the next word, then all of them" {
+    let b = monacula.editor.box.box("ts", "ab| abc ab\nab Ab")
+    b.act(.AddNext)
+    assert b.shows() == "<<ab>> abc ab\nab Ab"
+    b.act(.AddNext)
+    assert b.shows() == "<<ab>> abc <<ab>>\nab Ab"
+    b.act(.AddNext)
+    b.act(.AddNext)
+    assert b.shows() == "<<ab>> abc <<ab>>\n<<ab>> Ab"
+    b.type_in("x")
+    assert b.shows() == "x| abc x|\nx| Ab"
+    // A selection is text, not a word.
+    assert monacula.editor.box.after("ts", "<<ab>> abc ab", .AddNext) == "<<ab>> <<ab>>c ab"
+    assert monacula.editor.box.after("ts", "<<ab>> abc ab", .AddAll) == "<<ab>> <<ab>>c <<ab>>"
+    assert monacula.editor.box.after("ts", "a|b abc ab", .AddAll) == "<<ab>> abc <<ab>>"
+    // From the last one on to the first.
+    assert monacula.editor.box.after("ts", "ab c <<ab>>", .AddNext) == "<<ab>> c <<ab>>"
+}

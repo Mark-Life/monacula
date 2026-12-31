@@ -1,0 +1,126 @@
+/// What the editor has to know about a language: the signs of its comments, its quotes, and what language a line inside of another one is in.
+namespace monacula.editor
+
+/// The signs of a comment: a row of `LINE`, or behind those a row of `AROUND`.
+@derive(Copy)
+struct Signs { row: u64 }
+
+fn Signs.is_line(s: Signs) -> bool { s.row < LINE.len }
+fn Signs.from(s: Signs) -> str { if s.is_line() { LINE[s.row].0.clone() } else { AROUND[s.row - LINE.len].0.clone() } }
+/// Empty for a comment that goes to the end of its line.
+fn Signs.to(s: Signs) -> str { if s.is_line() { "" } else { AROUND[s.row - LINE.len].1.clone() } }
+
+priv const LINE: [(str, str); 14] = [
+    ("//", "apex ballerina berry bicep blood bsl c c3 cadence cairo chapel codeql cpp csharp cuda cue cypher d dart dax dream-maker fsharp gdshader gleam glsl go groovy groq hack haxe hlsl java javascript json json5 jsonnet jsx kdl kotlin kusto less moonbit move objective-c odin openscad pascal php pkl powerquery prisma proto pug qml rust sass scala scss sdbl shaderlab smithy solidity stata stylus swift templ tsrx tsx typescript typst v verilog wgsl wit zenscript zig glimmer-js glimmer-ts mermaid asciidoc")
+    ("#", "apache awk cmake codeowners coffee docker dotenv elixir fish fluent gdscript gherkin gnuplot graphql hjson http hurl imba julia just make mojo nginx nim nix nushell org perl po powershell promql puppet python r raku rosmsg ruby shellscript sparql talonscript tcl terraform toml turtle yaml")
+    ("--", "ada applescript elm haskell lean lua luau plsql sql surrealql vhdl")
+    (";", "ahk asm beancount clojure common-lisp gdresource ini llvm nsis reg")
+    (";;", "wasm")
+    ("%", "bibtex erlang latex matlab prolog")
+    ("'", "vb")
+    ("\"", "abap viml")
+    ("!", "fortran-free-form fortran-fixed-form")
+    ("*>", "cobol")
+    ("REM", "bat")
+    ("..", "rst")
+    ("-#", "haml")
+    ("\u{235d}", "apl")
+]
+
+priv const AROUND: [(str, str, str); 10] = [
+    ("/*", "*/", "css sas")
+    ("<!--", "-->", "angular-html astro html markdown marko mdx svelte vue wikitext xml")
+    ("(*", "*)", "coq ocaml wolfram")
+    ("@*", "*@", "razor")
+    ("{{--", "--}}", "blade")
+    ("{{!--", "--}}", "handlebars")
+    ("{#", "#}", "jinja twig")
+    ("{% comment %}", "{% endcomment %}", "liquid")
+    ("<%#", "%>", "erb")
+    ("\"", "\"", "smalltalk")
+]
+
+priv fn holds(names: str, name: str) -> bool {
+    for x in std.text.split(names, " ") { if x == name { return true } }
+    false
+}
+
+/// None for a text without comments, such as plain text.
+fn Signs.of(lang: monacula.colors.Lang) -> Option<Signs> {
+    let name = lang.name()
+    for i in 0..LINE.len { if holds(LINE[i].1, name) { return .Some(Signs { row: i }) } }
+    for i in 0..AROUND.len { if holds(AROUND[i].2, name) { return .Some(Signs { row: LINE.len + i }) } }
+    .None
+}
+
+/// Languages where `'` is no quote, but a part of a word or a sign.
+priv const BARE: str = "plain markdown mdx rst asciidoc org latex bibtex log diff rust clojure common-lisp haskell ocaml fsharp vb abap matlab vhdl verilog ada lean coq elm wikitext gherkin po csv tsv sas"
+priv const TICKS: str = "javascript typescript jsx tsx vue svelte astro markdown mdx go shellscript ruby perl php sql plsql groovy julia nushell html kusto raku tsrx glimmer-js glimmer-ts"
+
+/// Does this quote come in pairs in the language?
+fn is_quote_in(lang: monacula.colors.Lang, b: u8) -> bool {
+    if b == '"' { let name = lang.name(); return name != "viml" }
+    let name = lang.name()
+    if b == '\'' { !holds(BARE, name) } else { b == '`' && holds(TICKS, name) }
+}
+
+/// Languages where a colon at the end of a line starts a block.
+fn raises_by_colon(lang: monacula.colors.Lang) -> bool { holds("python gdscript nim mojo", lang.name()) }
+
+/// Follows a text from its start and knows which language each line is in, for those that hold others: a script or a style in a page, a fence in Markdown.
+/// It looks at the letters, not at the states of the lexer, which has only a number for some of them.
+struct Hosts { own: monacula.colors.Lang, kind: Host, inner: monacula.colors.Lang = monacula.colors.PLAIN, end: str = "", line: u64 = 0 }
+
+@derive(Copy, Eq)
+enum Host { None, Page, Fences }
+
+fn Hosts.of(lang: monacula.colors.Lang) -> Hosts {
+    let name = lang.name()
+    Hosts { own: lang, kind: if holds("html vue svelte astro angular-html marko", name) { .Page } else if holds("markdown mdx", name) { .Fences } else { .None } }
+}
+
+priv fn named(s: str) -> monacula.colors.Lang { monacula.colors.Lang.named(s) ?? monacula.colors.PLAIN }
+
+/// The language of line `n`. Ask for lines in order. A line that opens or closes a part belongs to the host.
+fn Hosts.at(mut h: Hosts, t: monacula.text.Text, n: u64) -> monacula.colors.Lang {
+    if h.kind == .None { return h.own }
+    let b: Vec<u8> = []
+    let before = h.end.is_empty()
+    while h.line <= n {
+        let l = t.line(h.line)
+        b.clear()
+        t.read(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + 1024) }, mut b)
+        before = h.end.is_empty()
+        h.pass(b)
+        h.line += 1
+    }
+    if before || h.end.is_empty() { h.own } else { h.inner }
+}
+
+priv fn Hosts.pass(mut h: Hosts, b: [u8]) {
+    let k: u64 = 0
+    while k < b.len && is_blank(b[k]) { k += 1 }
+    if h.kind == .Fences {
+        if b.len < k + 3 || (b[k] != '`' && b[k] != '~') { return }
+        let n = k
+        while n < b.len && b[n] == b[k] { n += 1 }
+        if n - k < 3 { return }
+        let s = std.text.from_utf8_lossy(b)
+        let word = std.text.trim(s[n..s.len()]).clone()
+        if h.end.is_empty() {
+            h.end = s[k..n].clone()
+            h.inner = named(std.text.split(word, " ")[0])
+        } else if word.is_empty() && s[k..n].starts_with(h.end) { h.end = "" }
+        return
+    }
+    if std.bytes.find_byte(b, 0, b.len, '<') == b.len { return }
+    let s = std.text.ascii_lower_str(std.text.from_utf8_lossy(b))
+    if !h.end.is_empty() { if std.text.contains(s, h.end) { h.end = "" }; return }
+    for x in [("<script", "</script", "javascript"), ("<style", "</style", "css")] {
+        let at = std.text.find(s, x.0) catch { _ => continue }
+        if std.text.contains(s[at..s.len()], x.1) { continue }
+        h.end = x.1.clone()
+        h.inner = monacula.colors.Lang.named(x.2) ?? monacula.colors.PLAIN
+        for lang in ["typescript", "ts", "tsx", "jsx", "scss", "sass", "less", "stylus"] { if std.text.contains(s, "lang=\"$lang\"") || std.text.contains(s, "lang='$lang'") { h.inner = named(lang) } }
+    }
+}

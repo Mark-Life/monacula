@@ -1,0 +1,248 @@
+/// Letters, brackets and quotes, at each caret.
+namespace monacula.editor
+
+/// The two of a pair. Quotes have the same byte twice.
+priv const BRACKETS: [(u8, u8); 3] = [('(', ')'), ('[', ']'), ('{', '}')]
+
+fn closer_of(b: u8) -> u8 {
+    for x in BRACKETS { if x.0 == b { return x.1 } }
+    if b == '"' || b == '\'' || b == '`' { b } else { 0 }
+}
+
+fn opens(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+fn closes(b: u8) -> bool { b == ')' || b == ']' || b == '}' }
+
+/// The byte at `at`, or 0 at the end of the text.
+fn byte_at(t: monacula.text.Text, at: u64) -> u8 {
+    let b: Vec<u8> = []
+    if at < t.len() { t.read(monacula.text.Range { from: at, to: at + 1 }, mut b) }
+    if b.is_empty() { 0 } else { b[0] }
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+fn is_word(b: u8) -> bool { let low = b | 32u8; b >= 0x80u8 || b == '_' || (b >= '0' && b <= '9') || (low >= 'a' && low <= 'z') }
+
+/// Is this place inside of a string or a comment, by the tokens?
+fn in_words(c: monacula.code.Code, at: u64) -> bool {
+    let t = c.text()
+    let line = t.line_of(at)
+    let l = t.line(line)
+    let col = std.num.min(at, l.to) - l.from
+    let tokens = c.tokens(line)
+    if col == 0 { return (tokens.len == 0 || (is_words(tokens[0].kind()) && !starts_words(t, at))) && goes_on(c, line) }
+    let p = c.token_at(line, col - 1)
+    if p.k >= tokens.len { return false }
+    let kind = tokens[p.k].kind()
+    if !is_words(kind) { return false }
+    let end = p.at + tokens[p.k].len()
+    if col < end { return true }
+    if p.k + 1 < tokens.len { return kind.is_string() && tokens[p.k + 1].kind().is_string() }
+    // At the end of the line: is it closed?
+    let last = byte_at(t, at - 1)
+    if kind.is_comment() { return !((last == '/' && at >= l.from + 4 && byte_at(t, at - 2) == '*') || (last == '>' && at >= l.from + 3 && byte_at(t, at - 2) == '-')) }
+    !(is_quote(last) && end - p.at > 1)
+}
+
+/// Does the line before end in a string or a comment that goes on? Empty lines have no tokens that tell.
+priv fn goes_on(c: monacula.code.Code, line: u64) -> bool {
+    let n = line
+    while n > 0 && line - n < 100 {
+        n -= 1
+        let l = c.text().line(n)
+        let tokens = c.tokens(n)
+        if l.to == l.from || tokens.len == 0 { continue }
+        let last = tokens[tokens.len - 1]
+        if !in_words(c, l.to) { return false }
+        if last.kind().is_string() { return true }
+        let from = l.to - std.num.min(last.len(), l.to - l.from)
+        return if Signs.of(c.lang()) is .Some(s) { !s.is_line() || !starts_with(c.text(), from, s.from()) } else { true }
+    }
+    false
+}
+
+priv fn starts_with(t: monacula.text.Text, at: u64, s: str) -> bool { bytes_of(t, at, std.num.min(at + s.len(), t.len())).view_of() == std.bytes.of_str(s) }
+
+priv fn is_words(k: monacula.colors.Kind) -> bool { k.is_string() || k.is_comment() }
+fn is_quote(b: u8) -> bool { b == '"' || b == '\'' || b == '`' }
+priv fn starts_words(t: monacula.text.Text, at: u64) -> bool { let b = byte_at(t, at); is_quote(b) || b == '/' || b == '#' || b == '<' }
+
+/// Text from the keyboard or an input method, at all carets.
+fn Editor.write(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, s: str, now: u64, mut out: Reply) {
+    e.whole = false
+    if s.is_empty() { return }
+    let all = p.carets().list
+    let b = s.byte(0)
+    let o = e.options
+    let quote = is_quote(b)
+    let pairs = s.len() == 1 && ((opens(b) && (o.close_brackets || o.wrap)) || (quote && (o.close_quotes || o.wrap) && is_quote_in(c.lang(), b)))
+    let over = s.len() == 1 && o.type_over && e.closers.len() > 0 && (closes(b) || quote)
+    let plan = if pairs || over || (s.len() == 1 && closes(b) && o.indent_lines) { e.write_signs(c, look, all, b, pairs, over) } else {
+        let plan = Plan {}
+        plan.cuts.reserve(all.len())
+        plan.carets.reserve(all.len())
+        let from = plan.keep(std.bytes.of_str(s))
+        for x in all { let _ = plan.cut(x.at, from, from + s.len()); plan.stand(plan.end()) }
+        plan
+    }
+    e.make(mut c, mut p, look, move plan, .Type, std.bytes.of_str(s), now, mut out)
+}
+
+/// One bracket or quote.
+priv fn Editor.write_signs(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, all: Vec<monacula.view.Caret>, b: u8, pairs: bool, over: bool) -> Plan {
+    let t = c.text()
+    let o = e.options
+    let plan = Plan {}
+    let (one, two) = ([b], [b, closer_of(b)])
+    let used: Vec<u64> = []
+    for x in all {
+        let at = x.at.to
+        if over && x.is_empty() && holds_place(e.closers, at) && byte_at(t, at) == b {
+            used.push(at)
+            plan.stand(plan.place(at + 1))
+            continue
+        }
+        let quiet = pairs && !in_words(c, x.at.from)
+        if quiet && !x.is_empty() && o.wrap {
+            let from = plan.put(monacula.text.Range { from: x.at.from, to: x.at.from }, one) + 1
+            let to = plan.put(monacula.text.Range { from: at, to: at }, [closer_of(b)])
+            plan.carets.push(if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) })
+            continue
+        }
+        let (left, right) = (if x.at.from > 0 { byte_at(t, x.at.from - 1) } else { 0 }, byte_at(t, at))
+        let closed = if opens(b) { o.close_brackets && (quiet || (left == '$' && b == '{' && pairs)) } else { quiet && o.close_quotes && !is_word(left) && left != b && !is_word(right) }
+        if closed && is_free(right) {
+            let from = plan.put(x.at, two)
+            plan.stand(from + 1)
+            plan.closers.push(from + 1)
+            continue
+        }
+        let start = if closes(b) && x.is_empty() && o.indent_lines { e.closing_line(c, look, at) ?? x.at.from } else { x.at.from }
+        let from = plan.put(monacula.text.Range { from: start, to: at }, one)
+        plan.stand(from + 1)
+    }
+    if used.len() > 0 { e.closers.retain() { at => !holds_place(used, at) } }
+    plan
+}
+
+/// `places` are in order.
+priv fn holds_place(places: Vec<u64>, at: u64) -> bool { let k = std.slice.partition_point(places.view_of()) { x => x < at }; k < places.len() && places[k] == at }
+
+/// May a closing sign come before this byte? Not before a word: the user puts a bracket around it by hand.
+priv fn is_free(b: u8) -> bool { b <= ' ' || closes(b) || b == ',' || b == ';' || b == ':' || b == '>' || b == '<' || is_quote(b) }
+
+/// Where a closing bracket goes that is the first sign of its line: one indent back, if the line still has the indent of the block.
+priv fn Editor.closing_line(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, at: u64) -> Option<u64> {
+    let t = c.text()
+    let n = t.line_of(at)
+    let l = t.line(n)
+    let own = blanks(t, l)
+    if n == 0 || own.len() == 0 || l.from + own.len() != at { return .None }
+    let k = n - 1
+    while k > 0 && t.line(k).to == t.line(k).from && n - k < 100 { k -= 1 }
+    let above = t.line(k)
+    let unit = e.unit(t, look)
+    let want = blanks(t, above)
+    if ends_open(c, above.to) { want.append_copy(unit.clone()) }
+    if own != want || own.len() < unit.len() { return .None }
+    .Some(at - unit.len())
+}
+
+/// Two characters beside a caret change places; at the end of a line those before it.
+fn transpose(t: monacula.text.Text, all: Vec<monacula.view.Caret>) -> Plan {
+    let plan = Plan {}
+    for x in all {
+        let l = t.line(t.line_of(x.at.from))
+        let middle = if x.at.from < l.to { x.at.from } else { std.num.max(monacula.view.left_of(t, l.to), l.from) }
+        if !x.is_empty() || middle <= l.from || middle >= l.to { plan.carets.push(moved_by(x, plan)); continue }
+        let (from, to) = (monacula.view.left_of(t, middle), monacula.view.right_of(t, middle))
+        let b: Vec<u8> = []
+        t.read(monacula.text.Range { from: middle, to }, mut b)
+        t.read(monacula.text.Range { from, to: middle }, mut b)
+        let _ = plan.put(monacula.text.Range { from, to }, b)
+        plan.stand(plan.end())
+    }
+    plan
+}
+
+/// A caret behind all cuts so far, as it is.
+fn moved_by(x: monacula.view.Caret, plan: Plan) -> monacula.view.Caret {
+    let (from, to) = (plan.place(x.at.from), plan.place(x.at.to))
+    if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) }
+}
+
+fn cut_out(all: Vec<monacula.view.Caret>) -> Plan {
+    let plan = Plan {}
+    for x in all { plan.stand(plan.put(x.at, [])) }
+    plan
+}
+
+/// What each caret deletes, or its selection.
+fn Editor.erase(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, all: Vec<monacula.view.Caret>, act: monacula.view.Act) -> Plan {
+    let t = c.text()
+    let plan = Plan {}
+    let gone: Vec<u8> = []
+    for x in all {
+        let r = if x.is_empty() { e.taken(c, look, x.at.from, act) } else { x.at }
+        if act == .Kill { if plan.carets.len() > 0 { gone.push('\n') }; t.read(r, mut gone) }
+        if all.len() == 1 { p.deletes(c, r) }
+        plan.stand(plan.put(r, []))
+    }
+    if act == .Kill { e.killed = std.text.from_utf8_lossy(gone) }
+    plan
+}
+
+priv fn Editor.taken(mut e: Editor, c: monacula.code.Code, look: monacula.view.Look, at: u64, act: monacula.view.Act) -> monacula.text.Range {
+    let t = c.text()
+    let l = t.line(t.line_of(at))
+    let to = match act {
+        .DeleteLeft => {
+            if at > l.from && at < l.to && e.options.delete_pairs { let b = byte_at(t, at - 1); if closer_of(b) != 0 && closer_of(b) == byte_at(t, at) && (opens(b) || is_quote_in(c.lang(), b)) { return monacula.text.Range { from: at - 1, to: at + 1 } } }
+            e.stop_before(t, look, l, at) ?? monacula.view.left_of(t, at)
+        }
+        .DeleteWordLeft => monacula.view.word_left(t, at)
+        .DeleteToLineStart => if at > l.from { l.from } else { monacula.view.left_of(t, at) }
+        .DeleteRight => monacula.view.right_of(t, at)
+        .DeleteWordRight => monacula.view.word_right(t, at)
+        _ => if at < l.to { l.to } else { monacula.view.right_of(t, at) }
+    }
+    monacula.text.Range { from: std.num.min(at, to), to: std.num.max(at, to) }
+}
+
+/// Pieces of the clipboard.
+fn Editor.put_pieces(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, s: str, mut out: Reply) {
+    if s.is_empty() { return }
+    let all = p.carets().list
+    let plan = Plan {}
+    let lines = plan.keep_lines(std.bytes.of_str(s), line_break(c.text()))
+    let whole = monacula.text.Range { from: 0, to: plan.bytes.len() }
+    let each = all.len() > 1 && lines.len() == all.len()
+    for i in 0..all.len() {
+        let r = if each { lines[i] } else { whole }
+        let _ = plan.cut(all[i].at, r.from, r.to)
+        plan.stand(plan.place(all[i].at.to))
+    }
+    e.make(mut c, mut p, look, move plan, .Alone, [], 0, mut out)
+}
+
+/// Keeps the text with `breaks` for its line breaks, and gives its lines. A break at the very end starts no line. Without `breaks` all stays as it is.
+priv fn Plan.keep_lines(mut p: Plan, b: [u8], breaks: Option<str>) -> Vec<monacula.text.Range> {
+    let lines: Vec<monacula.text.Range> = []
+    let i: u64 = 0
+    while i < b.len {
+        let k = std.bytes.find_byte(b, i, b.len, '\n')
+        let end = if k > i && k < b.len && b[k - 1] == '\r' { k - 1 } else { k }
+        let from = p.keep(b[i..end])
+        lines.push(monacula.text.Range { from, to: p.bytes.len() })
+        if k >= b.len { break }
+        if breaks is .Some(s) { p.bytes.push_bytes(std.bytes.of_str(s)) } else { p.bytes.push_bytes(b[end..k + 1]) }
+        i = k + 1
+    }
+    lines
+}
+
+/// How the file breaks its lines: as its first one. None if it has one line.
+fn line_break(t: monacula.text.Text) -> Option<str> {
+    if t.lines() < 2 { return .None }
+    let l = t.line(0)
+    .Some(if l.next - l.to == 2 { "\r\n" } else { "\n" })
+}
