@@ -1,0 +1,98 @@
+/// The demo for a page: the page sends what the user does and draws what `ui.web` gives back. See `page.ts`.
+namespace monacula.web
+
+struct App {
+    demo: monacula.demo.State
+    surface: ui.web.Surface<monacula.demo.Msg>
+}
+
+/// The page asks for letters of this width at this size.
+priv fn faces(was: monacula.view.Look, cell: f32) -> monacula.view.Look {
+    monacula.view.Look { cell, face: ui.FACE_USER, bold: ui.FACE_USER + 1, italic: ui.FACE_USER + 2, bold_italic: ui.FACE_USER + 3, ..was }
+}
+
+fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
+    monacula.demo.on(mut s, move m, mut cmds)
+    // The first message comes with the size of the page.
+    if s.sent == 0 { monacula.demo.on(mut s, .Chunk, mut cmds) }
+    move cmds
+}
+
+priv fn with(handle: u64, f: |mut App| -> u32) -> u32 {
+    let .Some(a) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move a) }
+    f(mut a)
+}
+
+/// The demo is not as before, and `ui` saw no event: color and search what is new, and draw again.
+priv fn changed(mut a: App) { ui.dispatch_with(mut a.surface.win, mut a.demo, monacula.demo.Msg.Work, monacula.demo.draw, act) }
+
+/// Copies when there is room, and says how much there is.
+priv fn give(b: [u8], mut out: [u8]) -> u32 {
+    if b.len <= out.len { for i in 0..b.len { out[i] = b[i] } }
+    b.len.to_u32()
+}
+
+@export("web_open")
+pub fn web_open(w: f32, h: f32, cell: f32, file: [u8], stream: [u8]) -> u64 {
+    let demo = monacula.demo.State.new("queue.ts", file.to_vec(), "answer.md", stream.to_vec())
+    demo.size = ui.Size { w, h }
+    demo.set_look(faces(demo.look, cell))
+    demo.lay_out()
+    for i in 0..demo.blocks.len() { let _ = demo.color(i) }
+    std.hot.box_new<App>(App { demo: move demo, surface: ui.web.Surface.open_with_capacity<monacula.demo.Msg>(1024, w, h, true) })
+}
+
+/// One event in the form of `ui.engine.HostEvent`, then a frame.
+@export("web_step")
+pub fn web_step(handle: u64, now: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    with(handle) { mut s => ui.web.write_header(s.surface.step_with(mut s.demo, now, kind, mods, a, b, monacula.demo.draw, act), mut header) }
+}
+
+/// The page has another size. A `web_step` with that size follows.
+@export("web_size")
+pub fn web_size(handle: u64, w: f32, h: f32) -> u32 {
+    with(handle) { mut s => s.demo.size = ui.Size { w, h }; s.demo.lay_out(); changed(mut s); 1 }
+}
+
+/// The size of the letters, times 64: the page measures them after each change.
+@export("web_letters")
+pub fn web_letters(handle: u64) -> u32 { with(handle) { mut s => (s.demo.look.size_pt * 64.0).to_u32() } }
+
+@export("web_cell")
+pub fn web_cell(handle: u64, cell: f32) -> u32 { with(handle) { mut s => s.demo.set_look(faces(s.demo.look, cell)); s.demo.needs_host.clear(); changed(mut s); 1 } }
+
+/// Text from keys, the clipboard or an input method, for the pane with the focus: its search, or the editor. 0 when it takes none.
+@export("web_text")
+pub fn web_text(handle: u64, text: [u8]) -> u32 {
+    with(handle) { mut s =>
+        let words = std.text.from_utf8_slice(text) catch { std.Malformed => "" }
+        for i in 0..s.demo.blocks.len() {
+            if !s.demo.blocks[i].pane.focused { continue }
+            if s.demo.blocks[i].search.open { s.demo.event(i, .Type(words)); changed(mut s); return 1 }
+            if i == monacula.demo.EDITOR { s.demo.pasted(words); changed(mut s); return 1 }
+        }
+        0
+    }
+}
+
+/// What a copy takes: the selection of the pane in use.
+@export("web_selected")
+pub fn web_selected(handle: u64, mut out: [u8]) -> u32 {
+    with(handle) { mut s =>
+        for b in s.demo.blocks { if b.pane.focused { let text = b.pane.selected(b.code); return give(text, mut out) } }
+        0
+    }
+}
+
+@export("web_id")
+pub fn web_id() -> u64 { monacula.view.focus_id(ui.key("root").index(monacula.demo.EDITOR).child("pane")).bits }
+
+@export("web_quads")
+pub fn web_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 { with(handle) { mut s => s.surface.copy_quads(mut out) } }
+@export("web_runs")
+pub fn web_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 { with(handle) { mut s => s.surface.copy_runs(mut out) } }
+@export("web_clips")
+pub fn web_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 { with(handle) { mut s => s.surface.copy_clips(mut out) } }
+@export("web_words")
+pub fn web_words(handle: u64, mut out: [u8]) -> u32 { with(handle) { mut s => s.surface.copy_text(mut out) } }

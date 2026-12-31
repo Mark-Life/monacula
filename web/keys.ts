@@ -1,0 +1,38 @@
+// Keys of a browser as `ui` wants them: the numbers of `mac_key` and the bits of `mac_mods`.
+export const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+
+const CODES: Record<string, number> = {
+  Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235,
+  Insert: 63271, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277,
+}
+// The program reads keys as on Linux and Windows. These are the ones that a Mac has instead.
+const OF_MAC: Record<string, [string, boolean]> = {
+  ArrowLeft: ['Home', false], ArrowRight: ['End', false], ArrowUp: ['Home', true], ArrowDown: ['End', true],
+}
+const SIGNS: Record<string, string> = { Equal: '=', Minus: '-', BracketLeft: '[', BracketRight: ']' }
+const CMD = 1, SHIFT = 2, OPTION = 4
+
+export type Key = { code: number, mods: number }
+
+/** Undefined: the browser keeps the key, or it becomes text. */
+export function keyOf(e: KeyboardEvent): Key | undefined {
+  const cmd = mac ? e.metaKey : e.ctrlKey && !e.getModifierState('AltGraph')
+  // Copy, paste and cut under their old names: the browser has the clipboard. A Mac does not have them.
+  const old = e.key === 'Insert' ? cmd || e.shiftKey : e.key === 'Delete' && e.shiftKey
+  if (old && !mac) return undefined
+  const shift = e.shiftKey && !old ? SHIFT : 0
+  const word = mac ? e.altKey : cmd
+  if (mac && e.metaKey && OF_MAC[e.key]) {
+    const [key, all] = OF_MAC[e.key]
+    return { code: CODES[key], mods: shift | (all ? CMD : 0) }
+  }
+  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | (word ? (mac ? OPTION : CMD) : 0) }
+  const letter = e.key.toLowerCase()
+  if (cmd && (letter === 'a' || letter === 'z' || letter === 'y')) return { code: letter.charCodeAt(0), mods: CMD | shift }
+  // Ctrl and T, L or F belong to the browser: here Alt, on a Mac Control.
+  const own = /^Key([TLKRUFGIBE])$/.exec(e.code)?.[1].toLowerCase() ?? SIGNS[e.code]
+  if (own && (mac ? e.ctrlKey : e.altKey && !e.ctrlKey)) {
+    return { code: own.charCodeAt(0), mods: CMD | shift }
+  }
+  return undefined
+}
