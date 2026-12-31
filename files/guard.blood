@@ -29,6 +29,8 @@ pub struct Guard {
     base: u64 = 0
     /// So many are under way to the disk.
     busy: u64 = 0
+    /// The revision that the file holds for sure.
+    filed: Option<u64> = .None
 }
 
 /// For a text that is as in its file, or new and empty.
@@ -37,7 +39,9 @@ fn Guard.new(key: str, header: Header, t: monacula.text.Text, pace: Pace) -> Gua
 pub fn Guard.header(g: Guard) -> view Header { g.header }
 
 /// Something is not on the disk yet: neither in the file nor in a draft.
-pub fn Guard.is_open(g: Guard) -> bool { g.dirty.is_some() || g.busy > 0 }
+pub fn Guard.is_open(g: Guard) -> bool { !g.is_filed() && (g.dirty.is_some() || g.busy > 0) }
+
+fn Guard.is_filed(g: Guard) -> bool { g.filed == .Some(g.rev) }
 
 /// After each change of the text. A change that is not told here is not lost: then the whole text is written.
 pub fn Guard.changed(mut g: Guard, c: monacula.text.Change, now: u64) {
@@ -90,14 +94,15 @@ fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) 
     (move first, Save { key: g.key.clone(), rev: g.rev, text: move bytes, order: move order })
 }
 
-/// Each piece of news with the key of this guard.
+/// Each piece of news with the key of this guard. News of a save may come before that of a draft that was sent earlier.
 pub fn Guard.heard(mut g: Guard, n: News, now: u64) {
     match n {
         .Kept { long, .. } => { g.busy -= 1; if long { g.whole = true } }
-        .NotKept { .. } => { g.busy -= 1; g.whole = true; g.touch(now) }
+        .NotKept { .. } => { g.busy -= 1; g.whole = true; if !g.is_filed() { g.touch(now) } }
         .Saved { saved, path, form, rev, .. } => {
             g.header = Header { path: .Some(path.clone()), form, was: .Some(saved.was.clone()) }
             g.whole = true
+            if saved.sure { g.filed = .Some(rev) }
             // What was typed meanwhile may stand in a draft that still tells of the file before.
             if g.rev != rev { g.touch(now) }
         }
