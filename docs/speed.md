@@ -34,17 +34,17 @@ Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More i
 
 "Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
 
-Lexers by hand against the translated ones they replace, EPYC, line by line, old and new in turns, five rounds:
+Lexers by hand against the translated ones they replace, EPYC, line by line, old and new in turns, nine rounds, the fastest pass:
 
 | Real files | Times as fast |
 |---|---:|
-| Rust: 4 files | 2.0 to 2.3 |
+| Rust: 4 files | 1.9 to 2.2 |
 | Go: 3 files | 1.9 to 2.1 |
-| Blood: 2 files | 2.6 to 2.7 |
+| Blood: 2 files | 2.7 |
 | Markdown: 5 documents | 1.9 to 2.5 |
 | Markdown: an answer of a chat with fences of code | 1.4 |
 
-A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.66. In a document of plain Markdown: 0.81 µs, before 1.08.
+A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
 All else, median / slowest 1%. Less is better:
 
@@ -258,7 +258,8 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 
 - One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
 - **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` a fix is tried on the EPYC: Python 5% faster, shell 4% slower, the others the same. So it is not in.
-- **One and the same program file, copied, can be 8% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing.
+- **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
+- **HTML can lose 14% without a change to its lexer.** Two programs with the same lexers, only their other code differs: one took 1.37 ms for a file of 11,328 lines, as before the lexers by hand for Markdown, Rust, Go and Blood, the other 1.56 ms. All its functions for HTML have the same size in both. The cause is not known; a fix we tried did not help.
 - **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
