@@ -45,11 +45,12 @@ void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed
         w.documentEdited = changed != 0;
         NSView *v = text_view(w.contentView);
         if (!v || v.registeredDraggedTypes.count) { name_file(w, file); return; }
-        class_addMethod(v.class, @selector(draggingEntered:), (IMP)entered, "Q@:@");
-        class_addMethod(v.class, @selector(performDragOperation:), (IMP)dropped, "B@:@");
-        [v registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-        NSURL *none = w.representedURL;
-        later(50, dispatch_get_main_queue(), ^{ if (w.representedURL == none) name_file(w, file); });
+        later(50, dispatch_get_main_queue(), ^{
+            class_addMethod(v.class, @selector(draggingEntered:), (IMP)entered, "Q@:@");
+            class_addMethod(v.class, @selector(performDragOperation:), (IMP)dropped, "B@:@");
+            [v registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+            name_file(w, file);
+        });
     }
 }
 
