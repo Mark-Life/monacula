@@ -1,0 +1,327 @@
+/// What can stay open at the end of a line in a shell script: quotes with what is in them, and the text of `<<`.
+/// Follows `bash.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// `'a'`, `"a"`, `$$'a'` and what is in backticks.
+@derive(Copy, Eq)
+enum Quote { No, Raw, Double, Escaped, Ticks }
+
+@derive(Copy)
+struct ShellText {
+    quote: Quote = .No
+    /// Open parentheses of a `$$(` in double quotes, and above 8 bits the quote that is open in it.
+    parens: u32 = 0
+    /// In a `$${` in double quotes.
+    brace: bool = false
+}
+
+/// How the text of a `<<` stands: it starts behind the line break, or it has started.
+@derive(Copy, Eq)
+enum Stage { No, Waits, Inside }
+
+/// The words that end the text of one or two `<<`, one behind the other in `words`.
+struct Here {
+    stage: Stage = .No
+    words: Vec<u8> = []
+    first: u64 = 0
+    /// `<<-`: tabs may stand in front of the word.
+    first_tabs: bool = false
+    second_tabs: bool = false
+}
+
+fn Here.clear(mut h: Here) {
+    h.stage = .No
+    h.words.clear()
+    h.first = 0
+    h.first_tabs = false
+    h.second_tabs = false
+}
+
+fn Here.drop_second(mut h: Here) {
+    h.words.truncate(h.first)
+    h.second_tabs = false
+}
+
+/// Drops the word of the text that has ended.
+priv fn Here.pass(mut h: Here) {
+    let rest = h.words[h.first..h.words.len()].to_vec()
+    let tabs = h.second_tabs
+    h.clear()
+    if rest.is_empty() { return }
+    h.first = rest.len()
+    h.words = move rest
+    h.first_tabs = tabs
+    h.stage = .Inside
+}
+
+/// A third `<<` takes the place of the second, and one without a word is none.
+priv fn Here.add(mut h: Here, word: [u8], tabs: bool) {
+    if h.stage == .No {
+        h.clear()
+        if word.len == 0 { return }
+        h.first = word.len
+        h.first_tabs = tabs
+        h.stage = .Waits
+    } else {
+        h.drop_second()
+        h.second_tabs = tabs && word.len > 0
+    }
+    h.words.push_bytes(word)
+}
+
+/// Where the line at `at` ends the text: past the word, or `None`.
+priv fn Here.end_in(h: Here, b: [u8], n: u64, from: u64) -> Option<u64> {
+    let at = from
+    while h.first_tabs && b[at] == '\t' && at < n { at += 1 }
+    let to = at + h.first
+    if to > n || b[at..to] != h.words[0..h.first] || (to < n && b[to] != '\n' && b[to] != '\r') { return .None }
+    .Some(to)
+}
+
+/// At the line break behind `<<`: the text starts. False if the line goes on.
+fn Shell.enter_here(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let at = s.at
+    while b[at] == ' ' || b[at] == '\t' { at += 1 }
+    if at >= n || (b[at] != '\n' && b[at] != '\r') { return false }
+    s.at = at + if b[at] == '\r' && b[at + 1] == '\n' && at + 1 < n { 2 } else { 1 }
+    pen.to = s.at
+    s.here.stage = .Inside
+    s.here_lines(b, n, mut pen, mut out)
+    s.command = true
+    true
+}
+
+/// The text from `s.at` on, which is the start of a line. Only a lone `\r` puts more than one line in front of us.
+priv fn Shell.here_lines(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.here.words.len() > 32 { s.here.drop_second() }
+    let from = s.at
+    while s.at < n {
+        let ends = s.here.end_in(b, n, s.at) is .Some
+        s.at = std.num.min(line_end(b, n, s.at) + 1, n)
+        if !ends { continue }
+        s.here.pass()
+        if s.here.stage == .No { break }
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, from, s.at, mut out)
+}
+
+/// The text of `<<` in a new line.
+priv fn Shell.resume_here(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        if s.here.end_in(b, n, at) is .Some(to) {
+            at = after_break(b, n, to)
+            pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+            s.at = past_tail(b, at, n)
+            pen.to = s.at
+            s.here.pass()
+            if s.here.stage != .No { s.here_lines(b, n, mut pen, mut out) }
+            return
+        }
+        at = after_break(b, n, line_end(b, n, at))
+    }
+    s.at = n
+    pen.emit_some(b, monacula.colors.kind.STRING, from, n, mut out)
+}
+
+priv fn after_break(b: [u8], n: u64, at: u64) -> u64 { std.num.min(at + if b[at] == '\r' && b[at + 1] == '\n' { 2 } else { 1 }, n) }
+
+/// `<<` and its word.
+fn Shell.open_here(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let tabs = b[s.at + 2] == '-'
+    s.sign(b, if tabs { 3 } else { 2 }, monacula.colors.kind.OPERATOR, mut pen, mut out)
+    s.command = false
+    let at = s.at
+    while b[at] == ' ' || b[at] == '\t' { at += 1 }
+    s.at = at
+    pen.to = at
+    if at >= n { return }
+    let quote = b[at]
+    let from = at
+    let to = at
+    if quote == '"' || quote == '\'' {
+        from = at + 1
+        to = find4(b, n, from, quote, '\n', '\r', '\r')
+        at = if b[to] == quote && to < n { to + 1 } else { to }
+    } else {
+        while to < n && !ends_shell_word(b[to]) { to += 1 }
+        at = to
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, s.at, at, mut out)
+    s.at = at
+    s.here.add(b[from..to], tabs)
+}
+
+priv fn ends_shell_word(c: u8) -> bool { is_space(c) || c == '&' || c == '(' || c == ')' || c == ';' || c == '<' || c == '>' || c == '|' }
+
+/// Goes on with what the line before left open.
+fn Shell.resume(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.here.stage == .Inside { return s.resume_here(b, n, mut pen, mut out) }
+    if s.text.quote == .Double {
+        if s.text.parens != 0 {
+            s.text.parens = s.substitution(b, n, s.text.parens, mut pen, mut out)
+            if s.text.parens != 0 { return }
+        }
+        if s.text.brace {
+            if !s.braces(b, n, mut pen, mut out) { return }
+            s.text.brace = false
+        }
+        s.double(b, n, s.at, mut pen, mut out)
+    } else if s.text.quote != .No { s.body(b, n, 0, mut pen, mut out) }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+}
+
+/// A quote at `s.at`; its token starts at `from`.
+fn Shell.open_text(mut s: Shell, b: [u8], n: u64, from: u64, quote: Quote, mut pen: Pen, mut out: Vec<Token>) {
+    s.text.quote = quote
+    s.at += 1
+    if quote == .Double { s.double(b, n, from, mut pen, mut out) } else { s.body(b, n, from, mut pen, mut out) }
+}
+
+/// Text without anything in it but escapes.
+priv fn Shell.body(mut s: Shell, b: [u8], n: u64, start: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let ticks = s.text.quote == .Ticks
+    let kind = if ticks { monacula.colors.kind.STRING_SPECIAL } else { monacula.colors.kind.STRING }
+    let quote: u8 = if ticks { '`' } else { '\'' }
+    let escape: u8 = if s.text.quote == .Raw { quote } else { '\\' }
+    let from = start
+    let at = find4(b, n, s.at, quote, escape, quote, escape)
+    while at < n && b[at] != quote {
+        pen.emit_some(b, kind, from, at, mut out)
+        from = past_break(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, from, mut out)
+        at = find4(b, n, from, quote, escape, quote, escape)
+    }
+    if at < n {
+        s.text.quote = .No
+        at += 1
+    }
+    pen.emit_some(b, kind, from, at, mut out)
+    s.at = at
+}
+
+/// Text in double quotes from `s.at` on.
+@inline(never)
+priv fn Shell.double(mut s: Shell, b: [u8], n: u64, start: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = start
+    while true {
+        let at = find4(b, n, s.at, '"', '\\', '$', '$')
+        s.at = at
+        if at >= n { break }
+        let c = b[at]
+        if c == '"' {
+            s.at += 1
+            s.text = ShellText {}
+            break
+        }
+        if c == '\\' {
+            let c2 = b[at + 1]
+            if c2 != '$' && c2 != '`' && c2 != '"' && c2 != '\\' && c2 != '\n' {
+                s.at += 1
+                continue
+            }
+            pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+            s.at = past_tail(b, at + 2, n)
+            pen.emit(b, monacula.colors.kind.STRING_ESCAPE, s.at, mut out)
+        } else {
+            pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+            s.expansion(b, n, true, mut pen, mut out)
+        }
+        from = s.at
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, from, s.at, mut out)
+}
+
+/// `$$` outside of quotes.
+@inline(always)
+fn Shell.dollar(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let paren = b[s.at + 1] == '('
+    let sums = s.sums
+    // `$$ ` in front of a word is the prompt of a console.
+    if s.command && b[s.at + 1] == ' ' && b[s.at + 2] > ' ' {
+        s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+        return
+    }
+    s.expansion(b, n, false, mut pen, mut out)
+    s.command = paren && s.sums == sums
+    if !paren { return }
+    s.flow &= ~PREFIX
+    if s.list != 0 { s.list += if s.command { 1 } else { 2 } }
+}
+
+/// `$$name`, `$${name}`, `$$1`. In quotes the whole of `$$(...)`, else only its start.
+@inline(always)
+priv fn Shell.expansion(mut s: Shell, b: [u8], n: u64, quoted: bool, mut pen: Pen, mut out: Vec<Token>) {
+    let c = b[s.at + 1]
+    if c == '{' {
+        s.sign(b, 2, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+        s.text.brace = !s.braces(b, n, mut pen, mut out) && quoted
+        return
+    }
+    if c == '(' {
+        let twice = b[s.at + 2] == '('
+        s.sign(b, if twice { 3 } else { 2 }, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+        if quoted { s.text.parens = s.substitution(b, n, if twice { 2 } else { 1 }, mut pen, mut out) } else if twice { s.sums += 1 }
+        return
+    }
+    if is_letter(c) || c == '_' || c >= 128 { s.at = variable_end(b, n, s.at + 2) } else { s.at += if is_digit(c) || c == '$' || c == '!' || c == '#' || c == '*' || c == '-' || c == '?' || c == '@' { 2 } else { 1 } }
+    pen.emit(b, monacula.colors.kind.VARIABLE, s.at, mut out)
+}
+
+/// Letters, digits, `_`, all that is not ASCII, and the byte 0.
+priv fn variable_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && (is_letter(b[at]) || is_digit(b[at]) || b[at] == '_' || b[at] >= 128 || b[at] == 0) { at += 1 }
+    at
+}
+
+/// The name in `$${...}`. False if neither `}` nor the end of the line is there.
+priv fn Shell.braces(mut s: Shell, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let to = find4(b, n, s.at, '}', '\n', '\r', '\r')
+    pen.emit_some(b, monacula.colors.kind.VARIABLE, s.at, to, mut out)
+    s.at = to
+    if to >= n { return false }
+    if b[to] == '}' { s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out) }
+    true
+}
+
+/// A command in double quotes: one piece up to its last parenthesis. Gives what is open at the end of the line, see `ShellText.parens`.
+@overflow(wrap)
+priv fn Shell.substitution(mut s: Shell, b: [u8], n: u64, open: u32, mut pen: Pen, mut out: Vec<Token>) -> u32 {
+    let from = s.at
+    let at = from
+    let depth = open & 255
+    let quote = (open >> 8).to_u8()
+    while true {
+        if quote == 0 {
+            at = find4(b, n, at, '(', ')', '"', '\'')
+            if at >= n { break }
+            quote = b[at]
+            if quote == '(' { depth += 1 }
+            if quote == ')' {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            at += 1
+        }
+        if quote < '(' {
+            at = find4(b, n, at, quote, if quote == '"' { '\\' } else { quote }, quote, quote)
+            if at >= n {
+                depth |= quote.to_u32() << 8
+                break
+            }
+            at += 1
+            if b[at - 1] == '\\' {
+                at = std.num.min(at + 1, n)
+                continue
+            }
+        }
+        quote = 0
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING_SPECIAL, from, at, mut out)
+    s.at = at
+    if at < n { s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out) }
+    depth
+}
