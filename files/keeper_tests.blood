@@ -90,3 +90,44 @@ test "a draft of a text that is saved already goes away by itself" {
         let _ = k2.finish()
     }
 }
+
+test "a draft follows its text to another file" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let dir = t.join("drafts")?
+        let (k, _) = start(dir)
+        let text = monacula.text.Text.new()
+        let g = k.guard(Header {}, text)
+        put_in(mut text, mut g, "words", 0)
+        k.keep(mut g, text, 0, true)
+        g.tell(Header { path: .Some("/b.txt"), form: Form { encoding: .Utf8, ending: .CrLf } }, 0)
+        assert g.is_open()
+        assert wait_for(k, mut g, { n => n is .Kept { .. } }).is_some()
+        k.keep(mut g, text, 0, true)
+        let _ = k.finish()
+        let (k2, news) = start(dir)
+        assert news.any({ n => n is .Found(f) && f.header.path == .Some("/b.txt") && f.header.form.ending == .CrLf && f.text == b"words" })
+        let _ = k2.finish()
+    }
+}
+
+test "no folder for drafts: files are saved, drafts are refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, ExtrasC, Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let file = t.join("a.txt")?
+        let (k, news) = start("")
+        assert news.len() == 1
+        let text = monacula.text.Text.new()
+        let g = k.guard(Header { path: .Some(file.clone()) }, text)
+        put_in(mut text, mut g, "words", 0)
+        assert g.waited(9) == 0
+        k.keep(mut g, text, 5, true)
+        assert g.waited(9) == 4
+        assert wait_for(k, mut g, { n => n is .NotKept { trouble: .BadName, .. } }).is_some() && g.waited(9) == 0
+        k.save(mut g, text, Order { path: file.clone() }, 0)
+        assert wait_for(k, mut g, { n => n is .Saved { .. } }).is_some() && text_of(file) == "words" && !g.is_open()
+        let _ = k.finish()
+    }
+}

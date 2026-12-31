@@ -1,0 +1,25 @@
+/// The commands for the default app, with a system that only remembers.
+namespace monacula.app
+
+layer Finder: Defaults needs { std.sys.Fs } {
+    fn kind(ending: str) -> str { "a $ending file" }
+    fn app(ending: str) -> str { (std.sys.Fs.read_text("/$ending") catch { _ => return "/Old.app" }) }
+    fn own() -> str { "/Monacula.app" }
+    fn set(ending: str, app: str) -> bool { ending != "no" && (try std.sys.Fs.write("/$ending", std.bytes.of_str(app))) is .Ok(_) }
+}
+
+test "only what was named changes, and the way back is known" {
+    provide { std.sys.MemFs, Finder } {
+        std.sys.Fs.make_dir_all("/own")?
+        let (note, out) = ("/own/defaults", "")
+        assert defaults(["--default-for"], note, mut out) == 2 && defaults(["--default-for", "md"], note, mut out) == 2 && defaults(["--defaults"], note, mut out) == 0
+        assert Defaults.app("md") == "/Old.app"
+        assert defaults(["--default-for", ".md", ".ts"], note, mut out) == 0 && Defaults.app("md") == "/Monacula.app" && Defaults.app("txt") == "/Old.app"
+        // A second time does not make this app its own way back.
+        assert defaults(["--default-for", ".md"], note, mut out) == 0 && defaults(["--default-for", ".no"], note, mut out) == 1
+        assert defaults(["--default-back", ".md"], note, mut out) == 0 && Defaults.app("md") == "/Old.app" && Defaults.app("ts") == "/Monacula.app"
+        out = ""
+        assert defaults(["--default-back", ".foo"], note, mut out) == 1 && out.starts_with(".foo\tnot changed")
+        assert defaults(["--default-back"], note, mut out) == 1 && Defaults.app("ts") == "/Old.app"
+    }
+}

@@ -12,7 +12,7 @@ pub linear struct Keeper {
     saver: std.sys.Thread<()>
 }
 
-/// `found`: what was there at the start goes to the other thread, which knows the files.
+/// `found`: what was there at the start goes to the one that knows the files: see `greeter.blood`.
 struct Keeping { dir: str, jobs: std.sync.Channel<Job>, found: std.sync.Sink<Vec<News>>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
 
 struct Saving { dir: str, saves: std.sync.Channel<Save>, found: std.sync.Channel<Vec<News>>, jobs: std.sync.Sink<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
@@ -30,19 +30,22 @@ fn keep_all(move w: Keeping) needs { std.sys.Fs } {
     w.release()
 }
 
-fn save_all(move w: Saving) needs { std.sys.Fs, std.sys.Clock, Extras } {
-    for m in mend(w.dir) { tell(w.news, .Mended(m.clone())) }
-    for n in w.found.recv() catch { _ => [] } {
-        match needless(n) { .Some(j) => { let _ = w.jobs.send(move j) }, .None => tell(w.news, n) }
+fn save_all(move w: Saving) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
+    let Saving { dir, saves, found, jobs, news } = move w
+    let greeter = match move std.sys.Thread.spawn(Greeting { dir: dir.clone(), found: move found, jobs: jobs.share(), news: news.share() }, std.sys.Thread.Options {}, { move g => greet_all(move g) }) {
+        .Ok(t) => Option.Some(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; greet_all(move arg); Option.None<std.sys.Thread<()>> }
     }
-    tell(w.news, .Ready)
     loop {
-        let s = w.saves.recv() catch { _ => break }
-        let n = s.do(w.dir)
-        if over_with(n) is .Some(j) { let _ = w.jobs.send(j.clone()) }
-        tell(w.news, n)
+        let s = saves.recv() catch { _ => break }
+        let n = s.do(dir)
+        if over_with(n) is .Some(j) { let _ = jobs.send(j.clone()) }
+        tell(news, n)
     }
-    w.release()
+    match move greeter { .Some(t) => { let _ = std.sys.Thread.join(move t) }, .None => () }
+    std.sync.Channel.release(move saves)
+    std.sync.Sink.release(move jobs)
+    std.sync.Shared.release_mutex(move news)
 }
 
 fn Keeping.release(move w: Keeping) {
@@ -60,7 +63,8 @@ fn Saving.release(move w: Saving) {
     std.sync.Shared.release_mutex(move news)
 }
 
-/// `dir`: a folder for the drafts of this app alone. First come the drafts and the cut off saves of before, up to `News.Ready`.
+/// `dir`: a folder for the drafts of this app alone. Empty: there is none, so files are saved, and each draft gives `NotKept`.
+/// First come the drafts and the cut off saves of before, up to `News.Ready`. No save waits for that.
 /// None: the system gives no thread.
 pub fn Keeper.start(dir: str, pace: Pace) -> Option<Keeper> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
     let (job_line, save_line, found) = (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Save>(), std.sync.Channel.unbounded<Vec<News>>())

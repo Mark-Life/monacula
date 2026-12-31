@@ -29,6 +29,8 @@ pub struct Guard {
     base: u64 = 0
     /// So many are under way to the disk.
     busy: u64 = 0
+    /// Since then the disk has not answered.
+    asked: u64 = 0
     /// The revision that the file holds for sure.
     filed: Option<u64> = .None
 }
@@ -41,7 +43,18 @@ pub fn Guard.header(g: Guard) -> view Header { g.header }
 /// Something is not on the disk yet: neither in the file nor in a draft.
 pub fn Guard.is_open(g: Guard) -> bool { !g.is_filed() && (g.dirty.is_some() || g.busy > 0) }
 
+/// How long the disk has not answered, in nanoseconds. 0: nothing is under way.
+pub fn Guard.waited(g: Guard, now: u64) -> u64 { if g.busy == 0 || g.is_filed() { 0 } else { now.saturating_sub(g.asked) } }
+
 fn Guard.is_filed(g: Guard) -> bool { g.filed == .Some(g.rev) }
+
+/// The text belongs to another file now, or should be written in another way. The draft has to know.
+pub fn Guard.tell(mut g: Guard, header: Header, now: u64) {
+    g.header = header.clone()
+    g.whole = true
+    g.filed = .None
+    g.touch(now)
+}
 
 /// After each change of the text. A change that is not told here is not lost: then the whole text is written.
 pub fn Guard.changed(mut g: Guard, c: monacula.text.Change, now: u64) {
@@ -80,6 +93,7 @@ fn Guard.next(mut g: Guard, t: monacula.text.Text, now: u64, all: bool) -> Optio
     g.dirty = .None
     g.span = .None
     g.whole = false
+    if g.busy == 0 { g.asked = now }
     g.busy += 1
     .Some(.Keep { key: g.key.clone(), rev: g.rev, piece: move piece })
 }
@@ -97,8 +111,8 @@ fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) 
 /// Each piece of news with the key of this guard. News of a save may come before that of a draft that was sent earlier.
 pub fn Guard.heard(mut g: Guard, n: News, now: u64) {
     match n {
-        .Kept { long, .. } => { g.busy -= 1; if long { g.whole = true } }
-        .NotKept { .. } => { g.busy -= 1; g.whole = true; if !g.is_filed() { g.touch(now) } }
+        .Kept { long, .. } => { g.busy -= 1; g.asked = now; if long { g.whole = true } }
+        .NotKept { .. } => { g.busy -= 1; g.asked = now; g.whole = true; if !g.is_filed() { g.touch(now) } }
         .Saved { saved, path, form, rev, .. } => {
             g.header = Header { path: .Some(path.clone()), form, was: .Some(saved.was.clone()) }
             g.whole = true

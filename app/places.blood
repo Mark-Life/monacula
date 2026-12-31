@@ -1,0 +1,30 @@
+/// Where the app keeps what is its own.
+namespace monacula.app
+
+pub shareable extern service RightsC {
+    fn write(path: [u8]) -> u32 = "rights_write";
+    fn leave(ms: u64) = "rights_leave";
+}
+
+pub layer Rights.Real: Rights needs { RightsC } {
+    fn may_write(path: str) -> bool { RightsC.write(std.bytes.of_str("$path\0")) == 1 }
+    fn leave_within(ms: u64) -> () { RightsC.leave(ms) }
+}
+
+/// The folder of the drafts and of what the app remembers. Empty: this user has no place for it. `MONACULA_STATE` names another one.
+pub fn state_folder(os: u8) -> str needs { std.sys.Env } {
+    let own = env("MONACULA_STATE")
+    if !own.is_empty() { return own }
+    let home = env("HOME")
+    match os {
+        1 => if home.is_empty() { "" } else { "$home/Library/Application Support/$NAME" }
+        2 => if env("LOCALAPPDATA").is_empty() { "" } else { "${env("LOCALAPPDATA")}\\$NAME" }
+        _ => {
+            // The rules of XDG say that a path which is not absolute does not count.
+            let base = env("XDG_STATE_HOME")
+            if base.starts_with("/") { "$base/$COMMAND" } else if home.is_empty() { "" } else { "$home/.local/state/$COMMAND" }
+        }
+    }
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }

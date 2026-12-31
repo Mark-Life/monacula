@@ -85,7 +85,7 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
 | `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
 | `files.Was` | What a file was when it was read or saved: a later look tells if somebody else changed it |
-| `files.Keeper` | Two threads: one keeps drafts, one saves. One for the app, which has to call `finish` |
+| `files.Keeper` | Threads for the disk: one keeps drafts, one saves, one looks at what was left at the start. One for the app, which has to call `finish` |
 | `files.Guard` | What of one text is not on the disk yet. The app keeps one beside each text |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret, wrap, signs of folds, guide lines |
 | `view.Act`, `Bind`, `Platform` | What a key does, and the tables of macOS and of Linux and Windows |
@@ -758,7 +758,8 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 **Drafts.** A draft is one file that only grows: the whole text, then each change with a check sum. It is written 1 s after the last key, and at the latest 4 s after the first one. A new draft takes over when the changes are longer than twice the text and 1 MB. Only then the old one goes.
 
 - The window's thread copies the changed bytes, a thread of the `Keeper` writes and flushes them.
-- Saves, and all looks at files of the user, are on another thread. So a save on a disk that hangs stops no draft.
+- Saves are on another thread. So a save on a disk that hangs stops no draft.
+- At the start a draft is dropped if its file has the same text. Each such file is looked at on a thread of its own, for 250 ms at most. After that the draft is shown, so a file that hangs hides no other draft, and no save waits for it.
 - A change names the whole text it goes on from. If that one did not reach the disk, the change is refused and the whole text comes next.
 - Paths are kept whole, so a draft finds its file from any folder.
 - A lock on the draft says that its process lives. So a second Monacula leaves it alone, and a kill sets it free.
@@ -769,7 +770,7 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 **What is left**
 
 - **Programs that take no lock,** which is most of them. Beside the file: a change between the last look and the rename is lost. That is the time of two calls to the system. In place: a change while we write and flush the file is lost or mixed with ours.
-- **A disk that hangs.** No news comes from a save on it, `finish` waits for it, and `Ready` at the start too. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true.
+- **A disk that hangs.** No news comes from a save on it, and the saves behind that one wait. `finish` waits for it, and `Ready` at the start can come late or never. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true, and `Guard.waited` tells for how long.
 - A kill does not prove a power cut: after a kill the system still writes what it holds. For that there is a disk in memory which forgets what was not flushed. It knows the rules of flush and rename, not the faults of real drives. No machine lost its power for a test.
 - macOS writes its own time and an empty name into the mark of a downloaded file (`com.apple.quarantine`) when Monacula saves it. The flags and the id stay. A small C program with the same steps keeps all of it. The cause is not known.
 - A disk without locks, as some on a network: a save works, but two at the same time can lose a change or mix a file in place, and what a killed one leaves there stays. A folder for drafts there is refused, and the app is told. No test has such a disk.
@@ -929,21 +930,35 @@ Checks of the parts, from programs that are not in this repo:
 
 ## App
 
-`app` shows each file in a window of its own: one `Doc` with a `Code`, a `Pane` and an `Editor`, one engine for all. `state.blood` opens no window and reads no file, so its tests need neither.
+`app` shows each file in a window of its own: one `Doc` with a `Code`, a `Pane` and an `Editor`, one engine for all.
 
 ```
-system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ──> State.answer ──> State.docs ──> a window for each
+keys, mouse ──> on (state.blood, acts.blood) ──> Todo, Ask ──> the loop (window.blood)
+                 no window, no file, no wait                     │
+                                                                 ├─ Disk: one thread for each file that is read or looked at
+Doc <── State.keep (keep.blood) <── Answer, News <───────────────┴─ files.Keeper: threads for drafts, saves, and what is left from before
 ```
 
-- **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made. The delegate rings a bell that `Shell.fd` waits for; the loop takes the paths and reads the files.
-- **No empty page.** With a file on the command line the first frame has its text: `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. `ui` shows a window after its first frame. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty. No clock decides that, so a slow start gives no extra window.
+- **No typed letter is lost.** Each change of a text goes to its `files.Guard`, so it is in a draft on the disk at most 5 seconds later. To quit asks nothing: it waits until the drafts are written, and the next start brings the texts back. When drafts cannot be written, or the disk does not answer for 5 seconds, a box names the texts that would be lost. A yes is only for these. To close one window with unsaved text asks: Save, Discard, Cancel.
+- **The thread of the window reads and writes no file.** A disk that hangs stops the reads and drafts on it, and all saves until it answers. At the end the app waits 2 seconds for its threads, then it goes: before that the drafts are safe, or the user has said yes.
+- **What is not safe stands in the status bar.** If a draft fails or takes over 3 seconds, it says that the last text is only in memory, and why. It speaks of a draft only when there is one. Without a folder for drafts (no `HOME`) files are saved all the same.
+- **News never takes the keys.** What comes by itself (not saved, changed outside, a wrong name) stands in a strip above the text with its answers. Words about files of before wait in `State.notices` until each is read. A box over the text comes only when the user asks for something.
+- **A command first ends the text of an input method.** Letters typed before a new field is there go into its words. The focus moves with the message, so a letter right after Escape is for the text, also when the app was busy.
+- **Changed outside.** Each file is looked at every 2 seconds and when its window comes to the front. Without own text the new one is loaded as one step of undo: only the lines that differ change, so caret and scroll stay. With own text the user picks: keep mine, load theirs, compare. Until then nothing is saved. To load theirs is one step of undo too. The answer of a look counts only if the file was not read or saved meanwhile (`Doc.turn`).
+- **Opened again,** a file comes to the front. Its unsaved text stays.
+- **A mark in the title** says that the text is not that of the file. Texts up to 1 MB are compared after each change, by length and checksum: undo takes the mark away.
+- **No right to write** is asked with `access`. To open the file for writing would wake all that watch it.
+- **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made, and sends an event so that the loop wakes.
+- **No empty page.** A file on the command line is read on its thread, and the first frame waits for it, at most 200 ms. After that the window says "Opening". `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty.
+- **Drafts come after the first frame.** What is typed before that is told to the guard later.
 - **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
-- **It stays without a window** on macOS: the quit policy is `Explicit`. The system wakes the loop for the next file.
-- **Only files are read,** and only up to 1 GB. A pipe or a device could hold up the loop, and with it all windows.
-- **Asked again for an open file,** it reads the file again and changes what lies between the first and the last difference. So caret and scroll stay with their text when one place has changed. It watches no file.
-- **Read only.** `Editor.read_only` until files can be saved. A test runs each command of `ACTS` against the text.
+- **It stays without a window** on macOS: the quit policy is `Explicit`. `Quit` of `ui` 0.0.28 does nothing then, so `files.m` makes it `terminate:`. On Linux and Windows it ends with its last window.
+- **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
+- **The panels for a path** are own code (`native/panels.*`): `ui.desktop` 0.0.28 cannot be linked on Windows. Linux has a box with a field. While a panel is open the loop stands still, so the drafts go out first.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
-- With more than one window `ui.app.Runner` looks for events each 16 ms, not when they come. That takes 3 to 9% of a core on an M4 while nothing happens.
+- **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
+- **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
+- **Limit:** `files` has one thread for saves, so one save that hangs holds up the others. The status bar says so. The texts are in their drafts, unless the folder of the drafts is on the same disk.
 
 ## Tests
 
