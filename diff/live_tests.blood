@@ -1,0 +1,173 @@
+namespace monacula.diff.tests
+
+/// Rows as text, without line numbers after the edit: what a reader sees of one part.
+priv fn picture(d: monacula.diff.Diff, from: u64, to: u64, back: u64) -> Vec<monacula.diff.Row> {
+    let out: Vec<monacula.diff.Row> = []
+    for i in from..to {
+        let r = d.row(i)
+        if r.new != NO { r.new -= back }
+        if r.mate != NO && !(r.kind is .New) { r.mate -= back }
+        out.push(r)
+    }
+    out
+}
+
+test "random edits: always right, near rows only, almost always as small as a new diff" {
+    let more: u64 = 0
+    let best: u64 = 0
+    let other: u64 = 0
+    let all: u64 = 0
+    for k in 0..150u64 {
+        let seed = k * 9001 + 5
+        let kinds = if k % 3 == 0 { 0u64 } else { 300 }
+        let size = 1 + next(mut seed, 400)
+        let a = some(mut seed, size, kinds)
+        let cuts = next(mut seed, 8)
+        let b = edited(a, mut seed, cuts, 9, kinds)
+        let old = text(a)
+        let new = text(b)
+        let options = monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } }
+        let d = monacula.diff.Diff.of(old, new, options)
+        for _ in 0..25u64 {
+            let from = next(mut seed, new.len() + 1)
+            let to = from + if next(mut seed, 3) == 0 { next(mut seed, 60) } else { 0 }
+            let n = next(mut seed, 4)
+            let put = glue(some(mut seed, n, kinds))
+            let undo = new.edit(monacula.text.Range { from, to }, put)
+            assert d.edited(old, new, undo.change)
+            check_rows(d, old, new)
+            if next(mut seed, 4) == 0 {
+                let back = new.undo(undo.undo)
+                assert d.edited(old, new, back.change)
+                check_rows(d, old, new)
+            }
+            let fresh = monacula.diff.Diff.of(old, new, options)
+            more += changed(d.blocks())
+            best += changed(fresh.blocks())
+            all += 1
+            if d.blocks() != fresh.blocks() { other += 1 } else {
+                let rows = picture(d, 0, d.rows(), 0)
+                d.refresh(old, new)
+                assert picture(d, 0, d.rows(), 0) == rows
+            }
+        }
+        d.refresh(old, new)
+        check_rows(d, old, new)
+        assert d.blocks() == monacula.diff.Diff.of(old, new, options).blocks()
+    }
+    assert other * 5 <= all
+    assert more * 100 <= best * 102
+}
+
+test "an edit moves nothing outside: rows above are the same, rows below have other numbers only" {
+    let a = number(3000)
+    let b = number(3000)
+    for i in 1..30u64 { b[i * 100] = std.bytes.of_str("change $i") }
+    let old = text(a)
+    let new = text(b)
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    assert d.expand(d.row_of_new(1550), 0, .All)
+    let row = d.row_of_new(1550)
+    let before = picture(d, 0, row, 0)
+    let after = picture(d, row + 1, d.rows(), 0)
+    let at = new.line(1550).to
+    let e = new.edit(monacula.text.Range { from: at, to: at }, "x\nmore\nand more")
+    assert d.edited(old, new, e.change)
+    check_rows(d, old, new)
+    assert picture(d, 0, row, 0) == before
+    let n = after.len()
+    assert picture(d, d.rows() - n, d.rows(), 2) == after
+    let back = new.undo(e.undo)
+    assert d.edited(old, new, back.change)
+    assert picture(d, 0, row, 0) == before && picture(d, row + 1, d.rows(), 0) == after
+}
+
+test "an edit in a fold shows it with some lines around" {
+    let a = number(100)
+    let old = text(a)
+    let new = text(a)
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    let e = new.edit(monacula.text.Range { from: 0, to: 1 }, "L")
+    assert d.edited(old, new, e.change)
+    d.restyle(.One, 3)
+    assert show(d) == "-+===f96"
+    let at = new.line(50).to
+    e = new.edit(monacula.text.Range { from: at, to: at }, "!")
+    assert d.edited(old, new, e.change)
+    assert show(d) == "-+===f43===-+===f46"
+    check_rows(d, old, new)
+}
+
+test "a key in a very large change is only counted, and refresh puts it right" {
+    let a = number(15_000)
+    let b = number(15_000)
+    for i in 100..14_900u64 { b[i] = std.bytes.of_str("other $i") }
+    let old = text(a)
+    let new = text(b)
+    let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})
+    let at = new.line(7000).to
+    let e = new.edit(monacula.text.Range { from: at, to: at }, "\nx\ny")
+    assert !d.edited(old, new, e.change) && d.is_rough()
+    check_rows(d, old, new)
+    let near = new.edit(monacula.text.Range { from: 0, to: 1 }, "L")
+    assert d.edited(old, new, near.change)
+    d.refresh(old, new)
+    assert !d.is_rough() && d.blocks() == monacula.diff.Diff.of(old, new, monacula.diff.Options {}).blocks()
+    check_rows(d, old, new)
+}
+
+/// Like `check_rows` while the end is open: rows still count all lines once.
+priv fn check_open(d: monacula.diff.Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    let a: u64 = 0
+    let b: u64 = 0
+    d.each(0) { r =>
+        if r.old != NO { assert r.old == a; a += r.lines }
+        if r.new != NO { assert r.new == b; b += r.lines }
+        if r.kind is .Same && r.new + 1 < new.lines() { assert std.bytes.eq(line_of(old, r.old), line_of(new, r.new)) }
+        true
+    }
+    assert a == old.lines() && b == new.lines()
+}
+
+test "a text that arrives in pieces ends as a new diff would" {
+    for k in 0..120u64 {
+        let seed = k * 733 + 9
+        let kinds = if k % 3 == 0 { 0u64 } else { 500 }
+        let size = 1 + next(mut seed, 500)
+        let a = some(mut seed, size, kinds)
+        let cuts = next(mut seed, 6)
+        let b = glue(edited(a, mut seed, cuts, 20, kinds))
+        let old = text(a)
+        let new = monacula.text.Text.new()
+        let d = monacula.diff.Diff.stream(old, monacula.diff.Options {})
+        check_open(d, old, new)
+        let at: u64 = 0
+        while at < b.len() {
+            let to = std.num.min(b.len(), at + 1 + next(mut seed, 90))
+            let _ = new.push(b.view_of()[at..to])
+            d.grow(old, new)
+            if next(mut seed, 8) == 0 { check_open(d, old, new) }
+            at = to
+        }
+        check_open(d, old, new)
+        d.finish(old, new)
+        check_rows(d, old, new)
+        assert d.blocks() == monacula.diff.Diff.of(old, new, monacula.diff.Options {}).blocks()
+    }
+}
+
+test "while a text arrives the rest of the old one waits" {
+    let a = number(50)
+    let old = text(a)
+    let new = monacula.text.Text.new()
+    let d = monacula.diff.Diff.stream(old, monacula.diff.Options {})
+    assert show(d) == "=w49"
+    let _ = new.push("line number 0 here\nline num")
+    d.grow(old, new)
+    assert show(d) == "==w48"
+    let _ = new.push("ZZ\nline number 2 here\nline")
+    d.grow(old, new)
+    assert show(d) == "=-+==w46"
+    d.finish(old, new)
+    assert d.removed() == 48 && d.added() == 2
+}

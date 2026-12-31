@@ -17,6 +17,7 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 |---|---|---|
 | `text` | `monacula.text` | Text tree, edits, undo |
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
+| `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches. No view draws it yet |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
@@ -59,21 +60,47 @@ Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
+## Diffs
+
+`monacula.diff` has all a diff view needs except the drawing.
+
+```blood
+let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})    // two monacula.text.Text
+d.each(top) { row => ...; more }                                     // kind, line numbers, the line to compare with
+let m = monacula.diff.marks(old_line, new_line, .Word)               // what changed inside a line
+let _ = d.expand(row, 20, .Top)                                      // open a fold step by step
+d.restyle(.Two, 3)                                                   // side by side, 3 lines around a change
+
+let e = new.edit(range, bytes)                                       // the new side can be edited
+if !d.edited(old, new, e.change) { ... }                             // false: call d.refresh(old, new) when there is time
+
+let d = monacula.diff.Diff.stream(old, monacula.diff.Options {})     // the new text arrives in pieces
+let _ = new.push(bytes)
+d.grow(old, new)                                                     // after each piece; d.finish(old, new) at the end
+
+let r = monacula.diff.Reader.new(monacula.diff.Options {})           // a patch, whole or in pieces
+r.push(bytes)                                                        // r.files(): names, modes, lines, a Diff for each file
+monacula.diff.write_patch(mut out, head, old, new, monacula.diff.compare(old, new, .Exact), 3)
+```
+
+`Options.space` leaves out blanks that do not count. Other options: lines around a change, and the layout.
+
 ## Tests
 
 You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or newer. The gate also needs `git`, [Bun](https://bun.sh) and network access on its first run.
 
 ```sh
 sh tools/test.sh   # unit tests of all packages
-sh tools/gate.sh   # colors and code against Pierre
+sh tools/gate.sh   # colors and code against Pierre, patches against git
 ```
 
-The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds two checkers. All of it goes into `.deps/`, which git ignores.
+The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
 
 | Checker | Compares |
 |---|---|
 | `code/tools/gate` | Whole, streamed, edited and undone text |
 | `colors/tools/checker` | Colors with Pierre's own WebAssembly, and the lexers written by hand with the translated ones |
+| `diff/tools/gate` | Our patches with `git apply`, and git's patches with the real files |
 
 To make `colors/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
 

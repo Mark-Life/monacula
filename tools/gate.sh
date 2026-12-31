@@ -1,5 +1,5 @@
 #!/bin/sh
-# Colors and code against Pierre: fetches Pierre into .deps, makes the cases, builds both checkers, runs them.
+# Colors and code against Pierre, patches against git: fetches Pierre into .deps, makes the cases, builds the checkers, runs them.
 set -eu
 cd "$(dirname "$0")/.."
 sh tools/pierre.sh
@@ -20,4 +20,5 @@ for set in samples random; do
 done
 .deps/build/check/check twin "$cases/samples.cases" 1 5000
 .deps/build/check/check stress 1 100
+sh diff/tools/gate.sh .deps/build/diff $(git -C .deps/pierre ls-files | grep -E '\.(ts|md|json|wat)$' | sed 's|^|.deps/pierre/|' | xargs ls -d 2>/dev/null | head -400)
 echo "gate: passed"

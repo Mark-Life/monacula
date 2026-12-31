@@ -1,0 +1,82 @@
+namespace monacula.diff.tests
+
+/// Changed parts in brackets.
+priv fn draw(d: str, parts: Vec<monacula.text.Range>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for r in parts {
+        out.push(d[at..r.from])
+        out.push("[")
+        out.push(d[r.from..r.to])
+        out.push("]")
+        at = r.to
+    }
+    out.push(d[at..])
+    out
+}
+
+priv fn both(a: str, b: str, grain: monacula.diff.Grain) -> str {
+    let m = monacula.diff.marks(a, b, grain)
+    if !m.alike { return "unlike" }
+    let x = draw(a, m.old)
+    let y = draw(b, m.new)
+    "$x > $y"
+}
+
+test "marks cover whole words, or characters when asked" {
+    assert both("let count = 1", "let total = 1", .Word) == "let [count] = 1 > let [total] = 1"
+    assert both("let count = 1", "let counts = 1", .Char) == "let count = 1 > let count[s] = 1"
+    assert both("let count = 1", "let counts = 1", .Word) == "let [count] = 1 > let [counts] = 1"
+    assert both("f(a, b)", "f(a, x, b)", .Word) == "f(a, b) > f(a, [x, ]b)"
+    assert both("  return x", "    return x", .Word) == "[  ]return x > [    ]return x"
+    assert both("naïve é", "naïve è", .Char) == "naïve [é] > naïve [è]"
+    assert both("one two three four", "one 2 3 four", .Word) == "one [two three] four > one [2 3] four"
+    assert both("completely new", "other text here", .Word) == "unlike"
+    assert both("let a = first(one)", "return other_thing(1234567, x)", .Word) == "unlike"
+    assert both("same", "same", .Word) == "same > same"
+}
+
+test "marks: what is not marked is equal, on random lines" {
+    let atoms: [str; 9] = ["a", "foo", " ", "  ", ".", "é", "漢", "(", "x1"]
+    let marked: u64 = 0
+    for k in 0..4000u64 {
+        let seed = k * 31 + 7
+        let a = ""
+        let b = ""
+        for _ in 0..next(mut seed, 30) {
+            let t = atoms[next(mut seed, 9)]
+            if next(mut seed, 5) > 0 { a.push(t) }
+            if next(mut seed, 5) > 0 { b.push(t) }
+        }
+        let grain = if k % 2 == 0 { monacula.diff.Grain.Word } else { monacula.diff.Grain.Char }
+        let m = monacula.diff.marks(a, b, grain)
+        if m.alike {
+            marked += 1
+            assert without(a, m.old) == without(b, m.new)
+        }
+    }
+    assert marked > 2000
+}
+
+priv fn without(d: str, parts: Vec<monacula.text.Range>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for r in parts {
+        assert r.from >= at && r.to > r.from
+        out.push(d[at..r.from])
+        at = r.to
+    }
+    out.push(d[at..])
+    out
+}
+
+test "a very long line gets marks fast" {
+    let a: Vec<u8> = Vec.filled(4_000_000, 'x')
+    let b = a.clone()
+    for i in 0..400_000u64 { a[i * 10] = ' '; b[i * 10] = ' ' }
+    b[2_000_001] = 'y'
+    let m = monacula.diff.marks(a, b, .Word)
+    assert m.old == [monacula.text.Range { from: 2_000_001, to: 2_000_010 }]
+    for i in 100_000..200_000u64 { b[i * 10 + 1] = 'z' }
+    assert monacula.diff.marks(a, b, .Word).new.len() == 1
+}

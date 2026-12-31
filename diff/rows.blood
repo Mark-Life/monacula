@@ -1,0 +1,342 @@
+/// The rows of a diff view: one column or side by side, with equal parts folded away.
+///
+/// A tree of items holds everything. Sum `a` counts old lines, `b` new lines and `c` rows, so a row, an old line
+/// and a new line are all found in the same way, and an edit moves nothing behind it.
+namespace monacula.diff
+
+@derive(Copy, Eq)
+pub enum Layout {
+    /// One column: removed lines, then added lines.
+    One
+    /// Side by side: like lines next to each other.
+    Two
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Same
+    Old
+    New
+    /// Side by side only: an old and a new line next to each other.
+    Both
+    /// Equal lines that are hidden. `expand` shows them.
+    Fold
+    /// Lines a patch says nothing about.
+    Gap
+    /// Old lines that a stream has not reached yet.
+    Wait
+}
+
+pub const NO_LINE: u64 = std.u64.MAX
+
+/// One row. `old` and `new` are line numbers from 0, or `NO_LINE`.
+/// `mate` is the line of the other side to compare with in `marks`: for `Both` it equals `new`, or there is none.
+/// `lines` is the number of lines the row stands for, above 1 only for `Fold`, `Gap` and `Wait`; their numbers are those of the first one.
+@derive(Copy, Eq)
+pub struct Row { pub kind: Kind, pub old: u64 = NO_LINE, pub new: u64 = NO_LINE, pub mate: u64 = NO_LINE, pub lines: u64 = 1 }
+
+@derive(Copy, Eq)
+pub struct Options {
+    pub space: Space = .Exact
+    /// Equal lines that stay visible around a change.
+    pub context: u64 = 3
+    pub layout: Layout = .One
+}
+
+pub struct Diff {
+    priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    priv mates: Vec<Mate> = []
+    /// Entries of `mates` that an item still uses.
+    priv used: u64 = 0
+    priv options: Options = Options {}
+    priv added: u64 = 0
+    priv removed: u64 = 0
+    priv rough: bool = false
+    priv stream: Stream = Stream {}
+}
+
+/// What an item is, in the low 3 bits of its `d`. A change also has the number of its pairs (7 bits) and where they start in `mates`.
+priv const SAME: u64 = 0
+priv const FOLD: u64 = 1
+priv const GAP: u64 = 2
+priv const WAIT: u64 = 3
+priv const CHANGE: u64 = 4
+
+/// Fewer hidden lines than this are not worth a fold.
+priv const FEW: u64 = 4
+
+@inline
+fn kind(i: monacula.text.tree.Item) -> u64 { i.d & 7 }
+
+@inline
+fn pairs(i: monacula.text.tree.Item) -> u64 { if kind(i) == CHANGE { (i.d >> 3) & 127 } else { 0 } }
+
+fn plain(kind: u64, n: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: n, b: n, c: if kind == SAME { n } else { 1 }, d: kind } }
+
+/// `list` is empty for a change without pairs.
+fn Diff.change(mut d: Diff, a: u64, b: u64, list: [Mate]) -> monacula.text.tree.Item {
+    let at = d.mates.len()
+    for m in list { d.mates.push(m) }
+    let rows = match d.options.layout {
+        .One => a + b,
+        .Two => row_in(list, a, b, NO_LINE, false),
+    }
+    monacula.text.tree.Item { a, b, c: rows, d: CHANGE | (list.len << 3) | (at << 10) }
+}
+
+/// Side by side: the row of old line `at` (or new line, by `new_side`) in a change, or the number of rows when there is no such line.
+@overflow(wrap)
+fn row_in(list: [Mate], a: u64, b: u64, at: u64, new_side: bool) -> u64 {
+    let row: u64 = 0
+    let i: u64 = 0
+    let j: u64 = 0
+    for k in 0..=list.len {
+        let p = if k < list.len { list[k].a.to_u64() } else { a }
+        let q = if k < list.len { list[k].b.to_u64() } else { b }
+        let (from, to) = if new_side { (j, q) } else { (i, p) }
+        if at < to { return row + at - from }
+        row += std.num.max(p - i, q - j)
+        if k == list.len { break }
+        if at == to { return row }
+        row += 1
+        i = p + 1
+        j = q + 1
+    }
+    row
+}
+
+/// Side by side: the lines in row `at` of a change.
+@overflow(wrap)
+fn lines_in(list: [Mate], a: u64, b: u64, at: u64) -> Row {
+    let row: u64 = 0
+    let i: u64 = 0
+    let j: u64 = 0
+    for k in 0..=list.len {
+        let p = if k < list.len { list[k].a.to_u64() } else { a }
+        let q = if k < list.len { list[k].b.to_u64() } else { b }
+        let n = std.num.max(p - i, q - j)
+        if at < row + n {
+            let r = at - row
+            let old = if i + r < p { i + r } else { NO_LINE }
+            let new = if j + r < q { j + r } else { NO_LINE }
+            let kind = if old == NO_LINE { Kind.New } else if new == NO_LINE { Kind.Old } else { Kind.Both }
+            return Row { kind, old, new, mate: if kind is .Both && a * b > CELLS { new } else { NO_LINE } }
+        }
+        row += n
+        if k == list.len { break }
+        if at == row { return Row { kind: .Both, old: p, new: q, mate: q } }
+        row += 1
+        i = p + 1
+        j = q + 1
+    }
+    Row { kind: .Same }
+}
+
+/// The line on the other side that belongs to line `at`.
+fn mate_of(list: [Mate], a: u64, b: u64, at: u64, new_side: bool) -> u64 {
+    if a * b > CELLS { return if at < std.num.min(a, b) { at } else { NO_LINE } }
+    for m in list {
+        if new_side && m.b.to_u64() == at { return m.a.to_u64() }
+        if !new_side && m.a.to_u64() == at { return m.b.to_u64() }
+    }
+    NO_LINE
+}
+
+@inline
+fn Diff.list(d: Diff, i: monacula.text.tree.Item) -> [Mate] from { d } {
+    let at = if pairs(i) > 0 { i.d >> 10 } else { 0 }
+    d.mates.view_of()[at..at + pairs(i)]
+}
+
+@inline
+fn plus(base: u64, n: u64) -> u64 { if n == NO_LINE { NO_LINE } else { base + n } }
+
+/// Row `at` of the item in `h`.
+fn Diff.row_at(d: Diff, h: monacula.text.tree.Hit, at: u64) -> Row {
+    let i = h.item
+    let a = h.before.a
+    let b = h.before.b
+    if kind(i) == SAME { return Row { kind: .Same, old: a + at, new: b + at } }
+    if kind(i) == FOLD { return Row { kind: .Fold, old: a, new: b, lines: i.a } }
+    if kind(i) == GAP { return Row { kind: .Gap, old: a, new: b, lines: std.num.max(i.a, i.b) } }
+    if kind(i) == WAIT { return Row { kind: .Wait, old: a, lines: i.a } }
+    if d.options.layout is .Two {
+        let r = lines_in(d.list(i), i.a, i.b, at)
+        return Row { kind: r.kind, old: plus(a, r.old), new: plus(b, r.new), mate: plus(b, r.mate) }
+    }
+    if at < i.a { return Row { kind: .Old, old: a + at, mate: plus(b, mate_of(d.list(i), i.a, i.b, at, false)) } }
+    Row { kind: .New, new: b + at - i.a, mate: plus(a, mate_of(d.list(i), i.a, i.b, at - i.a, true)) }
+}
+
+pub fn Diff.rows(d: Diff) -> u64 { d.tree.sum.c }
+pub fn Diff.added(d: Diff) -> u64 { d.added }
+pub fn Diff.removed(d: Diff) -> u64 { d.removed }
+pub fn Diff.options(d: Diff) -> Options { d.options }
+
+/// Row `n`, or the last one. A diff with no lines gives a `Same` row without numbers.
+pub fn Diff.row(d: Diff, n: u64) -> Row {
+    if d.rows() == 0 { return Row { kind: .Same } }
+    let h = d.tree.seek(.C, std.num.min(n, d.rows() - 1))
+    d.row_at(h, std.num.min(n, d.rows() - 1) - h.before.c)
+}
+
+/// Rows from `from` on, until `f` gives false.
+pub fn Diff.each(d: Diff, from: u64, f: |Row| -> bool) {
+    if from >= d.rows() { return }
+    d.tree.each(.C, from) { h =>
+        let on = true
+        let k = if from > h.before.c { from - h.before.c } else { 0 }
+        while on && k < h.item.c {
+            on = f(d.row_at(h, k))
+            k += 1
+        }
+        on
+    }
+}
+
+/// The row that shows an old line, or the fold that hides it.
+pub fn Diff.row_of_old(d: Diff, line: u64) -> u64 { d.row_of(line, false) }
+pub fn Diff.row_of_new(d: Diff, line: u64) -> u64 { d.row_of(line, true) }
+
+fn Diff.row_of(d: Diff, line: u64, new_side: bool) -> u64 {
+    let sum = if new_side { d.tree.sum.b } else { d.tree.sum.a }
+    if sum == 0 { return 0 }
+    let n = std.num.min(line, sum - 1)
+    let h = d.tree.seek(if new_side { .B } else { .A }, n)
+    let at = n - if new_side { h.before.b } else { h.before.a }
+    if kind(h.item) == SAME { return h.before.c + at }
+    if kind(h.item) != CHANGE { return h.before.c }
+    if d.options.layout is .Two { return h.before.c + row_in(d.list(h.item), h.item.a, h.item.b, at, new_side) }
+    h.before.c + at + if new_side { h.item.a } else { 0 }
+}
+
+/// All changes, in order.
+pub fn Diff.blocks(d: Diff) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for x in d.held_in(Block { old_len: d.tree.sum.a, new_len: d.tree.sum.b }) { out.push(x.block) }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Edge { Top, Bottom, All }
+
+/// Shows `lines` hidden lines at one edge of the fold in row `row`. False when there is no fold.
+pub fn Diff.expand(mut d: Diff, row: u64, lines: u64, edge: Edge) -> bool {
+    if row >= d.rows() { return false }
+    let h = d.tree.seek(.C, row)
+    if kind(h.item) != FOLD { return false }
+    let n = if edge is .All { h.item.a } else { std.num.min(lines, h.item.a) }
+    let out: Vec<monacula.text.tree.Item> = []
+    if n < h.item.a && edge is .Bottom { out.push(plain(FOLD, h.item.a - n)) }
+    if n > 0 { out.push(plain(SAME, n)) }
+    if n < h.item.a && !(edge is .Bottom) { out.push(plain(FOLD, h.item.a - n)) }
+    d.put(row, row + 1, move out)
+    true
+}
+
+/// The other layout, or another number of visible lines around a change. All folds close.
+pub fn Diff.restyle(mut d: Diff, layout: Layout, context: u64) {
+    d.options.layout = layout
+    d.options.context = context
+    let out: Vec<monacula.text.tree.Item> = []
+    let run: u64 = 0
+    let was = d.items()
+    let mates = std.mem.take(mut d.mates)
+    for i in was {
+        if kind(i) == SAME || kind(i) == FOLD { run += i.a; continue }
+        d.push_equal(mut out, run, false)
+        run = 0
+        let at = if pairs(i) > 0 { i.d >> 10 } else { 0 }
+        out.push(if kind(i) == CHANGE { d.change(i.a, i.b, mates.view_of()[at..at + pairs(i)]) } else { i })
+    }
+    d.push_equal(mut out, run, true)
+    d.load(out)
+}
+
+fn Diff.items(d: Diff) -> Vec<monacula.text.tree.Item> {
+    let out: Vec<monacula.text.tree.Item> = []
+    d.tree.each(.C, 0) { h => out.push(h.item); true }
+    out
+}
+
+/// `n` equal lines after what is in `out`: the middle is folded when it is long. `last`: no change follows.
+fn Diff.push_equal(d: Diff, mut out: Vec<monacula.text.tree.Item>, n: u64, last: bool) {
+    let top = if out.is_empty() { 0 } else { d.options.context }
+    let bottom = if last { 0 } else { d.options.context }
+    if (last && out.is_empty()) || n < top + bottom + FEW { push_same(mut out, n); return }
+    push_same(mut out, top)
+    out.push(plain(FOLD, n - top - bottom))
+    push_same(mut out, bottom)
+}
+
+fn push_same(mut out: Vec<monacula.text.tree.Item>, n: u64) {
+    if n == 0 { return }
+    let k = out.len()
+    if k > 0 && kind(out[k - 1]) == SAME { out[k - 1] = plain(SAME, out[k - 1].a + n) } else { out.push(plain(SAME, n)) }
+}
+
+/// Everything anew.
+fn Diff.load(mut d: Diff, items: Vec<monacula.text.tree.Item>) {
+    d.tree = monacula.text.tree.Tree.new()
+    d.tree.splice(.C, 0, 0, items)
+    d.used = 0
+    d.added = 0
+    d.removed = 0
+    for i in items { d.count(i, true) }
+}
+
+fn Diff.count(mut d: Diff, i: monacula.text.tree.Item, comes: bool) {
+    if kind(i) != CHANGE { return }
+    if comes {
+        d.used += pairs(i)
+        d.removed += i.a
+        d.added += i.b
+    } else {
+        d.used -= pairs(i)
+        d.removed -= i.a
+        d.added -= i.b
+    }
+}
+
+/// Puts `items` in place of the whole items in rows `[from, to)`. Visible equal lines grow together with their neighbors.
+fn Diff.put(mut d: Diff, from: u64, to: u64, move items: Vec<monacula.text.tree.Item>) {
+    let lo = from
+    let hi = to
+    if lo > 0 && !items.is_empty() && kind(items[0]) == SAME {
+        let h = d.tree.seek(.C, lo - 1)
+        if kind(h.item) == SAME {
+            items[0] = plain(SAME, items[0].a + h.item.a)
+            lo = h.before.c
+        }
+    }
+    let last = items.len()
+    if hi < d.rows() && last > 0 && kind(items[last - 1]) == SAME {
+        let h = d.tree.seek(.C, hi)
+        if kind(h.item) == SAME {
+            items[last - 1] = plain(SAME, items[last - 1].a + h.item.a)
+            hi = h.before.c + h.item.c
+        }
+    }
+    if lo < hi {
+        let gone: Vec<monacula.text.tree.Item> = []
+        d.tree.each(.C, lo) { h => if h.before.c < hi { gone.push(h.item) }; h.before.c + h.item.c < hi }
+        for i in gone { d.count(i, false) }
+    }
+    for i in items { d.count(i, true) }
+    d.tree.splice(.C, lo, hi, items)
+    if d.mates.len() > 2 * d.used + 4096 { d.sweep() }
+}
+
+/// Drops pairs that no item uses.
+fn Diff.sweep(mut d: Diff) {
+    let all = d.items()
+    let kept: Vec<Mate> = Vec.with_capacity(d.used)
+    for i in mut all {
+        if pairs(i) == 0 { continue }
+        let at = kept.len()
+        for m in d.list(i) { kept.push(m) }
+        i.d = (i.d & 1023) | (at << 10)
+    }
+    d.mates = move kept
+    d.load(all)
+}

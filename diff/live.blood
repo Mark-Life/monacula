@@ -1,0 +1,293 @@
+/// A diff of two texts that is kept right while the new one is edited or still arrives.
+namespace monacula.diff
+
+/// So many equal lines on both sides of an edit are looked at again.
+priv const NEAR: u64 = 32
+/// An edit that needs more lines than this only updates the counts; `refresh` does the rest.
+priv const MOST: u64 = 8_000
+/// Where changes lie close together, the next equal lines after so many lines on one side end the look.
+priv const REACH: u64 = 500
+
+pub fn Diff.of(old: monacula.text.Text, new: monacula.text.Text, options: Options) -> Diff {
+    let d = Diff { options }
+    let out: Vec<monacula.text.tree.Item> = []
+    let at: u64 = 0
+    let from: u64 = 0
+    let found = d.find_in(old, new, Block { old_len: old.lines(), new_len: new.lines() })
+    d.mates = Vec.with_capacity(found.mates.len())
+    for i in 0..found.blocks.len() {
+        let x = found.blocks[i]
+        d.push_equal(mut out, x.old - at, false)
+        out.push(d.change(x.old_len, x.new_len, found.mates.view_of()[from..found.ends[i].to_u64()]))
+        from = found.ends[i].to_u64()
+        at = x.old_end()
+    }
+    d.push_equal(mut out, old.lines() - at, true)
+    d.load(out)
+    d
+}
+
+/// Lines `[from, from + n)` with the breaks between them, `n > 0`.
+fn lines_range(t: monacula.text.Text, from: u64, n: u64) -> monacula.text.Range {
+    monacula.text.Range { from: t.line(from).from, to: if from + n >= t.lines() { t.len() } else { t.line(from + n).from - 1 } }
+}
+
+/// The bytes of a range, copied only when they lie in more than one piece.
+fn with_bytes(t: monacula.text.Text, r: monacula.text.Range, f: |[u8]| -> ()) {
+    let done = false
+    t.parts(r) { p =>
+        if p.len == r.to - r.from {
+            done = true
+            f(p)
+        }
+        false
+    }
+    if done { return }
+    let b: Vec<u8> = Vec.with_capacity(r.to - r.from)
+    t.read(r, mut b)
+    f(b)
+}
+
+/// Changes inside a part of both texts, counted from its start.
+fn Diff.find_in(d: Diff, old: monacula.text.Text, new: monacula.text.Text, at: Block) -> Found {
+    if at.old_len + at.new_len == 0 { return Found {} }
+    if at.old_len == 0 || at.new_len == 0 { return Found { blocks: [Block { old_len: at.old_len, new_len: at.new_len }], ends: [0] } }
+    let out = Found {}
+    let space = d.options.space
+    with_bytes(old, lines_range(old, at.old, at.old_len)) { a =>
+        with_bytes(new, lines_range(new, at.new, at.new_len)) { b => out = find(a, b, space, true) }
+    }
+    out
+}
+
+/// The item that goes past point (`old`, `new`), or the last one.
+fn Diff.hit(d: Diff, old: u64, new: u64) -> monacula.text.tree.Hit {
+    let h = d.tree.seek_end(.A, old)
+    while h.before.a + h.item.a <= old && h.before.b + h.item.b <= new && h.before.c + h.item.c < d.rows() { h = d.tree.seek(.C, h.before.c + h.item.c) }
+    h
+}
+
+/// A change with the item that holds it.
+@derive(Copy)
+struct Held { block: Block, item: monacula.text.tree.Item }
+
+/// The changes inside a part of the diff. Two that touch come as one, without pairs.
+fn Diff.held_in(d: Diff, at: Block) -> Vec<Held> {
+    let out: Vec<Held> = []
+    if d.rows() == 0 { return out }
+    d.tree.each(.C, d.hit(at.old, at.new).before.c) { h =>
+        if h.before.a >= at.old_end() && h.before.b >= at.new_end() { return false }
+        if kind(h.item) == CHANGE {
+            let k = out.len()
+            if k > 0 && out[k - 1].block.old_end() == h.before.a && out[k - 1].block.new_end() == h.before.b {
+                out[k - 1].block.old_len += h.item.a
+                out[k - 1].block.new_len += h.item.b
+                out[k - 1].item = monacula.text.tree.Item { d: CHANGE }
+            } else { out.push(Held { block: Block { old: h.before.a, old_len: h.item.a, new: h.before.b, new_len: h.item.b }, item: h.item }) }
+        }
+        true
+    }
+    out
+}
+
+/// Puts changes (and equal lines between them) in place of part `at`. The rest of a cut item stays as it was.
+/// `list(i)` are the pairs of change `i`.
+fn Diff.place(mut d: Diff, at: Block, blocks: [Block], found: Found, first: u64) {
+    let l = d.hit(at.old, at.new)
+    let r = d.hit(at.old_end(), at.new_end())
+    let out: Vec<monacula.text.tree.Item> = []
+    if at.old > l.before.a { out.push(plain(kind(l.item), at.old - l.before.a)) }
+    let old = at.old
+    for i in 0..blocks.len {
+        d.push_run(mut out, blocks[i].old - old)
+        out.push(d.change(blocks[i].old_len, blocks[i].new_len, found.list(first + i)))
+        old = blocks[i].old_end()
+    }
+    d.push_run(mut out, at.old_end() - old)
+    let to = r.before.c
+    let rest = r.before.a + r.item.a
+    if at.old_end() >= rest && at.new_end() >= r.before.b + r.item.b { to += r.item.c } else if at.old_end() > r.before.a {
+        if kind(r.item) == SAME { push_same(mut out, rest - at.old_end()) } else { out.push(plain(kind(r.item), rest - at.old_end())) }
+        to += r.item.c
+    }
+    d.put(l.before.c, to, move out)
+}
+
+/// Equal lines between two changes near an edit stay visible, unless there are really many.
+fn Diff.push_run(d: Diff, mut out: Vec<monacula.text.tree.Item>, n: u64) { if n > 2 * NEAR + 2 * d.options.context { d.push_equal(mut out, n, false) } else { push_same(mut out, n) } }
+
+fn Found.list(f: Found, i: u64) -> [Mate] from { f } {
+    if i >= f.ends.len() { return f.mates.view_of()[0..0] }
+    f.mates.view_of()[if i == 0 { 0 } else { f.ends[i - 1].to_u64() }..f.ends[i].to_u64()]
+}
+
+/// Makes the changes in part `at` equal to `found`, which is counted from its start. Changes that are in both stay untouched.
+fn Diff.adopt(mut d: Diff, at: Block, found: Found) {
+    let held = d.held_in(at)
+    let was: Vec<Block> = Vec.with_capacity(held.len())
+    for x in held { was.push(x.block) }
+    let now: Vec<Block> = Vec.with_capacity(found.blocks.len())
+    for x in found.blocks { now.push(Block { old: x.old + at.old, old_len: x.old_len, new: x.new + at.new, new_len: x.new_len }) }
+    let parts: Vec<Part> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < was.len() || j < now.len() {
+        if i < was.len() && j < now.len() && was[i] == now[j] && same_mates(d.list(held[i].item), found.list(j)) {
+            i += 1
+            j += 1
+            continue
+        }
+        let from = j
+        let a = head(was, i)
+        let b = head(now, j)
+        let part = if a < b { was[i] } else { now[j] }
+        part.old_len = 0
+        part.new_len = 0
+        loop {
+            a = head(was, i)
+            b = head(now, j)
+            let s = shift(now, j, at)
+            if shift(was, i, at) == s {
+                let more = part.new_end().to_i64() - part.old_end().to_i64() - s
+                if more > 0 { part.old_len += more.to_u64() } else { part.new_len += (-more).to_u64() }
+                if std.num.min(a, b) == NO_LINE || (part.old_len + part.new_len > 0 && std.num.min(a, b) > part.old_end() + part.new_end()) { break }
+            }
+            let x = if a <= b { was[i] } else { now[j] }
+            if a <= b { i += 1 } else { j += 1 }
+            part.old_len = std.num.max(part.old_end(), x.old_end()) - part.old
+            part.new_len = std.num.max(part.new_end(), x.new_end()) - part.new
+        }
+        parts.push(Part { at: part, from, to: j })
+    }
+    for p in parts { d.renew(p.at, now.view_of()[p.from..p.to], found, p.from) }
+}
+
+/// Changes `[from, to)` of the new list replace what is in `at`.
+@derive(Copy)
+struct Part { at: Block, from: u64, to: u64 }
+
+/// Where change `i` starts, on both sides together.
+fn head(all: Vec<Block>, i: u64) -> u64 { if i < all.len() { all[i].old + all[i].new } else { NO_LINE } }
+
+fn same_mates(x: [Mate], y: [Mate]) -> bool {
+    if x.len != y.len { return false }
+    for i in 0..x.len { if x[i].a != y[i].a || x[i].b != y[i].b { return false } }
+    true
+}
+
+/// New minus old line number just after the first `i` changes.
+fn shift(all: Vec<Block>, i: u64, at: Block) -> i64 {
+    if i == 0 { return at.new.to_i64() - at.old.to_i64() }
+    all[i - 1].new_end().to_i64() - all[i - 1].old_end().to_i64()
+}
+
+/// `place`, and lines around new changes come out of their folds.
+fn Diff.renew(mut d: Diff, part: Block, blocks: [Block], found: Found, first: u64) {
+    let at = part
+    if blocks.len > 0 {
+        let l = d.hit(at.old, at.new)
+        if at.old == l.before.a && l.before.c > 0 { l = d.tree.seek(.C, l.before.c - 1) }
+        let up = if kind(l.item) == FOLD { std.num.min(d.options.context, at.old - l.before.a) } else { 0 }
+        let r = d.hit(at.old_end(), at.new_end())
+        let down = if kind(r.item) == FOLD { std.num.min(d.options.context, r.before.a + r.item.a - at.old_end()) } else { 0 }
+        at = Block { old: at.old - up, old_len: at.old_len + up + down, new: at.new - up, new_len: at.new_len + up + down }
+    }
+    d.place(at, blocks, found, first)
+}
+
+/// Call this after each edit of the new text, with what the edit gave. True: the diff is as good as a new one near the edit.
+/// False: the edit lies in a very large change. The rows are right, but call `refresh` when there is time.
+pub fn Diff.edited(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, change: monacula.text.Change) -> bool {
+    let at = d.recount(change)
+    let near = d.around(at)
+    if near.old_len + near.new_len > MOST {
+        d.rough = true
+        return false
+    }
+    d.adopt(near, d.find_in(old, new, near))
+    true
+}
+
+/// The edited lines become one change together with the changes they touch. This gives its place.
+fn Diff.recount(mut d: Diff, change: monacula.text.Change) -> Block {
+    let l = d.tree.seek(.B, change.line)
+    let from = if kind(l.item) == CHANGE { 0 } else { change.line - l.before.b }
+    let last = change.line + change.old_lines - 1
+    let r = d.tree.seek(.B, last)
+    let to = if kind(r.item) == CHANGE { 0 } else { last + 1 - r.before.b }
+    let old = l.before.a + from
+    let new = l.before.b + from
+    let old_end = r.before.a + if kind(r.item) == CHANGE { r.item.a } else { to }
+    let new_end = r.before.b + if kind(r.item) == CHANGE { r.item.b } else { to }
+    let lo = l.before.c
+    let hi = r.before.c + r.item.c
+    let out: Vec<monacula.text.tree.Item> = []
+    if from > 0 { out.push(plain(kind(l.item), from)) } else if lo > 0 {
+        let p = d.tree.seek(.C, lo - 1)
+        if kind(p.item) == CHANGE {
+            old -= p.item.a
+            new -= p.item.b
+            lo = p.before.c
+        }
+    }
+    let rest: Vec<monacula.text.tree.Item> = []
+    if to > 0 && to < r.item.b { rest.push(plain(kind(r.item), r.item.b - to)) } else if hi < d.rows() {
+        let q = d.tree.seek(.C, hi)
+        if kind(q.item) == CHANGE {
+            old_end += q.item.a
+            new_end += q.item.b
+            hi += q.item.c
+        }
+    }
+    let at = Block { old, old_len: old_end - old, new, new_len: new_end - new - change.old_lines + change.new_lines }
+    let empty: Vec<Mate> = []
+    out.push(d.change(at.old_len, at.new_len, empty))
+    for i in rest { out.push(i) }
+    d.put(lo, hi, move out)
+    at
+}
+
+/// Part `at` with `NEAR` equal lines on both sides, and the changes that lie less far away.
+fn Diff.around(d: Diff, at: Block) -> Block {
+    let here = d.hit(at.old, at.new)
+    let old = at.old
+    let new = at.new
+    let need = NEAR
+    let row = here.before.c
+    while row > 0 && need > 0 {
+        let h = d.tree.seek(.C, row - 1)
+        if ends_look(h.item) { break }
+        let k = if kind(h.item) == CHANGE { NO_LINE } else { need }
+        need = if kind(h.item) == CHANGE { NEAR } else if at.old + at.new - old - new > REACH { 0 } else { need - std.num.min(need, h.item.a) }
+        old -= std.num.min(k, h.item.a)
+        new -= std.num.min(k, h.item.b)
+        row = h.before.c
+    }
+    let old_end = at.old_end()
+    let new_end = at.new_end()
+    need = NEAR
+    row = here.before.c + here.item.c
+    while row < d.rows() && need > 0 {
+        let h = d.tree.seek(.C, row)
+        if ends_look(h.item) { break }
+        let k = if kind(h.item) == CHANGE { NO_LINE } else { need }
+        need = if kind(h.item) == CHANGE { NEAR } else if old_end + new_end - at.old_end() - at.new_end() > REACH { 0 } else { need - std.num.min(need, h.item.a) }
+        old_end += std.num.min(k, h.item.a)
+        new_end += std.num.min(k, h.item.b)
+        row = h.before.c + h.item.c
+    }
+    Block { old, old_len: old_end - old, new, new_len: new_end - new }
+}
+
+/// An item that is better left alone when an edit near it is looked at.
+fn ends_look(i: monacula.text.tree.Item) -> bool { kind(i) == GAP || kind(i) == WAIT || (kind(i) == CHANGE && i.a + i.b > 2048) }
+
+/// The whole diff anew. What is shown and hidden stays, and equal changes stay as they are.
+pub fn Diff.refresh(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    let all = Block { old_len: old.lines(), new_len: new.lines() }
+    d.adopt(all, d.find_in(old, new, all))
+    d.rough = false
+}
+
+/// True when an edit in a very large change waits for `refresh`.
+pub fn Diff.is_rough(d: Diff) -> bool { d.rough }

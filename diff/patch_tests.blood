@@ -1,0 +1,204 @@
+namespace monacula.diff.tests
+
+priv fn head(name: str) -> monacula.diff.Head { monacula.diff.Head { old_path: std.bytes.of_str(name), new_path: std.bytes.of_str(name) } }
+
+priv fn patch_of(old: [u8], new: [u8], context: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    monacula.diff.write_patch(mut out, head("a b.txt"), old, new, monacula.diff.compare(old, new, .Exact), context)
+    out
+}
+
+/// Every line a patch file shows is the line with that number in the real texts.
+priv fn check_file(f: monacula.diff.File, old: [u8], new: [u8]) {
+    let a = split(old)
+    let b = split(new)
+    let up: u64 = 0
+    let down: u64 = 0
+    f.diff.each(0) { r =>
+        if r.kind is .Gap { return true }
+        if r.old != NO {
+            let .Some(at) = f.old_at(r.old) else { assert false; return false }
+            assert std.bytes.eq(line_of(f.old, at), a[r.old])
+        }
+        if r.new != NO {
+            let .Some(at) = f.new_at(r.new) else { assert false; return false }
+            assert std.bytes.eq(line_of(f.new, at), b[r.new])
+        }
+        if r.kind is .Old { down += 1 }
+        if r.kind is .New { up += 1 }
+        true
+    }
+    assert up == f.diff.added() && down == f.diff.removed()
+}
+
+test "a written patch, read again, shows the right lines; also in random pieces" {
+    for k in 0..400u64 {
+        let seed = k * 5003 + 2
+        let kinds = if k % 3 == 0 { 0u64 } else { 200 }
+        let size = next(mut seed, 80)
+        let a = some(mut seed, size, kinds)
+        let cuts = next(mut seed, 5)
+        let old = glue(a)
+        let new = glue(edited(a, mut seed, cuts, 6, kinds))
+        if std.bytes.eq(old, new) { continue }
+        let context = next(mut seed, 4)
+        let patch = patch_of(old, new, context)
+        let files = monacula.diff.read_patch(patch, monacula.diff.Options {})
+        assert files.len() == 1 && files[0].body == .Lines && std.bytes.eq(files[0].head.new_path, "a b.txt")
+        check_file(files[0], old, new)
+        let r = monacula.diff.Reader.new(monacula.diff.Options {})
+        let at: u64 = 0
+        while at < patch.len() {
+            let to = std.num.min(patch.len(), at + 1 + next(mut seed, 40))
+            r.push(patch.view_of()[at..to])
+            at = to
+        }
+        r.finish()
+        assert r.files().len == 1
+        check_file(r.files()[0], old, new)
+        assert show(r.files()[0].diff) == show(files[0].diff) && r.files()[0].diff.blocks() == files[0].diff.blocks()
+    }
+}
+
+test "line breaks at the end belong to their line in a patch" {
+    let nl = "\\ No newline at end of file\n"
+    let cases: [(str, str, str); 6] = [("a", "a\n", "@@ -1 +1 @@\n-a\n$nl+a\n"), ("a\n", "a", "@@ -1 +1 @@\n-a\n+a\n$nl"), ("a", "a\nb", "@@ -1 +1,2 @@\n-a\n$nl+a\n+b\n$nl"), ("", "a\n", "@@ -0,0 +1 @@\n+a\n"), ("a\n", "a\n\nb\n", "@@ -1 +1,3 @@\n a\n+\n+b\n"), ("a\nb", "", "@@ -1,2 +0,0 @@\n-a\n-b\n$nl")]
+    for c in cases {
+        let p = std.text.from_utf8_lossy(patch_of(c.0, c.1, 3))
+        assert p == "diff --git a/a b.txt b/a b.txt\n--- a/a b.txt\t\n+++ b/a b.txt\t\n${c.2}"
+    }
+}
+
+const REAL: str = "commit 1234
+Author: A
+
+    A note
+    --- not a file
+
+diff --git a/one.txt b/one.txt
+index 1..2 100644
+--- a/one.txt
++++ b/one.txt
+@@ -1,3 +1,3 @@ fn main() {
+ a
+-b
++B
+ c
+@@ -10 +10,2 @@
+-x
+\\ No newline at end of file
++x
++y
+diff --git a/old name.txt b/new name.txt
+similarity index 90%
+rename from old name.txt
+rename to new name.txt
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/pic.png b/pic.png
+index 1..2 100644
+Binary files a/pic.png and b/pic.png differ
+diff --git a/gone b/gone
+deleted file mode 100644
+index 1..0
+--- a/gone
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git \"a/caf\\303\\251\" \"b/caf\\303\\251\"
+new file mode 100644
+index 0..1
+--- /dev/null
++++ \"b/caf\\303\\251\"
+@@ -0,0 +1,2 @@
++--- hi
++++ you
+diff --cc both.txt
+index 1,2..3
+--- a/both.txt
++++ b/both.txt
+@@@ -1,1 -1,1 +1,1 @@@
+- a
+ -b
+++c
+diff --git a/last b/last
+--- a/last
++++ b/last
+@@ -1,2 +1,2 @@
+-1
++2
+ same
+"
+
+priv fn sum_up(files: [monacula.diff.File]) -> str {
+    let s = ""
+    for f in files {
+        let old = std.text.from_utf8_lossy(f.head.old_path)
+        let new = std.text.from_utf8_lossy(f.head.new_path)
+        let body = match f.body { .Lines => "", .Binary => " binary", .Combined => " combined", .Broken => " broken" }
+        s.push("$old>$new$body ${show(f.diff)}\n")
+    }
+    s
+}
+
+test "a patch with all kinds of files" {
+    let files = monacula.diff.read_patch(REAL, monacula.diff.Options {})
+    assert sum_up(files) == "one.txt>one.txt =-+=g6-++\nold name.txt>new name.txt \nrun.sh>run.sh \npic.png>pic.png binary \ngone> -\n>café ++\nboth.txt>both.txt combined \nlast>last -+=\n"
+    assert files[0].old_open && !files[0].new_open
+    assert std.bytes.eq(files[0].hunks[0].title, "fn main() {")
+    assert files[1].head.change == .Rename && files[4].head.change == .Delete && files[5].head.change == .Add
+    assert files[2].head.old_mode == 33188u32 && files[2].head.new_mode == 33261u32
+    assert std.bytes.eq(line_of(files[5].new, 0), "--- hi")
+    let crlf = std.bytes.of_str(REAL.replace("\n", "\r\n"))
+    assert sum_up(monacula.diff.read_patch(crlf, monacula.diff.Options {})) == sum_up(files)
+}
+
+test "a plain patch of two files without git" {
+    let p = "--- x/a.c\t2024-01-01 00:00:00\n+++ y/a.c\t2024-01-02 00:00:00\n@@ -1 +1 @@\n-a\n+b\nOnly in x: c\n--- a/q\n+++ b/q\n@@ -5,0 +6 @@\n+n\n"
+    assert sum_up(monacula.diff.read_patch(p, monacula.diff.Options {})) == "x/a.c>y/a.c -+\nq>q g5+\n"
+}
+
+test "damage is marked, and the next file is read" {
+    let next_file = "diff --git a/z b/z\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n-a\n+b\n"
+    let bad: [str; 7] = ["@@ -1,9 +1,9 @@\n a\n", "@@ -1 +1 @@\n?\n", "@@ -1,99999999999999999999999 +1 @@\n-a\n", "@@ -5 +5 @@\n-a\n+b\n@@ -2 +2 @@\n-a\n+b\n", "@@ -0,1 +0,1 @@\n-a\n+b\n", "@@ -1\n", "@@ -,1 +1 @@\n"]
+    for b in bad {
+        let files = monacula.diff.read_patch("--- a/y\n+++ b/y\n$b$next_file", monacula.diff.Options {})
+        assert files.len() == 2 && files[0].body == .Broken && files[1].body == .Lines && files[1].diff.rows() == 2
+    }
+    assert monacula.diff.read_patch("@@ -1 +1 @@\n-a\n+b\n+++ q\n\\ No\n", monacula.diff.Options {}).is_empty()
+}
+
+test "torn and mixed patches never trap" {
+    let whole = std.bytes.of_str(REAL)
+    let words: [str; 14] = ["diff --git ", "--- ", "+++ ", "@@ -", "@@ -1,2 +1,2 @@\n", "\\", "\n", "\"", "\"a/", "\r", "@@ -18446744073709551615,18446744073709551615 +1 @@\n", "rename from \"\\", "GIT binary patch\n", "diff --cc "]
+    let seen: u64 = 0
+    for k in 0..6000u64 {
+        let seed = k * 77 + 13
+        let p: Vec<u8> = []
+        for _ in 0..1 + next(mut seed, 6) {
+            let from = next(mut seed, whole.len())
+            let to = std.num.min(whole.len(), from + next(mut seed, 300))
+            p.push_bytes(whole.view_of()[from..to])
+            if next(mut seed, 2) == 0 { p.push_bytes(std.bytes.of_str(words[next(mut seed, 14)])) }
+        }
+        for _ in 0..next(mut seed, 4) { if p.len() > 0 { p[next(mut seed, p.len())] = next(mut seed, 256).to_u8() } }
+        let r = monacula.diff.Reader.new(monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } })
+        let cut = next(mut seed, p.len() + 1)
+        r.push(p.view_of()[0..cut])
+        r.push(p.view_of()[cut..])
+        r.finish()
+        seen += r.files().len
+        for f in r.files() {
+            let n: u64 = 0
+            f.diff.each(0) { row =>
+                assert f.diff.row(n) == row
+                if row.old != NO && !(row.kind is .Gap) { assert f.old_at(row.old) is .Some(_) }
+                if row.new != NO && !(row.kind is .Gap) { assert f.new_at(row.new) is .Some(_) }
+                n += 1
+                n < 200
+            }
+        }
+    }
+    assert seen > 6000
+}

@@ -1,0 +1,118 @@
+/// Makes blocks easy to read without making them wrong: a block of added or of removed lines can often slide
+/// up or down, because the line that enters equals the line that leaves.
+namespace monacula.diff
+
+priv const SLIDE: u64 = 512
+
+@overflow(wrap)
+fn tidy(a: [u8], la: Lines, b: [u8], lb: Lines, names: Names, move found: Vec<Block>) -> Vec<Block> {
+    let out: Vec<Block> = Vec.with_capacity(found.len())
+    let n = names.old.len()
+    for i in 0..found.len() {
+        let x = found[i]
+        let low = if out.is_empty() { 0 } else { out[out.len() - 1].old_end() }
+        let high = if i + 1 < found.len() { found[i + 1].old } else { n }
+        if x.old_len == 0 { x = slide(b, lb, names.new, x, x.new, x.new_len, x.old - low, high - x.old) } else if x.new_len == 0 { x = slide(a, la, names.old, x, x.old, x.old_len, x.old - low, high - x.old_end()) }
+        if !out.is_empty() && x.old == out[out.len() - 1].old_end() { join(mut out, x) } else { out.push(x) }
+        if i + 1 < found.len() && x.old_end() == found[i + 1].old {
+            let y = found[i + 1]
+            let last = out.len() - 1
+            let z = out[last]
+            found[i + 1] = Block { old: z.old, old_len: y.old_end() - z.old, new: z.new, new_len: y.new_end() - z.new }
+            out.truncate(last)
+        }
+    }
+    drop_weak(b, lb, move out)
+}
+
+@overflow(wrap)
+fn join(mut out: Vec<Block>, x: Block) {
+    let k = out.len() - 1
+    out[k].old_len = x.old_end() - out[k].old
+    out[k].new_len = x.new_end() - out[k].new
+}
+
+/// Block `x` has `len` lines from `at` on, all on the side of `ids`; `up` and `down` equal lines lie around it.
+/// If it can touch the next or the last block it does: one block reads better than two.
+@overflow(wrap)
+fn slide(d: [u8], l: Lines, ids: Vec<u32>, x: Block, at: u64, len: u64, up: u64, down: u64) -> Block {
+    let ups: u64 = 0
+    while ups < up && ups < SLIDE && ids[at - ups - 1] == ids[at + len - ups - 1] { ups += 1 }
+    let downs: u64 = 0
+    while downs < down && downs < SLIDE && ids[at + downs] == ids[at + len + downs] { downs += 1 }
+    if ups + downs == 0 { return x }
+    let best = at + downs
+    if ups == up && at - ups > 0 && x.old > ups { best = at - ups } else if downs < down || at + len + downs == l.count() {
+        let least = cost(d, l, best) + cost(d, l, best + len)
+        let k = best
+        while k > at - ups {
+            k -= 1
+            let c = cost(d, l, k) + cost(d, l, k + len)
+            if c < least {
+                least = c
+                best = k
+            }
+        }
+    }
+    Block { old: x.old + best - at, old_len: x.old_len, new: x.new + best - at, new_len: x.new_len }
+}
+
+/// How bad a border just before line `i` is. Good: the ends of the text, after an empty line, at little indent.
+/// Bad: before a closing bracket.
+@overflow(wrap)
+fn cost(d: [u8], l: Lines, i: u64) -> i64 {
+    if i == 0 || i == l.count() { return -20 }
+    let here = l.at(d, i)
+    let before = l.at(d, i - 1)
+    let c = 0i64
+    if is_empty(before) { c -= 12 }
+    if is_empty(here) { return c - 6 }
+    c += std.num.min(indent(here), 60).to_i64()
+    if closes(here) { c += 9 }
+    c
+}
+
+@overflow(wrap)
+fn indent(line: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in line { if c == ' ' { n += 1 } else if c == '\t' { n += 4 } else { break } }
+    n
+}
+
+fn first(line: [u8]) -> u64 {
+    for i in 0..line.len { if !is_blank(line[i]) { return i } }
+    line.len
+}
+
+fn is_empty(line: [u8]) -> bool { first(line) == line.len }
+
+fn closes(line: [u8]) -> bool {
+    let r = line[first(line)..]
+    r.len > 0 && (r[0] == '}' || r[0] == ')' || r[0] == ']' || std.bytes.starts_with(r, "</") || std.bytes.starts_with(r, "end"))
+}
+
+/// In a rewrite, single brackets and empty lines that happen to be equal only cut the text to pieces: they join the blocks around them.
+@overflow(wrap)
+fn drop_weak(b: [u8], lb: Lines, move found: Vec<Block>) -> Vec<Block> {
+    let out: Vec<Block> = Vec.with_capacity(found.len())
+    for x in found {
+        if !out.is_empty() {
+            let p = out[out.len() - 1]
+            let run = x.old - p.old_end()
+            if run <= 2 && std.num.min(p.old_len, p.new_len) >= 4 * run && std.num.min(x.old_len, x.new_len) >= 4 * run && all_weak(b, lb, p.new_end(), x.new) {
+                join(mut out, x)
+                continue
+            }
+        }
+        out.push(x)
+    }
+    out
+}
+
+fn all_weak(d: [u8], l: Lines, from: u64, to: u64) -> bool {
+    for i in from..to { for c in l.at(d, i) { if is_word(c) { return false } } }
+    true
+}
+
+@inline
+fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80u8 }

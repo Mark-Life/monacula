@@ -1,0 +1,113 @@
+/// The new text arrives in pieces, for example from an agent that writes a file again.
+/// Lines that were matched for sure stay. The end is looked at again as lines come, and old lines that the stream
+/// has not reached are one `Wait` row, not removed lines.
+namespace monacula.diff
+
+@derive(Copy)
+struct Stream {
+    open: bool = false
+    /// Lines before these are settled.
+    old: u64 = 0
+    new: u64 = 0
+    /// The first lines after the last match.
+    next: u64 = 0
+    rest: u64 = 0
+    /// New lines looked at so far.
+    seen: u64 = 0
+}
+
+/// A diff against a new text of which nothing has arrived. Call `grow` after each piece and `finish` at the end.
+pub fn Diff.stream(old: monacula.text.Text, options: Options) -> Diff {
+    let d = Diff { options, stream: Stream { open: true } }
+    d.load([plain(SAME, 1)])
+    if old.lines() > 1 { d.load([plain(SAME, 1), waiting(old.lines() - 1)]) }
+    d
+}
+
+fn waiting(n: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: n, b: 0, c: 1, d: WAIT } }
+
+pub fn Diff.is_open(d: Diff) -> bool { d.stream.open }
+
+/// Call this after bytes were added at the end of `new`.
+pub fn Diff.grow(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    if !d.stream.open { return }
+    let whole = new.lines() - 1
+    let fresh = whole - d.stream.seen
+    if fresh > 0 && fresh * 4 + 2 * BACK >= whole - d.stream.new { d.look(old, new, whole) }
+    d.show_end(old, new)
+}
+
+/// Compares the lines that are not settled with about as many old ones, and keeps what is likely.
+fn Diff.look(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, whole: u64) {
+    let s = d.stream
+    let n = whole - s.new
+    let at = Block { old: s.old, old_len: std.num.min(old.lines() - s.old, 4 * n + 64), new: s.new, new_len: n }
+    let found = d.find_in(old, new, at)
+    let out: Vec<monacula.text.tree.Item> = []
+    let from = d.cut_at(s.old, s.new, mut out)
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..=found.blocks.len() {
+        let x = if i < found.blocks.len() { found.blocks[i] } else { Block { old: at.old_len, new: at.new_len } }
+        push_same(mut out, x.old - a)
+        if x.old - a >= 2 * BACK {
+            d.stream.old = at.old + x.old - BACK
+            d.stream.new = at.new + x.new - BACK
+        }
+        a = x.old
+        b = x.new
+        if i == found.blocks.len() { break }
+        let run = (if i + 1 < found.blocks.len() { found.blocks[i + 1].old } else { at.old_len }) - x.old_end()
+        if x.old_len > x.new_len + 3 * run { break }
+        out.push(d.change(x.old_len, x.new_len, found.list(i)))
+        a = x.old_end()
+        b = x.new_end()
+    }
+    d.put(from, d.rows(), move out)
+    d.stream.next = s.old + a
+    d.stream.rest = s.new + b
+    d.stream.seen = whole
+}
+
+/// The row to replace from so that all behind the point goes; what the first item has before it is put into `out`.
+fn Diff.cut_at(d: Diff, old: u64, new: u64, mut out: Vec<monacula.text.tree.Item>) -> u64 {
+    let h = d.hit(old, new)
+    if h.before.a + h.item.a <= old && h.before.b + h.item.b <= new { return d.rows() }
+    push_same(mut out, old - h.before.a)
+    h.before.c
+}
+
+/// The lines after the last match. A line that still grows counts as equal while the next old line starts with it.
+fn Diff.show_end(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    let next = d.stream.next
+    let n = new.lines() - d.stream.rest
+    let out: Vec<monacula.text.tree.Item> = []
+    let from = d.cut_at(next, d.stream.rest, mut out)
+    let same = n == 1 && next < old.lines() && starts_same(old, old.line(next), new, new.line(new.lines() - 1))
+    if same { push_same(mut out, 1) } else { out.push(monacula.text.tree.Item { a: 0, b: n, c: n, d: CHANGE }) }
+    let left = old.lines() - next - if same { 1 } else { 0 }
+    if left > 0 { out.push(waiting(left)) }
+    d.put(from, d.rows(), move out)
+}
+
+fn starts_same(old: monacula.text.Text, x: monacula.text.Line, new: monacula.text.Text, y: monacula.text.Line) -> bool {
+    let n = y.to - y.from
+    if n > x.to - x.from || n > 1024 { return false }
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    old.read(monacula.text.Range { from: x.from, to: x.from + n }, mut a)
+    new.read(monacula.text.Range { from: y.from, to: y.to }, mut b)
+    std.bytes.eq(a, b)
+}
+
+/// The new text is complete: old lines that never came are removed lines. From here on the diff equals a new one, and `edited` may be used.
+pub fn Diff.finish(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text) {
+    if !d.stream.open { return }
+    let out: Vec<monacula.text.tree.Item> = []
+    let from = d.cut_at(d.stream.next, d.stream.rest, mut out)
+    let empty: Vec<Mate> = []
+    out.push(d.change(old.lines() - d.stream.next, new.lines() - d.stream.rest, empty))
+    d.put(from, d.rows(), move out)
+    d.stream.open = false
+    d.refresh(old, new)
+}
