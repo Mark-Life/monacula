@@ -1001,7 +1001,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 328 pass on Linux. On the Mac those of `view`, `diff-view` and `demo`: 150 |
+| `tools/test.sh` | 331 pass on Linux. On the Mac those of `view`, `diff-view` and `demo`, before the last three came: 150 |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
@@ -1018,6 +1018,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | `check twin`, lexers by hand against translated | The gate runs 85,000 random texts, 1,130,411 lines, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
+| 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
 `bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
