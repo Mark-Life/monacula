@@ -27,7 +27,6 @@ case $1 in
     junk) yes nonsense ;;
     mute) trap '' TERM; while :; do sleep 1; done ;;
     side) yes noise >&2 & start; answer ;;
-    deaf) start; sleep 20 ;;
     flood)
         start
         text=$(head -c 200000 /dev/zero | tr '\0' ' ')
