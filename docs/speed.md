@@ -60,8 +60,8 @@ All else, median / slowest 1%. Less is better:
 | The same: colors of all lines below | 16.0 ms / 16.1 ms | 32.7 ms / 44.3 ms |
 | A piece of 20 bytes from a stream, text and colors | 0.62 µs / 1.33 µs | 1.23 µs / 3.25 µs |
 | 1 MB in one line: a key in the middle, text and colors | 34.0 µs / 37.6 µs | 79.2 µs / 141 µs |
-| 16 MB in one line: caret left at its end | 1.41 µs | 2.25 µs / | |
-| The same: describe and lay out a frame | 7.04 µs | 28.9 µs / | |
+| 16 MB in one line: caret left at its end | 1.41 µs | 2.25 µs |
+| The same: describe and lay out a frame | 7.04 µs | 28.9 µs |
 | 1,000,000 lines: describe and lay out a frame | 52.8 µs / 66.5 µs | 93.3 µs / 183 µs |
 | The same, long lines wrapped | 62.0 µs / 84.6 µs | 129 µs / 247 µs |
 | A chat with 500 blocks of code: all heights and places after a piece | 91.5 µs / 101 µs | 191 µs / 478 µs |
