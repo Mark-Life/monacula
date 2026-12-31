@@ -1,0 +1,11 @@
+# Changelog
+
+All packages have the same version. Before 1.0 a new minor version may rename or remove public names: they are listed here.
+
+## 0.1.0
+
+Not released yet. For Blood 0.0.28.
+
+- Colors for 40 languages in the core and 152 more in an add-on, equal for whole, streamed and edited text.
+- A view, an editor and a view of changes for Blood's `ui`, with find, notes, completion, language servers, themes, files and copy with colors as packages of their own.
+- `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

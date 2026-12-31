@@ -83,7 +83,7 @@ The app stays when its last window closes, so the next file is there sooner. Com
 
 ## Linux and Windows
 
-They build and run in the same way; what Linux needs: [README](../README.md#linux). Files come from the command line only, and each start is a program of its own. It ends with its last window.
+They build and run in the same way; what Linux needs: [docs/demo.md](../docs/demo.md#linux). Files come from the command line only, and each start is a program of its own. It ends with its last window.
 
 ```sh
 sh app/check.sh .deps/monacula    # Linux: type, save, compare the bytes, kill the app, start again

@@ -1,0 +1,111 @@
+/// One window: its place on the screen, the fonts for code, at most one frame for each refresh, and what the user has set in the system.
+namespace monacula.window
+
+/// How the window starts.
+pub struct Spec {
+    pub title: str
+    /// Only for the start: after that the size is the user's.
+    pub size: ui.Size = ui.Size { w: 900.0, h: 700.0 }
+    /// The ground, and light or dark signs in the title bar: those of this theme.
+    pub ground: monacula.colors.Rgb
+    pub dark: bool = true
+    /// What has the keys at the start: see `Page.focus`.
+    pub focus: Option<ui.Id> = .None
+}
+
+/// A window with this title, in the colors of the theme.
+pub fn Spec.of(title: str, theme: monacula.colors.Theme) -> Spec { Spec { title: title.clone(), ground: theme.ground, dark: theme.dark } }
+
+/// What `turn` gives: is there something new to draw, and in how many nanoseconds must it be called again, also when nothing happens?
+@derive(Copy, Eq)
+pub struct Next { pub draw: bool = false, pub after: u64 = std.u64.MAX }
+
+/// Both wishes in one, for an app with two parts.
+pub fn Next.with(a: Next, b: Next) -> Next { Next { draw: a.draw || b.draw, after: std.num.min(a.after, b.after) } }
+
+/// The id of what `draw` puts right into the window under this key.
+pub fn id_of(key: str) -> ui.Id { ui.key("window").child(key) }
+
+/// The buttons of a window of macOS lie on its content.
+fn head() -> f32 { if std.os.target_os() == 1 { 30.0 } else { 0.0 } }
+
+fn room(w: f32, h: f32) -> ui.Rect { ui.Rect { x: 0.0, y: head(), w, h: std.num.max(h - head(), 0.0) } }
+
+/// Carries out what an editor or a review wants from the clipboard. Gives the text to paste.
+pub fn clipboard(w: ui.Window, need: monacula.editor.Need) -> Option<str> needs { ui.WindowHost } {
+    match need {
+        .Copy(s) => { let _ = w.clipboard_write(s); .None }
+        .Paste => w.clipboard_read()
+        .Nothing => .None
+    }
+}
+
+/// For a caret: `left` is what `Pane.beat` or `Review.beat` gives, `at` keeps the time of the next change.
+pub fn Next.blink(mut at: u64, left: Option<u64>) -> Next {
+    let (now, after) = (std.perf.now_ns(), left ?? std.u64.MAX)
+    let draw = now >= at
+    at = now.saturating_add(after)
+    Next { draw, after }
+}
+
+/// How long a drag past the edge has gone on since the last turn, in seconds, for `Pane.pull` or `Review.pull`. `since` keeps the time.
+pub fn held(mut since: u64, pulls: bool) -> f32 {
+    let (now, was) = (std.perf.now_ns(), since)
+    since = if pulls { now } else { 0 }
+    if !pulls || was == 0 { 0.0 } else { std.num.min(now.saturating_sub(was), 100_000_000).to_f32() / 1.0e9 }
+}
+
+/// How long coloring may hold back a frame, in nanoseconds, and the bytes of one step.
+const PATIENCE: u64 = 4_000_000
+const STEP: u64 = 65_536
+const NOWHERE: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+fn declare<Msg>(mut sh: ui.app.Shell<ui.app.Main, Msg>, now: Spec, size: ui.Size) {
+    sh.window_with(ui.app.MAIN, now.title, ui.app.WindowSpec { theme: if now.dark { .Dark } else { .Light }, ..ui.app.WindowSpec.standard(size.w, size.h) })
+}
+
+/// Runs until the window is closed. Gives 0, or 2 if no window can be opened here.
+///
+/// `placed` makes a message of the room that `draw` has in the window. It comes first, and after each change of the size.
+/// `draw` and `on` are those of `ui.app.run`.
+/// `turn` comes after the events of a moment. There the clipboard and the input methods get their part, as in `Page.turn`.
+pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
+    move state: S,
+    spec: |S| -> Spec,
+    placed: |ui.Rect| -> Msg,
+    draw: |S, mut ui.View<Msg>| -> (),
+    on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+    turn: |mut S, mut ui.Window, monacula.host.Wants| -> Next,
+) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    for f in monacula.host.faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let (s, pace) = (move state, monacula.host.Pace.new())
+    let first = spec(s)
+    let size = first.size
+    r.sh.clear()
+    declare(mut r.sh, first, size)
+    r.reconcile_windows()
+    if !r.send(mut s, ui.app.MAIN, placed(room(size.w, size.h)), { mut s, move m, mut c =>
+        if first.focus is .Some(id) { c.focus(id) }
+        on(mut s, move m, mut c)
+    }) { return 2 }
+    while pace.next(mut r, ui.app.MAIN, mut s, { s, mut sh =>
+        declare(mut sh, spec(s), size)
+        sh.on_change() { w => placed(room(w.w, w.h)) }
+    }, { _, s, mut v =>
+        v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(monacula.view.color(spec(s).ground)) }) }) { mut v =>
+            if head() > 0.0 { v.row("head", ui.Box { h: .Fixed(head()) }) { _ => () } }
+            draw(s, mut v)
+        }
+    }, { mut s, move m, mut c => on(mut s, move m, mut c) }) {
+        if r.open_count() == 0 { return 0 }
+        let (next, wants) = (Next {}, monacula.host.Wants.now())
+        let _ = r.with_window(ui.app.MAIN) { mut w => next = turn(mut s, mut w, wants) }
+        if next.draw { r.invalidate(ui.app.MAIN) }
+        pace.due = next.after
+    }
+    0
+}
