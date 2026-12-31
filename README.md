@@ -95,6 +95,29 @@ Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
+## Blood
+
+![One Blood file in four styles over the same theme](docs/blood.png)
+
+The lexer for Blood follows the compiler of Blood 0.0.28. `from`, `layer` or `default` is a keyword only where the compiler takes it as one. Types, constants, enum cases, module paths, effect words and attributes have kinds of their own.
+
+A style is a short list of inks for one language. It lies over your theme: ground, caret and selection stay. Blood wears the look of its website in every theme.
+
+```blood
+theme.wear(monacula.colors.BLOOD, monacula.colors.Style.compiler())    // or website(), vs_code(); for a menu: Style.for_blood()
+theme.wear(monacula.colors.BLOOD, monacula.colors.Style {})            // no style: the inks of the theme
+let whole = monacula.colors.Style.website().theme(true)                // a theme with the ground of the website, #0a0a0a
+
+let rust = monacula.colors.Lang.named("rust") ?? monacula.colors.PLAIN
+theme.wear(rust, monacula.colors.Style { name: "Mine", rows: [monacula.colors.Row { kind: "keyword", dark: red, light: dark_red }] })
+```
+
+The next frame shows it, and no line is lexed again. It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`. Both `wear` and `refit` keep the contrast that `theme.sharpen` asked for.
+
+The signs and comments of the website are grey on purpose: contrast 3.5 on your ground, 2.1 or more on a selection or a match. For more, choose another style or call `theme.sharpen`.
+
+`sh colors/tools/roles.sh` compares the kinds with the compiler's own highlighter on 6,416 files of the Blood repository, and fails if a difference or its count is not in [differences.txt](colors/tools/roles/differences.txt).
+
 ## Reading
 
 ```blood
@@ -347,7 +370,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 
 ```sh
 sh tools/test.sh   # unit tests of all packages
-sh tools/gate.sh   # colors and code against Pierre, patches against git
+sh tools/gate.sh   # colors and code against Pierre, Blood against its compiler, patches against git
 sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
@@ -356,12 +379,13 @@ sh tools/random.sh .deps/random && .deps/random 60    # random work in all langu
 
 The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
-The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
+The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) and [Blood](https://github.com/anomalyco/blood) at pinned commits, makes its cases from them and builds four checkers. All of it goes into `.deps/`, which git ignores.
 
 | Checker | Compares |
 |---|---|
 | `code/tools/gate` | Whole, streamed, edited and undone text |
 | `colors/tools/checker` | Colors with Pierre's own WebAssembly, and the lexers written by hand with the translated ones |
+| `colors/tools/roles` | Colors of Blood with the highlighter of its compiler |
 | `diff/tools/gate` | Our patches with `git apply`, and git's patches with the real files |
 
 To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
@@ -376,7 +400,7 @@ blood build monacula.demo.main -o .deps/demo
 
 On Linux and Windows press Ctrl where this text says Command, and Alt for Option. The usual keys of these systems work: Ctrl and Left for a word, Ctrl and Home, Ctrl and Y, Shift and Insert.
 
-In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
+In the window, Command and T gives the next theme, with Shift the one before. Command and P gives the next style for Blood. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
 Command, Shift and C copies with colors; Command and C copies plain text, as always. In the browser it is Alt, Shift and C, on a Mac Control, Shift and C.
 
@@ -386,7 +410,10 @@ On macOS the demo draws at most one new frame for each refresh of the screen: `d
 
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
+.deps/demo --theme dracula+compiler docs/sample/note.blood   # and a style for Blood: website, vs-code, compiler, app-theme
+.deps/demo --theme blood docs/sample/note.blood              # the website with its ground; blood-light
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
+.deps/demo --themes docs/blood.png docs/sample/note.blood dark+website dark+vs-code dark+compiler dark+app-theme
 ```
 
 A file with a language server. The program and its arguments are one word for the shell:
@@ -506,5 +533,6 @@ Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
 Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, Blood and the text of Markdown are written by hand after the same sources.
+The rules for Blood and two of its styles come from the [Blood](https://github.com/anomalyco/blood) repository, Copyright (c) 2026 Anomaly, MIT. The third has the colors of VS Code, Copyright (c) Microsoft Corporation, MIT.
 The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
