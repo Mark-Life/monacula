@@ -85,6 +85,7 @@ try {
   await click(left, line(0)); await click(left, line(1), 1, ALT); await type('x'); want('Alt and a click: one more cursor', 'xab ab\nxab ab', await all())
   await key('z', CTRL); await click(left + cell, line(0)); for (let i = 0; i < 3; i++) await key('d', ALT)
   await type('cd'); want('Alt and D: the next same word', 'cd cd\ncd ab', await all())
+  await click(left, line(0)); await key('ArrowDown', CTRL | ALT); await type('y'); want('Ctrl, Alt and Down: a cursor below', 'ycd cd\nycd ab', await all())
   await wait(600); await fresh(); await type('alpha beta'); await key('Enter'); await type('gamma delta')
   await click(left + 2 * cell, line(0), 2); want('double click', 'alpha', await copied())
   await wait(600)

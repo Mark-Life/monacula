@@ -181,7 +181,7 @@ static void check(void) {
     arrow(125, NSDownArrowFunctionKey, 0); expect("down", 32, 18, 18);
     arrow(124, NSRightArrowFunctionKey, NSEventModifierFlagShift); arrow(124, NSRightArrowFunctionKey, NSEventModifierFlagShift); expect("shift and right select", 32, 18, 20);
     key(7, @"y", 0, false); expect("typing replaces the selection", 31, 19, 19);
-    key(6, @"z", NSEventModifierFlagCommand, false); expect("undo", 32, 20, 20);
+    key(6, @"z", NSEventModifierFlagCommand, false); expect("undo, with the selection", 32, 18, 20);
     key(6, @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift, false); expect("redo", 31, 19, 19);
     arrow(123, NSLeftArrowFunctionKey, NSEventModifierFlagCommand); expect("start of the line", 31, 11, 11);
     arrow(124, NSRightArrowFunctionKey, NSEventModifierFlagOption); expect("next word", 31, 16, 16);

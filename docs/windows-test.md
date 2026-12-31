@@ -34,7 +34,7 @@ Write down each number with "ok" or with what you saw.
 1. Click into it and type a few lines of code. The colors come at once. No letter comes late or twice.
 2. Hold a letter down for some seconds, then let go. It stops at once.
 3. Type with your own keyboard layout: `{ } [ ] @ \ | ~`, and letters like `é ü ñ` with dead keys or AltGr.
-4. Enter keeps the space at the start of the line. Tab writes spaces.
+4. Enter keeps the space at the start of the line. Tab writes spaces up to the next stop. `(`, `[`, `{` and quotes bring the sign that closes them; type it yourself and it is not doubled.
 
 **Shortcuts**
 
@@ -44,6 +44,7 @@ Write down each number with "ok" or with what you saw.
 8. Ctrl and Z undoes. Ctrl and Y, or Ctrl, Shift and Z, does it again.
 9. Page Up and Page Down.
 10. Ctrl and F, then type a word: it is found and marked. Enter goes to the next one, Escape ends. Ctrl and R wraps long lines.
+    Alt and a click sets one more cursor; type, and Ctrl and Z takes it back at both. Ctrl and D takes the next same word. Alt and Down moves a line, Ctrl and `/` makes it a comment.
 11. Ctrl and `+`, Ctrl and `-` change the size of the text. Ctrl and L: line numbers. Ctrl and K: another caret.
 
 **Mouse**
