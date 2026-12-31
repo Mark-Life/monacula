@@ -80,16 +80,16 @@ priv layer Screen.Fake(move st: std.sync.Shared<std.sync.Mutex<Fake>>): Screen {
     }
 }
 
-/// Where the loop itself sleeps in 20 turns without a window.
-priv fn sleeps(off: bool, frames: u64, resized: bool = false) -> Vec<u64> needs { ui.WindowHost } {
+/// Where the loop itself sleeps in `turns` turns without a window.
+priv fn sleeps(off: bool, frames: u64, resized: bool = false, turns: u64 = 20) -> Vec<u64> needs { ui.WindowHost } {
     let st = std.sync.Shared.new_mutex<Fake>(Fake { frames })
     let got: Vec<u64> = []
     provide { Screen.Fake(st.share()) } {
         let r = ui.app.Runner.open_headless<u64, u64>()
         let p = Pace.new(off)
         let drawn: u64 = 0
-        for _ in 0..20 {
-            p.resized = resized
+        if resized { p.resized() }
+        for _ in 0..turns {
             r.wake_now()
             let _ = p.next(mut r, 0, mut drawn, { _, mut sh => sh.window_with(0, "", ui.app.WindowSpec.standard(100.0, 80.0)) }, { _, _, mut _v => () }, { mut _s, move _m, mut _c => () })
         }
@@ -106,6 +106,13 @@ test "the loop rests after each frame, until 35 after a refresh, and only then" 
         assert at.len() == 12 && at[0] == 1235
         for i in 1..12 { assert at[i] == at[0] + i * EVERY }
         assert sleeps(true, 12).len() == 0
-        assert sleeps(false, 12, true).len() == 0
+    }
+}
+
+test "after a new size of the window it draws at once for three refreshes, then rests again" {
+    provide { ui.WindowHost } {
+        assert sleeps(false, 29, true, 60).len() == 0
+        let at = sleeps(false, 35, true, 60)
+        assert at.len() == 6 && at[0] == 1535
     }
 }

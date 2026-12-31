@@ -22,13 +22,17 @@ export function keyOf(e: KeyboardEvent): Key | undefined {
   if (old && !mac) return undefined
   const shift = e.shiftKey && !old ? SHIFT : 0
   const word = mac ? e.altKey : cmd
+  const row = e.key === 'ArrowUp' || e.key === 'ArrowDown'
+  if (mac && e.metaKey && (e.altKey || e.ctrlKey) && row) {
+    return { code: CODES[e.key], mods: shift | OPTION | (e.altKey ? CMD : 0) }
+  }
   if (mac && e.metaKey && OF_MAC[e.key]) {
     const [key, all] = OF_MAC[e.key]
     return { code: CODES[key], mods: shift | (all ? CMD : 0) }
   }
-  // Alt and an arrow to the side is the way back of the browser.
-  const lines = !mac && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') ? OPTION : 0
-  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | lines | (word ? (mac ? OPTION : CMD) : 0) }
+  // The table of the program is that of Linux and Windows. There Alt and an arrow to the side is the way back of the browser.
+  const lines = !mac && e.altKey && row ? OPTION : 0
+  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | lines | (word ? CMD : 0) }
   const letter = e.key.toLowerCase()
   if (cmd && (letter === 'a' || letter === 'z' || letter === 'y')) return { code: letter.charCodeAt(0), mods: CMD | shift }
   // Ctrl and T, L, F or D belong to the browser: here Alt, on a Mac Control.

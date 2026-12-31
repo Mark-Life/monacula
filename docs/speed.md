@@ -1,0 +1,228 @@
+# How fast it is
+
+**A new picture takes 2 to 5 ms of work on a MacBook Air M4, also in a file of a million lines. A refresh of the screen has 16.7 ms.** Where we are slow: [Limits](#limits). Run it yourself:
+
+```sh
+sh bench/all.sh my-numbers.md
+```
+
+It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds one program, runs it three times and prints the first two tables of this page. No window opens. On both machines here it took about 2 minutes or less, plus the first build: 40 s on the EPYC.
+
+| Name here | Machine |
+|---|---|
+| M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
+| EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
+
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28, commit `3b98e8a`. After it only texts changed. The table of diffs against others is older.
+
+## Without a window
+
+Lexers, millions of bytes a second, files of 0.1 to 0.5 MB. More is better:
+
+| Lexer | M4, line by line | M4, whole text | EPYC, line by line | EPYC, whole text |
+|---|---:|---:|---:|---:|
+| TypeScript | 380 | 504 | 183 | 261 |
+| JSON with comments | 795 | 1,731 | 428 | 1,127 |
+| CSS | 342 | 583 | 195 | 383 |
+| Python | 589 | 1,042 | 298 | 512 |
+| Shell | 512 | 883 | 257 | 482 |
+| HTML, translated | 442 | 1,174 | 233 | 681 |
+| Rust, translated | 216 | 398 | 106 | 213 |
+| Markdown chat with code, translated | 221 | 333 | 124 | 224 |
+
+"Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
+
+All else, median / slowest 1%. Less is better:
+
+| What | M4 | EPYC |
+|---|---:|---:|
+| 1,000,000 lines: open, ready to draw | 1.5 ms / 1.5 ms | 1.8 ms / 2.3 ms |
+| The same: first colors of a far screen | 8.58 µs / 12.4 µs | 309 µs / 403 µs |
+| The same: all colors | 150 ms / 150 ms | 303 ms / 303 ms |
+| 100,000 lines: open and all colors | 15.8 ms / 16.2 ms | 34.2 ms / 36.2 ms |
+| A key at a random place, text and colors | 1.95 µs / 4.29 µs | 4.76 µs / 19.7 µs |
+| Typing at one place, text and colors | 0.66 µs / 1.50 µs | 1.32 µs / 3.02 µs |
+| A backtick in line 3: colors of the screen | 127 µs / 138 µs | 218 µs / 340 µs |
+| The same: colors of all lines below | 16.0 ms / 16.1 ms | 30.5 ms / 38.6 ms |
+| A piece of 20 bytes from a stream, text and colors | 0.62 µs / 1.33 µs | 1.46 µs / 3.58 µs |
+| 1 MB in one line: a key in the middle, text and colors | 34.0 µs / 37.6 µs | 71.2 µs / 102 µs |
+| 16 MB in one line: caret left at its end | 1.41 µs | 1.95 µs |
+| The same: describe and lay out a frame | 7.04 µs | 22.5 µs |
+| 1,000,000 lines: describe and lay out a frame | 52.8 µs / 66.5 µs | 90.8 µs / 179 µs |
+| The same, long lines wrapped | 62.0 µs / 84.6 µs | 126 µs / 261 µs |
+| A chat with 500 blocks of code: all heights and places after a piece | 91.5 µs / 101 µs | 203 µs / 430 µs |
+| Find `return` in 1,000,000 lines, 116,161 hits | 7.4 ms / 8.0 ms | 14.9 ms / 16.7 ms |
+| The same with the pattern `\w+\(`, 415,548 hits | 89.5 ms / 90.5 ms | 176 ms / 208 ms |
+| One step of that | 188 µs / 213 µs | 350 µs / 523 µs |
+| Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.1 ms / 1.2 ms | 2.3 ms / 3.0 ms |
+| Diff of 1,000,000 lines, one of 20 changed: compare | 103 ms / 107 ms | 246 ms / 310 ms |
+| A frame at a far place in it | 113 µs / 148 µs | 261 µs / 466 µs |
+| Patch of 1,000 files, 15 MB: first picture | 490 µs / 490 µs | 897 µs / 897 µs |
+
+Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
+
+"Slowest 1%" is the slowest of all where something ran fewer than 100 times: whole files, compares, all of a search.
+
+### Many carets, and replace
+
+`times editor`: 100,000 lines of TypeScript, 10,000 carets, ms, medians of 5 to 11. M4: middle one of three runs; EPYC: one run.
+
+| What | M4 | EPYC |
+|---|---:|---:|
+| A letter | 0.64 | 1.7 |
+| Its colors, a step | 0.39 | 0.93 |
+| A frame | 0.08 | 0.25 |
+| Backspace | 1.9 | 4.7 |
+| Left | 2.4 | 5.6 |
+| Undo | 2.8 | 9.0 |
+| Redo | 3.0 | 9.1 |
+| Paste, a line for each | 1.6 | 5.3 |
+| A bracket with the one that closes it | 2.6 | 7.8 |
+| Tab | 4.8 | 12.1 |
+| Down | 10.3 | 17.5 |
+| Shift and a word | 10.2 | 18.4 |
+| Comments | 10.1 | 23.0 |
+| Enter | 11.6 | 27.1 |
+| A drag over columns of 10,000 rows | 4.9 | 6.9 |
+| All same words | 0.93 | 3.7 |
+| Undo past 9,000 changes of others | 0.92 | 2.1 |
+| These changes, told at once | 0.08 | 0.17 |
+| The same, told one by one, for all of them | 544 | 1009 |
+
+With 10,000 carets a slow command misses a refresh of 16.7 ms on the EPYC, on the M4 none here does; its colors and the frame come on top.
+
+Replace all, 100,000 hits in 100,000 lines, ms, medians of 9, M4 / EPYC:
+
+| Replace all | All steps before | Slowest step | The change | Undo |
+|---|---:|---:|---:|---:|
+| Words | 1.2 / 1.6 | 0.78 / 1.3 | 3.8 / 10.0 | 4.6 / 12.9 |
+| Words, upper and lower case kept | 7.0 / 12.5 | 1.1 / 2.6 | 3.9 / 11.0 | 4.7 / 14.6 |
+| A pattern with a group | 54.2 / 90.7 | 1.0 / 1.7 | 4.4 / 12.8 | 4.7 / 16.3 |
+
+One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a bracket 3.8 µs, text and pane without colors.
+
+## In a real window
+
+M4, 60 Hz, a window of 1440 x 820 with three panes, 108,251 lines in the file and in the editor. From event to screen, median / slowest 1%, milliseconds:
+
+| Input | Blood's `ui` by itself | With the loop of the demo |
+|---|---:|---:|
+| Single keys | 34.1 / 49.8 | 33.8 / 53.8 |
+| Held key, 30 ms apart | 34.0 / 45.7 | 32.7 / 42.5 |
+| Keys 8 ms apart | 72.9 / 81.4 | 34.9 / 46.7 |
+| The same while text streams in | 73.0 / 81.0 | 47.8 / 61.2 |
+| Steady scroll, 120 events a second | 73.4 / 74.6 | 40.1 / 41.2 |
+| Flings | 51.0 / 78.1 | 34.4 / 55.2 |
+| Very long lines: keys 8 ms apart | 73.1 / 81.4 | 40.3 / 66.3 |
+| Very long lines: steady scroll | 66.2 / 74.6 | 41.2 / 57.9 |
+
+The screen itself takes 16.7 to 33.3 ms of that: a frame is taken at one refresh and seen at the next. The loop: [DESIGN.md](../DESIGN.md#in-a-real-window).
+
+Refreshes for which no new frame was ready, and the CPU time of the main thread for a frame:
+
+| What | Missed, `ui` by itself | Missed, with the loop | CPU, with the loop, median / slowest 1% |
+|---|---:|---:|---:|
+| Keys 8 ms apart | 0 of 226 | 1 of 226 | 1.6 / 2.8 ms |
+| Steady scroll | 0 of 936 | 2 of 936 | 1.6 / 2.5 ms |
+| Flings | 1 of 864 | 2 of 864 | 1.5 / 2.5 ms |
+| The window gets another size at each refresh | 10 of 364 | 6 of 362 | 4.7 / 7.0 ms |
+| Another theme at each refresh | 0 of 346 | **166 of 345** | 5.4 / 7.8 ms |
+| Long lines wrapped: keys 8 ms apart | 0 of 113 | 0 of 113 | 1.8 / 2.7 ms |
+| Long lines wrapped: steady scroll | 0 of 234 | 0 of 234 | 1.7 / 2.4 ms |
+| Long lines wrapped: flings | 0 of 432 | 0 of 432 | 1.8 / 2.5 ms |
+| Text streams in: keys 8 ms apart | 0 of 113 | 0 of 113 | 2.6 / 3.7 ms |
+| Text streams in: steady scroll | 0 of 234 | 1 of 234 | 2.4 / 3.5 ms |
+| Text streams in: flings | 0 of 432 | 2 of 432 | 2.5 / 3.7 ms |
+| Diff of 1,006,725 lines, one of 20 changed: steady scroll | 0 of 468 | 1 of 468 | 2.1 / 9.6 ms |
+| The same: flings | 0 of 432 | 1 of 432 | 1.9 / 3.0 ms |
+| Patch of 1,974 files, 8.5 MB: steady scroll | 0 of 468 | 1 of 468 | 1.8 / 2.9 ms |
+| The same: flings | 0 of 432 | 1 of 432 | 1.5 / 2.5 ms |
+| Very long lines: keys 8 ms apart | 0 of 226 | **21 of 226** | 4.5 / 8.0 ms |
+| Very long lines: steady scroll | 0 of 468 | 5 of 468 | 3.9 / 6.5 ms |
+
+"Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it.
+
+**The loop pays for the shorter delay with missed refreshes.** `ui` by itself has up to three frames that wait, and they cover for a slow one. The loop starts each frame as late as fits, so one that takes longer than the last is too late.
+
+A frame without a window, with the time of the graphics system, three panes of 1440 x 900 in all at double resolution: 2.2 ms when nothing changes, 2.2 for typing, 2.5 for a new page, 2.4 for another theme, slowest 1% up to 3.1 (the middle one of three runs). Our own part of it is 0.08 to 0.13 ms.
+
+How to run it: [README](../README.md#times-in-a-real-window).
+
+## In a browser
+
+The demo as WebAssembly in Chrome without a window, 1440 x 900, about 200 frames, the second of two runs. Median / slowest 1% of the script and the calls to the canvas together. What Chrome does after that is not in it:
+
+| What | M4 | EPYC |
+|---|---:|---:|
+| A typed letter | 2.2 / 3.2 ms | 2.5 / 3.8 ms |
+| Wheel, 3 lines | 2.6 / 3.7 ms | 2.6 / 4.0 ms |
+| First picture, from the first byte of the page | 87 ms | 121 ms |
+
+## Very long lines
+
+M4, one line of TypeScript, caret at its end, one run, medians. The first look is one single time:
+
+| Line | First look | Left key | A letter, text and pane | Its colors | Describe a frame |
+|---|---:|---:|---:|---:|---:|
+| 1 MB, plain | 114 µs | 1.3 µs | 5.0 µs | 5.8 µs | 6.2 µs |
+| 1 MB, tabs | 341 µs | 2.6 µs | 7.8 µs | 5.6 µs | 8.4 µs |
+| 1 MB, one letter in five has an accent | 960 µs | 5.1 µs | 12.7 µs | 5.5 µs | 14.1 µs |
+| 1 MB, Chinese | 826 µs | 4.7 µs | 11.6 µs | 22.4 µs | 13.9 µs |
+| 1 MB, joined emoji | 3.2 ms | 16.0 µs | 34.6 µs | 5.7 µs | 36.3 µs |
+| 16 MB, plain | 1.6 ms | 1.4 µs | 38.4 µs | 60.0 µs | 7.2 µs |
+| 16 MB, tabs | 5.5 ms | 2.5 µs | 51.4 µs | 59.5 µs | 8.6 µs |
+| 16 MB, one letter in five has an accent | 15.1 ms | 5.5 µs | 46.8 µs | 57.8 µs | 15.0 µs |
+| 16 MB, Chinese | 13.2 ms | 7.0 µs | 49.1 µs | 38.8 µs | 19.3 µs |
+| 16 MB, joined emoji | 48.5 ms | 15.8 µs | 66.7 µs | 58.5 µs | 36.0 µs |
+
+## Against others
+
+**[Pierre](https://github.com/pierrecomputer/pierre) 0.7.0,** the source of our lexers, as WebAssembly in Bun 1.5.0. M4, 30 Dec 2026, one run, another program than ours. So read a gap under 10% as none:
+
+| | Pierre | Monacula |
+|---|---:|---:|
+| TypeScript, whole text | 370 MB/s | 504 MB/s |
+| JSON | 1,205 MB/s | 1,731 MB/s |
+| CSS | 415 MB/s | 583 MB/s |
+| HTML | **1,373 MB/s** | 1,174 MB/s |
+| 100,000 lines: open and color | 31 ms | 15.8 ms |
+| A backtick in line 3: color all below | 23 ms | 16.0 ms |
+| Edit again and again at one place | 0.61 µs | 0.66 µs |
+
+**Diffs,** EPYC, milliseconds. Git 2.47.3 reads the files too, less the 2.7 ms it needs for two empty ones. imara-diff 0.2.0 is in Rust, histogram and its clean-up:
+
+| Texts | Monacula | git | imara-diff | Blood's `diff` |
+|---|---:|---:|---:|---:|
+| 100,000 lines, 3 changed | 0.17 to 0.26 | 67 | 22 | 0.13 to 0.19 |
+| 1,000,000 lines, 1,000 changes | 16 to 17 | 907 | 428 | 129 to 143 |
+| 500,000 lines, each one changed | 75 to 85 | 437 | 119 | **36 to 42** |
+
+This table and that of Pierre come from programs that are not in this repo.
+
+## Program size
+
+An app that only colors a file, M4, build from an empty cache, 3 runs, median:
+
+| App | Program | Build | CPU time of the build |
+|---|---:|---:|---:|
+| No highlighter | 0.19 MB | 0.3 s | 0.5 s |
+| Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
+| Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
+
+## How it is measured
+
+- Each number in the first tables is the middle one of three runs. A run gives the median and the slowest 1% of 20 to 4,000 single times, but fewer for work on whole files: 9 for 100,000 lines, 5 for a search, 3 for the compare of a million lines, 1 for all colors of a million lines and for the patch.
+- The texts are the test files of Pierre, for the lexers also one file each of [click](https://github.com/pallets/click), [nvm](https://github.com/nvm-sh/nvm) and [serde_json](https://github.com/serde-rs/json). For the larger texts they are repeated until they have the length. So a million lines hold few different states, and the caches of the processor know the text well.
+- "Describe and lay out a frame" ends where the graphics system begins.
+- In a window the program sends keys and scrolling to itself. The end is the time that macOS gives for the frame. So the keyboard, the way through the system and the light of the screen are not in it.
+- Builds that are compared run in turns, never one after the other. Without that, a difference of a few percent says nothing.
+
+## Limits
+
+- One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
+- **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. The cause is known, the fix not in yet.
+- **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
+- **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
+- **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
+- **Delays in a window differ by up to one refresh from one set of runs to the next.** One old build gave 41, 50 and 58 ms for steady scroll on the same day. We do not know why.
+- **Languages without a lexer by hand** use translated ones: HTML, Markdown, Rust and all others that are not JSON, TypeScript, JavaScript, Python, shell or CSS. Line by line Rust has 57% of the speed of TypeScript on the M4 and 58% on the EPYC, Markdown 58% and 68%.
