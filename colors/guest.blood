@@ -38,8 +38,8 @@ fn Engine.invite(mut e: Engine) {
     if e.only_translated { return }
     let id = e.lang.id
     let lang = if id == MARKDOWN || id == MDX { e.fence_language() } else if id == IN_HTML || id == VUE || id == SVELTE { e.script_language() } else { return }
-    e.hand = Hand.of(lang)
-    if e.hand == .No { return }
+    e.own.hand = Hand.of(lang)
+    if e.own.hand == .No { return }
     let script = id != MARKDOWN && id != MDX
     e.guest.lang = lang
     e.guest.first = !script
@@ -47,8 +47,8 @@ fn Engine.invite(mut e: Engine) {
     e.guest.len = if script { 0 } else { e.g.markdownStreamFenceLen }
     e.guest.indent = if script { 0 } else { e.g.markdownStreamLang >> 16 }
     std.mem.swap(mut e.guest.host, mut e.image)
-    e.load([], e.guest.first)
-    e.js.newline_before = script
+    e.own.load(e.guest.lang, [], e.guest.first)
+    e.own.js.newline_before = script
     e.guest_image()
 }
 
@@ -77,7 +77,7 @@ fn Engine.guest_image(mut e: Engine) {
     e.image.push_u32_le(e.guest.indent)
     e.image.push_u32_le(e.guest.host.len().to_u32())
     e.image.push_bytes(e.guest.host)
-    e.save_hand()
+    e.own.save(mut e.image)
 }
 
 /// Goes on in a body. False if this is no state of one.
@@ -91,8 +91,8 @@ fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
     e.guest.indent = std.bytes.load_u32_le(saved, 16)
     e.guest.host.clear()
     e.guest.host.push_bytes(saved[GUEST_HEAD..host])
-    e.hand = Hand.of(e.guest.lang)
-    e.load(saved[host..saved.len], e.guest.first)
+    e.own.hand = Hand.of(e.guest.lang)
+    e.own.load(e.guest.lang, saved[host..saved.len], e.guest.first)
     true
 }
 
@@ -102,13 +102,13 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
         let behind = std.simd.u8x32.load(e.m, TEXT + at)
         std.simd.u8x32.store(std.simd.u8x32.splat(0), mut e.m, TEXT + at)
         e.size = at
-        e.pen.ink = at
+        e.own.pen.ink = at
         let _ = e.run_hand_to(std.u64.MAX, mut out)
         std.simd.u8x32.store(behind, mut e.m, TEXT + at)
         e.size = e.filled
         if e.stuck { return true }
         if e.g.fuel == 0 {
-            e.done = e.pen.done
+            e.done = e.own.pen.done
             e.give_up(mut out)
             return true
         }
@@ -117,7 +117,7 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
         e.fresh = false
     }
     e.guest.lang = PLAIN
-    e.hand = .No
+    e.own.hand = .No
     let host = std.mem.replace(mut e.guest.host, std.bytes.Bytes.new())
     e.restore(host)
     e.guest.host = move host

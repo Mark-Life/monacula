@@ -1,0 +1,125 @@
+/// The strings of Python.
+/// Follows `$pyStringBody` in `python.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// A string with letters in front of its quote. False if this is a name.
+@inline(always)
+fn Python.prefixed(mut s: Python, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = s.at
+    let (first, c2, c3) = (c | 32, b[from + 1], b[from + 2])
+    if c2 == '"' || c2 == '\'' {
+        if first != 'r' && first != 'u' && first != 'b' && first != 'f' && first != 't' { return false }
+        s.at += 1
+        s.open(b, n, from, Text { quote: c2, raw: first == 'r', format: first == 'f' || first == 't' }, mut pen, mut out)
+    } else {
+        if c3 != '"' && c3 != '\'' { return false }
+        let other = if first == 'r' { c2 | 32 } else if (c2 | 32) == 'r' { first } else { return false }
+        if other != 'b' && other != 'f' && other != 't' { return false }
+        s.at += 2
+        s.open(b, n, from, Text { quote: c3, raw: true, format: other != 'b' }, mut pen, mut out)
+    }
+    true
+}
+
+/// A string whose first quote is at `s.at`; its token starts at `from`.
+fn Python.open(mut s: Python, b: [u8], n: u64, from: u64, text: Text, mut pen: Pen, mut out: Vec<Token>) {
+    s.text = text
+    s.text.triple = b[s.at + 1] == text.quote && b[s.at + 2] == text.quote
+    s.at += if s.text.triple { 3 } else { 1 }
+    s.string(b, n, from, mut pen, mut out)
+}
+
+/// The open string from `s.at` on. It stays open at the end of the line with three quotes, or behind a `\`.
+@inline(never)
+fn Python.string(mut s: Python, b: [u8], n: u64, start: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let t = s.text
+    let (from, at) = (start, s.at)
+    // In a field of `f"{a["b"]}"` the quote opens and closes a string of its own.
+    let braces = t.format
+    let closed = false
+    let broken = false
+    while true {
+        at = if t.triple { find4(b, n, at, t.quote, '\\', if braces { '{' } else { '\\' }, if braces { '}' } else { '\\' }) } else if braces { text_stop(b, n, at, t.quote) } else { find4(b, n, at, t.quote, '\\', '\n', '\r') }
+        if at >= n { break }
+        let c = b[at]
+        if c == t.quote {
+            if !t.triple {
+                at += 1
+                if t.fields == 0 {
+                    closed = true
+                    break
+                }
+                braces = !braces
+            } else if b[at + 1] == c && b[at + 2] == c {
+                at += 3
+                closed = true
+                break
+            } else { at += 1 }
+        } else if c == '\\' {
+            let to = if t.raw { past_break(b, n, at) } else { python_escape_end(b, n, at) }
+            if !t.raw {
+                pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+                pen.emit(b, monacula.colors.kind.STRING_ESCAPE, to, mut out)
+                from = to
+            }
+            at = to
+            broken = broken || (at == n && (b[at - 1] == '\n' || b[at - 1] == '\r'))
+        } else if c == '\n' || c == '\r' { break } else if t.fields == 0 && b[at + 1] == c { at += 2 } else {
+            t.fields = if c == '{' { t.fields + 1 } else { t.fields.saturating_sub(1) }
+            pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+            at += 1
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, at, mut out)
+            from = at
+        }
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+    s.at = at
+    s.text = if closed || at < n || !(t.triple || broken) { Text {} } else { t }
+}
+
+/// The next byte that matters in a string with fields that ends with the line.
+priv fn text_stop(b: [u8], n: u64, from: u64, quote: u8) -> u64 {
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let ends = (v == std.simd.u8x16.splat(quote)) | (v == std.simd.u8x16.splat('\\')) | (v == std.simd.u8x16.splat('\n')) | (v == std.simd.u8x16.splat('\r'))
+        let hit = (ends | (v == std.simd.u8x16.splat('{')) | (v == std.simd.u8x16.splat('}'))).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+/// Past `\` and the character behind it; a line break of two bytes counts as one.
+priv fn past_break(b: [u8], n: u64, at: u64) -> u64 {
+    let to = past_tail(b, at + 2, n)
+    if to == at + 2 && b[at + 1] == '\r' && b[to] == '\n' && to < n { to + 1 } else { to }
+}
+
+priv fn python_escape_end(b: [u8], n: u64, at: u64) -> u64 {
+    let from = past_break(b, n, at)
+    match b[at + 1] {
+        'x' => hex_end(b, n, from, 2)
+        'u' => hex_end(b, n, from, 4)
+        'U' => hex_end(b, n, from, 8)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => {
+            let to = from
+            while to < at + 4 && b[to] >= '0' && b[to] <= '7' { to += 1 }
+            past_tail(b, to, n)
+        }
+        'N' => if b[from] == '{' { past_tail(b, name_of_character_end(b, n, from + 1), n) } else { from }
+        _ => from
+    }
+}
+
+/// Past the `}` of `\N{...}`, or where the name breaks off.
+priv fn name_of_character_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n {
+        let c = b[at]
+        if c == '\n' || c == '\r' || c == '"' || c == '\'' || c == '\\' { return at }
+        at += 1
+        if c == '}' { return at }
+    }
+    at
+}

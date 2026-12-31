@@ -29,11 +29,8 @@ pub struct Engine {
     /// The lexer stood still in this line: the line is plain and the next one starts anew.
     stuck: bool = false
     most: u64 = 4_294_967_295
-    priv hand: Hand = .No
     priv only_translated: bool = false
-    priv pen: Pen = Pen {}
-    priv json: Json = Json {}
-    priv js: Js = Js {}
+    priv own: Hands = Hands {}
     guest: Guest = Guest {}
     /// The images of the states before and after the line.
     priv was: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -116,7 +113,7 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
     e.lang = lang
     e.before = before
     e.guest.lang = PLAIN
-    e.hand = if e.only_translated { .No } else { Hand.of(lang) }
+    e.own.hand = if e.only_translated { .No } else { Hand.of(lang) }
     let was = std.mem.replace(mut e.was, std.bytes.Bytes.new())
     states.read(before, mut was)
     e.enter(was.view_of())
@@ -126,8 +123,8 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 /// Loads the state before the line.
 priv fn Engine.enter(mut e: Engine, saved: [u8]) {
     let before = e.before
-    if e.hand != .No {
-        e.load(saved, before == START)
+    if e.own.hand != .No {
+        e.own.load(e.lang, saved, before == START)
         return
     }
     e.g.lvLang = e.lang.id
@@ -140,9 +137,9 @@ pub fn Engine.next(mut e: Engine, n: u64) {
     e.ready(n)
     if e.before != e.after { std.mem.swap(mut e.was, mut e.image) }
     e.before = e.after
-    if e.hand != .No {
-        e.rest()
-        e.js.first = if e.guest.is_on() { e.guest.first } else { e.before == START }
+    if e.own.hand != .No {
+        e.own.rest()
+        e.own.js.first = if e.guest.is_on() { e.guest.first } else { e.before == START }
     }
 }
 
@@ -196,7 +193,7 @@ pub fn Engine.run_as<L: Lexer>(mut e: Engine, bytes: u64, mut out: Vec<Token>) -
     }
     if e.stuck { return true }
     let left = false
-    if e.hand != .No {
+    if e.own.hand != .No {
         if !e.begun {
             e.begin_hand()
             if e.guest.is_on() {
@@ -242,8 +239,8 @@ priv fn Engine.forget(mut e: Engine) {
     e = e.fresh()
     e.lang = lang
     e.most = most
-    e.hand = hand
-    if hand != .No { e.load([], true) }
+    e.own.hand = hand
+    if hand != .No { e.own.load(lang, [], true) }
     e.stuck = true
     e.g.lvLang = lang.id
 }
@@ -316,7 +313,7 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
         e.after = START
         return START
     }
-    if e.hand != .No { return e.close_hand(mut states) }
+    if e.own.hand != .No { return e.close_hand(mut states) }
     if !e.begun { e.begin() }
     e.refuel()
     e.g.streaming = 0

@@ -193,54 +193,14 @@ priv const KIND_OF: [u8; 128] = kinds()
 @inline(always)
 fn kind_of(t: u8) -> u8 { KIND_OF[(t & 127).to_u64()] }
 
-/// Finds a word with one multiplication. The number was searched for: no two words share a place.
+/// Searched for: see `Word`.
 priv const MIX: u64 = 0x4b39_4f5c_258e_dd13
-
-@derive(Copy)
-priv struct Word { len: u8 = 0, token: u8 = 0, word: u8 = 0, end: u32 = 0 }
-
-priv fn word_bytes(w: str, from: u64, to: u64) -> u64 {
-    let k: u64 = 0
-    let i = to
-    while i > from {
-        i -= 1
-        k = (k << 8) | w.byte(i).to_u64()
-    }
-    k
-}
-
-/// The first eight bytes, a shorter word pushed to the top.
-priv fn word_key(w: str) -> u64 { if w.len() < 8 { word_bytes(w, 0, w.len()) << (64 - 8 * w.len()) } else { word_bytes(w, 0, 8) } }
-
-@inline(always)
-@overflow(wrap)
-priv fn place(key: u64) -> u64 { (key * MIX) >> 56 }
-
-priv fn word_keys() -> [u64; 256] {
-    let k: [u64; 256] = [0; 256]
-    for w in WORDS { k[place(word_key(w.0))] = word_key(w.0) }
-    k
-}
-
-priv fn word_rows() -> [Word; 256] {
-    let r: [Word; 256] = [Word {}; 256]
-    for w in WORDS { r[place(word_key(w.0))] = Word { len: w.0.len().to_u8(), token: w.1, word: w.2, end: if w.0.len() > 8 { word_bytes(w.0, w.0.len() - 4, w.0.len()).to_u32() } else { 0 } } }
-    r
-}
-
-priv const WORD_KEYS: [u64; 256] = word_keys()
-priv const WORD_ROWS: [Word; 256] = word_rows()
+priv const WORD_KEYS: [u64; 256] = word_keys(WORDS, MIX)
+priv const WORD_ROWS: [Word; 256] = word_rows(WORDS, MIX)
 
 /// Token and special meaning of the name in `b[from..to]`.
 @inline(always)
 fn word_at(b: [u8], from: u64, to: u64) -> (u8, u8) {
-    let len = to - from
-    if len < 2 || len > 11 { return (T_IDENT, 0) }
-    let key = std.bytes.load_u64_le(b, from)
-    if len < 8 { key = key << (64 - 8 * len) }
-    let at = place(key)
-    if WORD_KEYS[at] != key { return (T_IDENT, 0) }
-    let row = WORD_ROWS[at]
-    if row.len.to_u64() != len || (len > 8 && std.bytes.load_u32_le(b, to - 4) != row.end) { return (T_IDENT, 0) }
-    (row.token, row.word)
+    let w = word_in(b, from, to, WORD_KEYS, WORD_ROWS, MIX)
+    if w.len == 0 { (T_IDENT, 0) } else { (w.token, w.word) }
 }

@@ -1,0 +1,49 @@
+/// Finds a word of a language with one multiplication.
+namespace monacula.colors
+
+/// A table has 256 places. The number `mix` is searched for: with it no two words share a place.
+@derive(Copy)
+struct Word { len: u8 = 0, token: u8 = 0, word: u8 = 0, end: u64 = 0 }
+
+priv fn word_bytes(w: str, from: u64, to: u64) -> u64 {
+    let k: u64 = 0
+    let i = to
+    while i > from {
+        i -= 1
+        k = (k << 8) | w.byte(i).to_u64()
+    }
+    k
+}
+
+/// The first eight bytes, a shorter word pushed to the top.
+priv fn word_key(w: str) -> u64 { if w.len() < 8 { word_bytes(w, 0, w.len()) << (64 - 8 * w.len()) } else { word_bytes(w, 0, 8) } }
+
+@inline(always)
+@overflow(wrap)
+priv fn place(key: u64, mix: u64) -> u64 { (key * mix) >> 56 }
+
+fn word_keys(words: [(str, u8, u8)], mix: u64) -> [u64; 256] {
+    let k: [u64; 256] = [0; 256]
+    for w in words { k[place(word_key(w.0), mix)] = word_key(w.0) }
+    k
+}
+
+fn word_rows(words: [(str, u8, u8)], mix: u64) -> [Word; 256] {
+    let r: [Word; 256] = [Word {}; 256]
+    for w in words { r[place(word_key(w.0), mix)] = Word { len: w.0.len().to_u8(), token: w.1, word: w.2, end: if w.0.len() > 8 { word_bytes(w.0, w.0.len() - 8, w.0.len()) } else { 0 } } }
+    r
+}
+
+/// The row of `b[from..to]`, one of length 0 if it is no word of the table. Words have 2 to 16 letters.
+@inline(always)
+fn word_in(b: [u8], from: u64, to: u64, keys: [u64; 256], rows: [Word; 256], mix: u64) -> Word {
+    let len = to - from
+    if len < 2 || len > 16 { return Word {} }
+    let key = std.bytes.load_u64_le(b, from)
+    if len < 8 { key = key << (64 - 8 * len) }
+    let at = place(key, mix)
+    if keys[at] != key { return Word {} }
+    let row = rows[at]
+    if row.len.to_u64() != len || (len > 8 && std.bytes.load_u64_le(b, to - 8) != row.end) { return Word {} }
+    row
+}
