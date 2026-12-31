@@ -1,0 +1,82 @@
+/// Kills in the middle of saves.
+namespace monacula.files.check
+
+/// Text number `n`: the number, then lines that follow from it. Up to 2 MB.
+fn text_no(n: u64) -> Vec<u8> {
+    let r = std.rand.seeded(n)
+    let b = std.bytes.Bytes.new()
+    b.push_str("$n\n")
+    let lines = r.below(if n % 3 == 0 { 100 } else { 100_000 })
+    for i in 0..lines { b.push_u64(n * 1_000_000 + i); b.push_byte('\n') }
+    b.into_vec()
+}
+
+/// None: it is no text of ours, or a mix of two.
+fn number_of(b: [u8]) -> Option<u64> {
+    let end = std.bytes.find_byte(b, 0, b.len, '\n')
+    let at: u64 = 0
+    let n = std.bytes.parse_u64(b[0..end], 10, mut at) catch { _ => return .None }
+    if std.bytes.eq(text_no(n), b) { .Some(n) } else { .None }
+}
+
+/// Until it is killed.
+fn save_on(file: str, safe: str, first: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, monacula.files.Extras } {
+    let n = first
+    loop {
+        n += 1
+        match monacula.files.save(text_no(n), monacula.files.Order { path: file.clone(), over: true }, safe) {
+            .Ok(_) => ()
+            .Err(t) => { std.sys.Stdio.eprintln(t.say()); return }
+        }
+    }
+}
+
+/// `in_place`: the file has a second name, so it is written in place.
+fn kill_saves(times: u64, in_place: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, monacula.files.Extras } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("kill-saves")?
+    defer t.close()?
+    let (file, twin, safe) = (t.join("file.txt")?, t.join("twin.txt")?, t.join("safe")?)
+    std.sys.Fs.write_atomic(file, text_no(0))?
+    if in_place { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(twin))? }
+    let r = std.rand.seeded(std.sys.Clock.now())
+    let (bad, broke, mended, copies, saved, last) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for _ in 0..times {
+        let c = begin(["do-saves", file.clone(), safe.clone(), "$last"], false)?
+        rest(1_000_000 + r.below(60_000_000))
+        end(move c)
+        if number_of(std.sys.Fs.read(file)?) is .None { broke += 1 }
+        if (std.sys.Fs.list(safe) catch { _ => [] }).len() > 0 { copies += 1 }
+        for m in monacula.files.mend(safe) { if m is .Finished { .. } { mended += 1 } else { bad += 1 } }
+        match number_of(std.sys.Fs.read(file)?) {
+            .Some(n) => { if n < last { bad += 1 }; if n != last { saved += 1 }; last = n }
+            .None => bad += 1
+        }
+        if in_place && !std.bytes.eq(std.sys.Fs.read(twin)?, std.sys.Fs.read(file)?) { bad += 1 }
+    }
+    // One more save takes away what the last kill left.
+    let _ = monacula.files.save(text_no(1), monacula.files.Order { path: file, over: true }, safe)
+    let left = std.sys.Fs.list(t.path())?.len()
+    let where = if in_place { "in place" } else { "beside" }
+    say("saves $where: $times kills, $saved with a new text, $last saves, $broke files broken after the kill, $copies copies left, $mended mended, $bad wrong, $left names at the end")
+    bad == 0 && (in_place || broke == 0) && left == (if in_place { 3 } else { 1 })
+}
+
+/// Now and then there is no room. Then the file is as it was.
+fn fill(times: u64, in_place: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, monacula.files.Extras } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("full")?
+    defer t.close()?
+    let (file, safe) = (t.join("file.txt")?, t.join("safe")?)
+    std.sys.Fs.write_atomic(file, text_no(0))?
+    if in_place { std.sys.Fs.link_os(std.path.OsPath.from_str(file), std.path.OsPath.from_str(t.join("twin.txt")?))? }
+    let (last, full, bad) = (0u64, 0u64, 0u64)
+    for n in 1..times + 1 {
+        match monacula.files.save(text_no(n), monacula.files.Order { path: file.clone(), over: true }, safe) {
+            .Ok(_) => last = n
+            .Err(t) => if t == .Full { full += 1 } else { bad += 1 }
+        }
+        if number_of(std.sys.Fs.read(file)?) != .Some(last) || (std.sys.Fs.list(safe) catch { _ => [] }).len() > 0 { bad += 1 }
+    }
+    let where = if in_place { "in place" } else { "beside" }
+    say("full disk, saves $where: $times, no room for $full, $bad wrong")
+    bad == 0 && full > 0
+}

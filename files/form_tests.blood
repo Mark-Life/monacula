@@ -1,0 +1,84 @@
+namespace monacula.files
+
+
+fn same(bytes: [u8], picked: Option<Encoding>) -> bool {
+    let (text, form) = read(bytes.to_vec(), picked)
+    match write(move text, form) { .Ok(b) => std.bytes.eq(b, bytes), .Err(_) => false }
+}
+
+const ALL: [Encoding; 6] = [.Utf8, .Utf8Bom, .Utf16Le, .Utf16Be, .Latin1, .Windows1252]
+
+/// Pieces that meet at the wrong places: broken letters, halves of pairs, marks, all line breaks.
+fn junk(mut t: std.Tape, most: u64) -> Vec<u8> {
+    let parts: [str; 9] = ["\r", "\n", "\r\n", "a", "é", "日", "😀", "word ", ""]
+    let out: Vec<u8> = []
+    match t.pick(5) { 0 => out.push_bytes([0xFF, 0xFE]), 1 => out.push_bytes([0xFE, 0xFF]), 2 => out.push_bytes([0xEF, 0xBB, 0xBF]), _ => () }
+    // One kind of break in most of them.
+    let one = t.pick(4)
+    let wide = t.pick(2) == 1
+    for _ in 0..t.pick(most) {
+        let k = t.pick(12)
+        if k >= 9 { out.push(t.pick(256).to_u8()); if wide { out.push(t.pick(256).to_u8()) }; continue }
+        let s = if k < 3 && one < 3 { parts[one] } else { parts[k] }
+        if wide { for u in std.utf16.utf8_to_utf16(s) { out.push((u & 255).to_u8()); out.push((u >> 8).to_u8()) } } else { out.push_bytes(std.bytes.of_str(s)) }
+    }
+    out
+}
+
+@timeout(ms: 60000)
+test "open and save: the same bytes, whatever they are" (seed: u64, mut t: std.Tape) {
+    for _ in 0..300 {
+        let b = junk(mut t, 40)
+        assert same(b, .None)
+        for e in ALL { assert same(b, .Some(e)) }
+    }
+}
+
+test "each byte and each pair of bytes" {
+    for a in 0..256u64 {
+        for b in 0..256u64 { for e in [Encoding.Utf8, .Latin1, .Windows1252] { assert same([a.to_u8(), b.to_u8()], .Some(e)) } }
+    }
+}
+
+fn read_as(b: [u8], picked: Option<Encoding>) -> (str, Form) {
+    let (text, form) = read(b.to_vec(), picked)
+    (std.text.from_utf8_lossy(text), form)
+}
+
+test "what a file is" {
+    assert read_as(b"a\r\nb\r\n", .None) == ("a\nb\n", Form { ending: .CrLf })
+    assert read_as(b"a\rb", .None) == ("a\nb", Form { ending: .Cr })
+    assert read_as(b"a\r\nb\n", .None) == ("a\r\nb\n", Form { ending: .Mixed })
+    assert read_as(b"\r\r\n", .None) == ("\r\r\n", Form { ending: .Mixed })
+    assert read_as(b"", .None) == ("", Form {})
+    assert read_as([0xEF, 0xBB, 0xBF, 0x61], .None) == ("a", Form { encoding: .Utf8Bom })
+    assert read_as([0xFF, 0xFE, 0x3D, 0xD8, 0x00, 0xDE, 0x0D, 0, 0x0A, 0], .None) == ("😀\n", Form { encoding: .Utf16Le, ending: .CrLf })
+    assert read_as([0xFE, 0xFF, 0, 0x61], .None) == ("a", Form { encoding: .Utf16Be })
+    // Half a letter at the end: not UTF-16.
+    assert read_as([0xFE, 0xFF, 0], .None).1 == Form {}
+    assert read_as([0x80, 0xE9], .Some(.Windows1252)) == ("€é", Form { encoding: .Windows1252 })
+    assert read_as([0x80, 0xE9], .Some(.Latin1)) == ("\u{80}é", Form { encoding: .Latin1 })
+}
+
+fn misfit(text: str, form: Form) -> (u64, u32) {
+    match write(std.bytes.of_str(text), form) { .Err(m) => (m.at, m.letter ?? 0), .Ok(_) => (999, 0) }
+}
+
+test "a letter that does not fit, and where" {
+    assert misfit("né\n€", Form { encoding: .Latin1 }) == (4, 0x20AC)
+    assert misfit("a\nb\n日", Form { encoding: .Windows1252, ending: .CrLf }) == (4, 0x65E5)
+    assert misfit("\u{80}", Form { encoding: .Windows1252 }) == (0, 0x80)
+    assert misfit("€\u{81}é", Form { encoding: .Windows1252 }) == (999, 0)
+    assert misfit("日本😀", Form { encoding: .Utf16Be }) == (999, 0)
+    let broken = write([0x61, 0x0A, 0xFF], Form { encoding: .Utf16Le, ending: .CrLf })
+    assert broken is .Err(m) && m.at == 2 && m.letter is .None
+}
+
+fn out(s: str, e: Ending) -> str { match write(std.bytes.of_str(s), Form { ending: e }) { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "?" } }
+
+test "breaks that somebody typed or pasted" {
+    assert out("a\nb\r\nc\rd", .CrLf) == "a\r\nb\r\nc\rd"
+    assert out("a\nb\r\nc", .Cr) == "a\rb\rc"
+    assert out("a\nb\r\nc\rd", .Mixed) == "a\nb\r\nc\rd"
+    assert std.text.from_utf8_lossy(even(b"a\nb\r\nc\rd")) == "a\nb\nc\nd"
+}

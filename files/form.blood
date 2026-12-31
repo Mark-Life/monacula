@@ -1,0 +1,160 @@
+/// How the letters of a text stand in a file: encoding and line breaks. In the app a text is always UTF-8,
+/// and a file with one kind of line break has only `\n` there.
+namespace monacula.files
+
+@derive(Copy, Eq, Show)
+pub enum Encoding { Utf8, Utf8Bom, Utf16Le, Utf16Be, Latin1, Windows1252 }
+
+/// `Mixed`: each break stays as it is in the text, `\r` and all.
+@derive(Copy, Eq, Show)
+pub enum Ending { Lf, CrLf, Cr, Mixed }
+
+@derive(Copy, Eq, Show)
+pub struct Form { pub encoding: Encoding = .Utf8, pub ending: Ending = .Lf }
+
+/// A letter that the encoding cannot hold. `at`: its place in the text. No `letter`: a byte that is no letter.
+@derive(Copy, Eq, Show)
+pub struct Misfit { pub at: u64, pub letter: Option<u32> }
+
+/// Finds out what the file is. Latin-1 and Windows-1252 cannot be told from others, so only `picked` gives them.
+/// Bytes that are not what they claim to be come back as plain bytes. So `write` always gives the same file again.
+pub fn read(move bytes: Vec<u8>, picked: Option<Encoding>) -> (Vec<u8>, Form) {
+    let encoding = match picked { .Some(e) => if e.fits(bytes) { e } else { Encoding.Utf8 }, .None => guess(bytes) }
+    let text = match encoding {
+        .Utf8 => move bytes
+        .Utf8Bom => bytes.view_of()[3..bytes.len()].to_vec()
+        .Utf16Le | .Utf16Be => std.utf16.utf16_to_wtf8(units_of(bytes, encoding == .Utf16Be))
+        .Latin1 | .Windows1252 => from_table(bytes, encoding == .Windows1252)
+    }
+    let ending = ending_of(text)
+    if ending == .CrLf || ending == .Cr { text = even(text) }
+    (move text, Form { encoding, ending })
+}
+
+pub fn write(move text: Vec<u8>, f: Form) -> Result<Vec<u8>, Misfit> {
+    if f.encoding == .Utf8 && (f.ending == .Lf || f.ending == .Mixed) { return .Ok(move text) }
+    let out: Vec<u8> = match f.ending { .Lf | .Mixed => text.clone(), .CrLf => broken(text, "\r\n"), .Cr => broken(text, "\r") }
+    match f.encoding {
+        .Utf8 => .Ok(move out)
+        .Utf8Bom => { let b: Vec<u8> = Vec.with_capacity(out.len() + 3); b.push_bytes(BOM); b.push_bytes(out); .Ok(move b) }
+        .Utf16Le | .Utf16Be => match try std.utf16.wtf8_to_utf16(out) {
+            .Ok(units) => .Ok(bytes_of(units, f.encoding == .Utf16Be))
+            .Err(e) => .Err(Misfit { at: place(text, f.ending, e.at), letter: .None })
+        }
+        .Latin1 | .Windows1252 => match to_table(out, f.encoding == .Windows1252) {
+            .Ok(b) => .Ok(move b)
+            .Err(m) => .Err(Misfit { at: place(text, f.ending, m.at), letter: m.letter })
+        }
+    }
+}
+
+/// All line breaks become `\n`. To make those of a mixed file equal: this, and another `ending`.
+pub fn even(text: [u8]) -> Vec<u8> { broken(text, "\n") }
+
+const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF]
+
+fn Encoding.fits(e: Encoding, b: [u8]) -> bool {
+    match e {
+        .Utf8 | .Latin1 | .Windows1252 => true
+        .Utf8Bom => std.bytes.starts_with(b, BOM)
+        .Utf16Le => b.len % 2 == 0 && std.bytes.starts_with(b, [0xFF, 0xFE])
+        .Utf16Be => b.len % 2 == 0 && std.bytes.starts_with(b, [0xFE, 0xFF])
+    }
+}
+
+fn guess(b: [u8]) -> Encoding {
+    for e in [Encoding.Utf8Bom, .Utf16Le, .Utf16Be] { if e.fits(b) { return e } }
+    .Utf8
+}
+
+fn ending_of(b: [u8]) -> Ending {
+    let (lf, crlf, cr) = (false, false, false)
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte2(b, at, b.len, '\n', '\r')
+        if at == b.len { break }
+        if b[at] == '\n' { lf = true } else if at + 1 < b.len && b[at + 1] == '\n' { crlf = true; at += 1 } else { cr = true }
+        at += 1
+    }
+    match (lf, crlf, cr) { (_, false, false) => .Lf, (false, true, false) => .CrLf, (false, false, true) => .Cr, _ => .Mixed }
+}
+
+/// Each `\r\n`, `\r` and `\n` becomes `with`. But where breaks are to be `\r\n`, a lone `\r` is not one: somebody put it there.
+fn broken(b: [u8], with: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(b.len + b.len / 32)
+    let from: u64 = 0
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte2(b, at, b.len, '\n', '\r')
+        if at == b.len { break }
+        let two = b[at] == '\r' && at + 1 < b.len && b[at + 1] == '\n'
+        if b[at] == '\r' && !two && with.len() == 2 { at += 1; continue }
+        out.push_bytes(b[from..at])
+        out.push_bytes(std.bytes.of_str(with))
+        at += if two { 2 } else { 1 }
+        from = at
+    }
+    out.push_bytes(b[from..b.len])
+    out
+}
+
+/// Where in the text byte `at` of `broken(text)` comes from. Only for a message, so it may be slow.
+fn place(text: [u8], ending: Ending, at: u64) -> u64 {
+    if ending != .CrLf && ending != .Cr { return at }
+    let (i, out) = (0u64, 0u64)
+    while i < text.len && out < at {
+        let two = text[i] == '\r' && i + 1 < text.len && text[i + 1] == '\n'
+        out += if ending == .CrLf && (two || text[i] == '\n') { 2 } else { 1 }
+        i += if two { 2 } else { 1 }
+    }
+    std.num.min(i, text.len)
+}
+
+fn units_of(b: [u8], big: bool) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(b.len / 2)
+    let at: u64 = 2
+    while at < b.len { out.push(if big { std.bytes.load_u16_be(b, at) } else { std.bytes.load_u16_le(b, at) }); at += 2 }
+    out
+}
+
+fn bytes_of(units: [u16], big: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(units.len * 2 + 2)
+    if big { out.push_u16_be(0xFEFF) } else { out.push_u16_le(0xFEFF) }
+    for u in units { if big { out.push_u16_be(u) } else { out.push_u16_le(u) } }
+    out.into_vec()
+}
+
+/// Windows-1252 from 0x80 to 0x9F. Five bytes mean nothing there: they stay what they are, as in browsers.
+const TABLE: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
+
+fn from_table(b: [u8], windows: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(b.len + b.len / 8)
+    for c in b {
+        if c < 0x80 { out.push_byte(c) } else {
+            let _ = out.push_scalar(if windows && c < 0xA0 { TABLE[(c - 0x80).to_u64()] } else { c.to_u32() })
+        }
+    }
+    out.into_vec()
+}
+
+fn to_table(b: [u8], windows: bool) -> Result<Vec<u8>, Misfit> {
+    let out: Vec<u8> = Vec.with_capacity(b.len)
+    let at: u64 = 0
+    while at < b.len {
+        if b[at] < 0x80 { out.push(b[at]); at += 1; continue }
+        let d = std.bytes.decode_utf8_at(b, at) catch { _ => return .Err(Misfit { at, letter: .None }) }
+        let c: u32 = d.c
+        let held: Option<u8> = if windows && (c < 0xA0 || c > 0xFF) { in_table(c) } else if c <= 0xFF { .Some(c.to_u8()) } else { .None }
+        let .Some(x) = held else { return .Err(Misfit { at, letter: .Some(c) }) }
+        out.push(x)
+        at += d.len
+    }
+    .Ok(move out)
+}
+
+fn in_table(c: u32) -> Option<u8> {
+    for i in 0..32 { if TABLE[i] == c { return .Some((i + 0x80).to_u8()) } }
+    .None
+}

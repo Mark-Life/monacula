@@ -1,0 +1,128 @@
+/// One draft on the disk: the whole text once, then only what changed. So a key in a large file costs a few bytes.
+/// When the changes have grown longer than the text, a new file with the whole text takes over.
+/// The process that owns a draft holds a lock on it. A kill lets go of the lock: so the next start knows that it is free.
+namespace monacula.files
+
+/// Records of a draft. Another way to write one gets another number, so old and new programs pass over what they do not know.
+const HEADER: u8 = 11
+const WHOLE: u8 = 12
+const SPAN: u8 = 13
+
+const DRAFT: str = ".draft"
+
+/// What the text belongs to. No `path`: a new text that has no file yet.
+@derive(Eq)
+pub struct Header { pub path: Option<str> = .None, pub form: Form = Form {}, pub was: Option<Was> = .None }
+
+/// What the disk is told: the whole text, or that bytes `[from, to)` of it give way to others.
+@derive(Eq)
+enum Piece { Whole { header: Header, text: Vec<u8> }, Span { from: u64, to: u64, bytes: Vec<u8> } }
+
+linear struct Draft { fd: std.os.Fd, path: str, key: str, gen: u64, count: u64, size: u64, whole: u64, hurt: bool = false }
+
+fn name_of_draft(dir: str, key: str, gen: u64) -> str { std.path.join_in(std.path.host_flavor(), dir, "$key-$gen$DRAFT") }
+
+fn Draft.start(dir: str, key: str, gen: u64, header: Header, text: [u8]) -> Result<Draft, Trouble> needs { std.sys.Fs } {
+    if folder(dir) is .Err(t) { return .Err(t.clone()) }
+    for n in gen..gen + 100 {
+        let path = name_of_draft(dir, key, n)
+        match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) {
+            .Ok(fd) => {
+                if !holds(fd, path) { std.sys.Fs.close_quiet(move fd); continue }
+                let d = Draft { fd: move fd, path, key: key.clone(), gen: n, count: 0, size: 0, whole: text.len }
+                let ok = try d.begin(dir, header, text)
+                if ok is .Err(e) { d.drop(); return .Err(Trouble.of(e)) }
+                return .Ok(move d)
+            }
+            .Err(e) => if e.kind != .Exists { return .Err(Trouble.of(e)) }
+        }
+    }
+    .Err(.Exists)
+}
+
+fn Draft.begin(mut d: Draft, dir: str, header: Header, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(d.fd, std.bytes.of_str(MARK))?
+    d.put(HEADER, header.bytes(), [])?
+    d.put(WHOLE, [], text)?
+    std.sys.Fs.sync(d.fd, .Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+}
+
+fn Draft.put(mut d: Draft, kind: u8, a: [u8], b: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    d.size += record(d.fd, d.count, kind, a, b)?
+    d.count += 1
+}
+
+/// After a failure the end may be half a record, so nothing may follow: only a new draft helps.
+fn Draft.add(mut d: Draft, from: u64, to: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if d.hurt { fail std.sys.io(.Invalid, d.path) }
+    d.hurt = true
+    let at = std.bytes.Bytes.with_capacity(16)
+    at.push_u64_le(from)
+    at.push_u64_le(to)
+    d.put(SPAN, at.view_of(), bytes)?
+    std.sys.Fs.sync(d.fd, .Stable)?
+    d.hurt = false
+}
+
+/// Time for a new one with the whole text.
+fn Draft.is_long(d: Draft) -> bool { d.size > d.whole * 2 + 1_048_576 }
+
+fn Draft.close(move d: Draft) needs { std.sys.Fs } {
+    let Draft { fd, .. } = move d
+    std.sys.Fs.close_quiet(move fd)
+}
+
+fn Draft.drop(move d: Draft) needs { std.sys.Fs } {
+    let Draft { fd, path, .. } = move d
+    drop_file(Fresh { fd: move fd, path })
+}
+
+/// Their places are their numbers in the file: add new ones at the end.
+const ENCODINGS: [Encoding; 6] = [.Utf8, .Utf8Bom, .Utf16Le, .Utf16Be, .Latin1, .Windows1252]
+const ENDINGS: [Ending; 4] = [.Lf, .CrLf, .Cr, .Mixed]
+
+fn Header.bytes(h: Header) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for i in 0..6u8 { if ENCODINGS[i.to_u64()] == h.form.encoding { b.push_byte(i) } }
+    for i in 0..4u8 { if ENDINGS[i.to_u64()] == h.form.ending { b.push_byte(i) } }
+    put_str(mut b, h.path ?? "")
+    if h.was is .Some(w) { put_str(mut b, w.path); b.push_u64_le(w.size); b.push_u64_le(w.sum) }
+    b.into_vec()
+}
+
+fn Header.of(b: [u8]) -> Option<Header> {
+    let r = std.bytes.Reader.new(b)
+    let (encoding, ending) = (r.u8()?.to_u64(), r.u8()?.to_u64())
+    if encoding >= 6 || ending >= 4 { return .None }
+    let path = get_str(mut r)?
+    let h = Header { path: if path.is_empty() { .None } else { .Some(path) }, form: Form { encoding: ENCODINGS[encoding], ending: ENDINGS[ending] } }
+    if r.is_empty() { return .Some(move h) }
+    // Without times: much may have happened since, so the first look reads the bytes.
+    h.was = .Some(Was { path: get_str(mut r)?, id: .None, size: r.u64_le()?, modified: 0, changed: 0, sum: r.u64_le()?, settled: false })
+    .Some(move h)
+}
+
+/// The last text that is whole. None: there is no text in it.
+fn text_in(b: [u8]) -> (Option<(Header, Vec<u8>)>, End) {
+    let (list, end) = frames(b)
+    let header: Option<Header> = .None
+    let (text, has) = (monacula.text.Text.new(), false)
+    for f in list {
+        let body = b[f.from..f.to]
+        if f.kind == HEADER {
+            header = Header.of(body)
+        } else if f.kind == WHOLE {
+            text = monacula.text.Text.of(body.to_vec())
+            has = true
+        } else if f.kind == SPAN && body.len >= 16 {
+            let r = monacula.text.Range { from: std.bytes.load_u64_le(body, 0), to: std.bytes.load_u64_le(body, 8) }
+            let _ = text.edit(r, body[16..body.len])
+        }
+    }
+    let .Some(h) = header else { return (.None, if end == .Clean { .Cut } else { end }) }
+    if !has { return (.None, if end == .Clean { .Cut } else { end }) }
+    let all: Vec<u8> = Vec.with_capacity(text.len())
+    text.read(monacula.text.Range { from: 0, to: text.len() }, mut all)
+    (.Some((h.clone(), move all)), end)
+}

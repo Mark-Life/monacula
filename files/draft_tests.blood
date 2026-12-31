@@ -1,0 +1,180 @@
+/// Typing, drafts and power cuts, step by step and without a thread.
+namespace monacula.files
+
+const DRAFTS: str = "/state/drafts"
+const SECOND: u64 = 1_000_000_000
+
+fn all_of(t: monacula.text.Text) -> Vec<u8> {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    b
+}
+
+/// One random change, told to the guard or, now and then, forgotten.
+fn change(mut t: monacula.text.Text, mut g: Guard, mut tape: std.Tape, now: u64) {
+    let len = t.len() + 1
+    let from = tape.pick(len)
+    let at = monacula.text.Range { from, to: std.num.min(t.len(), from + if tape.pick(3) == 0 { tape.pick(20) } else { 0 }) }
+    let bytes = std.bytes.of_str(["a", "", "word\n", "日本", "\r\n"][tape.pick(5)])
+    if tape.pick(8) == 0 {
+        // Many carets.
+        let places: Vec<u64> = [tape.pick(len), tape.pick(len), tape.pick(len)]
+        places.sort()
+        let cuts: Vec<monacula.text.Cut> = []
+        for p in places { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: p, to: p + tape.pick(3) }, from: 0, to: bytes.len() }) }
+        for c in t.edit_all(cuts, bytes).changes { g.changed(c, now) }
+        return
+    }
+    let e = t.edit(at, bytes)
+    if tape.pick(20) > 0 { g.changed(e.change, now) }
+    if tape.pick(6) == 0 { let e2 = t.undo(move e.undo); g.changed(e2.change, now) }
+}
+
+/// The only text that comes back, as at the next start. The shelf is closed again.
+fn come_back() -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+    let s = Shelf.new(DRAFTS)
+    let hit: Option<Vec<u8>> = .None
+    for n in s.recover() {
+        match n {
+            .Found(f) => { std.test.assert_msg(hit is .None, "only one"); hit = .Some(f.text.clone()) }
+            .Broken { path } => std.test.fail_msg("broken: $path")
+            _ => ()
+        }
+    }
+    s.close()
+    hit
+}
+
+/// A new text that is empty again does not come back.
+fn matches(got: Option<Vec<u8>>, want: [u8]) -> bool { match got { .Some(b) => std.bytes.eq(b, want), .None => want.len == 0 } }
+
+/// Types, and lets the power go at a random write. What was told as kept must come back, or what was just under way.
+fn session(mut tape: std.Tape) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, Extras, std.test.Asserts } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sys.Fs.make_dir_all("/state")?
+    let _ = folder(DRAFTS)
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/state"))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+    let _ = std.sim.Disk.run(.Cut { at: 1 + tape.pick(120), before: tape.pick(2) == 0 })?
+    let t = monacula.text.Text.of(std.bytes.of_str("the text\nas it was\n"))
+    let g = Guard.new("k", Header {}, t, Pace {})
+    let s = Shelf.new(DRAFTS)
+    let kept: Option<Vec<u8>> = .None
+    let now: u64 = 0
+    let last: Option<Vec<u8>> = loop {
+        now += tape.pick(900_000_000)
+        change(mut t, mut g, mut tape, now)
+        if tape.pick(30) == 0 { g.whole = true }
+        let .Some(j) = move g.next(t, now, false) else { continue }
+        let n = s.do(move j) ?? News.Ready
+        g.heard(n, now)
+        if n is .Kept { .. } { kept = .Some(all_of(t)) } else { break .Some(all_of(t)) }
+        if now > 400 * SECOND { break .None }
+    }
+    s.close()
+    let _ = std.sim.Disk.run(.CutCrash { seed: tape.pick(1000) })?
+    let got = come_back()
+    match kept {
+        .Some(k) => std.test.assert_msg(matches(got.clone(), k) || (last is .Some(l) && matches(got.clone(), l)), "the kept text comes back")
+        .None => std.test.assert_msg(got is .None || (last is .Some(l) && matches(got.clone(), l)), "none, or the first one")
+    }
+}
+
+@timeout(ms: 120000)
+test "power cut while typing: the kept text comes back" (seed: u64, mut tape: std.Tape) {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } { for _ in 0..40 { session(mut tape)? } }
+}
+
+fn guard_for(t: monacula.text.Text) -> Guard { Guard.new("k", Header {}, t, Pace {}) }
+
+fn put_in(mut t: monacula.text.Text, mut g: Guard, s: str, now: u64) {
+    let end = t.len()
+    g.changed(t.edit(monacula.text.Range { from: end, to: end }, std.bytes.of_str(s)).change, now)
+}
+
+test "when it is time" {
+    let t = monacula.text.Text.new()
+    let g = guard_for(t)
+    assert g.due() is .None && g.next(t, 100 * SECOND, true) is .None
+    put_in(mut t, mut g, "a", 10 * SECOND)
+    assert g.due() == .Some(11 * SECOND) && g.next(t, 10 * SECOND, false) is .None
+    // Keys without a pause: 4 seconds after the first one.
+    for i in 1..8 { put_in(mut t, mut g, "b", 10 * SECOND + i * SECOND / 2) }
+    assert g.due() == .Some(14 * SECOND) && g.is_open()
+    let .Some(.Keep { piece: .Whole { text, .. }, .. }) = g.next(t, 14 * SECOND, false) else { assert false; return }
+    assert text.len() == 8
+    // While the disk works it gets nothing new, however long it takes.
+    put_in(mut t, mut g, "c", 15 * SECOND)
+    assert g.due() is .None && g.next(t, 90 * SECOND, false) is .None
+    g.heard(.Kept { key: "k", rev: 8, long: false }, 91 * SECOND)
+    let .Some(.Keep { piece, .. }) = g.next(t, 91 * SECOND, false) else { assert false; return }
+    assert piece == Piece.Span { from: 8, to: 8, bytes: b"c".to_vec() }
+    // It failed: the whole text, a little later.
+    g.heard(.NotKept { key: "k", trouble: .Full }, 92 * SECOND)
+    assert g.is_open() && g.next(t, 92 * SECOND, false) is .None
+    let .Some(.Keep { piece: .Whole { .. }, .. }) = g.next(t, 93 * SECOND, false) else { assert false; return }
+}
+
+test "a change that nobody told is kept all the same" {
+    let t = monacula.text.Text.new()
+    let g = guard_for(t)
+    let _ = t.push(b"silent")
+    assert g.next(t, SECOND, false) is .None
+    let .Some(.Keep { piece: .Whole { text, .. }, .. }) = g.next(t, 2 * SECOND, false) else { assert false; return }
+    assert text == b"silent".to_vec()
+}
+
+test "a draft with holes: what is whole comes back, nothing traps" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras } {
+        let t = monacula.text.Text.new()
+        let g = guard_for(t)
+        let s = Shelf.new(DRAFTS)
+        for i in 0..5 { put_in(mut t, mut g, "line $i\n", i * 10 * SECOND); let _ = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }); g.busy = 0 }
+        s.close()
+        let path = name_of_draft(DRAFTS, "k", 0)
+        let b = std.sys.Fs.read(path)?
+        let full = all_of(t)
+        for n in 0..b.len() {
+            let (got, end) = text_in(b.view_of()[0..n])
+            match got { .Some((_, x)) => assert std.bytes.starts_with(full, x) && x.len() % 7 == 0, .None => assert end == .Cut }
+        }
+        for n in 0..b.len() {
+            let bad = b.clone()
+            bad[n] = bad[n] ^ 0x41
+            let (got, end) = text_in(bad)
+            assert end != .Clean
+            match got { .Some((_, x)) => assert std.bytes.starts_with(full, x), .None => () }
+        }
+        // Damaged: it stays there, and the app is told.
+        b[MARK.len() + 18] = b[MARK.len() + 18] ^ 1
+        std.sys.Fs.write(path, b.clone())?
+        std.sys.Fs.write("$DRAFTS/other.txt", [])?
+        let s2 = Shelf.new(DRAFTS)
+        let news = s2.recover()
+        s2.close()
+        assert news.len() == 2 && news[0] is .Broken { .. } && std.sys.Fs.exists(path)?
+    }
+}
+
+test "no room for a draft, and then there is" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+        let _ = folder(DRAFTS)
+        let t = monacula.text.Text.new()
+        let g = guard_for(t)
+        let s = Shelf.new(DRAFTS)
+        put_in(mut t, mut g, "first ", 0)
+        g.heard(s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready, 0)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 100 })
+        put_in(mut t, mut g, "second ", 0)
+        let n = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready
+        assert n is .NotKept { trouble, .. } && trouble == .Full
+        g.heard(n, 0)
+        let n2 = s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) ?? News.Ready
+        assert n2 is .NotKept { .. }
+        g.heard(n2, 0)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        assert s.do(g.next(t, 0, true) ?? Job.Drop { key: "" }) is .Some(.Kept { .. })
+        s.close()
+        assert matches(come_back(), b"first second ")
+    }
+}

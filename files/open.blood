@@ -1,0 +1,104 @@
+/// A file as text, and what it was when we read it.
+namespace monacula.files
+
+/// Enough to see later whether somebody else has changed the file.
+@derive(Eq)
+pub struct Was {
+    /// As it was asked for, but whole: links are followed anew each time.
+    pub path: str
+    id: Option<std.sys.FileId>
+    size: u64
+    modified: i64
+    changed: i64
+    /// Of all bytes.
+    sum: u64
+    /// The file was quiet for a while when we looked, so a later change must show in its times.
+    /// Else two changes can have the same time, and only the bytes tell.
+    settled: bool
+}
+
+pub struct Opened { pub text: Vec<u8>, pub form: Form, pub was: Was }
+
+@derive(Copy)
+pub struct Wish {
+    /// What the user picked. None: find out.
+    pub encoding: Option<Encoding> = .None
+    /// 1 GB. A file needs its size in memory once, and as much again while it is saved.
+    pub most: u64 = 1_073_741_824
+}
+
+/// Waits for nothing but the disk: a pipe or a device is refused, not read.
+pub fn open(path: str, wish: Wish) -> Result<Opened, Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    let (bytes, was) = match move fetch(path, wish.most) { .Ok(x) => move x, .Err(t) => return .Err(move t) }
+    let (text, form) = read(move bytes, wish.encoding)
+    .Ok(Opened { text: move text, form, was: move was })
+}
+
+@derive(Copy, Eq, Show)
+pub enum Now { Same, Changed, Gone }
+
+/// Has somebody else changed the file? Often one look at its times is enough. When they are in doubt the bytes are read,
+/// and if those are the same, `was` learns the new times.
+pub fn look(mut was: Was) -> Result<Now, Trouble> from {} needs { std.sys.Fs, std.sys.Clock } {
+    let st = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(was.path)) {
+        .Ok(st) => st
+        .Err(e) => return match Trouble.of(e) { .Missing => .Ok(.Gone), t => .Err(move t) }
+    }
+    if st.kind != .File || st.len != was.size { return .Ok(.Changed) }
+    if was.settled && was.is_like(st) { return .Ok(.Same) }
+    match move fetch(was.path, was.size) {
+        .Ok(x) => {
+            let (_, new) = x
+            if new.sum != was.sum || new.size != was.size { return .Ok(.Changed) }
+            was = new.clone()
+            .Ok(.Same)
+        }
+        .Err(.Missing) => .Ok(.Gone)
+        // It grew under our eyes.
+        .Err(.TooBig { .. }) => .Ok(.Changed)
+        .Err(t) => .Err(move t)
+    }
+}
+
+fn Was.is_like(w: Was, st: std.sys.Stat) -> bool { w.id == st.file_id() && w.size == st.len && w.modified == st.modified.ns && w.changed == st.changed.ns }
+
+/// File systems count time in steps of up to two seconds.
+const QUIET: i64 = 3_000_000_000
+
+fn Was.of(path: str, st: std.sys.Stat, sum: u64, now: i64) -> Was {
+    Was { path: path.clone(), id: st.file_id(), size: st.len, modified: st.modified.ns, changed: st.changed.ns, sum, settled: std.num.max(st.modified.ns, st.changed.ns) < now - QUIET }
+}
+
+fn sum_of(bytes: [u8]) -> u64 { std.hash.xxh64(bytes, 0) }
+
+/// Reads again when somebody writes at the same time. After some tries it takes what it got: then `look` will say `Changed`.
+fn fetch(path: str, most: u64) -> Result<(Vec<u8>, Was), Trouble> needs { std.sys.Fs, std.sys.Clock } {
+    if !is_name(path) { return .Err(.BadName) }
+    let at = std.path.OsPath.from_str(path)
+    try {
+        // Looks before it opens: to open a device can do something.
+        let first = std.sys.Fs.stat_follow_os(at)?
+        if first.kind == .Dir { return .Err(.Folder) }
+        if first.kind != .File { return .Err(.NoFile) }
+        let whole = std.sys.Fs.resolve(".")?
+        let full = std.path.anchor_in(std.path.host_flavor(), whole, path)
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let tries: u64 = 0
+        loop {
+            let now = std.sys.Clock.wall().ns
+            let st = std.sys.Fs.stat_fd(fd)?
+            if st.kind != .File { return .Err(.NoFile) }
+            if st.len > most { return .Err(.TooBig { size: st.len, most }) }
+            let bytes = match try std.sys.Fs.read_regular_bounded_fd(fd, most) {
+                .Ok(b) => b.into_vec()
+                .Err(e) => { if e.kind == .Invalid { return .Err(.TooBig { size: std.sys.Fs.size(fd)?, most }) } else { fail e } }
+            }
+            let was = Was.of(full, st, sum_of(bytes), now)
+            tries += 1
+            if tries == 3 || was.is_like(std.sys.Fs.stat_fd(fd)?) { return .Ok((move bytes, move was)) }
+        }
+    } catch { e => .Err(Trouble.of(e)) }
+}
+
+fn is_name(path: str) -> bool { !path.is_empty() && !path.contains("\0") }

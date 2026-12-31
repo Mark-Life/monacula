@@ -1,0 +1,171 @@
+/// All drafts of this process, and what is done with them: one job after another, without a thread. So tests can step through it.
+namespace monacula.files
+
+linear struct Shelf { dir: str, drafts: Vec<Draft> }
+
+enum Job {
+    Keep { key: str, rev: u64, piece: Piece }
+    /// Then the draft goes, if the disk says that all is written.
+    Save { key: str, rev: u64, text: Vec<u8>, order: Order }
+    Drop { key: str }
+}
+
+pub enum News {
+    /// A text that was not saved when its process ended.
+    Found(Found)
+    /// A draft that cannot be read. It stays there.
+    Broken { path: str }
+    Mended(Mended)
+    /// All drafts of before have been told.
+    Ready
+    Kept { key: str, rev: u64, long: bool }
+    /// The text is only in memory. The guard tries again by itself: tell the user.
+    NotKept { key: str, trouble: Trouble }
+    Saved { key: str, rev: u64, saved: Saved, path: str, form: Form }
+    NotSaved { key: str, trouble: Trouble }
+}
+
+pub struct Found {
+    pub key: str
+    pub header: Header
+    pub text: Vec<u8>
+    /// When it was written last, in nanoseconds since 1970.
+    pub written: i64
+    /// The disk has damaged the draft: something of the end may be missing.
+    pub hurt: bool
+}
+
+fn Shelf.new(dir: str) -> Shelf { Shelf { dir: dir.clone(), drafts: Vec.new_linear() } }
+
+fn Shelf.close(move s: Shelf) needs { std.sys.Fs } {
+    let Shelf { drafts, .. } = move s
+    drafts.drain_with() { move d => d.close() }
+}
+
+fn Shelf.take(mut s: Shelf, key: str) -> Option<Draft> {
+    let rest: Vec<Draft> = Vec.new_linear()
+    loop {
+        let d = s.drafts.pop_linear() catch { _ => break }
+        if d.key == key {
+            rest.drain_with() { move x => s.drafts.push_linear(move x) }
+            return .Some(move d)
+        }
+        rest.push_linear(move d)
+    }
+    rest.drain_with() { move x => s.drafts.push_linear(move x) }
+    .None
+}
+
+fn Shelf.do(mut s: Shelf, move j: Job) -> Option<News> needs { std.sys.Fs, std.sys.Clock, Extras } {
+    match move j {
+        .Keep { key, rev, piece } => .Some(match s.keep(key, piece) { .Ok(long) => News.Kept { key, rev, long }, .Err(trouble) => .NotKept { key, trouble: trouble.clone() } })
+        .Save { key, rev, text, order } => match move save(move text, order, s.dir) {
+            .Ok(saved) => {
+                if saved.sure { s.drop(key) }
+                .Some(.Saved { key, rev, saved: move saved, path: order.path.clone(), form: order.form })
+            }
+            .Err(trouble) => .Some(.NotSaved { key, trouble: move trouble })
+        }
+        .Drop { key } => { s.drop(key); .None }
+    }
+}
+
+fn Shelf.drop(mut s: Shelf, key: str) needs { std.sys.Fs } { match move s.take(key) { .Some(d) => d.drop(), .None => () } }
+
+/// True: the next one should be whole.
+fn Shelf.keep(mut s: Shelf, key: str, p: Piece) -> Result<bool, Trouble> needs { std.sys.Fs } {
+    match p {
+        .Whole { header, text } => {
+            let gen: u64 = 0
+            for d in s.drafts.view_linear() { if d.key == key { gen = d.gen + 1 } }
+            let new = match move Draft.start(s.dir, key, gen, header, text) { .Ok(d) => move d, .Err(t) => return .Err(move t) }
+            // Only now the one before may go.
+            s.drop(key)
+            s.drafts.push_linear(move new)
+            .Ok(false)
+        }
+        .Span { from, to, bytes } => {
+            let d = match move s.take(key) { .Some(d) => move d, .None => return .Err(.Missing) }
+            let r = try d.add(from, to, bytes)
+            let long = d.is_long()
+            s.drafts.push_linear(move d)
+            match r { .Ok(_) => .Ok(long), .Err(e) => .Err(Trouble.of(e)) }
+        }
+    }
+}
+
+/// At the start: finishes saves that were cut off, then finds the drafts that no living process holds.
+fn Shelf.recover(mut s: Shelf) -> Vec<News> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<News> = []
+    for m in mend(s.dir) { out.push(.Mended(m.clone())) }
+    let gens: Map<str, Vec<u64>> = Map.new()
+    for x in std.sys.Fs.list(s.dir) catch { _ => [] } {
+        if x.kind != .File { continue }
+        let .Some((key, gen)) = split_name(x.name) else { continue }
+        let list = gens.lookup(key) ?? []
+        list.push(gen)
+        gens.insert(key, move list)
+    }
+    for key in gens.keys_view() { s.recover_one(key, gens.lookup(key) ?? [], mut out) }
+    out.push(.Ready)
+    out
+}
+
+/// `key-gen.draft`
+fn split_name(name: str) -> Option<(str, u64)> {
+    if !name.ends_with(DRAFT) { return .None }
+    let body = name[0..name.len() - DRAFT.len()]
+    let at = std.text.rfind(body, "-") catch { _ => return .None }
+    let gen = std.num.parse_u64(body[at + 1..body.len()]) catch { _ => return .None }
+    .Some((body[0..at].clone(), gen))
+}
+
+fn Shelf.recover_one(mut s: Shelf, key: str, gens: Vec<u64>, mut out: Vec<News>) needs { std.sys.Fs, std.sys.Clock } {
+    let held: Vec<Draft> = Vec.new_linear()
+    let free = true
+    let sorted = gens.clone()
+    sorted.sort()
+    for gen in sorted {
+        let path = name_of_draft(s.dir, key, gen)
+        match move try std.sys.Fs.open(path, .ReadNonBlockNoFollow) {
+            .Ok(fd) => if holds(fd, path) { held.push_linear(Draft { fd: move fd, path, key: key.clone(), gen, count: 0, size: 0, whole: 0 }) } else { std.sys.Fs.close_quiet(move fd); free = false }
+            // It is gone while we look: a living process has just begun a new one.
+            .Err(_) => free = false
+        }
+    }
+    let found = !free
+    // The last one is the newest.
+    loop {
+        let d = held.pop_linear() catch { _ => break }
+        if !free { d.close(); continue }
+        // An old one of which a newer one is whole.
+        if found { d.drop(); continue }
+        let bytes = match move try std.sys.Fs.read_regular_bounded_fd(d.fd, std.sys.MAX_FILE_LEN - 1) { .Ok(b) => move b, .Err(_) => { out.push(.Broken { path: d.path.clone() }); d.close(); continue } }
+        match move text_in(bytes.view_of()) {
+            (.Some((header, text)), end) => {
+                found = true
+                if is_saved(header, text) { d.drop(); continue }
+                let written = match try std.sys.Fs.stat_fd(d.fd) { .Ok(st) => st.modified.ns, .Err(_) => 0 }
+                out.push(.Found(Found { key: key.clone(), header: move header, text: move text, written, hurt: end == .Bad }))
+                s.drafts.push_linear(move d)
+            }
+            // Cut off before its text was whole, so nobody was told that it is safe. If there is one before it, that is still good.
+            (.None, end) => if end == .Cut || held.len_linear() > 0 { d.drop() } else { out.push(.Broken { path: d.path.clone() }); d.close() }
+        }
+    }
+    held.drain_with() { move d => d.close() }
+}
+
+/// Nothing would be lost without this draft: the file holds just this text, or the text is as it was when the file was opened.
+fn is_saved(h: Header, text: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(path) = h.path.clone() else { return text.len == 0 }
+    let .Ok(bytes) = write(text.to_vec(), h.form) else { return false }
+    let sum = sum_of(bytes)
+    let untouched = h.was is .Some(w) && w.sum == sum && w.size == bytes.len()
+    match look_at(path, bytes.len()) { .Some(there) => untouched || there == sum, .None => false }
+}
+
+/// The sum of the file; 0 if it is longer than `most`. None: it cannot be read.
+fn look_at(path: str, most: u64) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    match fetch(path, most) { .Ok((_, w)) => .Some(w.sum), .Err(.TooBig { .. }) => .Some(0), .Err(_) => .None }
+}

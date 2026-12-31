@@ -1,0 +1,85 @@
+/// How long the parts take that a user could feel.
+namespace monacula.files.check
+
+const RUNS: u64 = 7
+
+fn ms(ns: u64) -> str { let t = ns / 10_000; "${t / 100}.${(t / 10) % 10}${t % 10}" }
+
+fn median(mut v: Vec<u64>) -> str { v.sort(); ms(v[v.len() / 2]) }
+
+fn times() needs { std.sys.Env, std.sys.Threads, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Stdio, monacula.files.Extras } fails { std.sys.IoError } {
+    let t = std.r#test.TempDir.with_prefix("times")?
+    defer t.close()?
+    let (file, safe) = (t.join("file.txt")?, t.join("safe")?)
+    say("ms, median of $RUNS: size | open | open with CR LF | text for a save, on the thread of the window | save beside | save in place")
+    for mb in [0u64, 1, 10, 100] {
+        let b = std.bytes.Bytes.new()
+        while b.len() < std.num.max(mb * 1_000_000, 1000) { b.push_str("the quick brown fox jumps over the lazy dog, once more\n") }
+        let bytes = b.into_vec()
+        let form = monacula.files.Form { ending: .CrLf }
+        let .Ok(crlf) = monacula.files.write(bytes.clone(), form) else { return }
+        let (a, c, d, e, f): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+        for _ in 0..RUNS {
+            std.sys.Fs.write_atomic(file, crlf)?
+            let t0 = std.sys.Clock.now()
+            let _ = monacula.files.open(file, monacula.files.Wish {})
+            c.push(std.sys.Clock.now() - t0)
+            std.sys.Fs.write_atomic(file, bytes)?
+            let t1 = std.sys.Clock.now()
+            let .Ok(o) = monacula.files.open(file, monacula.files.Wish {}) else { return }
+            a.push(std.sys.Clock.now() - t1)
+            let text = monacula.text.Text.of(o.text.clone())
+            let t2 = std.sys.Clock.now()
+            let copy: Vec<u8> = Vec.with_capacity(text.len())
+            text.read(monacula.text.Range { from: 0, to: text.len() }, mut copy)
+            d.push(std.sys.Clock.now() - t2)
+            let t3 = std.sys.Clock.now()
+            let s = monacula.files.save(move copy, monacula.files.Order { path: file.clone(), was: .Some(o.was.clone()) }, safe)
+            e.push(std.sys.Clock.now() - t3)
+            if s is .Err(_) { say("a save failed"); return }
+            let twin = std.path.OsPath.from_str(t.join("twin")?)
+            std.sys.Fs.link_os(std.path.OsPath.from_str(file), twin)?
+            let t4 = std.sys.Clock.now()
+            let _ = monacula.files.save(bytes.clone(), monacula.files.Order { path: file.clone(), over: true }, safe)
+            f.push(std.sys.Clock.now() - t4)
+            std.sys.Fs.remove_os(twin)?
+        }
+        say("$mb MB | ${median(mut a)} | ${median(mut c)} | ${median(mut d)} | ${median(mut e)} | ${median(mut f)}")
+    }
+    drafts(t.join("drafts")?)?
+}
+
+/// A key in a large file: the first draft holds the whole text, all after it the change alone.
+fn drafts(dir: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, monacula.files.Extras } fails { std.sys.IoError } {
+    let pace = monacula.files.Pace { quiet: 0, most: 0 }
+    say("ms, median of $RUNS, window: on its thread, disk: until it is written: size | first: window | first: disk | later: window | later: disk | found again")
+    for mb in [1u64, 10, 100] {
+        let (a, b, c, d, e): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+        for _ in 0..RUNS {
+            let .Some(k) = move monacula.files.Keeper.start(dir, pace) else { return }
+            let t = monacula.text.Text.of(Vec.filled(mb * 1_000_000, 97))
+            let g = k.guard(monacula.files.Header {}, t)
+            one_key(k, mut g, mut t, mut a, mut b)
+            for _ in 0..5 { one_key(k, mut g, mut t, mut c, mut d) }
+            let _ = k.finish()
+            let from = std.sys.Clock.now()
+            let .Some(k2) = move monacula.files.Keeper.start(dir, pace) else { return }
+            let news: Vec<monacula.files.News> = []
+            while !news.any({ n => n is .Ready }) { rest(100_000); news.append_move(k2.news()) }
+            e.push(std.sys.Clock.now() - from)
+            for n in news { if n is .Found(f) { k2.drop(k2.guard_of(f, t)) } }
+            let _ = k2.finish()
+        }
+        say("$mb MB | ${median(mut a)} | ${median(mut b)} | ${median(mut c)} | ${median(mut d)} | ${median(mut e)}")
+    }
+}
+
+fn one_key(k: monacula.files.Keeper, mut g: monacula.files.Guard, mut t: monacula.text.Text, mut window: Vec<u64>, mut disk: Vec<u64>) needs { std.sys.Clock } {
+    let half = t.len() / 2
+    let from = std.sys.Clock.now()
+    g.changed(t.edit(monacula.text.Range { from: half, to: half }, b"x").change, from)
+    k.keep(mut g, t, from, false)
+    window.push(std.sys.Clock.now() - from)
+    while g.is_open() { for n in k.news() { g.heard(n, from) }; rest(20_000) }
+    disk.push(std.sys.Clock.now() - from)
+}

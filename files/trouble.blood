@@ -1,0 +1,72 @@
+/// What can go wrong, as a value: the app decides what to say and offer.
+namespace monacula.files
+
+@derive(Eq)
+pub enum Trouble {
+    /// No such file. To save into a folder that is not there says `NoFolder`.
+    Missing
+    NoFolder
+    /// It is a folder.
+    Folder
+    /// A device, a pipe or a socket.
+    NoFile
+    /// No right to read or write it, or another program holds it: offer "Save as".
+    Denied
+    TooBig { size: u64, most: u64 }
+    /// The name is empty, too long or goes round in a circle of links.
+    BadName
+    /// No room on the disk, or in the share of this user. The file is as it was.
+    Full
+    /// A letter that the encoding cannot hold. Nothing was written.
+    Letter { misfit: Misfit }
+    /// The file is not what it was when it was opened: ask, then save with `over`. Nothing was written.
+    Changed
+    /// Something is there already, and nobody said that it may go. Nothing was written.
+    Exists
+    /// It broke in the middle, and the old text could not be put back. Both texts are in `copy`, and `mend` will try again.
+    Torn { copy: str }
+    /// Others than this user can look into the folder for drafts, and that cannot be changed.
+    Open
+    /// All else, with the number that the system gave.
+    Disk { code: i32 }
+}
+
+fn Trouble.of(e: std.sys.IoError) -> Trouble {
+    match e.kind {
+        .NotFound | .NotDir => .Missing
+        .Denied | .NotPermitted => .Denied
+        .IsDir => .Folder
+        .Exists => .Exists
+        .Invalid => .BadName
+        .Other { code } => if code == std.os.ENOSPC || code == quota() { .Full } else if code == std.os.ENAMETOOLONG || code == std.os.ELOOP { .BadName } else if code == std.os.EROFS { .Denied } else { .Disk { code } }
+        _ => .Disk { code: 0 }
+    }
+}
+
+/// EDQUOT, which `std` does not name.
+fn quota() -> i32 { if std.os.macos() { 69 } else { 122 } }
+
+pub fn Trouble.say(t: Trouble) -> str {
+    match t {
+        .Missing => "There is no such file."
+        .NoFolder => "There is no such folder."
+        .Folder => "This is a folder."
+        .NoFile => "This is a device or a pipe, not a file."
+        .Denied => "No permission."
+        .TooBig { size, most } => "The file has ${size / 1_048_576} MB. The limit is ${most / 1_048_576} MB."
+        .BadName => "This name does not work here."
+        .Full => "The disk is full. The file is as it was."
+        .Letter { misfit } => match misfit.letter { .Some(c) => "The encoding of the file cannot hold ${name_of(c)}.", .None => "The text has a byte that is no letter." }
+        .Changed => "Another program has changed the file."
+        .Exists => "There is a file with this name already."
+        .Torn { copy } => "The file broke while it was saved. Both texts are in $copy."
+        .Open => "Others can look into the folder for drafts."
+        .Disk { code } => "The disk failed: ${(std.os.Errno { code }).message()}."
+    }
+}
+
+fn name_of(c: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    let _ = b.push_scalar(c)
+    b.to_str() catch { _ => "this letter" }
+}

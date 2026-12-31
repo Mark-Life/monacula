@@ -1,0 +1,89 @@
+/// The thread that saves and keeps drafts, so the thread of the window never waits for a disk. One for the whole app.
+namespace monacula.files
+
+/// Must be closed with `finish`.
+pub linear struct Keeper {
+    pace: Pace
+    out: std.sync.Sink<Job>
+    news: std.sync.Shared<std.sync.Mutex<Vec<News>>>
+    thread: std.sys.Thread<()>
+}
+
+struct Work { dir: str, jobs: std.sync.Channel<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
+
+fn work(move w: Work) needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let Work { dir, jobs, news } = move w
+    let s = Shelf.new(dir)
+    let first = s.recover()
+    std.sync.Shared.with_mutex(news) { mut n => std.mem.swap(mut n, mut first) }
+    loop {
+        let j = jobs.recv() catch { _ => break }
+        if s.do(move j) is .Some(x) { std.sync.Shared.with_mutex(news) { mut n => n.push(x.clone()) } }
+    }
+    s.close()
+    std.sync.Channel.release(move jobs)
+    std.sync.Shared.release_mutex(move news)
+}
+
+/// `dir`: a folder for the drafts of this app alone. First come the drafts and the cut off saves of before, up to `News.Ready`.
+/// None: the system gives no thread.
+pub fn Keeper.start(dir: str, pace: Pace) -> Option<Keeper> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let out = jobs.sink()
+    let news = std.sync.Shared.new_mutex<Vec<News>>([])
+    let mine = news.share()
+    let w = Work { dir: dir.clone(), jobs: move jobs, news: move news }
+    match move std.sys.Thread.spawn(move w, std.sys.Thread.Options {}, { move w => work(move w) }) {
+        .Ok(thread) => .Some(Keeper { pace, out: move out, news: move mine, thread: move thread })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let Work { jobs, news, .. } = move arg
+            std.sync.Channel.release(move jobs)
+            std.sync.Shared.release_mutex(move news)
+            std.sync.Sink.release(move out)
+            std.sync.Shared.release_mutex(move mine)
+            .None
+        }
+    }
+}
+
+/// What happened since the last call. Give each to the guard with its key: `Guard.heard`.
+pub fn Keeper.news(k: Keeper) -> Vec<News> { std.sync.Shared.with_mutex(k.news) { mut n => std.mem.take(mut n) } }
+
+/// For a text that is as in its file, or new and empty.
+pub fn Keeper.guard(k: Keeper, header: Header, t: monacula.text.Text) -> Guard needs { std.sys.Random, std.sys.Clock } {
+    let key = match try std.sys.Random.bytes(12) { .Ok(b) => std.enc.hex_str(b), .Err(_) => "${std.sys.Clock.wall().ns}" }
+    Guard.new(key, header, t, k.pace)
+}
+
+/// For a draft that was found, and the text made of it. It stays on the disk until it is saved or dropped.
+pub fn Keeper.guard_of(k: Keeper, f: Found, t: monacula.text.Text) -> Guard { Guard.new(f.key, f.header, t, k.pace) }
+
+/// Once a turn of the app, or when `Guard.due` says so. Tells the disk what it does not know yet, if it is time.
+/// `all`: whatever the time is, as before the app ends.
+pub fn Keeper.keep(k: Keeper, mut g: Guard, t: monacula.text.Text, now: u64, all: bool) {
+    match move g.next(t, now, all) { .Some(j) => k.send(move j), .None => () }
+}
+
+/// The answer is `News.Saved` or `News.NotSaved`. The text may change meanwhile.
+pub fn Keeper.save(k: Keeper, mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) {
+    let (first, then) = g.save(t, move order, now)
+    match move first { .Some(j) => k.send(move j), .None => () }
+    k.send(move then)
+}
+
+/// The user has said that the text may go.
+pub fn Keeper.drop(k: Keeper, move g: Guard) { k.send(.Drop { key: g.key.clone() }) }
+
+fn Keeper.send(k: Keeper, move j: Job) { let _ = k.out.send(move j) }
+
+/// Waits until all is written. The last news: look for `NotKept` and `NotSaved` before the app ends.
+pub fn Keeper.finish(move k: Keeper) -> Vec<News> {
+    let Keeper { out, news, thread, .. } = move k
+    std.sync.Sink.close(out)
+    std.sync.Sink.release(move out)
+    std.sys.Thread.join(move thread)
+    let last = std.sync.Shared.with_mutex(news) { mut n => std.mem.take(mut n) }
+    std.sync.Shared.release_mutex(move news)
+    last
+}

@@ -1,0 +1,103 @@
+/// The window's side of a draft: knows what of the text is not on the disk yet, and when it is time. The app keeps one beside
+/// each text. It waits for nothing and needs no clock of its own: `now` is any clock that only goes up, in nanoseconds.
+namespace monacula.files
+
+@derive(Copy)
+pub struct Pace {
+    /// So long after the last key.
+    pub quiet: u64 = 1_000_000_000
+    /// While keys keep coming: so long after the first one. A second is left for the disk, so a kill costs at most 5.
+    pub most: u64 = 4_000_000_000
+}
+
+/// What has changed since the disk was told: bytes `[from, old_to)` of the old text are `[from, new_to)` of this one.
+@derive(Copy, Eq)
+struct Span { from: u64, old_to: u64, new_to: u64 }
+
+pub struct Guard {
+    pub key: str
+    header: Header
+    pace: Pace
+    /// The text as we know it.
+    rev: u64
+    /// Unsaved since, by the first and the last change. None: the disk has all, or has been told.
+    dirty: Option<(u64, u64)> = .None
+    span: Option<Span> = .None
+    /// The next one holds the whole text: there is no draft yet, or it cannot go on.
+    whole: bool = true
+    /// So many are under way to the disk.
+    busy: u64 = 0
+}
+
+/// For a text that is as in its file, or new and empty.
+fn Guard.new(key: str, header: Header, t: monacula.text.Text, pace: Pace) -> Guard { Guard { key: key.clone(), header: header.clone(), pace, rev: t.rev().n } }
+
+pub fn Guard.header(g: Guard) -> view Header { g.header }
+
+/// Something is not on the disk yet: neither in the file nor in a draft.
+pub fn Guard.is_open(g: Guard) -> bool { g.dirty.is_some() || g.busy > 0 }
+
+/// After each change of the text. A change that is not told here is not lost: then the whole text is written.
+pub fn Guard.changed(mut g: Guard, c: monacula.text.Change, now: u64) {
+    if c.rev.n == g.rev + 1 && !g.whole {
+        let s = g.span ?? Span { from: c.from, old_to: c.from, new_to: c.from }
+        g.span = .Some(s.with(c))
+    } else { g.whole = true }
+    g.rev = c.rev.n
+    g.touch(now)
+}
+
+fn Guard.touch(mut g: Guard, now: u64) { g.dirty = match g.dirty { .Some((first, _)) => .Some((first, now)), .None => .Some((now, now)) } }
+
+fn Span.with(s: Span, c: monacula.text.Change) -> Span {
+    let to = std.num.max(s.new_to, c.old_to)
+    Span { from: std.num.min(s.from, c.from), old_to: s.old_to + (to - s.new_to), new_to: to - (c.old_to - c.from) + (c.new_to - c.from) }
+}
+
+/// When it wants to be asked again. None: not before the next change.
+pub fn Guard.due(g: Guard) -> Option<u64> {
+    if g.busy > 0 { return .None }
+    let (first, last) = g.dirty?
+    .Some(std.num.min(first + g.pace.most, last + g.pace.quiet))
+}
+
+/// What the disk should be told now. `all`: whatever the time is, as before the app ends.
+fn Guard.next(mut g: Guard, t: monacula.text.Text, now: u64, all: bool) -> Option<Job> {
+    if t.rev().n != g.rev { g.whole = true; g.rev = t.rev().n; g.touch(now) }
+    if !all && !(g.due() is .Some(at) && at <= now) { return .None }
+    if g.dirty is .None { return .None }
+    let s = if g.whole { Span { from: 0, old_to: 0, new_to: t.len() } } else { g.span ?? Span { from: 0, old_to: 0, new_to: 0 } }
+    let bytes: Vec<u8> = Vec.with_capacity(s.new_to - s.from)
+    t.read(monacula.text.Range { from: s.from, to: s.new_to }, mut bytes)
+    let piece = if g.whole { Piece.Whole { header: g.header.clone(), text: move bytes } } else { Piece.Span { from: s.from, to: s.old_to, bytes: move bytes } }
+    g.dirty = .None
+    g.span = .None
+    g.whole = false
+    g.busy += 1
+    .Some(.Keep { key: g.key.clone(), rev: g.rev, piece: move piece })
+}
+
+/// First the draft, so that a save which takes long or fails costs nothing. Then the file.
+fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) -> (Option<Job>, Job) {
+    let first = g.next(t, now, true)
+    let bytes: Vec<u8> = Vec.with_capacity(t.len())
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut bytes)
+    // The save takes the draft away.
+    g.whole = true
+    (move first, .Save { key: g.key.clone(), rev: g.rev, text: move bytes, order: move order })
+}
+
+/// Each piece of news with the key of this guard.
+pub fn Guard.heard(mut g: Guard, n: News, now: u64) {
+    match n {
+        .Kept { long, .. } => { g.busy -= 1; if long { g.whole = true } }
+        .NotKept { .. } => { g.busy -= 1; g.whole = true; g.touch(now) }
+        .Saved { saved, path, form, rev, .. } => {
+            g.header = Header { path: .Some(path.clone()), form, was: .Some(saved.was.clone()) }
+            g.whole = true
+            // What was typed meanwhile may stand in a draft that still tells of the file before.
+            if g.rev != rev { g.touch(now) }
+        }
+        _ => ()
+    }
+}
