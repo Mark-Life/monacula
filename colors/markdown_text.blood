@@ -32,31 +32,29 @@ priv fn run_end(b: [u8], line: u64, from: u64) -> u64 {
     at
 }
 
-/// Searches to the end of the line cost rounds as well: some start at many places.
-@inline(always)
-priv fn charge(mut fuel: u32, bytes: u64) { fuel = fuel.saturating_sub((bytes / 16).to_u32()) }
-
 /// Past the run of backticks that is as long as that at `from`, or 0.
-priv fn code_end(b: [u8], line: u64, from: u64, mut fuel: u32) -> u64 {
-    let at = run_end(b, line, from)
-    let len = at - from
-    while true {
-        at = find_byte(b, line, at, '`')
-        if at >= line { break }
-        let to = run_end(b, line, at)
-        if to - at == len {
-            charge(mut fuel, to - from)
-            return to
-        }
+priv fn Markdown.code_end(mut s: Markdown, b: [u8], from: u64, mut fuel: u32) -> u64 {
+    let line = s.line
+    let start = run_end(b, line, from)
+    let len = start - from
+    if len <= 4 && start >= s.unpaired[len - 1] { return 0 }
+    let at = start
+    while fuel > 0 {
+        let run = find_byte(b, line, at, '`')
+        if run >= line { break }
+        let to = run_end(b, line, run)
+        charge(mut fuel, to - at)
+        if to - run == len { return to }
         at = to
     }
-    charge(mut fuel, line - from)
+    charge(mut fuel, line - at)
+    if len <= 4 { s.unpaired[len - 1] = start }
     0
 }
 
 priv fn Markdown.code(mut s: Markdown, b: [u8], mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
     let from = s.at
-    let to = code_end(b, s.line, from, mut fuel)
+    let to = s.code_end(b, from, mut fuel)
     s.at = if to > 0 { to } else { run_end(b, s.line, from) }
     pen.emit(b, if to > 0 { monacula.colors.kind.TEXT_LITERAL } else { monacula.colors.kind.NONE }, s.at, mut out)
     if from == s.miss.tick { s.miss.tick = find_byte(b, s.line, s.at, '`') }
@@ -166,10 +164,14 @@ priv fn Markdown.target(mut s: Markdown, b: [u8], close: u64, to: u64, mut pen: 
 priv fn Markdown.picture(mut s: Markdown, b: [u8], close: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
     let (from, line) = (s.at, s.line)
     if find_byte(b, close, from + 3, '[') < close || close + 1 >= line || b[close + 1] != '(' { return false }
-    let source = find_byte(b, line, close + 2, ')')
+    if close + 2 > s.paren { s.paren = find_byte(b, line, close + 2, ')') }
+    let source = s.paren
     if source + 2 >= line || b[source + 1] != ']' || b[source + 2] != '(' { return false }
     let to = find_byte(b, line, source + 3, ')')
-    if to >= line { return false }
+    if to >= line {
+        s.paren = line
+        return false
+    }
     pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, from + 1, mut out)
     pen.emit(b, monacula.colors.kind.NONE, from + 2, mut out)
     s.linked(b, from + 2, close, source, mut pen, mut out)
@@ -206,12 +208,14 @@ priv fn Markdown.emphasis_end(mut s: Markdown, b: [u8], c: u8, width: u64, open:
     if s.miss.widths & bit != 0 { return 0 }
     let at = open
     let tick = line
-    while true {
+    while fuel > 0 {
+        let start = at
         at = find4(b, line, at, c, '`', c, c)
+        charge(mut fuel, at - start)
         if at >= line { break }
         if b[at] == '`' {
             if tick == line { tick = at }
-            let to = code_end(b, line, at, mut fuel)
+            let to = s.code_end(b, at, mut fuel)
             at = if to > 0 { to } else { run_end(b, line, at) }
             continue
         }
@@ -221,13 +225,9 @@ priv fn Markdown.emphasis_end(mut s: Markdown, b: [u8], c: u8, width: u64, open:
         at += (at - slashes) & 1
         let to = at + width
         let closes = to <= run && (c != '~' || to == run) && !is_space(b[at - 1])
-        if closes && (c != '_' || to >= line || b[to] >= 128 || !is_alphanumeric(b[to])) {
-            charge(mut fuel, to - open)
-            return to
-        }
+        if closes && (c != '_' || to >= line || b[to] >= 128 || !is_alphanumeric(b[to])) { return to }
         at = run
     }
-    charge(mut fuel, line - open)
     s.miss.widths |= bit
     s.miss.from = open
     s.miss.tick = std.num.min(s.miss.tick, tick)

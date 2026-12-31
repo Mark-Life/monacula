@@ -1,7 +1,7 @@
 /// Markdown by hand against the translated lexer. See `hand_tests.blood`.
 namespace monacula.colors.by_hand
 
-const MARKDOWN: [str; 12] = [
+const MARKDOWN: [str; 13] = [
     "# A *b*\n  ## \n####### c\n#d\n>  > ### e `f`\n- # g\n"
     "- a\n* b **c**\n12) d\n1.e\n-\n+\tf\n- > - g\n    h\n---\n***\n"
     "| a | `b|c` | \\| |\n|---|:-:|\n~~d~~ ~e~ ~~~f~~~ ~~g~\n"
@@ -14,6 +14,7 @@ const MARKDOWN: [str; 12] = [
     "---\na: *b\n---\n*c*\n---\nd: e\n---\n"
     "a \u{a0}é *🎈* _é_a \r\n# b\r*c*\r\r\n<script>\nlet a = 1 // </script> *d*\n- <!-- e\n--> ```js\n"
     "<b> \r```\r\n*a*\n```\n> - \r~~~ js\n1\n"
+    "```ts\nhtml`a b\n\r```\n*c*\n```ts\ncss`a{\nb\r<i>\r```\r*d*\n```ts\nx = html`<b \n$${1} c='\r```\n"
 ]
 
 test "Markdown, cut at every byte" { assert equal(["markdown"], MARKDOWN) }
@@ -40,9 +41,26 @@ test "a line of text leaves no state, and a fence takes one" {
 }
 
 test "one long line that asks for the end of the line again and again" {
-    for part in ["*a ", "_`", "[a](b (", "` `` ", "<a:", "~~a~", "***a", "[!["] {
+    for part in ["*a ", "_`", "[a](b (", "` `` ", "<a:", "~~a~", "***a", "[![", "[![a](b)](c ", "\\` ``` ", "***a `b"] {
         let text = ""
         while text.len() < 60_000 { text.push(part) }
         assert same("markdown", std.bytes.of_str(text), 4096)
+    }
+    // Here every place needs a search of its own, up to the limit of rounds in long lines.
+    for part in ["*a \\` ", "\\``", "*a [b](`) ", "~~a \\`~ ", "[![a](b "] {
+        let text = ""
+        while text.len() < 900 { text.push(part) }
+        assert same("markdown", std.bytes.of_str(text), 300)
+    }
+}
+
+/// The translated lexer gives up both.
+test "searches that found nothing are not made again" {
+    let e = monacula.colors.Engine.new()
+    for part in ["[![a](b ", "\\``"] {
+        let text = ""
+        while text.len() < 1_000_000 { text.push(part) }
+        let _ = rows(mut e, "markdown", std.bytes.of_str(text), std.u64.MAX)
+        assert !e.gave_up() && e.effort() < 100
     }
 }
