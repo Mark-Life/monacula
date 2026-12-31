@@ -34,6 +34,7 @@ fn Look.high(l: Look) -> u64 { l.row().to_u64() }
 fn Rows.is_plain(r: Rows, t: monacula.text.Text, look: Look) -> bool { r.runs.rows() != t.lines() || r.rev != t.rev() || r.runs.guess != look.high() }
 
 /// Points of all rows.
+@inline
 fn Rows.height(r: Rows, t: monacula.text.Text, look: Look) -> u64 { if r.is_plain(t, look) { t.lines() * look.high() } else { r.runs.sum() } }
 
 /// Points of each row of a line.
@@ -46,8 +47,9 @@ fn Rows.high_of(r: Rows, l: monacula.text.Line, look: Look) -> u64 { if r.form =
 
 /// The row at a point. Past the last row: the last one.
 fn Rows.at(r: Rows, t: monacula.text.Text, look: Look, y: u64) -> RowAt {
-    let place = std.num.min(y, r.height(t, look) - 1)
-    let (line, top) = r.old_at(look, place, r.is_plain(t, look))
+    let (plain, row) = (r.is_plain(t, look), look.high())
+    let place = std.num.min(y, (if plain { t.lines() * row } else { r.runs.sum() }) - 1)
+    let (line, top) = if plain { (place / row, place / row * row) } else { r.runs.at(place) }
     let high = r.high(t, look, line)
     let k = (place - top) / high
     RowAt { line, k, top: top + k * high, high }
@@ -59,9 +61,10 @@ fn Rows.row(r: Rows, t: monacula.text.Text, look: Look, line: u64, k: u64) -> Ro
     RowAt { line, k, top: (if r.is_plain(t, look) { line * high } else { r.runs.above(line) }) + k * high, high }
 }
 
-/// The line at a point and the points above it. Not `plain`: also of a text that has changed already, as it was before.
-fn Rows.old_at(r: Rows, look: Look, y: u64, plain: bool) -> (u64, u64) {
-    if !plain && !r.runs.is_empty() { return r.runs.at(y) }
+/// The line at a point and the points above it, also of a text that has changed already: as it was before.
+@inline
+fn Rows.old_at(r: Rows, look: Look, y: u64) -> (u64, u64) {
+    if !r.runs.is_empty() { return r.runs.at(y) }
     let line = y / look.high()
     (line, line * look.high())
 }
@@ -205,6 +208,7 @@ fn Rows.measure(r: Rows, t: monacula.text.Text, lines: monacula.text.Range, rule
     let b: Vec<u8> = []
     let base = at
     let n = lines.from
+    let (from, each) = (lines.from, 0u64)
     while n < lines.to && left > 0 {
         // A long line can end behind the bytes that were read.
         if at - base > b.len() { b.clear(); base = at }
@@ -228,11 +232,13 @@ fn Rows.measure(r: Rows, t: monacula.text.Text, lines: monacula.text.Range, rule
             rows = rows_of(t, n, l, rulers, look, w)
             left = left.saturating_sub(3 * size)
         }
-        r.runs.add(mut list, 1, rows * (if r.form == .Even { high } else { r.high_of(t.line(n), look) }))
+        let points = rows * (if r.form == .Even { high } else { r.high_of(t.line(n), look) })
+        if points != each { r.runs.add(mut list, n - from, each); from = n; each = points }
         left = left.saturating_sub(size + 8)
         at = next
         n += 1
     }
+    r.runs.add(mut list, n - from, each)
     (move list, n, left)
 }
 
