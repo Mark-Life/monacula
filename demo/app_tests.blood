@@ -4,7 +4,7 @@ namespace monacula.demo.tests
 const FILE: str = "const a = 1\nconst b = `x\ny`\nfoo(2)\n"
 
 fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
-    monacula.demo.on(mut s, move m, mut cmds)
+    monacula.demo.on(mut s, move m, mut cmds) { _ => .None }
     move cmds
 }
 
@@ -35,7 +35,9 @@ test "click, type, undo and scroll reach the right pane" {
     assert text_of(s, monacula.demo.FILE) == FILE
 }
 
-fn press(mut s: monacula.demo.State, ch: u32, shift: bool) { s.event(monacula.demo.EDITOR, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift } }) }
+fn press(mut s: monacula.demo.State, ch: u32, shift: bool) { press_in(mut s, monacula.demo.EDITOR, ch, shift) }
+
+fn press_in(mut s: monacula.demo.State, i: u64, ch: u32, shift: bool) { s.event(i, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift } }) }
 
 test "Escape in the pane ends its search" {
     let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", std.bytes.of_str("a { b: c }\n"))
@@ -62,7 +64,7 @@ test "the keys for the theme, the size of the text, line numbers and the caret w
     assert s.theme.name == "Vitesse Light"
     let size = s.look.size_pt
     press(mut s, '=', false)
-    assert s.look.size_pt == size + 1.0 && s.needs_host == [.Measure]
+    assert s.look.size_pt == size + 1.0 && s.unmeasured
     press(mut s, '-', false)
     press(mut s, 'l', false)
     press(mut s, 'k', false)
@@ -100,6 +102,32 @@ test "search: live while typing, next and back, counted again after an edit, and
     s.event(ed, .Key { key: .Escape, mods: ui.Mods {} })
     let _ = s.color(ed)
     assert !s.blocks[ed].search.open && s.blocks[ed].search.find.count() == 0
+}
+
+/// A key, and what the clipboard has.
+fn paste(mut s: monacula.demo.State, i: u64) {
+    press_in(mut s, i, 'v', false)
+    s.settle(i) { x => if x == .Plain(.Paste) { .Some("tw\no") } else { .None } }
+}
+
+test "a paste goes into the open search, also in a file that is only read, then into the text again" {
+    let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", [])
+    for i in [monacula.demo.FILE, monacula.demo.EDITOR] {
+        let was = text_of(s, i)
+        press_in(mut s, i, 'f', false)
+        paste(mut s, i)
+        s.event(i, .Type("x"))
+        assert s.blocks[i].search.find.query().text == "tw ox" && text_of(s, i) == was
+        s.event(i, .Key { key: .Escape, mods: ui.Mods {} })
+    }
+    let (ed, was) = (monacula.demo.EDITOR, text_of(s, monacula.demo.EDITOR))
+    press(mut s, 'f', false)
+    s.event(ed, .Key { key: .Tab, mods: ui.Mods {} })
+    paste(mut s, ed)
+    assert s.blocks[ed].search.with == "tw o" && text_of(s, ed) == was
+    s.event(ed, .Key { key: .Escape, mods: ui.Mods {} })
+    paste(mut s, ed)
+    assert text_of(s, ed) != was
 }
 
 /// Rectangles on the screen.
@@ -259,8 +287,7 @@ test "Command, Shift and C copies with colors, and the pieces of two carets come
     let s = monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", std.bytes.of_str("a { b: c }\n"))
     s.event(monacula.demo.FILE, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
     s.event(monacula.demo.FILE, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true, shift: true } })
-    assert s.needs_host.is_empty()
-    let .Some(r) = std.mem.take(mut s.copied) else { assert false; return }
+    let .Some(.Colors(r)) = s.needs.try_pop() else { assert false; return }
     assert r.text == FILE && r.html.contains(">const </span>") && r.rtf.contains(" const }")
     press(mut s, 'a', false)
     s.pasted("one two\nthree four")
@@ -268,10 +295,10 @@ test "Command, Shift and C copies with colors, and the pieces of two carets come
     s.event(monacula.demo.EDITOR, .Do { act: .AddBelow, extend: false })
     s.event(monacula.demo.EDITOR, .Do { act: .WordRight, extend: true })
     press(mut s, 'c', false)
-    let plain = std.mem.take(mut s.needs_host)
+    let plain = std.mem.take(mut s.needs)
     press(mut s, 'c', true)
-    let .Some(two) = std.mem.take(mut s.copied) else { assert false; return }
-    assert plain == [.Copy(two.text.clone())] && two.text == "one\nthree"
+    let .Some(.Colors(two)) = s.needs.try_pop() else { assert false; return }
+    assert plain == [.Plain(.Copy(two.text.clone()))] && two.text == "one\nthree"
     s.event(monacula.demo.EDITOR, .Do { act: .LineEnd, extend: false })
     s.pasted(two.text)
     assert text_of(s, monacula.demo.EDITOR) == "one twoone\nthree fourthree"
@@ -287,4 +314,19 @@ test "Command and P: the next style for Blood, which stays through a change of t
     press(mut s, 't', false)
     assert s.theme.name == "Monacula Light" && s.theme.style(monacula.colors.BLOOD).name == "Compiler" && text_of(s, monacula.demo.EDITOR) == was
     assert s.heed(monacula.host.Wants { contrast: true }) && s.heed(monacula.host.Wants {}) && s.theme.style(monacula.colors.BLOOD).name == "Compiler"
+}
+
+test "copy, paste and letters of one moment keep their order" {
+    let (s, board) = (monacula.demo.State.new("a.ts", std.bytes.of_str(FILE), "b.css", []), "OLD")
+    for t in ["a", "x", "v", "-", "v", "-"] {
+        let cmds = ui.Cmds.new<monacula.demo.Msg>()
+        let e: monacula.view.Event = if t == "-" { .Type("-") } else { .Key { key: .Char { ch: std.text.decode_char(t, 0).c }, mods: ui.Mods { cmd: true } } }
+        if t == "x" { s.event(monacula.demo.EDITOR, .Type("one")); s.event(monacula.demo.EDITOR, .Do { act: .SelectAll, extend: false }) }
+        monacula.demo.on(mut s, .At(monacula.demo.EDITOR, move e), mut cmds) { x => match x {
+            .Plain(.Copy(text)) => { board = text.clone(); .None }
+            .Plain(.Paste) => .Some(board.clone())
+            _ => .None
+        } }
+    }
+    assert text_of(s, monacula.demo.EDITOR) == "one-one-"
 }
