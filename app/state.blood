@@ -8,6 +8,8 @@ pub enum Msg {
     Pick(u64, Does), PickStrip(u64, Does), Cancel(u64), Enter(u64), Step(u64, bool)
     /// The words of a field: that of the box, of the search, and of the replacement.
     Words(u64, str), Seek(u64, str), With(u64, str)
+    /// The same, with the path of the answer.
+    PickNamed(u64, Does, str)
 }
 
 /// Work for the loop.
@@ -18,6 +20,9 @@ pub enum Todo {
     AskOpen(u64), AskSave(u64)
     Save { id: u64, path: str, over: bool }
     Front(u64)
+    /// Other fonts for all windows.
+    Fonts
+    Install, Site
 }
 
 pub struct State {
@@ -48,6 +53,32 @@ pub struct State {
     awaited: Vec<str> = []
     /// Whose `~` it is.
     pub home: str = ""
+    pub settings: Settings = Settings {}
+    /// Where the settings and the list of recent files are. Empty: there is no place for them.
+    pub config: str = ""
+    pub recent: str = ""
+    pub memory: Memory = Memory {}
+    /// What of it is not on the disk yet, and what is on its way.
+    notes: Vec<Note> = []
+    noting: bool = false
+    /// Values for the settings that are not on the disk yet, and whether the file has to be read again. One question about them is on its way at a time.
+    sets: Vec<(str, str)> = []
+    reread: bool = false
+    setting: bool = false
+    /// What came when the settings were read last.
+    set_text: Result<Option<str>, str> = .Ok(.None)
+    /// The command line has named the theme.
+    pub fixed: bool = false
+    /// Points more than the settings say, until the end.
+    zoom: f64 = 0.0
+    /// The font that the windows have.
+    pub font: str = ""
+    openings: u64 = 0
+    /// The window in front, as it was last.
+    pub frame: Option<Frame> = .None
+    /// Files that a command in a terminal has asked for, and the number of its visit. `left`: what is done, and if it went well. Visit 0 is the command line of this program itself.
+    pub visits: Vec<(str, u64)> = []
+    pub left: Vec<(u64, bool)> = []
     priv next: u64 = FIRST
     priv working: bool = false
 }
@@ -72,17 +103,17 @@ pub fn State.put(mut s: State, move d: Doc) -> u64 {
     let takes = old is .Some(i) && (s.docs[i].is_blank() || (s.docs[i].loading && !d.loading && s.docs[i].path == d.path)) && !(d.is_blank())
     d.pane.read_aloud = s.wants.read_aloud
     d.pane.focused = true
+    d.wraps = s.settings.wraps(d.code.lang())
     s.waiting = false
     let id = if takes { s.front } else { let n = s.next; s.next += 1; n }
     d.id = id
     if takes && old is .Some(i) {
-        d.size = s.docs[i].size
-        d.turn = s.docs[i].turn + 1
+        d.sit_for(s.docs[i])
         s.let_go(i)
         s.docs[i] = move d
     } else { s.docs.push(move d) }
     s.front = id
-    if s.place(id) is .Some(i) { let look = s.look; s.docs[i].shown_indent = s.docs[i].indent(); fit(mut s.docs[i], look) }
+    if s.place(id) is .Some(i) { let look = s.look_at(i); s.docs[i].shown_indent = s.docs[i].indent(); fit(mut s.docs[i], look) }
     let _ = s.color(PATIENCE)
     id
 }
@@ -96,7 +127,11 @@ fn State.let_go(mut s: State, i: u64) {
 priv fn take_guard(mut d: Doc) -> Option<monacula.files.Guard> { d.guard.try_pop() }
 
 fn State.close(mut s: State, id: u64) {
-    if s.place(id) is .Some(i) { s.let_go(i); let _ = try s.docs.remove(i) }
+    if s.place(id) is .Some(i) {
+        for v in s.docs[i].visits { s.left.push((v, true)) }
+        s.let_go(i)
+        let _ = try s.docs.remove(i)
+    }
     if s.front == id && !s.docs.is_empty() { s.front = s.docs[s.docs.len() - 1].id }
 }
 
@@ -160,6 +195,9 @@ fn State.post(mut s: State) -> bool {
     true
 }
 
+/// How this text looks.
+fn State.look_at(s: State, i: u64) -> monacula.view.Look { s.docs[i].seen(s.look) }
+
 fn State.place(s: State, id: u64) -> Option<u64> {
     for i in 0..s.docs.len() { if s.docs[i].id == id { return .Some(i) } }
     .None
@@ -171,6 +209,7 @@ pub fn State.color(mut s: State, patience: u64) -> bool {
     let first = s.place(s.front) ?? 0
     for n in 0..s.docs.len() {
         let i = (first + n) % s.docs.len()
+        let look = s.docs[i].seen(look)
         while !work(mut s.docs[i], look, mut s.engine) { if std.perf.now_ns() > end { return false } }
     }
     true
@@ -188,15 +227,16 @@ pub fn State.set_look(mut s: State, now: monacula.view.Look) {
 }
 
 priv fn restyle(mut d: Doc, was: monacula.view.Look, now: monacula.view.Look) {
-    d.pane.restyle(d.code, was, now)
+    d.pane.restyle(d.code, d.seen(was), d.seen(now))
     if !d.compare.is_empty() { d.compare[0].restyle(now) }
 }
 
 /// Call when they may have changed. True if they have.
 pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
     if s.wants == now { return false }
-    if now.contrast && !s.wants.contrast { s.theme.sharpen(7.0) }
+    let dress = now.contrast != s.wants.contrast || now.light != s.wants.light
     s.wants = now
+    if dress { s.dress() }
     for i in 0..s.docs.len() { s.docs[i].pane.read_aloud = now.read_aloud }
     true
 }
@@ -247,7 +287,7 @@ priv fn settle(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) {
 }
 
 /// Bars come and go.
-priv fn fit(mut d: Doc, look: monacula.view.Look) {
+fn fit(mut d: Doc, look: monacula.view.Look) {
     let room = d.room()
     if room == d.fitted { return }
     d.fitted = room
@@ -268,19 +308,21 @@ priv fn pull(mut d: Doc, look: monacula.view.Look) {
 }
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
-    let look = s.look
     let sizing = m is .Size(_, _)
     let of: Option<u64> = match m {
-        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .Words(id, _) | .Seek(id, _) | .With(id, _) => .Some(id)
+        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .Words(id, _) | .Seek(id, _) | .With(id, _) | .PickNamed(id, _, _) => .Some(id)
         _ => .None
     }
     match move m {
         .Work => s.working = false
         .Quit => s.quit(std.perf.now_ns())
         .Asked => ()
+        // A menu of macOS works without a window too.
+        .Act(id, a) if s.place(id) is .None => { let _ = s.anywhere(id, a) }
         m => if of is .Some(id) && s.place(id) is .Some(i) { s.on_doc(i, move m) }
     }
     if of is .Some(id) && s.place(id) is .Some(i) {
+        let look = s.look_at(i)
         fit(mut s.docs[i], look)
         let front = id == s.front
         // The next key can be in the same batch.
@@ -296,7 +338,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
-    let (look, id) = (s.look, s.docs[i].id)
+    let (look, id) = (s.look_at(i), s.docs[i].id)
     match move m {
         .Size(_, w) => {
             // It comes to the front: look at the file at once.
@@ -349,20 +391,30 @@ fn Doc.escapes(d: Doc) -> Option<Do> { if !d.compare.is_empty() { .Some(.EndComp
 /// Escape makes one caret of many first.
 priv fn Doc.count(d: Doc) -> u64 { d.pane.count_carets() }
 
-priv fn State.on_box(mut s: State, i: u64, move m: Msg) {
+fn State.on_box(mut s: State, i: u64, move m: Msg) {
     if s.docs[i].box.is_empty() { return }
+    let path = ""
     let does: Option<Does> = match move m {
         .Words(_, words) => { type_on(mut s.docs[i].box[0], move words); return }
         .Step(_, up) => { step(mut s.docs[i].box[0], up); return }
         .Pick(_, x) => .Some(x)
-        .Enter(_) => { let x = s.docs[i].box[0].chosen(); if x is .None { return }; x }
+        .PickNamed(_, x, p) => { path = move p; .Some(x) }
+        .Enter(_) => {
+            // The answers are for other words still.
+            if s.docs[i].box[0].turn != s.docs[i].box[0].seen && s.docs[i].box[0].hunt > 0 { wait_for_hits(mut s.docs[i].box[0]); return }
+            let .Some((x, p)) = s.docs[i].box[0].chosen() else { return }
+            path = move p
+            .Some(x)
+        }
         _ => .Some(.Nothing)
     }
     let .Some(b) = s.docs[i].box.try_pop() else { return }
     aim(mut s.docs[i], .Text)
     // Saved under a new name first, then it closes.
     s.docs[i].closing = s.docs[i].closing && does is .Some(.SaveWords) && !b.words.is_empty()
-    if does is .Some(x) { s.does(i, x, b.path, b.words) }
+    if does is .Some(x) { s.does(i, x, if path.is_empty() { b.path } else { path }, b.words) }
 }
+
+priv fn wait_for_hits(mut b: Box) { b.eager = true }
 
 priv fn step(mut b: Box, up: bool) { b.step(up) }

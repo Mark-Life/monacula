@@ -1,0 +1,171 @@
+/// Files by a few letters of their names: the recent ones, then those of the folder or the git repository. On a thread of its own, one for each opening of the list.
+namespace monacula.app
+
+struct Hit { label: str, more: str, path: str }
+
+struct Found { turn: u64, hits: Vec<Hit>, done: bool }
+
+/// Must be ended with `end`.
+linear struct Hunt { opening: u64, words: std.sync.Sink<(u64, str)>, found: std.sync.Shared<std.sync.Mutex<Vec<Found>>>, thread: std.sys.Thread<()> }
+
+struct Hunting { near: str, home: str, recent: Vec<str>, words: std.sync.Channel<(u64, str)>, found: std.sync.Shared<std.sync.Mutex<Vec<Found>>> }
+
+/// No list has more files, and shows more of them.
+const FILES: u64 = 200_000
+const HITS: u64 = 50
+/// The first answer comes after so long, the next ones less and less often while the disk is read.
+priv const SLICE: u64 = 10_000_000
+
+/// `near`: a file. The files around it are looked through. None: the system gives no thread.
+fn Hunt.start(opening: u64, near: str, home: str, recent: Vec<str>) -> Option<Hunt> needs { std.sys.Threads, std.sys.Fs } {
+    let line = std.sync.Channel.unbounded<(u64, str)>()
+    let (words, found) = (line.sink(), std.sync.Shared.new_mutex<Vec<Found>>([]))
+    let w = Hunting { near: near.clone(), home: home.clone(), recent: recent.clone(), words: move line, found: found.share() }
+    match move std.sys.Thread.spawn(move w, std.sys.Thread.Options {}, { move w => hunt_all(move w) }) {
+        .Ok(thread) => .Some(Hunt { opening, words: move words, found: move found, thread: move thread })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            arg.release()
+            std.sync.Sink.release(move words)
+            std.sync.Shared.release_mutex(move found)
+            .None
+        }
+    }
+}
+
+fn Hunting.release(move w: Hunting) {
+    let Hunting { words, found, .. } = move w
+    std.sync.Channel.release(move words)
+    std.sync.Shared.release_mutex(move found)
+}
+
+fn Hunt.look(h: Hunt, turn: u64, words: str) { let _ = h.words.send((turn, words.clone())) }
+
+fn Hunt.found(h: Hunt) -> Option<Found> { std.sync.Shared.with_mutex(h.found) { mut f => f.try_pop() } }
+
+/// Waits for nothing: the thread ends soon, or when its disk answers.
+fn Hunt.end(move h: Hunt) -> std.sys.Thread<()> {
+    let Hunt { words, found, thread, .. } = move h
+    words.close()
+    std.sync.Sink.release(move words)
+    std.sync.Shared.release_mutex(move found)
+    move thread
+}
+
+/// The repository that the file is in, else its folder. One that holds home or more is no project.
+fn root_of(near: str, home: str) -> str needs { std.sys.Fs } {
+    let folder = parent(near) ?? return ""
+    let at = folder.clone()
+    loop {
+        if is_wide(at, home) { return folder }
+        if std.sys.Fs.exists(join(at, ".git")) catch { _ => false } { return at }
+        at = parent(at) ?? return folder
+    }
+}
+
+fn parent(path: str) -> Option<str> { match try std.path.parent_in(std.path.host_flavor(), path) { .Ok(p) => if p.is_empty() || p == path { .None } else { .Some(p) }, .Err(_) => .None } }
+
+fn join(folder: str, name: str) -> str { let sep = if std.os.windows() { "\\" } else { "/" }; if folder.ends_with(sep) { "$folder$name" } else { "$folder$sep$name" } }
+
+/// `walk` writes `/` on each system.
+fn native(path: str) -> str { if std.os.windows() { path.replace("/", "\\") } else { path.clone() } }
+
+/// Home, or a folder that home is in: its files are looked at, but not all below it.
+fn is_wide(folder: str, home: str) -> bool { folder.len() < 4 || (!home.is_empty() && join(home, "").starts_with(join(folder, ""))) }
+
+struct Heap { root: str, home: str, recent: Vec<str>, lines: Vec<str> }
+
+priv fn hunt_all(move w: Hunting) needs { std.sys.Fs } {
+    let (turn, words) = (0u64, "")
+    match try w.words.recv() { .Ok(x) => { turn = x.0; words = x.1.clone() }, .Err(_) => { w.release(); return } }
+    // Before the disk is asked for the first time.
+    let h = Heap { root: "", home: w.home.clone(), recent: w.recent.clone(), lines: [] }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    post(w.found, Found { turn, hits: h.hits(mut matcher, words), done: false })
+    h.root = root_of(w.near, w.home)
+    let o = walk.Options { roots: [std.path.OsPath.from_str(h.root)], hidden: true, max_depth: if is_wide(h.root, h.home) { .Some(1) } else { .None } }
+    let way = walk.Walk.new(move o)
+    // `told`: all is read, and the answers for all of it are out.
+    let (done, told, slice) = (h.root.is_empty(), false, SLICE)
+    loop {
+        let (end, before) = (std.perf.now_ns() + slice, h.lines.len())
+        while !done && std.perf.now_ns() < end {
+            for _ in 0..64u64 {
+                let .Some(e) = way.next() else { done = true; break }
+                if e.kind != .Dir { h.lines.push(native(e.rel.to_str_lossy())) }
+            }
+            done = done || h.lines.len() >= FILES
+        }
+        let fresh = false
+        if told { match try w.words.recv() { .Ok(x) => { turn = x.0; words = x.1.clone(); fresh = true }, .Err(_) => break } }
+        let ended = false
+        loop { match w.words.try_recv() { .Ok(x) => { turn = x.0; words = x.1.clone(); fresh = true }, .Err(e) => { ended = e == .Closed; break } } }
+        if ended { break }
+        if !fresh && before == h.lines.len() && !done { continue }
+        let from = std.perf.now_ns()
+        post(w.found, Found { turn, hits: h.hits(mut matcher, words), done })
+        told = done
+        slice = std.num.max(slice, 4 * (std.perf.now_ns() - from))
+    }
+    w.release()
+}
+
+priv fn post(to: std.sync.Shared<std.sync.Mutex<Vec<Found>>>, f: Found) { std.sync.Shared.with_mutex(to) { mut all => { all.clear(); all.push(f.clone()) } } }
+
+/// The best ones first. A name that fits is worth more than a folder that fits, and more again when the file is a recent one.
+fn Heap.hits(h: Heap, mut m: fuzzy.Matcher, words: str) -> Vec<Hit> {
+    let asked = match split_spot(words) { .Some((name, _)) => name.clone(), .None => words.trim().clone() }
+    if asked.is_empty() { return h.recent.map({ p => h.hit(p) }) }
+    let shown = h.recent.map({ p => h.short(p) })
+    let all: Vec<(i64, str)> = []
+    for r in m.rank_lines(asked, shown, HITS, .Fuzzy) { all.push((r.score + 1 + 2 * in_name(mut m, asked, shown[r.index]), h.recent[r.index].clone())) }
+    for r in m.rank_lines(asked, h.lines, 4 * HITS, .Fuzzy) {
+        let path = join(h.root, h.lines[r.index])
+        if !h.recent.contains(path) { all.push((r.score + in_name(mut m, asked, h.lines[r.index]), path)) }
+    }
+    all.sort_by({ a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.len().cmp(b.1.len()) } })
+    let out: Vec<Hit> = []
+    for x in all { if out.len() < HITS { out.push(h.hit(x.1)) } }
+    out
+}
+
+priv fn in_name(mut m: fuzzy.Matcher, words: str, line: str) -> i64 { if m.score_only(std.bytes.of_str(words), std.bytes.of_str(name_in(line))) is .Some(_) { 24 } else { 0 } }
+
+/// Without the folder that all others are in, or with `~`.
+priv fn Heap.short(h: Heap, path: str) -> str {
+    let base = join(h.root, "")
+    if !h.root.is_empty() && path.starts_with(base) { return path[base.len()..path.len()].clone() }
+    if !h.home.is_empty() && path.starts_with(join(h.home, "")) { "~${path[h.home.len()..path.len()]}" } else { path.clone() }
+}
+
+priv fn Heap.hit(h: Heap, path: str) -> Hit { Hit { label: name_in(path), more: parent(h.short(path)) ?? "", path: path.clone() } }
+
+/// Once a turn: the list of files that is open gets its thread, its words go there, and its answers come back. True when a window shows it.
+fn State.hunts(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs } {
+    let open: Option<u64> = .None
+    for i in 0..s.docs.len() { if !s.docs[i].box.is_empty() && s.docs[i].box[0].hunt > 0 && (open is .None || s.docs[i].id == s.front) { open = .Some(i) } }
+    let opening = match open { .Some(i) => s.docs[i].box[0].hunt, .None => 0u64 }
+    if x.hunt is .Some(h) && h.opening != opening { match move std.mem.replace(mut x.hunt, .None) { .Some(h) => x.over.push_linear(h.end()), .None => () } }
+    let .Some(i) = open else { return false }
+    if x.hunt is .None {
+        let near = if s.docs[i].path.is_empty() && !s.memory.files.is_empty() { s.memory.files[0].clone() } else { s.docs[i].path.clone() }
+        let recent = s.memory.files.filter({ f => f != s.docs[i].path })
+        x.told = 0
+        match move std.mem.replace(mut x.hunt, Hunt.start(opening, near, s.home, recent)) { .Some(h) => x.over.push_linear(h.end()), .None => () }
+    }
+    let b = s.docs[i].box[0].clone()
+    let .Some(h) = x.hunt else { return false }
+    if x.told != b.turn { x.told = b.turn; h.look(b.turn, b.words); s.stirred = now }
+    let .Some(f) = h.found() else { return false }
+    if f.turn != b.turn { return false }
+    take_hits(mut s.docs[i].box[0], f)
+    // Enter was faster than the disk.
+    if b.eager && (f.done || !f.hits.is_empty()) { let id = s.docs[i].id; s.on_box(i, .Enter(id)) }
+    true
+}
+
+priv fn take_hits(mut b: Box, f: Found) {
+    b.seen = f.turn
+    b.whole = f.done
+    b.picks = f.hits.map({ h => Pick { label: h.label.clone(), more: h.more.clone(), path: h.path.clone(), does: .File } })
+}

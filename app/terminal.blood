@@ -1,0 +1,32 @@
+/// The command `monacula` for a terminal on macOS: a link to the small program in the app (mac/monacula.c), made only when the user asks for it.
+namespace monacula.app
+
+const HELPER: str = "/Contents/Helpers/monacula"
+
+/// Into `folder`, or the first of the usual ones that this user can write. Gives if it worked, and words for the user.
+fn put_command(bundle: str, folder: str, home: str) -> (bool, str) needs { std.sys.Fs, Rights } {
+    if bundle.is_empty() { return (false, "Only the app in its folder $NAME.app has this command.") }
+    let goal = "$bundle$HELPER"
+    let own = join(home, ".local/bin")
+    let to = folder.clone()
+    for f in ["/opt/homebrew/bin", "/usr/local/bin"] { if to.is_empty() && Rights.may_write(f) { to = f.clone() } }
+    if to.is_empty() { to = own.clone() }
+    let link = join(to, COMMAND)
+    let _ = try { std.sys.Fs.make_dir_all(to)? }
+    // Never over a file of somebody else. A link to an app of before is ours.
+    let old = std.sys.Fs.read_link(link) catch { _ => "" }
+    if old.is_empty() && (std.sys.Fs.exists(link) catch { _ => false }) || !old.is_empty() && !old.ends_with(HELPER) { return (false, "There is another $COMMAND in $to, so nothing is changed.") }
+    if old != goal {
+        // The new one takes the name of the old one: there is always one.
+        let _ = try { std.sys.Fs.remove("$link.new")? }
+        let done = match try { std.sys.Fs.symlink(goal, "$link.new")?; std.sys.Fs.rename("$link.new", link)? } { .Ok(_) => true, .Err(_) => false }
+        if !done { return (false, "There is no right to write into $to.") }
+    }
+    (true, "Type $COMMAND in a terminal now. It is in $to${if to == own { ": if the terminal does not find it, that folder is missing in its PATH" } else { "" }}.")
+}
+
+fn bundle() -> str needs { Dress } {
+    let b = Vec.filled<u8>(PATH_ROOM, 0)
+    let n = Dress.bundle(mut b.items.slice_mut(0, PATH_ROOM))
+    std.text.from_utf8_lossy(b.view_of()[0..n])
+}

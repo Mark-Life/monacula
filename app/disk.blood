@@ -10,13 +10,24 @@ pub shareable service Rights {
 
 pub enum Ask {
     /// `path` as it was given; `NAME:12` and `NAME:12:5` too. `encoding`: picked by the user.
-    Open { path: str, encoding: Option<monacula.files.Encoding> = .None }
+    /// `born`: what a file gets that is not there yet. Empty: it is not made.
+    Open { path: str, encoding: Option<monacula.files.Encoding> = .None, born: str = "" }
+    /// Files of the app itself: see `own.blood`.
+    /// `values`: names and what they get.
+    Settings { path: str, values: Vec<(str, str)> }
+    Note { path: str, notes: Vec<Note> }
+    Install { bundle: str, home: str }
     Look { id: u64, turn: u64, was: monacula.files.Was, form: monacula.files.Form }
 }
 
 pub enum Answer {
     Opened { asked: str, path: str, spot: Option<Spot>, file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool }
     Looked { id: u64, turn: u64, was: monacula.files.Was, now: Result<Seen, monacula.files.Trouble> }
+    /// None: there is no such file. The error is in words. `chosen`: the question had values.
+    Settings { text: Result<Option<str>, str>, chosen: bool }
+    /// None: the list cannot be read.
+    Noted(Option<Memory>)
+    Installed(str)
 }
 
 pub enum Seen { Same, Gone, Changed(monacula.files.Opened) }
@@ -58,7 +69,13 @@ pub fn Disk.close(move d: Disk) {
 
 fn Ask.answer(move q: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights } {
     match move q {
-        .Open { path, encoding } => open(path, encoding)
+        .Open { path, encoding, born } => {
+            if !born.is_empty() && read_own(path) is .Ok(.None) { let _ = try { put_text(path, born)? } }
+            open(path, encoding)
+        }
+        .Settings { path, values } => .Settings { text: set_all(path, values), chosen: !values.is_empty() }
+        .Install { bundle, home } => .Installed(put_command(bundle, "", home).1)
+        .Note { path, notes } => .Noted(note_all(path, notes))
         .Look { id, turn, was, form } => { let now = seen(mut was, form); .Looked { id, turn, was: move was, now: move now } }
     }
 }
@@ -79,10 +96,14 @@ priv fn seen(mut was: monacula.files.Was, form: monacula.files.Form) -> Result<S
 fn open(asked: str, encoding: Option<monacula.files.Encoding>) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights } {
     let wish = monacula.files.Wish { encoding }
     let (path, spot, file) = (asked.clone(), Option<Spot>.None, monacula.files.open(asked, wish))
-    // A file may be called `a:12`, but not on Windows: its whole name comes first.
-    if (std.os.windows() || file is .Err(.Missing)) && split_spot(asked) is .Some((name, at)) {
-        let second = monacula.files.open(name, wish)
-        if !(second is .Err(.Missing)) { path = name.clone(); spot = .Some(at); file = move second }
+    // A file may be called `a:12`, but not on Windows: the longest name that is there counts.
+    let ways: Vec<(str, Spot)> = []
+    if !std.os.windows() && number_at_end(asked) is .Some((name, line)) { ways.push((name.clone(), Spot { line })) }
+    if split_spot(asked) is .Some(w) { ways.push(w) }
+    for w in ways {
+        if spot is .Some(_) || !(std.os.windows() || file is .Err(.Missing)) { break }
+        let second = monacula.files.open(w.0, wish)
+        if !(second is .Err(.Missing)) { path = w.0.clone(); spot = .Some(w.1); file = move second }
     }
     let whole = std.sys.Fs.resolve(path) catch { _ => path.clone() }
     let writable = file is .Ok(_) && Rights.may_write(whole)

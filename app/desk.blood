@@ -1,0 +1,152 @@
+/// What only macOS has: the menu bar, windows with the icon of their file and their old place, and the door for the terminal. Elsewhere all of it does nothing.
+namespace monacula.app
+
+pub extern service Menus {
+    fn add(menu: u64, label: [u8], key: u64, mods: u64, gap: u64, tag: u64) = "menu_add";
+    fn show() = "menu_show";
+    fn state(can: u64, alone: u64, marks: u64, front: u64) = "menu_state";
+    fn recent(paths: [u8]) = "menu_recent";
+    fn next() -> u64 = "menu_next";
+    fn site(url: [u8]) = "menu_site";
+}
+
+pub extern service Dress {
+    fn window(host: u64, path: [u8], changed: u64) = "dress_window";
+    fn frame(host: u64, mut into: [f64]) -> u64 = "dress_frame";
+    fn place(mut frame: [f64], beside: u64) -> u64 = "dress_place";
+    fn bundle(mut into: [u8]) -> u64 = "dress_bundle";
+}
+
+pub extern service Door {
+    fn open(path: [u8]) = "door_open";
+    fn next(mut into: [u8], mut visit: [u64]) -> u64 = "door_next";
+    fn leave(visit: u64, good: u64) = "door_leave";
+    fn close() = "door_close";
+}
+
+const SITE: str = "https://github.com/Mark-Life/monacula"
+
+/// What the system knows already.
+struct Desk { menu: bool = false, recent: Vec<str> = [], worn: Vec<(u64, str, bool)> = [] }
+
+/// Behind the first frame, so that the start does not wait for it.
+fn Desk.show_menu(mut k: Desk) needs { Menus } {
+    if k.menu { return }
+    k.menu = true
+    for i in 0..COMMANDS.len {
+        let c = COMMANDS[i]
+        if c.act == .Quit { continue }
+        let (key, mods) = match c.act.key(.Mac) { .Some(x) => (code_of(x.0), bits_of(x.1)), .None => (0u64, 0u64) }
+        Menus.add(match c.menu { .App => 0, .File => 1, .Recent => 2, .Edit => 3, .Find => 4, .View => 5, .Theme => 6, .Help => 8 }, std.bytes.of_str(c.label), key, mods, if c.gap { 1 } else { 0 }, i + 1)
+    }
+    Menus.show()
+}
+
+/// As AppKit counts keys without a letter.
+fn code_of(k: ui.KeyIn) -> u64 {
+    match k { .Char { ch } => ch.to_u64(), .Up => 0xF700, .Down => 0xF701, .Left => 0xF702, .Right => 0xF703, .F { n } => 0xF703 + n.to_u64(), .Backspace => 8, .Delete => 0xF728, _ => 0 }
+}
+
+fn bits_of(m: ui.Mods) -> u64 { (if m.cmd { 1 } else { 0 }) + (if m.shift { 2 } else { 0 }) + (if m.opt { 4 } else { 0 }) + (if m.ctrl { 8 } else { 0 }) }
+
+/// Once a turn: tells the menus and the terminals what has changed. `front`: the window of the text in front.
+fn Desk.tell(mut k: Desk, mut s: State, front: u64) needs { Menus, Door } {
+    let (can, alone, marks) = (0u64, 0u64, 0u64)
+    for i in 0..COMMANDS.len {
+        let (a, bit) = (COMMANDS[i].act, 1u64 << i)
+        if s.can(a) { can |= bit }
+        if s.can_alone(a) is .Some(true) { alone |= bit }
+        if s.is_on(a) { marks |= bit }
+    }
+    Menus.state(can, alone, marks, front)
+    if s.memory.files != k.recent {
+        k.recent = s.memory.files.clone()
+        let all = ""
+        for f in k.recent { all = "$all$f\0" }
+        Menus.recent(std.bytes.of_str(all))
+    }
+    std.mem.take(mut s.left).drain_with() { move x => Door.leave(x.0, if x.1 { 1 } else { 0 }) }
+}
+
+/// The icon and the dot of each window.
+fn Desk.dress(mut k: Desk, s: State, r: ui.app.Runner<u64, Msg>) needs { Dress } {
+    let now: Vec<(u64, str, bool)> = []
+    for d in s.docs {
+        if !r.is_open(d.id) { continue }
+        let look = (d.id, d.path.clone(), d.changed)
+        if !k.worn.contains(look) { Dress.window(r.window_handle(d.id), std.bytes.of_str(d.path), if d.changed { 1 } else { 0 }) }
+        now.push(move look)
+    }
+    k.worn = move now
+}
+
+/// Where the windows are, so that the next one opens beside them, also after another start.
+fn State.see_frame(mut s: State, r: ui.app.Runner<u64, Msg>) needs { Dress } {
+    let .Some(i) = s.place(s.front) else { return }
+    if !r.is_open(s.front) { return }
+    let f: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    if std.os.target_os() != 1 { s.frame = .Some(Frame { w: s.docs[i].size.w.to_f64(), h: s.docs[i].size.h.to_f64() }) } else if Dress.frame(r.window_handle(s.front), mut f) == 1 { s.frame = .Some(Frame { w: f[0], h: f[1], x: f[2], y: f[3] }) }
+}
+
+/// The place of the first window, before anybody knows what is in it.
+fn State.first_frame(s: State) -> Frame needs { Dress } {
+    let f = s.memory.frame ?? Frame { w: SIZE.w.to_f64(), h: SIZE.h.to_f64() }
+    // `x` and `y` that are both 0 say that there is no place.
+    if f.x == 0.0 && f.y == 0.0 { f } else { put_beside(f, false) }
+}
+
+priv fn put_beside(f: Frame, beside: bool) -> Frame needs { Dress } {
+    let x: [f64; 4] = [f.w, f.h, f.x, f.y]
+    if Dress.place(mut x, if beside { 1 } else { 0 }) == 1 { Frame { w: x[0], h: x[1], x: x[2], y: x[3] } } else { Frame { w: f.w, h: f.h } }
+}
+
+/// Before their windows are made. `open`: there are windows already.
+fn State.place_new(mut s: State, first: Frame, open: bool) needs { Dress } {
+    let (last, beside) = (if open { s.frame ?? first } else { first }, open)
+    for i in 0..s.docs.len() {
+        if s.docs[i].placed { continue }
+        s.docs[i].placed = true
+        s.docs[i].born = if s.docs[i].id == FIRST { first } else if beside { put_beside(last, true) } else if s.frame is .Some(f) { put_beside(f, false) } else { first }
+        last = s.docs[i].born
+        beside = true
+        s.docs[i].size = ui.Size { w: last.w.to_f32(), h: last.h.to_f32() }
+        let look = s.look_at(i)
+        fit(mut s.docs[i], look)
+    }
+}
+
+/// What the user picked in the menu bar, and what came from a terminal.
+fn State.take_picks(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, Menus, Door } {
+    loop {
+        let n = Menus.next()
+        if n == 0 { break }
+        if n > 1000 { if n - 1001 < s.memory.files.len() { s.ask_open(s.memory.files[n - 1001]) }; continue }
+        let (id, a) = (s.front, COMMANDS[n - 1].act)
+        if r.is_open(id) { r.send(mut s, id, .Act(id, a), { mut s, move m, mut c => on(mut s, move m, mut c) }); r.invalidate_all() } else { let _ = s.anywhere(id, a) }
+    }
+    let (b, visit): (Vec<u8>, [u64; 1]) = ([], [0])
+    loop {
+        let n = Door.next(mut b.items.slice_mut(0, b.len()), mut visit)
+        if n == 0 { return }
+        if n > b.len() { b = Vec.filled<u8>(n, 0); continue }
+        let rest = b.view_of()[1..n]
+        if b[0] == 'f' {
+            let path = std.text.from_utf8_lossy(rest)
+            if visit[0] > 0 { s.visits.push((path.clone(), visit[0])) }
+            s.ask_open(path)
+        } else {
+            let d = Doc.of_pipe(s.look, rest.to_vec())
+            if visit[0] > 0 { d.visits.push(visit[0]) }
+            let _ = s.put(move d)
+        }
+    }
+}
+
+/// The app ends: what is in its file is done. A text that is only in a draft leaves its command waiting, and that ends with an error.
+fn State.say_goodbye(s: State) needs { Door } {
+    for d in s.docs { if !d.changed { for v in d.visits { Door.leave(v, 1) } } }
+    Door.close()
+}
+
+/// `--wait` on this command line: is there a text of it that is not in its file, or was never read?
+fn State.left_open(s: State) -> bool { s.docs.any({ d => d.changed && d.visits.contains(0) }) || s.visits.any({ v => v.1 == 0 }) || s.left.any({ x => x.0 == 0 && !x.1 }) }

@@ -1,0 +1,36 @@
+/// The file of the settings: what is right, what is wrong, and one value changed in it.
+namespace monacula.app
+
+fn why(text: str) -> str { match Settings.read(text) { .Ok(_) => "", .Err(w) => w.clone() } }
+
+test "a new file has the usual values, and each name may be missing" {
+    assert Settings.read(Settings.fresh()) == .Ok(Settings {}) && Settings.read("{}") == .Ok(Settings {})
+    assert Settings.read(" \n") == .Ok(Settings {}) && Settings.read("\u{feff}{ \"tab\": 2 }") == .Ok(Settings { tab: 2 })
+    assert Settings.read("{ \"size\": 14, \"dark\": \"dracula\" }") == .Ok(Settings { size: 14.0, dark: "dracula" })
+}
+
+test "a mistake is told in short words" {
+    assert why("{\n  \"size\": 14\n  \"tab\": 2\n}").starts_with("Line 3 is no JSON") && why("{").contains("is no JSON")
+    assert why("{ \"sise\": 14 }").contains("\"sise\"") && why("{\n\"tab\": \"two\" }").contains("\"tab\"")
+    for (text, name) in [("{\"size\": 3}", "size"), ("{\"theme\": \"blue\"}", "theme"), ("{\"dark\": \"no-such\"}", "no-such"), ("{\"blood\": \"x\"}", "vs-code"), ("{\"wrap\": \"\"}", "wrap"), ("{\"tab\": 0}", "tab")] { assert why(text).contains(name) }
+}
+
+test "one value changes, the rest of the file stays as it is" {
+    assert with_value("{ \"dark\":  \"dark\", \"size\": 13 }\n", "dark", "dracula") == .Some("{ \"dark\":  \"dracula\", \"size\": 13 }\n")
+    for text in ["", "\u{feff}{ \"tab\": 2 }", "{}", "{\n}\n", "{ \"size\": 13 }", Settings.fresh()] {
+        let new = with_value(text, "light", "github-light") ?? ""
+        let want = match Settings.read(text) { .Ok(s) => { let x = s.clone(); x.light = "github-light"; move x }, .Err(_) => Settings {} }
+        assert Settings.read(new) == .Ok(move want)
+    }
+    assert with_value("{ \"size\": ", "dark", "x") is .None
+}
+
+test "the theme follows the system, unless the user says dark or light" {
+    let s = Settings { dark: "dracula", light: "github-light" }
+    assert s.paint(true).name == "Dracula" && !s.paint(false).dark
+    s.theme = "light"
+    assert !s.paint(true).dark
+    s.blood = "compiler"
+    assert s.paint(true).style(monacula.colors.BLOOD).name == "Compiler"
+    assert s.wraps(monacula.colors.PLAIN) && !s.wraps(monacula.colors.BLOOD)
+}

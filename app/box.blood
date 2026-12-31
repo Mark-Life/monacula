@@ -12,9 +12,19 @@ pub struct Box {
     pub enter: Does = .Nothing
     /// The file that it is about.
     pub path: str = ""
+    /// Which opening of the list of files this is. 0: it is another box. Its answers come from `Hunt`.
+    pub hunt: u64 = 0
+    /// Goes up with the words. `seen`: the answers are for these.
+    pub turn: u64 = 0
+    pub seen: u64 = 0
+    /// All files are read.
+    pub whole: bool = false
+    /// Enter came before the answers for the last words: take the first one then.
+    eager: bool = false
 }
 
-pub struct Pick { pub label: str, pub does: Does = .Nothing }
+/// `more`: weak words behind, such as the key or the folder. `path`: the file, or the name of a theme.
+pub struct Pick { pub label: str, pub does: Does = .Nothing, pub more: str = "", pub path: str = "" }
 
 @derive(Copy, Eq)
 pub enum Does {
@@ -35,6 +45,10 @@ pub enum Does {
     End(monacula.files.Ending)
     Indent(Option<monacula.editor.Indent>)
     QuitAnyway
+    /// The theme, the style of Blood code or the file in `Pick.path`.
+    Theme
+    Style
+    File
     Act(Do)
 }
 
@@ -43,6 +57,7 @@ const ROWS: u64 = 12
 
 /// The places of the answers that fit the words.
 pub fn Box.fits(b: Box) -> Vec<u64> {
+    if b.hunt > 0 { let all: Vec<u64> = []; for i in 0..b.picks.len() { all.push(i) }; return all }
     let out: Vec<u64> = []
     let low = if b.enter == .Nothing { std.text.ascii_lower_str(b.words).clone() } else { "" }
     for i in 0..b.picks.len() { if std.text.ascii_lower_str(b.picks[i].label).contains(low) { out.push(i) } }
@@ -55,18 +70,18 @@ fn Box.shown(b: Box, count: u64) -> (u64, u64) {
     (from, std.num.min(from + ROWS, count))
 }
 
-fn Box.type_on(mut b: Box, move words: str) { b.words = move words; b.at = 0 }
+fn Box.type_on(mut b: Box, move words: str) { b.words = move words; b.at = 0; b.turn += 1; b.eager = false }
 
 fn Box.step(mut b: Box, up: bool) {
     let n = b.fits().len()
     if n > 0 { b.at = (b.at + (if up { n - 1 } else { 1 })) % n }
 }
 
-/// What Enter does. None: nothing fits, so the box stays.
-fn Box.chosen(b: Box) -> Option<Does> {
-    if b.enter != .Nothing { return .Some(b.enter) }
+/// What Enter does, and the path of the answer. None: nothing fits, so the box stays.
+fn Box.chosen(b: Box) -> Option<(Does, str)> {
+    if b.enter != .Nothing { return .Some((b.enter, "")) }
     let list = b.fits()
-    if b.at < list.len() { .Some(b.picks[list[b.at]].does) } else { .None }
+    if b.at < list.len() { .Some((b.picks[list[b.at]].does, b.picks[list[b.at]].path.clone())) } else { .None }
 }
 
 fn cancel() -> Pick { Pick { label: "Cancel" } }
@@ -113,6 +128,21 @@ fn listed(names: [str]) -> str {
 fn pick_lang(now: monacula.colors.Lang) -> Box {
     let b = Box { title: "Language: ${now.name()}", label: "Name" }
     for name in monacula.colors.gen.LANGS { if monacula.colors.Lang.named(name) is .Some(l) { b.picks.push(Pick { label: name.clone(), does: .Lang(l) }) } }
+    b
+}
+
+fn pick_file(opening: u64) -> Box { Box { title: "Open a file", label: "Letters of its name", hunt: opening, turn: 1 } }
+
+fn State.pick_theme(s: State) -> Box {
+    let b = Box { title: "Theme while it is ${if s.theme.dark { "dark" } else { "light" }}", label: "Name" }
+    for name in ["dark", "light"] { b.picks.push(Pick { label: name.clone(), path: name.clone(), does: .Theme }) }
+    for name in monacula.themes.IDS { b.picks.push(Pick { label: name.clone(), path: name.clone(), does: .Theme }) }
+    b
+}
+
+fn State.pick_style(s: State) -> Box {
+    let b = Box { title: "Style of Blood code: ${s.settings.blood}" }
+    for x in monacula.colors.Style.for_blood() { b.picks.push(Pick { label: x.name.clone(), path: slug(x.name), does: .Style }) }
     b
 }
 

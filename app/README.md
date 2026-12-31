@@ -5,41 +5,70 @@ A light native text editor on the packages of this repo. One window for each fil
 ![A file in the app](../docs/app.png)
 
 ```sh
-blood build monacula.app.main -o .deps/monacula
+blood build monacula.app.main -o .deps/monacula    # Blood 0.0.28
 .deps/monacula FILE...                 # no file: an empty text
 .deps/monacula FILE:12:5               # line 12, column 5
+.deps/monacula -                       # what a pipe gives
 .deps/monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood
 .deps/monacula --shot PNG FILE         # a picture, no window
 ```
 
 - **Quit asks nothing.** Unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
+- **Quick open** finds recent files, then the files of the git root, or of the folder when there is none.
+- **The list of commands** has all that the app can do now, each with its key.
 - **The status bar** shows line, language, encoding, line breaks and indent. A click changes them.
-- Files up to 1 GB. No pipes, no devices.
+- Files up to 1 GB. No devices.
 
 | | macOS | Linux, Windows |
 |---|---|---|
 | New, open, save, save as | Command and N, O, S, Shift and S | Ctrl and N, O, S, Shift and S |
+| Quick open, all commands | Command and P, Shift and P | Ctrl and P, Shift and P |
 | Close the window, quit | Command and W, Q | Ctrl and W, Q (on Linux Q closes one window) |
 | Find, next, the one before | Command and F, G, Shift and G | Ctrl and F, F3, Shift and F3 |
 | Replace | Command, Option and F | Ctrl and H |
 | Go to line | Command and L | Ctrl and G, or L |
 | Undo, redo | Command and Z, Shift and Z | Ctrl and Z, Shift and Z |
+| Bigger, smaller, usual size | Command and =, -, 0 | Ctrl and =, -, 0 |
+| Wrap lines | Control, Command and W | Alt and Z |
+| Settings | Command and , | Ctrl and , |
 
-The drafts lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `MONACULA_STATE=FOLDER` names another place.
+## Settings
+
+One JSON file, opened in the app. It counts when you save it. If something in it is wrong, the app says what, and the old settings stay. A link to a file elsewhere works, and stays a link.
+
+| Name | Usual | |
+|---|---|---|
+| `theme` | `"system"` | light or dark as the system, or `"light"`, `"dark"` |
+| `light`, `dark` | `"light"`, `"dark"` | the theme for each: also an id from `themes/data.blood` |
+| `blood` | `"website"` | the style of Blood code: also `"vs-code"`, `"compiler"`, `"theme"` |
+| `font` | `""` | a font of this computer; empty: the usual one for code |
+| `size` | `12` | 6 to 72 |
+| `wrap` | `"text"` | only Markdown and plain text, or `"always"`, `"never"` |
+| `tab` | `4` | 1 to 16 |
+
+Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
 
 ## macOS
 
-macOS 15 or newer, arm64. It needs Blood and Clang.
+macOS 15 or newer, arm64. It needs Blood 0.0.28 and Clang.
 
 ```sh
 sh app/mac/bundle.sh              # Monacula.app in .deps/app
-sh app/mac/bundle.sh --install    # the same, and copies it to /Applications
+sh app/mac/bundle.sh --install    # puts it into /Applications instead
 ```
 
-The app offers itself under "Open With" for all that macOS knows as text or source code, such as `.py`, `.json`, `.md`. Not for `.ts`, `.go`, `.rs` and others that macOS does not know as text: there `open -a Monacula FILE` does it.
+The number in brackets under "About Monacula" is the count of commits it was built from. The signature is made on your Mac and holds only there. For others the app needs a real one.
 
-It never makes itself the default for a file. You can, for the endings you name:
+**From the terminal.** "Install the Terminal Command" in the menu Monacula puts `monacula` into the first of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` that you may write to. It never does so by itself. `--install-command FOLDER` takes another folder.
+
+```sh
+monacula FILE:12                                # into the app that runs
+git diff | monacula -
+git config --global core.editor "monacula --wait"    # git goes on when the window closes, and stops if you quit without a save
+```
+
+**Which app opens a file.** Drop any file on the window or on the Dock icon. "Open With" has Monacula for all that macOS knows as text or source code, such as `.py`, `.json`, `.md`, but not `.ts`, `.go`, `.rs`. It never makes itself the default. You can, for the endings you name:
 
 ```sh
 app=/Applications/Monacula.app/Contents/MacOS/monacula
@@ -50,13 +79,7 @@ $app --default-back               # the apps of before again
 
 macOS sets this by kind, not by ending: `.ts` is a kind of video there too.
 
-- It stays when its last window closes, so the next file is there sooner. Command and Q ends it.
-- A file that is open already comes to the front.
-- The menu is still that of `ui`: use the keys.
-- From the terminal into the app that runs: `alias monacula='open -b io.github.mark-life.monacula'`.
-- The signature is made on your Mac and holds only there. For others the app needs a real one.
-
-`native/files.m` takes the files from the system: `ui` 0.0.28 does not. The window comes with its text, so there is no empty page before.
+The app stays when its last window closes, so the next file is there sooner. Command and Q ends it.
 
 ## Linux and Windows
 
@@ -77,6 +100,8 @@ bun app/mac/times.ts .deps/app/Monacula.app FILE
 
 Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).
 
-## The name
+## The name and the icon
 
 `name.blood` holds the name, the command, the id and the version. The script reads them from there.
+
+The icon is drawn by `bun app/icon/draw.ts`.

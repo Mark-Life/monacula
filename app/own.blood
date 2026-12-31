@@ -1,0 +1,163 @@
+/// Files of the app itself: the settings, and the list of recent files with the place of the last window.
+namespace monacula.app
+
+const RECENT: u64 = 50
+
+@derive(std.Json, Copy, Eq)
+pub struct Frame { pub w: f64, pub h: f64, pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+/// The last file first.
+@derive(std.Json, Eq)
+pub struct Memory { pub files: Vec<str> = [], pub frame: Option<Frame> = .None }
+
+/// What changes in it. Several apps can be open, so the disk gets the changes and not the whole.
+pub enum Note { Add(str), Drop(str), Clear, Stay(Frame) }
+
+fn Memory.read(text: str) -> Memory { std.json.decode<Memory>(text) catch { _ => Memory {} } }
+
+fn Memory.take(mut m: Memory, n: Note) {
+    match n {
+        .Add(p) | .Drop(p) => {
+            if n is .Add(_) && !m.files.is_empty() && m.files[0] == p { return }
+            let files: Vec<str> = if n is .Add(_) { [p.clone()] } else { [] }
+            for f in m.files { if f != p && files.len() < RECENT { files.push(f.clone()) } }
+            m.files = move files
+        }
+        .Clear => m.files = []
+        .Stay(f) => m.frame = .Some(f)
+    }
+}
+
+/// Reads the list, changes it and puts it back. None: it is there, but cannot be read. Then it stays as it is.
+fn note_all(path: str, notes: Vec<Note>) -> Option<Memory> needs { std.sys.Fs } {
+    let old = match move read_own(path) { .Ok(b) => move b, .Err(_) => return .None }
+    let m = Memory.read(std.text.from_utf8_lossy(old ?? []))
+    for n in notes { m.take(n) }
+    if !notes.is_empty() { let _ = try { put_text(path, std.json.encode(m))? } }
+    .Some(m)
+}
+
+/// None: there is no such file. Only then may a new one be made. The error is in words for the user.
+fn read_own(path: str) -> Result<Option<Vec<u8>>, str> needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(b) => .Ok(.Some(b))
+        .Err(e) => {
+            let t = monacula.files.Trouble.of(e)
+            if t != .Missing { return .Err("${name_in(path)}: ${t.say()}") }
+            if (try std.sys.Fs.read_link(path)) is .Ok(_) { .Err("${name_in(path)} is a link to a file that is not there.") } else { .Ok(.None) }
+        }
+    }
+}
+
+/// The old one or the new one, never half of it.
+fn put_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if parent(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.Fs.write("$path.new", std.bytes.of_str(text))?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// Reads the settings, puts these values in, and gives their text of after it. A file that cannot be read, or is no JSON, stays as it is.
+fn set_all(path: str, values: Vec<(str, str)>) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let old = match move read_own(path) { .Ok(b) => move b, .Err(why) => return .Err(why) }
+    let text: Option<str> = match old { .Some(b) => match try b.to_str() { .Ok(t) => .Some(t.clone()), .Err(_) => return .Err("${name_in(path)} is no UTF-8.") }, .None => .None }
+    if values.is_empty() { return .Ok(text) }
+    let new = text ?? Settings.fresh()
+    for v in values { new = with_value(new, v.0, v.1) ?? return .Err(match Settings.read(new) { .Err(why) => why.clone(), .Ok(_) => "" }) }
+    // A link stays a link.
+    let goal = std.sys.Fs.resolve(path) catch { _ => path.clone() }
+    if (try { put_text(goal, new)? }) is .Err(e) { return .Err("${name_in(path)}: ${monacula.files.Trouble.of(e).say()}") }
+    .Ok(.Some(new))
+}
+
+fn State.note(mut s: State, move n: Note) {
+    s.memory.take(n)
+    if !s.recent.is_empty() { s.notes.push(move n) }
+}
+
+/// One after the other, or the older list could be written last.
+fn State.send_notes(mut s: State) {
+    if s.noting || s.notes.is_empty() { return }
+    s.noting = true
+    s.asks.push(.Note { path: s.recent.clone(), notes: std.mem.take(mut s.notes) })
+}
+
+fn State.noted(mut s: State, move m: Option<Memory>) {
+    s.noting = false
+    if m is .Some(on_disk) {
+        s.memory = on_disk.clone()
+        for n in s.notes { s.memory.take(n) }
+    }
+}
+
+/// Both files of the app itself, before the first window.
+pub fn State.ask_own(mut s: State) {
+    if !s.recent.is_empty() { s.noting = true; s.asks.push(.Note { path: s.recent.clone(), notes: [] }) }
+    s.reread = true
+    s.send_settings()
+}
+
+/// Reads and changes go one after the other too, or an older text could count last.
+fn State.send_settings(mut s: State) {
+    if s.config.is_empty() || s.setting || (!s.reread && s.sets.is_empty()) { return }
+    s.setting = true
+    s.reread = false
+    s.asks.push(.Settings { path: s.config.clone(), values: std.mem.take(mut s.sets) })
+}
+
+fn State.open_settings(mut s: State) {
+    if s.config.is_empty() { s.tell_user(notice("There is no folder for the settings: is ${if std.os.windows() { "LOCALAPPDATA" } else { "HOME" }} set?")); return }
+    s.awaited.push(s.config.clone())
+    s.asks.push(.Open { path: s.config.clone(), born: Settings.fresh() })
+}
+
+/// The text of the settings. A mistake in it is told, and the settings of before stay. `chosen`: a menu wanted to change them. True when a window shows it.
+fn State.heard_settings(mut s: State, move text: Result<Option<str>, str>, chosen: bool) -> bool {
+    s.setting = false
+    if chosen && text is .Err(why) { s.tell_user(notice("This counts only until the app ends, and is not in the settings. $why")); return true }
+    if text == s.set_text { return false }
+    s.set_text = text.clone()
+    let read: Result<Settings, str> = match text { .Ok(t) => Settings.read(t ?? ""), .Err(why) => .Err(why.clone()) }
+    match move read {
+        .Err(why) => s.tell_user(notice("The settings of before stay. $why"))
+        .Ok(new) => {
+            for v in s.sets { new.put(v.0, v.1) }
+            let wraps = new.wrap != s.settings.wrap
+            s.settings = move new
+            for i in 0..s.docs.len() { if wraps { let on = s.settings.wraps(s.docs[i].code.lang()); if on != s.docs[i].wraps { let look = s.look; act(mut s.docs[i], look, .Wrap, 0) } } }
+            s.dress()
+        }
+    }
+    true
+}
+
+fn Settings.put(mut s: Settings, name: str, value: str) {
+    match name { "theme" => s.theme = value.clone(), "dark" => s.dark = value.clone(), "light" => s.light = value.clone(), _ => s.blood = value.clone() }
+}
+
+/// From a menu or a list: it counts at once, and goes into the file.
+fn State.set(mut s: State, name: str, value: str) {
+    s.settings.put(name, value)
+    s.fixed = false
+    s.dress()
+    s.sets.push((name.clone(), value.clone()))
+}
+
+fn State.zoom_by(mut s: State, by: f64) {
+    s.zoom = std.num.clamp(s.settings.size + s.zoom + by, LEAST, MOST) - s.settings.size
+    s.dress()
+}
+
+/// All windows look as the settings and the system say.
+fn State.dress(mut s: State) {
+    if !s.fixed { s.theme = s.settings.paint(!s.wants.light) }
+    if s.wants.contrast { s.theme.sharpen(7.0) }
+    let look = s.look
+    look.size_pt = (s.settings.size + s.zoom).to_f32()
+    look.cell = look.cell / s.look.size_pt * look.size_pt
+    look.tab = s.settings.tab
+    if look != s.look { s.set_look(look) }
+    if s.settings.font != s.font { s.font = s.settings.font.clone(); s.todo.push(.Fonts) }
+}
+
+/// Code needs letters of one width.
+fn State.judge_font(mut s: State) { if !s.font.is_empty() && s.look.face == ui.FACE_MONO { s.tell_user(notice("No font with letters of one width is called \"${s.font}\", so this is the usual one.")) } }
