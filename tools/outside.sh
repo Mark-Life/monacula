@@ -1,6 +1,7 @@
 #!/bin/sh
 # tools/outside.sh [REF] [WHAT...]: builds programs in fresh projects outside of the repo, with Monacula from GitHub at REF: a branch, a tag or a full commit. Default: main.
-# WHAT: `readme` (the two blocks of the README, as they stand there), names of examples, or `sizes`: what a package costs that is only listed, and one that is used.
+# WHAT: `readme` (the two blocks of the README, as they stand there), names of examples, or what packages cost, to compare with `show`:
+# `listed` (four more in package.blood that nothing uses), `languages` and `themes` (all of them used).
 # KEEP=FOLDER: the projects stay there. A second run starts from the packages that Blood keeps on disk.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,10 +33,8 @@ for what in "$@"; do case $what in
         block 1 | sed "s/branch: \"main\"/$at/" >"$work/readme/package.blood"
         block 2 >"$work/readme/main.blood"
         build readme ;;
-    sizes)
-        copy show plain; build plain
-        copy show listed; more listed 'languages themes lsp diff'; build listed
-        copy show languages; more languages languages; text languages monacula.colors.Engine monacula.languages.Engine; build languages
-        copy show themes; more themes themes; text themes 'monacula.window.show(path, monacula.window.Page.to_read(move code)' 'monacula.window.show(path, monacula.window.Page { theme: monacula.themes.named(path) ?? monacula.colors.Theme.dark(), ..monacula.window.Page.to_read(move code) }'; build themes ;;
+    listed) copy show listed; more listed 'languages themes lsp diff'; build listed ;;
+    languages) copy show languages; more languages languages; text languages monacula.colors.Engine monacula.languages.Engine; build languages ;;
+    themes) copy show themes; more themes themes; text themes 'monacula.window.show(path, \(.*to_read(move code)\)' 'let page = \1; page.theme = monacula.themes.named(path) ?? page.theme; monacula.window.show(path, move page'; build themes ;;
     *) copy "$what" "$what"; build "$what" ;;
 esac; done

@@ -35,6 +35,6 @@ In the README, `branch: "main"` becomes `tag: "v0.1.0"`. A tag that is out is ne
 blood pkg add github:Mark-Life/monacula@v0.1.0 --path=rich --name=monacula.rich
 ```
 
-This writes the package and its address into `package.blood`. A package that opens a window also needs `--allow-ffi`: `view`, `host`, `window`, `diff-view`, `diff-window`, `hints`. Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
+This writes the package and its address into `package.blood`. A package that opens a window also needs `--allow-ffi`: `view`, `host`, `window`, `diff-view`, `diff-window`, `hints`, `rich-copy`. Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
 
 Each package brings its own `LICENSE`. `colors`, `languages` and `themes` hold work of others: they bring `NOTICE` and `licenses/` too. Whoever hands on a program with them hands on these files as well.
