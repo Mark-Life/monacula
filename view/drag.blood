@@ -1,0 +1,50 @@
+/// A held mouse: what it selects and how fast the text scrolls while it is outside of the view. For every view of text.
+namespace monacula.view
+
+/// Points a second at the edge of the view, for each point further out, and at most.
+const SLOW: f32 = 60.0
+const FASTER_BY: f32 = 12.0
+const FASTEST: f32 = 6000.0
+
+/// `first`: what the click selected. After a double click a drag goes by words, after three clicks by lines.
+@derive(Copy)
+pub struct Drag { pub on: bool = false, clicks: u32 = 1, first: monacula.text.Range = monacula.text.Range {}, x: f32 = 0.0, y: f32 = 0.0 }
+
+pub fn Drag.of(clicks: u32, first: monacula.text.Range, x: f32, y: f32) -> Drag { Drag { on: true, clicks, first, x, y } }
+
+/// The start and the end of the selection, the caret at its end, with the mouse at byte `at`.
+pub fn Drag.selects(d: Drag, t: monacula.text.Text, at: u64) -> (u64, u64) {
+    let first = d.first
+    if d.clicks <= 1u32 { return (first.from, at) }
+    if at < first.from { return (first.to, if d.clicks == 2u32 { word_at(t, at).from } else { t.line(t.line_of(at)).from }) }
+    if at <= first.to { return (first.from, first.to) }
+    (first.from, if d.clicks == 2u32 { word_at(t, left_of(t, at)).to } else { t.line(t.line_of(at)).next })
+}
+
+/// Call when the mouse moves.
+pub fn Drag.move_to(mut d: Drag, x: f32, y: f32) { d.x = x; d.y = y }
+
+pub fn Drag.at(d: Drag) -> (f32, f32) { (d.x, d.y) }
+
+/// Call after a change of the text.
+pub fn Drag.moved(mut d: Drag, x: monacula.text.Change) { d.first = monacula.text.Range { from: shifted(d.first.from, x), to: shifted(d.first.to, x) } }
+
+/// Points a second to the right and down: the mouse is held outside of the text, which lies between `left` and the right and lower edge of `size`.
+pub fn Drag.pull(d: Drag, left: f32, size: ui.Size) -> (f32, f32) { if d.on { (speed(d.x, left, size.w), speed(d.y, 0.0, size.h)) } else { (0.0, 0.0) } }
+
+priv fn speed(at: f32, low: f32, high: f32) -> f32 {
+    let out = if at < low { at - low } else if at > high { at - high } else { return 0.0 }
+    let fast = std.num.min(SLOW + FASTER_BY * std.num.max(out, 0.0 - out), FASTEST)
+    if out < 0.0 { 0.0 - fast } else { fast }
+}
+
+/// Is the mouse held outside of the text? Then the app calls `pull` about 60 times a second.
+pub fn Pane.pulls(p: Pane, c: monacula.code.Code, look: Look) -> bool { p.drag.pull(p.gutter(c, look), p.size) != (0.0, 0.0) }
+
+/// Scrolls and selects on, as far as `seconds` allow since the last call.
+pub fn Pane.pull(mut p: Pane, c: monacula.code.Code, look: Look, seconds: f32) {
+    let (dx, dy) = p.drag.pull(p.gutter(c, look), p.size)
+    if dx == 0.0 && dy == 0.0 { return }
+    p.apply(c, look, .Scroll { dx: dx * seconds, dy: dy * seconds })
+    p.apply(c, look, .Drag { x: p.drag.x, y: p.drag.y })
+}

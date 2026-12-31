@@ -1,0 +1,87 @@
+/// A held mouse: words, lines, and the scroll while it is outside. And the button that copies.
+namespace monacula.view.drags
+
+const TEXT: str = "one two three\nfour five\n\nsix\n"
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, numbers: false } }
+
+fn pane(c: monacula.code.Code) -> monacula.view.Pane {
+    let p = monacula.view.Pane.new()
+    p.apply(c, look(), .Size(ui.Size { w: 200.0, h: 90.0 }))
+    p
+}
+
+/// Columns start after one cell.
+fn x(column: f32) -> f32 { 8.0 + column * 8.0 + 1.0 }
+fn y(row: f32) -> f32 { row * 18.0 + 9.0 }
+
+fn down(mut p: monacula.view.Pane, c: monacula.code.Code, column: f32, row: f32, clicks: u32) { p.apply(c, look(), .Down { x: x(column), y: y(row), clicks, extend: false }) }
+fn drag(mut p: monacula.view.Pane, c: monacula.code.Code, column: f32, row: f32) -> str {
+    p.apply(c, look(), .Drag { x: x(column), y: y(row) })
+    p.selected(c)
+}
+
+test "after a double click a drag goes by words, in both directions, and the first word stays" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    down(mut p, c, 5.0, 0.0, 2)
+    assert p.selected(c) == "two"
+    assert drag(mut p, c, 6.0, 0.0) == "two"
+    assert drag(mut p, c, 9.0, 0.0) == "two three"
+    assert drag(mut p, c, 1.0, 0.0) == "one two" && p.caret() == 0
+    assert drag(mut p, c, 2.0, 1.0) == "two three\nfour"
+    p.apply(c, look(), .Up)
+    assert drag(mut p, c, 0.0, 0.0) == "two three\nfour"
+}
+
+test "after three clicks a drag goes by lines, after one by letters" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    down(mut p, c, 2.0, 1.0, 3)
+    assert p.selected(c) == "four five\n"
+    assert drag(mut p, c, 0.0, 3.0) == "four five\n\nsix\n"
+    assert drag(mut p, c, 5.0, 0.0) == "one two three\nfour five\n"
+    down(mut p, c, 2.0, 0.0, 1)
+    assert drag(mut p, c, 5.0, 0.0) == "e t"
+    // With Shift the old start stays, also for the drag after it.
+    p.apply(c, look(), .Down { x: x(1.0), y: y(1.0), clicks: 1, extend: true })
+    assert p.selected(c) == "e two three\nf"
+    assert drag(mut p, c, 0.0, 0.0) == "on"
+}
+
+test "a mouse held below or beside the view scrolls, faster the further it is; one inside does not" {
+    let c = monacula.view.wrap.code(std.text.repeat("${std.text.repeat("word ", 30)}\n", 200))
+    let p = pane(c)
+    down(mut p, c, 0.0, 0.0, 1)
+    let _ = drag(mut p, c, 3.0, 2.0)
+    assert !p.pulls(c, look())
+    p.apply(c, look(), .Drag { x: 50.0, y: 100.0 })
+    assert p.pulls(c, look())
+    p.pull(c, look(), 0.1)
+    // 10 points below: 60 + 10 * 12 points a second.
+    assert p.top == 18.0 && c.text().line_of(p.caret()) == 6
+    p.apply(c, look(), .Drag { x: 50.0, y: 290.0 })
+    p.pull(c, look(), 0.1)
+    assert p.top == 18.0 + 246.0
+    p.apply(c, look(), .Drag { x: 220.0, y: 50.0 })
+    p.pull(c, look(), 0.1)
+    assert p.left == 30.0 && p.top == 264.0
+    p.apply(c, look(), .Drag { x: 50.0, y: -1000.0 })
+    for _ in 0..10u64 { p.pull(c, look(), 0.1) }
+    assert p.top == 0.0 && p.caret() < 20
+    p.apply(c, look(), .Up)
+    assert !p.pulls(c, look())
+}
+
+test "the button asks for all of the text and does not move the caret" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    let l = look()
+    let press = monacula.view.Event.Down { x: 170.0, y: 10.0, clicks: 1, extend: false }
+    assert !(p.wish(c, l, press) is .CopyAll)
+    l.copy = true
+    assert p.wish(c, l, press) is .CopyAll && monacula.view.whole_text(c) == TEXT
+    p.go(3, 3)
+    p.apply(c, l, press)
+    assert p.caret() == 3 && !p.pulls(c, l)
+}

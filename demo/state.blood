@@ -4,7 +4,7 @@ namespace monacula.demo
 @derive(Eq)
 pub enum Need { Copy(str), Paste, Measure }
 
-pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work }
+pub enum Msg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Chunk, Work, Pull }
 
 pub struct Block {
     pub title: str
@@ -34,6 +34,7 @@ pub struct State {
     /// Clipboard work for the window loop.
     pub needs_host: Vec<Need> = []
     priv working: bool = false
+    priv pulling: bool = false
 }
 
 pub const FILE: u64 = 0
@@ -82,6 +83,8 @@ pub fn State.color(mut s: State, i: u64) -> bool {
         if std.perf.now_ns() - start > PATIENCE { return false }
     }
 }
+
+priv fn Block.pull(mut b: Block, look: monacula.view.Look) { b.pane.pull(b.code, look, 0.016) }
 
 priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { b.pane.apply(b.code, look, e) }
 
@@ -187,6 +190,7 @@ fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     match move wish {
         .Nothing => s.blocks[i].apply(look, e)
         .Copy => if chosen.from < chosen.to { s.needs_host.push(.Copy(s.blocks[i].pane.selected(s.blocks[i].code))) }
+        .CopyAll => s.needs_host.push(.Copy(monacula.view.whole_text(s.blocks[i].code)))
         .Cut => if chosen.from < chosen.to {
             s.needs_host.push(.Copy(s.blocks[i].pane.selected(s.blocks[i].code)))
             if editable { s.blocks[i].replace(look, chosen, "") }
@@ -219,7 +223,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .At(i, e) => s.event(i, e)
         .Chunk => if s.receive() { cmds.after(std.time.millis(16), .Chunk) }
         .Work => s.working = false
+        // The mouse is held outside of a pane.
+        .Pull => { s.pulling = false; for i in 0..s.blocks.len() { s.blocks[i].pull(s.look) } }
     }
+    if !s.pulling && std.slice.any(s.blocks.view_of(), { b => b.pane.pulls(b.code, s.look) }) { s.pulling = true; cmds.after(std.time.millis(16), .Pull) }
     let done = true
     for i in 0..s.blocks.len() { done = s.color(i) && done }
     if !done && !s.working {

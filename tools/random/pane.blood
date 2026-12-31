@@ -107,3 +107,33 @@ fn step_is_wrong(d: Doc, was: monacula.text.Range, e: monacula.view.Event) -> Op
     }
     .None
 }
+
+/// One, two or three clicks and a drag, also to a place outside of the view.
+fn drag_turn(mut d: Doc, mut seed: u64) -> Option<str> {
+    let (x, y) = (d.pane.gutter(d.c, d.look) + next(mut seed, 400).to_f32(), next(mut seed, 300).to_f32())
+    let clicks = 1 + next(mut seed, 3).to_u32()
+    // The dots of a closed fold are not text.
+    let folds = d.pane.folds().len
+    d.pane.apply(d.c, d.look, .Down { x, y, clicks, extend: false })
+    if d.pane.folds().len != folds { d.folds = d.pane.folds().to_vec(); return .None }
+    let first = d.pane.select
+    let (to, down) = (next(mut seed, 600).to_f32() - 50.0, next(mut seed, 900).to_f32() - 100.0)
+    d.pane.apply(d.c, d.look, .Drag { x: to, y: down })
+    if d.pane.pulls(d.c, d.look) { d.pane.pull(d.c, d.look, 0.05) }
+    d.pane.apply(d.c, d.look, .Up)
+    let (now, t) = (d.pane.select, d.c.text())
+    if clicks == 1u32 { return if now.from == first.from || now.to == first.from { .None } else { .Some("a drag lost its start") } }
+    if now.from > first.from || now.to < first.to { return .Some("a drag lost what the clicks selected") }
+    if clicks == 3u32 { return if now.from == t.line(t.line_of(now.from)).from && (now.to == t.len() || now.to == t.line(t.line_of(now.to)).from) { .None } else { .Some("a drag by lines from ${now.from} to ${now.to}") } }
+    let (a, b) = (monacula.view.word_at(t, now.from), monacula.view.word_at(t, monacula.view.left_of(t, now.to)))
+    // A mouse behind the end of a line or between two lines takes the break as it is.
+    let broken = now.to == t.line(t.line_of(now.to)).from || now.from >= t.line(t.line_of(now.from)).to
+    // Of a very long word only the part near the mouse is taken.
+    let long = a.to - a.from > 200 || b.to - b.from > 200
+    // Next to joined characters a word can start in the middle of what belongs together: then the whole cell counts.
+    if joined(d, now.from) || joined(d, now.to) { return .None }
+    if !broken && !long && (a.from != now.from || b.to != now.to) { return .Some("a drag by words from ${now.from} to ${now.to}, the words are at ${a.from} and ${b.to}") }
+    .None
+}
+
+priv fn joined(d: Doc, at: u64) -> bool { std.slice.any(d.bytes.view_of()[at.saturating_sub(8)..std.num.min(at + 8, d.bytes.len())]) { b => b >= 0x80u8 } }

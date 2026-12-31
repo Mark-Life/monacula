@@ -312,6 +312,12 @@ folds: lines that are hidden ─────────────────
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
 
+### Mouse
+
+`view.Drag` holds what a click selected and where the mouse is. `Pane` and `diff_view.Review` both use it, so a drag feels the same in both: by letters, after a double click by words, after three clicks by lines, and what the click selected always stays.
+
+Held outside of the text the mouse pulls at it: 60 points a second at the edge, 12 more for each point further out, 6,000 at most. The view has no clock. While `pulls` is true the app calls `pull` about 60 times a second, with the seconds since the last call.
+
 ### Folds
 
 ```
@@ -362,6 +368,7 @@ change ──> pages near it are not searched again ─────────�
 | A pattern over more than one line | Finds nothing: each line is searched alone. Plain words may hold a line break |
 | A hit of a pattern over 2 KB | May be cut, at 2 to 4 KB |
 | Hits without a length (`x*`, `^`) | Do not count |
+| Words that can overlap themselves, such as `aa` in `aaaa` | The hit that `go` gives before all is searched can be one that later does not count |
 
 48.9 MB, a million lines of TypeScript, steps as in the demo (1 MB of words, 128 KB for a pattern), Linux, AMD EPYC 9645, shared, `times find`:
 
@@ -516,7 +523,6 @@ Taken from others, as ideas: fold bars that open from both ends and heads that s
 | Editing in the new side | Later. `Diff.edited` and `Code.edit` are ready; remembered marks of the file must go with an edit |
 | Lines hidden between two parts of a patch | Cannot be opened: the patch does not have them |
 | Soft wrap, moved blocks, the layout chosen by the width | Not built |
-| Scroll while a drag is outside the view | Not built, as in `view` |
 | Another layout | All files at once: 2 ms for 1,000 files on the M4, 6 ms on the EPYC |
 
 ### Measured without a window
@@ -609,7 +615,7 @@ The richer view costs a little. One pane of 900 x 700 that scrolls, time to desc
 
 One line of 2.3 MB with the caret near its end: 543 us a frame before, 520 us now (median of 5 runs taking turns), so no difference that can be told from noise. A block or an underline looks for the width of its character too and takes longer: not measured.
 
-Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, scroll while a drag is outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
+Not built: text from an input method while it is composed (Chinese, Japanese), caret blink, copy as rich text (`ui` 0.0.28 puts only plain text, files and PNG on the clipboard), exact caret places in right-to-left text.
 
 ## Measured
 

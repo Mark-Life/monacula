@@ -9,7 +9,7 @@ The text is stored once. Whole, streamed and edited text get equal colors.
 
 Early. Typing, selection, mouse and trackpad work in a real window on macOS. Not run in a window on Linux yet.
 
-Not built yet: input methods (Chinese, Japanese), caret blink, scroll while you drag outside the pane, a drag by whole words after a double click, exact caret places in right-to-left text.
+Not built yet: input methods (Chinese, Japanese), caret blink, exact caret places in right-to-left text.
 
 ## Packages
 
@@ -72,6 +72,8 @@ pane.fold_all(code, look)
 pane.open_all(code, look)
 pane.show_range(code, look, range)                                      // scrolls there, selects it, opens folds
 ```
+
+`copy: true` shows a button that copies all of the text: `Pane.wish` gives `CopyAll`, and `monacula.view.whole_text(code)` is the text. A double click and a drag select by words, three clicks and a drag by lines. While the mouse is held outside, `pane.pulls` is true: then call `pane.pull(code, look, seconds)` about 60 times a second.
 
 Call `Pane.work` before each frame, as the demo does. It colors, counts rows, and looks for the end of a long fold and for the bracket that belongs to the one at the caret, in steps.
 
