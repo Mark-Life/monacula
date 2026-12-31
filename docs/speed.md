@@ -101,6 +101,29 @@ Replace all, 100,000 hits in 100,000 lines, ms, medians of 9, M4 / EPYC:
 
 One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a bracket 3.8 µs, text and pane without colors.
 
+### Notes, and the list for completion
+
+`times notes`: 100,000 lines of TypeScript with a note on each line, 50 lines on screen. EPYC, middle one of three runs, median / slowest 1%. Not run on the M4.
+
+| What | 100,000 notes | None |
+|---|---:|---:|
+| A key at a random place, text and pane | 11.9 µs / 34.8 µs | 7.9 µs / 21.2 µs |
+| Describe a frame | 829 µs / 1.2 ms | 177 µs / 339 µs |
+| Next problem, with the scroll to it | 10.9 µs / 27.6 µs | |
+| Replace all notes of the source, slowest of 11 | 26.8 ms / 33.8 ms | |
+
+Replacing 100,000 notes takes longer than a refresh. `monacula.lsp` takes 20,000 for a text at most. The notes take 19.1 MB, 191 bytes each.
+
+| A list of 10,000 items | EPYC |
+|---|---:|
+| Open it | 3.2 ms / 3.8 ms |
+| The first letter | 0.67 ms / 0.84 ms |
+| Each letter after it | 0.72 ms / 1.2 ms |
+| A letter taken back | 1.9 ms / 2.4 ms |
+| Describe the list | 65 µs / 185 µs |
+
+What a text without notes pays, against the version before, 40 turns, medians: a key 7.06 µs, before 7.07 µs. A frame 104 µs, before 102 µs; in the median turn it was 0.8% faster than before. Single runs differ by up to 40% here, so this shows no cost, but cannot prove less than 2%.
+
 ## In a real window
 
 M4, 60 Hz, a window of 1440 x 820 with three panes, 108,251 lines in the file and in the editor. From event to screen, median / slowest 1%, milliseconds:

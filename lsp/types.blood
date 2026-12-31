@@ -1,0 +1,126 @@
+/// What servers say, as plain data. Texts are as they came: an app shows them and never runs them.
+namespace monacula.lsp
+
+/// Bytes `[from, to)` of a file become `text`.
+@derive(Eq)
+pub struct Swap { pub at: Span, pub text: str }
+
+/// `version`: the edits are for this version of a file that the client has open.
+@derive(Eq)
+pub struct FileEdit { pub uri: str, pub version: Option<i64> = .None, pub swaps: Vec<Swap> }
+
+/// One line of a list for completion.
+@derive(Eq)
+pub struct Item {
+    pub label: str
+    /// As in the protocol: 2 method, 3 function, 6 variable, 14 keyword ... 0: not said.
+    pub kind: u8 = 0
+    pub detail: str = ""
+    pub docs: str = ""
+    /// What the typed letters are compared with, and what orders the list.
+    pub filter: str
+    pub sort: str
+    pub text: str
+    /// `text` has places to fill in: see `Snippet`.
+    pub snippet: bool = false
+    /// What it replaces. None: the word at the caret.
+    pub at: Option<Span> = .None
+    /// Changes at other places, such as an import.
+    pub more: Vec<Swap> = []
+    pub old: bool = false
+    /// The server gives the rest when it is asked: `Ask.Rest`.
+    pub raw: str = ""
+}
+
+@derive(Eq)
+pub struct Target { pub uri: str, pub at: Span }
+
+@derive(Eq)
+pub struct Signature { pub label: str, pub docs: str = "", pub params: Vec<monacula.text.Range> = [] }
+
+@derive(Eq)
+pub struct Action { pub title: str, pub kind: str = "", pub best: bool = false, pub edits: Vec<FileEdit> = [], pub command: Option<Command> = .None, pub raw: str = "" }
+
+/// A command that the server itself carries out. `args` is JSON.
+@derive(Eq)
+pub struct Command { pub name: str, pub args: str = "[]" }
+
+@derive(Eq)
+pub enum Answer {
+    /// `partial`: some are missing, ask again when more letters are typed.
+    Items { list: Vec<Item>, partial: bool }
+    Rest(Item)
+    /// Text or Markdown.
+    Hover { text: str, at: Option<Span> }
+    /// `one` is the signature in use, `param` the parameter at the caret.
+    Signatures { list: Vec<Signature>, one: u64, param: u64 }
+    Places(Vec<Target>)
+    Edits(Vec<FileEdit>)
+    Actions(Vec<Action>)
+    Done
+}
+
+@derive(Eq)
+pub struct Problem {
+    pub at: Span
+    pub level: monacula.notes.Level
+    pub message: str
+    pub code: str = ""
+    /// All that the server wrote but the range, as the end of a JSON object: it wants that back when it is asked for `Actions`.
+    rest: str = ""
+}
+
+/// What a server can do.
+@derive(Eq)
+pub struct Can {
+    pub name: str = ""
+    pub units: Units = .Utf16
+    pub sync: Sync = .Nothing
+    pub saves: bool = false
+    pub complete: bool = false
+    pub rest: bool = false
+    /// Signs that open the list by themselves, such as a dot, and those that show the parameters of a call.
+    pub complete_signs: str = ""
+    pub signature: bool = false
+    pub signature_signs: str = ""
+    pub hover: bool = false
+    pub definition: bool = false
+    pub references: bool = false
+    pub rename: bool = false
+    pub format: bool = false
+    pub actions: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sync { Nothing, Whole, Changes }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Start, Stop, Items, Rest, Hover, Signatures, Definition, References, Rename, Format, Actions, Run }
+
+const KINDS: [Kind; 12] = [.Start, .Stop, .Items, .Rest, .Hover, .Signatures, .Definition, .References, .Rename, .Format, .Actions, .Run]
+
+/// The number of a request says its kind, so an answer can be read without knowing what was asked.
+fn Kind.of(id: u64) -> Kind { KINDS[std.num.min(id % 16, KINDS.len - 1)] }
+
+fn Kind.id(k: Kind, n: u64) -> u64 { for i in 0..KINDS.len { if KINDS[i] == k { return n * 16 + i } }; 0 }
+
+@derive(Eq)
+pub enum Message {
+    Started(Can)
+    Answer { id: u64, what: Answer }
+    Refused { id: u64, why: str }
+    /// The server wants an answer. `id` is JSON.
+    Question { id: str, what: Question }
+    Problems { uri: str, version: Option<i64>, list: Vec<Problem> }
+    /// For the user, or for a log.
+    Said { level: monacula.notes.Level, text: str, log: bool }
+    Other
+    /// Neither JSON nor a message.
+    Junk
+}
+
+/// About how many bytes it holds when its text had `size`: short elements of a list take more room than in the text.
+pub fn Message.weight(m: Message, size: u64) -> u64 { size + 64 + (match m { .Answer { what: .Items { list, .. }, .. } => list.len(), .Answer { what: .Actions(list), .. } => list.len(), _ => 0 }) * 256 }
+
+@derive(Eq)
+pub enum Question { Settings(u64), Apply(Vec<FileEdit>), Nothing, Unknown }

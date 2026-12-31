@@ -1,0 +1,88 @@
+/// The list, the help for a call, a long box and a snippet, when the user or the server goes another way.
+namespace monacula.demo.tools_tests
+
+test "Escape also stops a list that is still on its way" {
+    let s = open("ab")
+    key(mut s, .Space, ui.Mods { ctrl: true })
+    let ticket = s.tickets.items
+    key(mut s, .Escape)
+    say(mut s, "{\"id\":$ticket,\"result\":[{\"label\":\"abc\"}]}")
+    assert ticket > 0 && s.list.is_empty()
+}
+
+fn help(mut s: monacula.demo.Tools, param: u64) { say(mut s, "{\"id\":${s.tickets.call},\"result\":{\"signatures\":[{\"label\":\"f(a, b)\",\"parameters\":[{\"label\":\"a\"},{\"label\":\"b\"}]}],\"activeParameter\":$param}}") }
+
+test "the help for a call stays while the arguments are typed, and goes when the call is over" {
+    let s = open("f")
+    s.event(.Type("("), NOW)
+    // The first letter comes before the answer.
+    s.event(.Type("1"), NOW)
+    let _ = s.heed_server(NOW)
+    help(mut s, 0)
+    assert s.said.len() == 1 && s.said[0].text == "f(a, b)  :  a"
+    let at = s.said_at
+    s.event(.Type("2"), NOW)
+    assert s.said.len() == 1
+    s.event(.Type(","), NOW)
+    let _ = s.heed_server(NOW)
+    help(mut s, 1)
+    assert s.said[0].text == "f(a, b)  :  b" && s.said_at == at
+    key(mut s, .End)
+    let _ = s.heed_server(NOW)
+    say(mut s, "{\"id\":${s.tickets.call},\"result\":null}")
+    assert s.said.is_empty() && !s.calling
+    s.event(.Type("("), NOW)
+    help(mut s, 0)
+    assert s.said.len() == 1
+    key(mut s, .Escape)
+    let _ = s.heed_server(NOW)
+    assert s.said.is_empty() && !s.calling
+}
+
+fn tell(mut s: monacula.demo.Tools, words: str) {
+    s.about(0, NOW)
+    say(mut s, "{\"id\":${s.tickets.about},\"result\":{\"contents\":\"$words\"}}")
+}
+
+test "a long box goes with Page Up and Page Down, a short one leaves them to the text" {
+    let s = open("ab")
+    tell(mut s, std.text.repeat("row\\n", 30))
+    key(mut s, .PageDown)
+    assert s.said.len() == 1 && s.said_top == 11.0
+    for _ in 0..9u64 { key(mut s, .PageDown) }
+    assert s.said_top == 18.0
+    key(mut s, .PageUp)
+    assert s.said_top == 7.0
+    tell(mut s, "short")
+    key(mut s, .PageDown)
+    assert s.said.is_empty()
+}
+
+test "Tab is a Tab again when the caret has left the snippet" {
+    let s = open("fo")
+    key(mut s, .Space, ui.Mods { ctrl: true })
+    let snippet = "foo($${1:a}, $${2:b})"
+    say(mut s, "{\"id\":${s.tickets.items},\"result\":[{\"label\":\"foo\",\"insertText\":\"$snippet\",\"insertTextFormat\":2}]}")
+    key(mut s, .Enter)
+    assert text(s) == "foo(a, b)" && s.pane.select == monacula.text.Range { from: 4, to: 5 }
+    s.pane.go(0, 0)
+    key(mut s, .Tab)
+    assert text(s) == "    foo(a, b)" && s.pane.caret() == 4 && s.stops.is_over()
+}
+
+test "the errors of a server that has ended go away" {
+    let s = open("one two\n")
+    say(mut s, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\",\"diagnostics\":[{${span(0, 4, 7)},\"message\":\"no two\"}]}}")
+    assert s.code.notes().count(.Error) == 1
+    s.client.ended()
+    let _ = s.heed_server(NOW)
+    assert s.code.notes().is_empty() && s.counts == ", 0 errors, 0 warnings"
+}
+
+test "the project of a file: the folder with .git, else the highest with a mark, never the home" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me")])?), std.sys.MemFs } {
+        for d in ["/home/me/.git", "/home/me/p/a/src", "/home/me/g/.git", "/home/me/g/x/src"] { std.sys.Fs.make_dir_all(d)? }
+        for f in ["/home/me/p/package.json", "/home/me/p/a/package.json", "/home/me/g/x/package.json"] { std.sys.Fs.write(f, [])? }
+        for x in [("/home/me/p/a/src/f.ts", "/home/me/p"), ("/home/me/g/x/src/f.ts", "/home/me/g"), ("/home/me/f.ts", "/home/me"), ("/home/me/new/f.ts", "/home/me/new"), ("/f.ts", "/")] { assert monacula.demo.project_of(x.0) == x.1 }
+    }
+}

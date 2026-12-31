@@ -1,0 +1,112 @@
+/// Answers and problems that came for a text that is gone, or for another text.
+namespace monacula.lsp.client_tests
+
+test "a question for fixes sends the problems of that place, as the server wrote them and where they are now" {
+    let f = Fake.of("let a = b\nlet c = d\n")
+    f.c.hears("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///home/me/x/a%20b.ts\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":9}},\"message\":\"no b\",\"code\":7,\"source\":\"ts\",\"data\":{\"k\":[1]}},{\"range\":{\"start\":{\"line\":1,\"character\":8},\"end\":{\"line\":1,\"character\":9}},\"message\":\"no d\"}]}}")
+    assert f.notes().is_some()
+    f.type(0, "xy")
+    let _ = f.ask(.Actions { at: monacula.text.Range { from: 10, to: 10 } })
+    assert f.c.sent()[1].contains("\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":10},\"end\":{\"line\":0,\"character\":11}},\"message\":\"no b\",\"code\":7,\"source\":\"ts\",\"data\":{\"k\":[1]}}]}")
+    let _ = f.ask(.Actions { at: monacula.text.Range { from: 0, to: f.t.len() } })
+    let both = f.c.sent()
+    assert both[both.len() - 1].contains("no b") && both[both.len() - 1].contains("no d")
+    // The place of the first one was typed over.
+    f.type(11, "z")
+    f.type(10, "z")
+    let _ = f.ask(.Actions { at: monacula.text.Range { from: 0, to: f.t.len() } })
+    let sent = f.c.sent()
+    assert !sent[sent.len() - 1].contains("no b") && sent[sent.len() - 1].contains("no d")
+}
+
+test "edits without a version do not fit another open text that has changed" {
+    let f = Fake.of("abc")
+    let other = f.c.open("file:///home/me/x/b.ts", "typescript")
+    let t = monacula.text.Text.of(std.bytes.of_str("one two"))
+    f.c.sync(other, t, 0)
+    let edits = "{\"changes\":{\"file:///home/me/x/b.ts\":[],\"file:///home/me/x/a%20b.ts\":[]}}"
+    for late in [false, true] {
+        let id = f.ask(.Rename { at: 0, name: "n" })
+        if late {
+            let x = t.edit(monacula.text.Range { from: 0, to: 1 }, [])
+            f.c.changed(other, x.change, 0)
+            f.c.sync(other, t, 1_000_000_000)
+        }
+        f.c.hears("{\"id\":$id,\"result\":$edits}")
+        let .Answer { what: .Edits(files), .. } = f.c.take_news()[0] else { assert false; return }
+        assert files.len() == 2 && f.c.fits(other, files[0].version) == !late && f.c.fits(f.doc, files[1].version)
+    }
+    // The same when the server wants to change files by itself: only after a command, and only if nothing changed since.
+    f.c.hears("{\"id\":\"q\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":$edits}}")
+    let .Apply { edits: early, .. } = f.c.take_news()[0] else { assert false; return }
+    assert !f.c.fits(other, early[0].version)
+    let _ = f.ask(.Run(monacula.lsp.Command { name: "x" }))
+    f.c.hears("{\"id\":\"q\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":$edits}}")
+    let .Apply { edits: right, .. } = f.c.take_news()[0] else { assert false; return }
+    assert f.c.fits(other, right[0].version)
+}
+
+test "an answer that waits for the app says so when the text changes" {
+    let f = Fake.of("a.f;\n")
+    let hover = f.ask(.Hover { at: 0 })
+    f.c.hears("{\"id\":$hover,\"result\":{\"contents\":\"old\"}}")
+    let items = f.ask(.Items { at: 3, sign: "" })
+    f.c.hears("{\"id\":$items,\"result\":$ITEMS}")
+    let run = f.ask(.Run(monacula.lsp.Command { name: "x" }))
+    f.c.hears("{\"id\":$run,\"result\":null}")
+    f.type(3, "i")
+    let news = f.c.take_news()
+    assert news.len() == 3 && news[0] == .Failed { ticket: hover, why: .Changed } && news[1] is .Answer { what: .Items { .. }, .. } && news[2] is .Answer { what: .Done, .. }
+}
+
+test "the notes go when the server does, or when the text is not for it any more" {
+    let f = Fake.of("let a = b\n")
+    f.problem("", 0, 8, 9)
+    assert f.notes().is_some()
+    f.c.ended()
+    // Also when the text changes before the app looks.
+    f.type(0, "x")
+    let .Some(none) = f.notes() else { assert false; return }
+    assert none.is_empty()
+    let g = Fake.of("let a = b\n")
+    g.problem("", 0, 8, 9)
+    assert g.notes().is_some()
+    g.c.options.most_text = 10
+    g.type(0, "x")
+    g.now += 1_000_000_000
+    g.sync()
+    let news = g.c.take_news()
+    assert news.len() == 2 && news[0] == .Notes { doc: g.doc, notes: [] } && news[1] == .Unfit { doc: g.doc } && g.c.sent()[0].contains("didClose")
+}
+
+test "a server that says no to the start is of no use" {
+    let c = monacula.lsp.Client.new(monacula.lsp.Options {}, 0)
+    c.hears("{\"id\":16,\"error\":{\"code\":1,\"message\":\"no licence\"}}")
+    assert c.tick(1) == .Some("it does not want to start: no licence")
+    c.restart(2)
+    assert c.tick(3) is .None && c.state() == .Starting
+}
+
+test "no list is too long for one turn" {
+    let many = std.text.repeat("{\"label\":\"a\"},", 30_000)
+    let .Answer { what: .Items { list, partial }, .. } = monacula.lsp.read(std.bytes.of_str("{\"id\":18,\"result\":[$many{}]}")) else { assert false; return }
+    assert list.len() == 20_000 && partial
+}
+
+test "what waits to be taken has an end" {
+    let f = Fake.of("abc")
+    f.type(0, std.text.repeat("x", 9_000_000))
+    f.sync()
+    f.c.can.sync = .Whole
+    for i in 0..5u64 {
+        f.type(0, "y")
+        f.now += 1_000_000_000
+        f.sync()
+    }
+    assert f.c.out.bytes.len() < 20_000_000 && f.ask(.Hover { at: 0 }) == 0
+    // One message has what was typed in the meantime.
+    assert f.c.take_out().len() > 18_000_000
+    f.sync()
+    let last = f.c.take_out().len()
+    assert last > 9_000_000 && last < 10_000_000 && f.ask(.Hover { at: 0 }) > 0
+}

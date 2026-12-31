@@ -1,0 +1,87 @@
+/// Bytes that no server should send. Nothing traps and nothing grows.
+namespace monacula.lsp.wrong_tests
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+fn body(s: str) -> monacula.lsp.Frame { .Body(std.bytes.of_str(s)) }
+
+test "messages in any pieces" {
+    let all = std.bytes.of_str("Content-Length: 2\r\n\r\n{}content-length:3\r\nContent-Type: x\r\n\r\n[1]Content-Length: 0\r\n\r\n")
+    for size in 1..all.len() + 1 {
+        let f = monacula.lsp.Frames.new()
+        let got: Vec<monacula.lsp.Frame> = []
+        let at: u64 = 0
+        while at < all.len() { let to = std.num.min(at + size, all.len()); f.push(all.view_of()[at..to]); at = to; while f.next() is .Some(x) { got.push(move x) } }
+        assert got == [body("{}"), body("[1]"), body("")]
+    }
+}
+
+test "a message that is too long is passed over without storing it" {
+    let f = monacula.lsp.Frames.new()
+    f.longest = 10
+    f.push(std.bytes.of_str("Content-Length: 1000000\r\n\r\nabc"))
+    assert f.next() == .Some(.TooLong(1_000_000))
+    let part: Vec<u8> = Vec.filled(1000, 'x')
+    for _ in 0..999u64 { f.push(part); assert f.next() is .None && f.held.len() < 40 }
+    f.push(part.view_of()[0..997])
+    f.push(std.bytes.of_str("Content-Length: 2\r\n\r\n{}"))
+    assert f.next() == .Some(body("{}"))
+}
+
+test "what is no message ends the talk" {
+    for s in ["Content-Length: -1\r\n\r\n", "Content-Length: 99999999999999999999\r\n\r\n", "Hello\r\n\r\n", "\r\n\r\n", "Content-Length: \r\n\r\n", "Content-Length: 1 2x\r\n\r\n", std.text.repeat("x", 5000)] {
+        let f = monacula.lsp.Frames.new()
+        f.push(std.bytes.of_str(s))
+        assert f.next() == .Some(.Broken) && f.next() is .None
+        f.push(std.bytes.of_str(s))
+        assert f.held.is_empty()
+    }
+}
+
+const WORDS: [str; 34] = [
+    "{", "}", "[", "]", ",", ":", "null", "true", "-1", "18446744073709551615", "1e99", "\"\"", "\"id\":", "\"method\":", "\"result\":", "\"params\":", "\"items\":", "\"range\":", "\"start\":", "\"end\":", "\"line\":"
+    "\"character\":", "\"label\":", "\"textEdit\":", "\"diagnostics\":", "\"contents\":", "\"signatures\":", "\"parameters\":", "\"documentChanges\":", "\"changes\":", "\"textDocument/publishDiagnostics\"", "\"workspace/applyEdit\"", "\"capabilities\":", "\"\\ud800\""
+]
+
+/// JSON that is right in form, with names of the protocol at any place.
+fn value(mut seed: u64, depth: u64) -> str {
+    let pick = next(mut seed, if depth == 0 { 6 } else { 10 })
+    if pick < 6 { return ["null", "7", "-3", "\"file:///a\"", "18446744073709551615", "\"textDocument/publishDiagnostics\""][pick].clone() }
+    let out = if pick < 8 { "[" } else { "{" }
+    for i in 0..next(mut seed, 6) { if i > 0 { out.push(",") }; if pick >= 8 { out.push(WORDS[12 + next(mut seed, 18)]) }; out.push(value(mut seed, depth - 1)) }
+    out.push(if pick < 8 { "]" } else { "}" })
+    out
+}
+
+test "any message, for each kind of question" (seed: u64) {
+    let s = seed
+    let c = monacula.lsp.Client.new(monacula.lsp.Options {}, 0)
+    let doc = c.open("file:///a", "x")
+    let t = monacula.text.Text.of(std.bytes.of_str("a\u{1f600}\nb"))
+    c.state = .Ready
+    c.can = monacula.lsp.Can { sync: .Changes, complete: true, hover: true, signature: true, rename: true, format: true, definition: true, references: true, actions: true, rest: true }
+    for i in 0..400u64 {
+        if i % 3 == 0 { let junk = ""; for _ in 0..next(mut s, 20) { junk.push(WORDS[next(mut s, 34)]) }; c.hear(monacula.lsp.read(std.bytes.of_str(junk))) }
+        for k in monacula.lsp.KINDS {
+            let id = c.wait_for(k, doc, 0, 9)
+            let what = value(mut s, 5)
+            c.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":$id,\"result\":$what}")))
+            c.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":[$id],\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":$what}}")))
+            c.hear(monacula.lsp.read(std.bytes.of_str("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":$what},$what]}}")))
+            if c.state != .Ready { c.state = .Ready }
+            c.sync(doc, t, i)
+        }
+        for n in c.take_news() {
+            if n is .Notes { notes, .. } { for x in notes { assert x.at.from <= x.at.to && x.at.to <= t.len() } }
+            if n is .Answer { what: .Edits(files), .. } { for f in files { let _ = monacula.lsp.cuts_of(.Utf16, t, f.swaps) } }
+            if n is .Answer { what: .Items { list, .. }, .. } { for x in list { let _ = x.range(.Utf16, t, 1, 5) } }
+        }
+        let _ = c.take_out()
+    }
+}
+
+test "JSON a million deep is junk, not a full stack" {
+    assert monacula.lsp.read(std.bytes.of_str(std.text.repeat("[", 1_000_000))) == .Junk
+    assert monacula.lsp.read([0xFFu8, '{']) == .Junk
+    assert monacula.lsp.read([]) == .Junk
+}

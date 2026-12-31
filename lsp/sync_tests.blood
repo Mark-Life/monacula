@@ -1,0 +1,84 @@
+/// A server that applies each change must have the same text as we do.
+namespace monacula.lsp.sync_tests
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+/// The simple way: walks over the text.
+fn slow_byte(b: [u8], p: monacula.lsp.Place, utf8: bool) -> u64 {
+    let (at, line) = (0u64, 0u64)
+    while line < p.line { assert at < b.len; if b[at] == '\n' { line += 1 }; at += 1 }
+    let unit: u64 = 0
+    while unit < p.unit {
+        assert at < b.len && b[at] != '\n'
+        let n = b[at]
+        let size: u64 = if n < 0x80u8 { 1 } else if n < 0xE0u8 { 2 } else if n < 0xF0u8 { 3 } else { 4 }
+        unit += if utf8 { size } else if size == 4 { 2 } else { 1 }
+        at += size
+    }
+    assert unit == p.unit
+    at
+}
+
+fn applied(b: [u8], s: monacula.lsp.Span, new: [u8], utf8: bool) -> Vec<u8> {
+    let (from, to) = (slow_byte(b, s.from, utf8), slow_byte(b, s.to, utf8))
+    assert from <= to && !(from > 0 && from < b.len && b[from - 1] == '\r' && b[from] == '\n') && !(to > 0 && to < b.len && b[to - 1] == '\r' && b[to] == '\n')
+    let out = b[0..from].to_vec()
+    out.push_bytes(new)
+    out.push_bytes(b[to..b.len])
+    out
+}
+
+const PARTS: [str; 9] = ["a", "\n", "\r\n", "\u{e9}", "\u{1f600}", "\u{65e5}", "word ", "\n\n", "x\r\n"]
+
+fn some(mut seed: u64, most: u64) -> Vec<u8> { let out: Vec<u8> = []; for _ in 0..next(mut seed, most) { out.push_str(PARTS[next(mut seed, 9)]) }; out }
+
+fn all(t: monacula.text.Text) -> Vec<u8> { monacula.lsp.bytes_of(t, 0, t.len()) }
+
+fn session(first: u64, units: monacula.lsp.Units) {
+    let seed = first
+    let t = monacula.text.Text.of(some(mut seed, 30))
+    let far = all(t)
+    let known = monacula.lsp.Known.of(t, units)
+    let skipped: u64 = 0
+    for _ in 0..60u64 {
+        let one: Option<monacula.text.Change> = .None
+        for _ in 0..1 + next(mut seed, 3) {
+            let from = monacula.lsp.start_of_char(t, next(mut seed, t.len() + 1))
+            let to = monacula.lsp.start_of_char(t, std.num.min(from + next(mut seed, 9), t.len()))
+            let x = t.edit(monacula.text.Range { from, to }, some(mut seed, 3)).change
+            one = .Some(match one { .Some(w) => monacula.lsp.cover(w, x), .None => x })
+        }
+        let .Some(x) = one else { break }
+        let now = all(t)
+        if !monacula.lsp.is_plain(now) {
+            assert known.change(t, units, x) is .None
+            skipped += 1
+            far = now
+        } else {
+            let .Some(s) = known.change(t, units, x) else { assert false; return }
+            far = applied(far, s.span, monacula.lsp.bytes_of(t, s.at.from, s.at.to), units == .Utf8)
+            assert far == now
+        }
+        // A text that was refused is given anew.
+        if !monacula.lsp.is_plain(far) { t = monacula.text.Text.of(some(mut seed, 30)); far = all(t) }
+        known = monacula.lsp.Known.of(t, units)
+    }
+    assert skipped < 60
+}
+
+test "a server that applies the changes has our text" {
+    for i in 0..300u64 { session(i, if i % 2 == 0 { .Utf16 } else { .Utf8 }) }
+}
+
+test "places and bytes, with accents, emoji and both line breaks" {
+    let t = monacula.text.Text.of(std.bytes.of_str("a\u{e9}\u{1f600}b\r\n\u{65e5}x"))
+    for (u, unit) in [(monacula.lsp.Units.Utf16, 4u64), (monacula.lsp.Units.Utf8, 7)] {
+        assert u.place(t, 7) == (monacula.lsp.Place { line: 0, unit })
+        assert u.byte(t, monacula.lsp.Place { line: 0, unit }) == 7
+        assert u.byte(t, monacula.lsp.Place { line: 0, unit: std.u64.MAX }) == 8
+        assert u.byte(t, monacula.lsp.Place { line: 9, unit: 1 }) == t.len()
+        assert u.byte(t, monacula.lsp.Place { line: 1, unit: 1 }) == if u == .Utf8 { 10 } else { 13 }
+    }
+    assert monacula.lsp.Units.Utf16.byte(t, monacula.lsp.Place { line: 0, unit: 3 }) == 3
+    assert monacula.lsp.Units.Utf8.byte(t, monacula.lsp.Place { line: 0, unit: 5 }) == 3
+}

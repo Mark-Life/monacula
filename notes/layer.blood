@@ -1,0 +1,163 @@
+/// The notes of one source. The order of all starts and the order of all ends never change under edits, so only the gaps
+/// between them live in trees, and who reaches how far is known once.
+namespace monacula.notes
+
+struct Layer {
+    source: str
+    style: Style
+    notes: Vec<Note>
+    ids: Vec<u64>
+    /// Item: `a` is the gap to the place before, `b` is 1.
+    priv starts: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    priv ends: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    /// The place of a note's end among all ends.
+    priv end_of: Vec<u32> = []
+    /// `end_of` and 1. 0 for a note without text or one whose text is gone.
+    priv reach: Peaks = Peaks {}
+    /// The rank of the level, 0 when the text is gone.
+    priv worst: Peaks = Peaks {}
+}
+
+priv fn gaps(places: [u64]) -> Vec<monacula.text.tree.Item> {
+    let out: Vec<monacula.text.tree.Item> = Vec.with_capacity(places.len)
+    let was: u64 = 0
+    for p in places { out.push(monacula.text.tree.Item { a: p - was, b: 1 }); was = p }
+    out
+}
+
+priv fn tree_of(places: [u64]) -> monacula.text.tree.Tree {
+    let t = monacula.text.tree.Tree.new()
+    t.splice(.B, 0, 0, gaps(places))
+    t
+}
+
+/// `notes` in the order of their starts, each with `from <= to`.
+fn Layer.of(source: str, style: Style, move notes: Vec<Note>, move ids: Vec<u64>) -> Layer {
+    let n = notes.len()
+    let starts: Vec<u64> = Vec.with_capacity(n)
+    let ends: Vec<(u64, u32)> = Vec.with_capacity(n)
+    for i in 0..n { starts.push(notes[i].at.from); ends.push((notes[i].at.to, i.to_u32())) }
+    ends.sort_by_key() { e => e.0 }
+    let places: Vec<u64> = Vec.with_capacity(n)
+    let end_of: Vec<u32> = Vec.filled(n, 0)
+    for k in 0..n { places.push(ends[k].0); end_of[ends[k].1.to_u64()] = k.to_u32() }
+    let (reach, worst): (Vec<u32>, Vec<u32>) = (Vec.with_capacity(n), Vec.with_capacity(n))
+    for i in 0..n { reach.push(if notes[i].at.to > notes[i].at.from { end_of[i] + 1 } else { 0 }); worst.push(notes[i].level.rank()) }
+    Layer { source: source.clone(), style, notes: move notes, ids: move ids, starts: tree_of(starts), ends: tree_of(places), end_of: move end_of, reach: Peaks.of(move reach), worst: Peaks.of(move worst) }
+}
+
+fn Layer.len(l: Layer) -> u64 { l.notes.len() }
+
+/// How many places of a tree lie before `at`.
+priv fn before(t: monacula.text.tree.Tree, at: u64) -> u64 {
+    let h = t.seek_end(.A, at)
+    if h.before.a + h.item.a < at { t.sum.b } else { h.before.b }
+}
+
+priv fn place(t: monacula.text.tree.Tree, k: u64) -> u64 { let h = t.seek(.B, k); h.before.a + h.item.a }
+
+fn Layer.is_alive(l: Layer, i: u64) -> bool { l.worst.get(i) > 0 }
+
+/// A note whose text is not gone.
+fn Layer.at(l: Layer, i: u64) -> monacula.text.Range {
+    let from = place(l.starts, i)
+    monacula.text.Range { from, to: if l.reach.get(i) == 0 { from } else { place(l.ends, l.end_of[i].to_u64()) } }
+}
+
+/// Places from number `i` to `j` go to `to`, those behind move by the change.
+@overflow(wrap)
+priv fn shift(mut t: monacula.text.tree.Tree, i: u64, j: u64, to: u64, x: monacula.text.Change) {
+    if i >= t.sum.b { return }
+    let h = t.seek(.B, i)
+    let by = x.new_to - x.old_to
+    if i == j { t.splice(.B, i, i + 1, [monacula.text.tree.Item { a: h.item.a + by, b: 1 }]); return }
+    let items: Vec<monacula.text.tree.Item> = Vec.with_capacity(j - i + 1)
+    items.push(monacula.text.tree.Item { a: to - h.before.a, b: 1 })
+    for _ in i + 1..j { items.push(monacula.text.tree.Item { b: 1 }) }
+    if j < t.sum.b { items.push(monacula.text.tree.Item { a: place(t, j) + by - to, b: 1 }) }
+    t.splice(.B, i, i + items.len(), items)
+}
+
+/// Text put in at the start of a note stands before it, and text put in at its end behind it. True if notes are gone.
+fn Layer.moved(mut l: Layer, x: monacula.text.Change) -> bool {
+    let i = before(l.starts, x.from)
+    let j = if x.old_to > x.from { before(l.starts, x.old_to) } else { i }
+    let last = before(l.ends, x.old_to + 1)
+    let gone = false
+    for k in i..j { if l.reach.get(k) > 0 && l.end_of[k].to_u64() < last { l.drop(k); gone = true } }
+    let first = if x.old_to > x.from { before(l.ends, x.from + 1) } else { last }
+    shift(mut l.starts, i, j, x.new_to, x)
+    shift(mut l.ends, first, last, x.from, x)
+    gone
+}
+
+priv fn Layer.drop(mut l: Layer, i: u64) { l.reach.set(i, 0); l.worst.set(i, 0) }
+
+/// One pass over all notes, for very many changes in the order of `monacula.text.Edits`.
+@overflow(wrap)
+fn Layer.moved_all(mut l: Layer, xs: [monacula.text.Change]) -> bool {
+    let (starts, ends) = (places(l.starts), places(l.ends))
+    let (k, by) = (xs.len, 0u64)
+    for p in mut starts {
+        while k > 0 && p >= xs[k - 1].old_to { by += xs[k - 1].new_to - xs[k - 1].old_to; k -= 1 }
+        p = if k > 0 && p >= xs[k - 1].from { xs[k - 1].new_to + by } else { p + by }
+    }
+    let lands = landing(xs)
+    k = xs.len
+    by = 0
+    for p in mut ends {
+        while k > 0 && p > xs[k - 1].old_to { by += xs[k - 1].new_to - xs[k - 1].old_to; k -= 1 }
+        p = if k > 0 && p > xs[k - 1].from { lands[k - 1] } else { p + by }
+    }
+    let gone = false
+    for i in 0..l.len() { if l.reach.get(i) > 0 && starts[i] >= ends[l.end_of[i].to_u64()] { l.drop(i); gone = true } }
+    l.starts = tree_of(starts)
+    l.ends = tree_of(ends)
+    gone
+}
+
+/// Where an end comes to stand whose bytes a change has taken: before that change, and before all that touch it on the left.
+@overflow(wrap)
+priv fn landing(xs: [monacula.text.Change]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(xs.len, 0)
+    let (k, by) = (xs.len, 0u64)
+    while k > 0 {
+        k -= 1
+        out[k] = if k + 1 < xs.len && xs[k + 1].old_to == xs[k].from { out[k + 1] } else { xs[k].from + by }
+        by += xs[k].new_to - xs[k].old_to
+    }
+    out
+}
+
+fn places(t: monacula.text.tree.Tree) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(t.sum.b)
+    t.each(.B, 0) { h => out.push(h.before.a + h.item.a); true }
+    out
+}
+
+/// The numbers of all notes that reach into `r`, by their starts, until `f` gives false.
+fn Layer.each(l: Layer, r: monacula.text.Range, f: |u64| -> bool) -> bool {
+    let first = before(l.starts, r.from)
+    let least = before(l.ends, r.from + 1).to_u32() + 1
+    let i: u64 = 0
+    while l.reach.next(i, first, least) is .Some(k) { if !f(k) { return false }; i = k + 1 }
+    let end = before(l.starts, r.to)
+    i = first
+    while l.worst.next(i, end, 1) is .Some(k) { if !f(k) { return false }; i = k + 1 }
+    true
+}
+
+/// The rank of the worst note that starts in `r`.
+fn Layer.worst_from(l: Layer, r: monacula.text.Range) -> u32 { l.worst.most(before(l.starts, r.from), before(l.starts, r.to)) }
+
+/// The first note at `at` or behind it, of this rank or a higher one.
+fn Layer.next(l: Layer, at: u64, least: u32) -> Option<u64> { l.worst.next(before(l.starts, at), l.len(), least) }
+
+/// The last note that starts before `at`.
+fn Layer.last(l: Layer, at: u64, least: u32) -> Option<u64> { l.worst.last(before(l.starts, at), least) }
+
+fn Layer.memory(l: Layer) -> u64 {
+    let n = l.starts.memory() + l.ends.memory() + l.end_of.cap() * 4 + l.reach.memory() + l.worst.memory() + l.ids.cap() * 8 + l.notes.cap() * std.mem.size_of<Note>()
+    for x in l.notes { n += x.message.len() + x.code.len() }
+    n
+}
