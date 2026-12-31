@@ -24,6 +24,7 @@ cp app/icon/monacula.icns "$app/Contents/Resources/$command.icns"
 cp LICENSE NOTICE licenses/*.txt "$app/Contents/Resources"
 cp themes/NOTICE.md "$app/Contents/Resources/NOTICE-themes.md"
 # No list of endings: with one, macOS made this app the default for 61 of 94 kinds of files after its first start.
+# The second entry takes all other files that are dropped on the Dock. With the rank None it is offered for none and the default of none.
 cat >"$app/Contents/Info.plist" <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,6 +44,8 @@ cat >"$app/Contents/Info.plist" <<END
 <key>CFBundleDocumentTypes</key><array>
 <dict><key>CFBundleTypeName</key><string>Text</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>Alternate</string>
 <key>LSItemContentTypes</key><array><string>public.text</string><string>public.source-code</string><string>public.script</string></array></dict>
+<dict><key>CFBundleTypeName</key><string>File</string><key>CFBundleTypeRole</key><string>Editor</string><key>LSHandlerRank</key><string>None</string>
+<key>LSItemContentTypes</key><array><string>public.data</string></array></dict>
 </array></dict></plist>
 END
 plutil -lint -s "$app/Contents/Info.plist"

@@ -38,11 +38,21 @@ test "a command that waits hears of the end of each of its files" {
     }
 }
 
-test "a text from a pipe is not saved anywhere" {
-    let s = with([])
-    let id = s.put(Doc.of_pipe(b"one\r\ntwo\r\n".to_vec()))
-    assert s.docs[0].changed && s.docs[0].form.ending == .CrLf && text_of(s.docs[0]) == "one\ntwo\n"
-    does(mut s, .Act(id, .Close))
-    assert !s.docs[0].box.is_empty()
-    assert !Doc.of_pipe([]).changed
+test "a text from a pipe is in no file, so it is in a draft" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let drafts = t.join("drafts")?
+        let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+        let _ = s.put(Doc.of_pipe(s.look, b"one\r\ntwo\r\n".to_vec()))
+        assert s.docs[0].changed && s.docs[0].form.ending == .CrLf && text_of(s.docs[0]) == "one\ntwo\n"
+        x.start(drafts)
+        assert quit(mut s, move x)
+        let (s2, x2) = start([], drafts)
+        assert until(mut s2, mut x2, { s => text_of(s.docs[0]) == "one\ntwo\n" })
+        does(mut s2, .Act(s2.front, .Close))
+        assert !s2.docs[0].box.is_empty()
+        assert quit(mut s2, move x2)
+        assert !Doc.of_pipe(s.look, []).changed
+    }
 }
