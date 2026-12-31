@@ -33,11 +33,12 @@ Package {
 /// Shows a file: scroll, select, copy.     show FILE
 namespace show
 
-pub fn main() -> u8 fails { std.sys.IoError } {
+pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real } {
-        let path = std.os.args()[0]
+        let .Some(path) = std.os.args().get_cloned(0) else { std.sys.Stdio.eprintln("show FILE"); return 2 }
+        let .Ok(bytes) = try std.sys.Fs.read(path) else { std.sys.Stdio.eprintln("cannot read ${path}"); return 2 }
         let lang = monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN
-        let code = monacula.code.Code.of(lang, std.sys.Fs.read(path)?)
+        let code = monacula.code.Code.of(lang, bytes)
         monacula.window.show(path, monacula.window.Page.to_read(move code), monacula.colors.Engine.new())
     }
 }

@@ -10,10 +10,12 @@ fn State.decided(mut s: State, r: monacula.diff_view.Reply) {
     for d in r.decisions { s.title = if d.accept { "accepted" } else { "rejected" } }
 }
 
-pub fn main() -> u8 fails { std.sys.IoError } {
+pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real } {
         let args = std.os.args()
-        let (old, new) = (std.sys.Fs.read(args[0])?, std.sys.Fs.read(args[1])?)
+        if args.len() < 2 { std.sys.Stdio.eprintln("changes OLD NEW"); return 2 }
+        let .Ok(old) = try std.sys.Fs.read(args[0]) else { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 }
+        let .Ok(new) = try std.sys.Fs.read(args[1]) else { std.sys.Stdio.eprintln("cannot read ${args[1]}"); return 2 }
         let (path, options) = (std.bytes.of_str(args[1]), monacula.diff.Options { layout: .Two })
         let state = State { files: monacula.diff_window.Changes.new(options.layout), engine: monacula.colors.Engine.new(), title: args[1].clone() }
         state.files.review.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: path.clone(), new_path: path.clone() }, old, new, options))
@@ -29,8 +31,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 .At(e) => { let r = s.files.on(mut s.engine, e); s.decided(r) }
             } },
             { mut s, mut w, wants =>
-                let (next, pasted) = s.files.turn(mut s.engine, mut w, wants)
-                if pasted is .Some(r) { s.decided(r) }
+                let (next, later) = s.files.turn(mut s.engine, mut w, wants)
+                for r in later { s.decided(r) }
                 next
             })
     }

@@ -9,7 +9,10 @@ pub struct Changes {
     pub theme: monacula.colors.Theme = monacula.colors.Theme.dark()
     priv place: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     priv drawn: Option<monacula.view.Look> = .None
+    /// What the clipboard has to do in the next `turn`, and the events that came after that wish.
     priv need: monacula.editor.Need = .Nothing
+    priv later: Vec<monacula.view.Event> = []
+    priv held: u64 = 0
     priv done: bool = false
     priv blinks: u64 = std.u64.MAX
 }
@@ -38,11 +41,30 @@ pub fn Changes.draw<Msg: std.Storable>(c: Changes, mut v: ui.View<Msg>, key: str
 pub fn Changes.focus(_c: Changes, key: str) -> Option<ui.Id> { .Some(monacula.view.focus_id(monacula.window.id_of(key))) }
 
 /// Takes an event of `draw`. Gives what it did: changes of a text, what was accepted or rejected, a click on a line number.
+/// What comes after a copy or a paste waits for `turn`: then this gives an empty reply.
 pub fn Changes.on<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, x: monacula.view.Event) -> monacula.diff_view.Reply {
+    if c.need != .Nothing { c.later.push(x.clone()); return monacula.diff_view.Reply {} }
     let r = c.review.on(x, std.perf.now_ns())
-    if r.need != .Nothing { c.need = r.need.clone() }
+    c.need = r.need.clone()
     c.color(mut e)
     r
+}
+
+/// The clipboard, then the events that waited for it, in their order.
+fn Changes.settle(mut c: Changes, board: |monacula.editor.Need| -> Option<str>) -> Vec<monacula.diff_view.Reply> {
+    let (replies, i): (Vec<monacula.diff_view.Reply>, u64) = ([], 0)
+    let later = std.mem.take(mut c.later)
+    loop {
+        let need = std.mem.replace(mut c.need, .Nothing)
+        if need != .Nothing {
+            if board(need) is .Some(s) { replies.push(c.review.paste(s)) }
+        } else if i < later.len() {
+            let r = c.review.on(later[i], std.perf.now_ns())
+            c.need = r.need.clone()
+            replies.push(move r)
+            i += 1
+        } else { return replies }
+    }
 }
 
 priv fn Changes.color<E: monacula.colors.Lexer>(mut c: Changes, mut e: E) {
@@ -53,24 +75,26 @@ priv fn Changes.color<E: monacula.colors.Lexer>(mut c: Changes, mut e: E) {
     }
 }
 
-/// Once a turn, as `monacula.window.Page.turn`. The second part is what a paste did.
+/// Once a turn, as `monacula.window.Page.turn`. The second part is what a paste did, and each event that came right after it.
 /// A change of very many lines is compared here, and the window waits for it. An app that has such ones calls `review.take_job` itself, and runs it in a thread.
-pub fn Changes.turn<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> (monacula.window.Next, Option<monacula.diff_view.Reply>) needs { ui.WindowHost } {
-    let (next, reply): (monacula.window.Next, Option<monacula.diff_view.Reply>) = (monacula.window.Next {}, .None)
+pub fn Changes.turn<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> (monacula.window.Next, Vec<monacula.diff_view.Reply>) needs { ui.WindowHost } {
+    let next = monacula.window.Next { draw: c.need == .Paste || !c.later.is_empty() }
     if c.drawn != .Some(c.look) {
         c.look = monacula.host.with_faces(c.look, w)
         c.review.restyle(c.look)
         c.drawn = .Some(c.look)
         next.draw = true
     }
-    if monacula.window.clipboard(w, std.mem.replace(mut c.need, .Nothing)) is .Some(s) { reply = .Some(c.review.paste(s)); next.draw = true }
+    let replies = c.settle() { need => monacula.window.clipboard(w, need) }
     if c.review.take_job() is .Some(j) { j.run(); c.review.took_job(j); next.draw = true }
-    if c.review.pulls() { c.review.pull(0.016); next = next.with(monacula.window.Next { draw: true, after: 16_000_000 }) }
+    let pulls = c.review.pulls()
+    let seconds = monacula.window.held(mut c.held, pulls)
+    if pulls { c.review.pull(seconds); next = next.with(monacula.window.Next { draw: true, after: 16_000_000 }) }
     if !c.done || next.draw { c.color(mut e); next.draw = true }
     if !c.done { next.after = 0 }
     c.review.tell_host(c.place, mut w)
     next = next.with(monacula.window.Next.blink(mut c.blinks, c.review.beat(std.perf.now_ns(), wants.beat)))
     c.review.read_aloud = wants.read_aloud
     monacula.host.announce(w, c.review.take_words())
-    (next, move reply)
+    (next, move replies)
 }

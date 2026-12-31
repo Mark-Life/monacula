@@ -1,7 +1,7 @@
 /// A text with its colors, its view and its editor, and all that a window has to do for them.
 namespace monacula.window
 
-/// All parts are open: change `look`, `theme` or `editor.options` as you like.
+/// All parts are open: change `look`, `theme` or `editor.options` as you like. Only the faces and `cell` in `look` are its own: those of `monacula.host.faces`.
 pub struct Page {
     pub code: monacula.code.Code
     pub pane: monacula.view.Pane = monacula.view.Pane.new()
@@ -12,7 +12,11 @@ pub struct Page {
     priv place: ui.Rect = NOWHERE
     /// The look of the last turn: another font or size has to be measured.
     priv drawn: Option<monacula.view.Look> = .None
+    /// What the clipboard has to do in the next `turn`, and the events that came after that wish.
     priv need: monacula.editor.Need = .Nothing
+    priv later: Vec<monacula.view.Event> = []
+    /// Since when a drag pulls.
+    priv held: u64 = 0
     priv colored: bool = false
     /// When the caret comes or goes next.
     priv blinks: u64 = std.u64.MAX
@@ -40,13 +44,34 @@ pub fn Page.draw<Msg>(p: Page, mut v: ui.View<Msg>, key: str, send: |move monacu
 /// For `Spec.focus`, when `draw` puts the page right into the window under this key.
 pub fn Page.focus(p: Page, key: str) -> Option<ui.Id> { .Some(if p.editor.read_only { id_of(key) } else { monacula.view.focus_id(id_of(key)) }) }
 
-/// Takes an event of `draw`. Gives the changes of the text, in their order.
+/// Takes an event of `draw`. Gives the changes of the text, in their order. What comes after a copy or a paste waits for `turn`, which gives its changes.
 pub fn Page.on<E: monacula.colors.Lexer>(mut p: Page, mut e: E, x: monacula.view.Event) -> Vec<monacula.text.Change> {
+    if p.need != .Nothing { p.later.push(x.clone()); return [] }
+    let changes = p.take(x)
+    p.color(mut e)
+    changes
+}
+
+priv fn Page.take(mut p: Page, x: monacula.view.Event) -> Vec<monacula.text.Change> {
     let look = p.look
     let r = p.editor.on(mut p.code, mut p.pane, look, x, std.perf.now_ns())
-    if r.need != .Nothing { p.need = r.need.clone() }
-    p.color(mut e)
+    p.need = r.need.clone()
     r.changes.clone()
+}
+
+/// The clipboard, then the events that waited for it, in their order.
+fn Page.settle(mut p: Page, board: |monacula.editor.Need| -> Option<str>) -> Vec<monacula.text.Change> {
+    let (look, changes, i): (monacula.view.Look, Vec<monacula.text.Change>, u64) = (p.look, [], 0)
+    let later = std.mem.take(mut p.later)
+    loop {
+        let need = std.mem.replace(mut p.need, .Nothing)
+        if need != .Nothing {
+            if board(need) is .Some(s) { for x in p.editor.paste(mut p.code, mut p.pane, look, s).changes { changes.push(x.clone()) } }
+        } else if i < later.len() {
+            for x in p.take(later[i]) { changes.push(x.clone()) }
+            i += 1
+        } else { return changes }
+    }
 }
 
 /// More of a stream. The text must be a `Code.stream`.
@@ -67,13 +92,15 @@ priv fn Page.color<E: monacula.colors.Lexer>(mut p: Page, mut e: E) {
 }
 
 /// Once a turn, from the `turn` of `run`: clipboard, input methods, screen reader, the blinking caret, a selection that goes on past the edge.
-/// The second part is the changes of a paste.
+/// The second part is the changes of a paste and of what was typed right after it, in their order.
 pub fn Page.turn<E: monacula.colors.Lexer>(mut p: Page, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> (Next, Vec<monacula.text.Change>) needs { ui.WindowHost } {
-    let (next, changes): (Next, Vec<monacula.text.Change>) = (Next {}, [])
+    let next = Next { draw: p.need == .Paste || !p.later.is_empty() }
     if p.drawn != .Some(p.look) { p.measure(w); next.draw = true }
     let look = p.look
-    if clipboard(w, std.mem.replace(mut p.need, .Nothing)) is .Some(s) { changes = p.editor.paste(mut p.code, mut p.pane, look, s).changes.clone(); next.draw = true }
-    if p.pane.pulls(p.code, look) { p.pane.pull(p.code, look, 0.016); next = next.with(Next { draw: true, after: 16_000_000 }) }
+    let changes = p.settle() { need => clipboard(w, need) }
+    let pulls = p.pane.pulls(p.code, look)
+    let seconds = held(mut p.held, pulls)
+    if pulls { p.pane.pull(p.code, look, seconds); next = next.with(Next { draw: true, after: 16_000_000 }) }
     if !p.colored || next.draw { p.color(mut e); next.draw = true }
     if !p.colored { next.after = 0 }
     if !p.editor.read_only {

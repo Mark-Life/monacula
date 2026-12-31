@@ -13,6 +13,13 @@ fi
 bad=0
 want() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$2', found '$3'"; bad=1; fi; }
 
+for e in print show chat changes edit theme; do
+    code=0; said=$("$out/$e" 2>&1) || code=$?
+    want "$e: says what it needs" "2 $e" "$code ${said%% *}"
+    code=0; said=$("$out/$e" no.such no.such 2>&1) || code=$?
+    want "$e: names a file that is not there" '2 cannot read no.such' "$code $said"
+done
+
 work=$PWD/.deps/examples.run
 rm -rf "$work"
 mkdir -p "$work"
@@ -58,6 +65,8 @@ shut() {
     app=
 }
 keys() { xdotool key --clearmodifiers --delay 40 "$@"; sleep 0.3; }
+# All in one moment: the app gets them together, as on a slow machine.
+burst() { xdotool key --clearmodifiers --delay 0 "$@"; sleep 0.5; }
 # titled TITLE: the title of the window, as soon as it is this one, or after 5 seconds.
 titled() {
     tries=0; until [ "$(xdotool getwindowname "$window")" = "$1" ] || [ $((tries += 1)) -gt 25 ]; do sleep 0.2; done
@@ -91,6 +100,9 @@ want 'edit: hears each letter' "$work/a.ts: 13 bytes, 3 changes" "$(titled "$wor
 want 'edit: the text' '// let a = 1' "$(copied)"
 printf 'let b' | xclip -selection clipboard -i >/dev/null 2>&1; keys ctrl+a ctrl+v
 want 'edit: hears a paste' "$work/a.ts: 5 bytes, 4 changes" "$(titled "$work/a.ts: 5 bytes, 4 changes")"
+printf OLD | xclip -selection clipboard -i >/dev/null 2>&1; burst ctrl+a ctrl+x ctrl+v x y
+want 'edit: cut, paste and letters at once' "$work/a.ts: 7 bytes, 8 changes" "$(titled "$work/a.ts: 7 bytes, 8 changes")"
+want 'edit: in their order' 'let bxy' "$(copied)"
 shut
 
 open theme docs/sample/queue.ts
@@ -101,6 +113,9 @@ shut
 open changes docs/sample/before/queue.ts docs/sample/queue.ts
 keys F7; keys ctrl+Return
 want 'changes: one is accepted' accepted "$(titled accepted)"
+printf OLD | xclip -selection clipboard -i >/dev/null 2>&1
+xdotool mousemove --window "$window" 900 100 click 1; sleep 0.3; burst ctrl+a ctrl+x ctrl+v x y
+want 'changes: cut, paste and letters at once' "$(tail -n 2 docs/sample/queue.ts; echo xy)" "$(copied | tail -n 3)"
 shut
 [ $bad = 0 ] && rm -r "$work"
 exit $bad
