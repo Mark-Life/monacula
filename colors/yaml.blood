@@ -1,0 +1,302 @@
+/// YAML, written by hand.
+/// Same tokens as `yaml.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const YAML_IMAGE: u32 = 0xf100_000d
+
+/// What a line leaves open.
+priv const YAML_DOUBLE: u8 = 1
+priv const YAML_SINGLE: u8 = 2
+/// The text behind `|` or `>`.
+priv const YAML_BLOCK: u8 = 3
+
+struct Yaml {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    /// Open `[` and `{`.
+    flow: u32 = 0
+    /// Text of a block has more blanks in front of it than this.
+    indent: u32 = 0
+}
+
+fn Yaml.rest(mut s: Yaml) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Yaml.save(s: Yaml, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(YAML_IMAGE, s.mode.to_u32()))
+    image.push_u64_le(pair(s.flow, if s.mode == YAML_BLOCK { s.indent } else { 0 }))
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Yaml.load(mut s: Yaml, image: [u8]) {
+    s = Yaml {}
+    if image.len != 16 || std.bytes.load_u32_le(image, 0) != YAML_IMAGE { return }
+    s.mode = image[4]
+    s.flow = std.bytes.load_u32_le(image, 8)
+    s.indent = std.bytes.load_u32_le(image, 12)
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Yaml.run(mut s: Yaml, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        match s.mode {
+            YAML_DOUBLE => s.double(b, n, 0, mut pen, mut out)
+            YAML_SINGLE => s.single(b, n, 0, mut pen, mut out)
+            YAML_BLOCK => s.block(b, n, mut pen, mut out)
+            _ => ()
+        }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Yaml.token(mut s: Yaml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    match c {
+        '#' => if from > gap || starts_line(b, from) { return s.sign(b, line_end(b, n, from), monacula.colors.kind.COMMENT, mut pen, mut out) }
+        '"' | '\'' => return s.quoted(b, n, c, mut pen, mut out)
+        '&' | '*' | '!' => return s.sign(b, tag_end(b, n, from + 1), monacula.colors.kind.TYPE, mut pen, mut out)
+        '[' | '{' => {
+            s.flow += 1
+            return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ']' | '}' => {
+            s.flow = s.flow.saturating_sub(1)
+            return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ',' => return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        ':' => if colon_ends(b, n, from, s.flow) { return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) }
+        '|' | '>' => return if !s.header(b, n, mut pen, mut out) { s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) }
+        '-' | '?' | '.' | '+' => {
+            if c != '?' && c != '+' && starts_document(b, n, from, c) { return s.sign(b, from + 3, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out) }
+            if (c == '-' || c == '?') && (from + 1 >= n || is_space(b[from + 1])) { return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) }
+            if (c == '-' || c == '+') && is_digit(b[from + 1]) { return s.number(b, n, from + 1, mut pen, mut out) }
+        }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => return s.number(b, n, from, mut pen, mut out)
+        _ => ()
+    }
+    let to = std.num.max(bare_end(b, n, from, s.flow), from + 1)
+    s.scalar(b, n, to, bare_kind(b, from, to), mut pen, mut out)
+}
+
+@inline(always)
+priv fn Yaml.sign(mut s: Yaml, b: [u8], to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+@inline(always)
+priv fn starts_line(b: [u8], at: u64) -> bool { at == 0 || b[at - 1] == '\n' || b[at - 1] == '\r' }
+
+@inline(always)
+priv fn is_blank_byte(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// `---` or `...`, alone at the start of a line.
+@inline(always)
+priv fn starts_document(b: [u8], n: u64, at: u64, c: u8) -> bool { b[at + 1] == c && b[at + 2] == c && starts_line(b, at) && (at + 3 == n || is_space(b[at + 3])) }
+
+/// Past the name of an anchor or a tag.
+priv fn tag_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && b[at] > 32 && b[at] != ',' && (b[at] | 32) != '{' && (b[at] | 32) != '}' { at += 1 }
+    at
+}
+
+/// The `:` at `at` stands behind a key. Any other belongs to the text around it, as in `http://a`.
+@inline(always)
+priv fn colon_ends(b: [u8], n: u64, at: u64, flow: u32) -> bool {
+    if b[at] != ':' || at >= n { return false }
+    let c = b[at + 1]
+    at + 1 >= n || is_space(c) || (flow != 0 && (c == ',' || c == ']' || c == '}'))
+}
+
+/// A text without quotes ends at a line break, behind a key, at a comment, and between brackets at `,[]{}`. Blanks at its end are none of it.
+@inline(always)
+priv fn bare_end(b: [u8], n: u64, from: u64, flow: u32) -> u64 {
+    let at = from
+    while true {
+        at = bare_stop(b, n, at, flow)
+        if at >= n { break }
+        let c = b[at]
+        if (c == ':' && !colon_ends(b, n, at, flow)) || (c == '#' && (at == from || !is_blank_byte(b[at - 1]))) { at += 1 } else { break }
+    }
+    while at > from && is_blank_byte(b[at - 1]) { at -= 1 }
+    at
+}
+
+@inline(always)
+priv fn bare_stop(b: [u8], n: u64, from: u64, flow: u32) -> u64 {
+    if flow == 0 { return find4(b, n, from, '\n', '\r', ':', '#') }
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let w = v | std.simd.u8x16.splat(32)
+        let ends = (v == std.simd.u8x16.splat('\n')) | (v == std.simd.u8x16.splat('\r')) | (v == std.simd.u8x16.splat(':')) | (v == std.simd.u8x16.splat('#'))
+        let hit = (ends | (v == std.simd.u8x16.splat(',')) | (w == std.simd.u8x16.splat('{')) | (w == std.simd.u8x16.splat('}'))).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+/// A text without quotes up to `to`: a key, if a `:` follows.
+@inline(always)
+priv fn Yaml.scalar(mut s: Yaml, b: [u8], n: u64, to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, to, if colon_ends(b, n, blanks_end(b, n, to), s.flow) { monacula.colors.kind.PROPERTY } else { kind }, mut pen, mut out)
+}
+
+/// A number whose digits start at `from`, or a text that starts like one, as `12:30:00`.
+priv fn Yaml.number(mut s: Yaml, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let end = number_run(b, n, from, b[from] == '0' && (b[from + 1] | 32) == 'x')
+    let to = bare_end(b, n, end, s.flow)
+    s.scalar(b, n, to, if to == end { monacula.colors.kind.NUMBER } else { bare_kind(b, s.at, to) }, mut pen, mut out)
+}
+
+/// `true`, `off`, `null`, `~`, `.inf` and such, in any case.
+@inline(always)
+priv fn bare_kind(b: [u8], from: u64, to: u64) -> u8 {
+    let len = to - from
+    if len > 5 { return monacula.colors.kind.STRING }
+    if len == 1 { return if b[from] == '~' { monacula.colors.kind.CONSTANT_BUILTIN } else { monacula.colors.kind.STRING } }
+    match (std.bytes.load_u64_le(b, from) | 0x2020_2020_2020_2020) << (64 - 8 * len) {
+        0x6573_6c61_6600_0000 | 0x6575_7274_0000_0000 | 0x7365_7900_0000_0000 | 0x6666_6f00_0000_0000 | 0x6f6e_0000_0000_0000 | 0x6e6f_0000_0000_0000 => monacula.colors.kind.BOOLEAN
+        0x6c6c_756e_0000_0000 => monacula.colors.kind.CONSTANT_BUILTIN
+        0x666e_692e_0000_0000 | 0x6e61_6e2e_0000_0000 => monacula.colors.kind.NUMBER
+        0x666e_692e_2d00_0000 | 0x666e_692e_2b00_0000 => if b[from] == '-' || b[from] == '+' { monacula.colors.kind.NUMBER } else { monacula.colors.kind.STRING }
+        _ => monacula.colors.kind.STRING
+    }
+}
+
+/// Past the closing quote of the text from `from` on, if that is in the same line, and whether it holds a `\`.
+@inline(always)
+priv fn quote_end(b: [u8], n: u64, from: u64, quote: u8) -> (Option<u64>, bool) {
+    let (at, escaped) = (from, false)
+    while true {
+        at = find4(b, n, at, quote, if quote == '"' { '\\' } else { quote }, '\n', '\r')
+        if at >= n || b[at] == '\n' || b[at] == '\r' { return (.None, escaped) }
+        let c = b[at]
+        at += 1
+        if c == '\\' {
+            escaped = true
+            if b[at] > '\r' && at < n { at += 1 }
+        } else if c == '\'' && b[at] == c && at < n { at += 1 } else { return (.Some(at), escaped) }
+    }
+    (.None, escaped)
+}
+
+/// A text in quotes. It may end in a later line, but not if it is a key.
+priv fn Yaml.quoted(mut s: Yaml, b: [u8], n: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (end, escaped) = quote_end(b, n, s.at + 1, quote)
+    let colon = blanks_end(b, n, end ?? n)
+    let key = end is .Some(_) && b[colon] == ':' && colon < n
+    let kind = if key { monacula.colors.kind.PROPERTY } else { monacula.colors.kind.STRING }
+    if end is .Some(to) && !escaped { s.sign(b, to, kind, mut pen, mut out) } else if quote == '"' { s.double_of(b, n, s.at + 1, kind, mut pen, mut out) } else { s.single(b, n, s.at + 1, mut pen, mut out) }
+    if !key || s.at > colon { return }
+    pen.to = colon
+    s.sign(b, colon + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+}
+
+priv fn Yaml.double(mut s: Yaml, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) { s.double_of(b, n, from, monacula.colors.kind.STRING, mut pen, mut out) }
+
+/// The body of `"..."` from `from` on; its token starts at `s.at`.
+@inline(never)
+priv fn Yaml.double_of(mut s: Yaml, b: [u8], n: u64, from: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    s.mode = YAML_DOUBLE
+    while true {
+        at = find4(b, n, at, '"', '\\', '"', '\\')
+        if at >= n { break }
+        if b[at] == '"' {
+            at += 1
+            s.mode = 0
+            break
+        }
+        pen.emit_some(b, kind, start, at, mut out)
+        at = past_break(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        start = at
+    }
+    pen.emit_some(b, kind, start, at, mut out)
+    s.at = at
+}
+
+/// The body of `'...'` from `from` on, also over `''`.
+priv fn Yaml.single(mut s: Yaml, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let at = find_byte(b, n, from, '\'')
+    while from > 0 && at + 1 < n && b[at + 1] == '\'' { at = find_byte(b, n, at + 2, '\'') }
+    s.mode = if at < n { 0 } else { YAML_SINGLE }
+    let start = s.at
+    s.at = std.num.min(at + 1, n)
+    pen.emit_some(b, monacula.colors.kind.STRING, start, s.at, mut out)
+}
+
+/// `|` or `>` at the end of a line, with the text below it. False if it is another sign.
+priv fn Yaml.header(mut s: Yaml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = s.at
+    let to = from + 1
+    while to < n && (b[to] == '+' || b[to] == '-' || (is_digit(b[to]) && b[to] != '0')) { to += 1 }
+    let comment = blanks_end(b, n, to)
+    let end = if comment > to && b[comment] == '#' { line_end(b, n, comment) } else { comment }
+    if end < n && b[end] != '\n' && b[end] != '\r' { return false }
+    s.indent = indent_of(b, n, from)
+    s.sign(b, to, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+    pen.to = comment
+    pen.emit_some(b, monacula.colors.kind.COMMENT, comment, end, mut out)
+    s.at = past_line_break(b, n, end)
+    pen.to = s.at
+    s.block(b, n, mut pen, mut out)
+    true
+}
+
+/// How deep the node is that `at` belongs to: the blanks of its line, and each `- `, `? ` and `: ` before it.
+priv fn indent_of(b: [u8], n: u64, at: u64) -> u32 {
+    let start = at
+    while !starts_line(b, start) { start -= 1 }
+    let node = blanks_end(b, n, start)
+    while b[node] == '-' || b[node] == '?' || b[node] == ':' {
+        let next = blanks_end(b, n, node + 1)
+        if next == node + 1 || next >= at { break }
+        node = next
+    }
+    (node - start).to_u32()
+}
+
+/// The text of a block: lines that are blank or have more blanks in front.
+priv fn Yaml.block(mut s: Yaml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let start = s.at
+    s.mode = YAML_BLOCK
+    while s.at < n {
+        let ink = blanks_end(b, n, s.at)
+        let end = line_end(b, n, ink)
+        if ink != end && ink - s.at <= s.indent.to_u64() {
+            s.mode = 0
+            break
+        }
+        s.at = past_line_break(b, n, end)
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, s.at, mut out)
+}

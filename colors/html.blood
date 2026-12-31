@@ -1,0 +1,386 @@
+/// HTML, written by hand: text, tags, attributes and comments. The body of a script or style belongs to a guest: see `Engine.fill_body`.
+/// Same tokens as `html.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const HTML_IMAGE: u32 = 0xf100_000a
+
+/// What a line leaves open.
+priv const IN_TEXT: u8 = 0
+priv const IN_START_TAG: u8 = 1
+priv const IN_REMARK: u8 = 2
+priv const IN_CDATA: u8 = 3
+priv const IN_DECLARATION: u8 = 4
+/// The body of an element whose text holds no tags: `body` says which one.
+const IN_BODY: u8 = 5
+
+/// Kinds of a body, as the translated lexer numbers them in `streamRegionKind`.
+const BODY_SCRIPT: u8 = 1
+const BODY_STYLE: u8 = 2
+const BODY_LESS: u8 = 14
+const BODY_SCSS: u8 = 15
+const BODY_SASS: u8 = 16
+const BODY_TYPESCRIPT: u8 = 17
+/// A script of a `type` that is no script we know.
+priv const BODY_PLAIN: u8 = 18
+const BODY_STYLUS: u8 = 42
+priv const BODY_TEXTAREA: u8 = 60
+priv const BODY_TITLE: u8 = 61
+/// The value of a `lang` or `type` comes next.
+priv const WAITS: u8 = 64
+
+/// For `one_of`: bits of the high halves of a set of bytes, and for each low half the bits of the high halves it goes with.
+priv const HIGH: [u8; 16] = [1, 0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+/// Blanks, quotes and `/<=>`.
+priv const NAME_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 5, 4, 2]
+/// Blanks, quotes and `<>`.
+priv const VALUE_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 1, 4, 0]
+
+struct Html {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// The line began in something that is still open.
+    resumed: bool = false
+    /// No `?>` stands between here and the end of the line at hand.
+    unclosed: u64 = 0
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    body: u8 = 0
+    /// Behind the `=` of an attribute.
+    value: bool = false
+    quote: u8 = 0
+}
+
+fn Html.rest(mut s: Html) {
+    s.at = 0
+    s.begun = false
+    s.unclosed = 0
+}
+
+/// Text that goes on at `at` in the line at hand.
+fn Html.go_on(mut s: Html, at: u64) {
+    s = Html {}
+    s.at = at
+    s.begun = true
+}
+
+fn Html.is_blank(s: Html) -> bool { s.mode == IN_TEXT }
+
+fn Html.save(s: Html, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(HTML_IMAGE, s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | (bit(s.value, 0).to_u32() << 24)))
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Html.load(mut s: Html, image: [u8]) {
+    s = Html {}
+    if image.len != 8 || std.bytes.load_u32_le(image, 0) != HTML_IMAGE { return }
+    s.mode = image[4]
+    s.body = image[5]
+    s.quote = image[6]
+    s.value = image[7] != 0
+}
+
+/// Lexes to the first token at or after `until`. `Hole`: the body of a script or style starts at `s.at`.
+@inline(never)
+fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> Stop {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resumed = s.mode != IN_TEXT
+        if !s.resumed { s.settle(b, n, mut pen) }
+    }
+    let stop = Stop.End
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            stop = .Pause
+            break
+        }
+        fuel -= 1
+        match s.mode {
+            IN_TEXT => s.text(b, n, mut pen, mut out)
+            IN_START_TAG => s.attribute(b, n, mut pen, mut out)
+            IN_BODY => {
+                if s.body < BODY_TEXTAREA && s.body != BODY_PLAIN {
+                    stop = .Hole
+                    break
+                }
+                s.plain_body(b, n, mut pen, mut out)
+            }
+            IN_REMARK => s.section(b, n, s.at, "-->", monacula.colors.kind.COMMENT, mut pen, mut out)
+            IN_CDATA => s.section(b, n, s.at, "]]>", monacula.colors.kind.TEXT_LITERAL, mut pen, mut out)
+            _ => s.declaration(b, n, s.at, mut pen, mut out)
+        }
+    }
+    pen.flush(b, mut out)
+    stop
+}
+
+/// Text starts here: bytes of a letter that began before it belong to what was there.
+priv fn Html.settle(mut s: Html, b: [u8], n: u64, mut pen: Pen) {
+    s.resumed = false
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+}
+
+@inline(always)
+priv fn Html.sign(mut s: Html, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+/// Text up to the next tag, and the start of that.
+@inline(always)
+priv fn Html.text(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let at = find4(b, n, s.at, '<', '&', '<', '&')
+    pen.emit_some(b, monacula.colors.kind.NONE, s.at, at, mut out)
+    s.at = at
+    if at >= n { return }
+    if b[at] == '&' { return s.entity(b, n, mut pen, mut out) }
+    let c = b[at + 1]
+    let name = at + 1
+    match c {
+        '/' => name += 1
+        '!' => return s.bang(b, n, mut pen, mut out)
+        '?' => return s.instruction(b, n, mut pen, mut out)
+        _ => if !starts_css_name(c) { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+    }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, name, mut out)
+    s.at = one_of(b, n, name, NAME_ENDS)
+    s.mode = IN_START_TAG
+    s.body = if c == '/' { 0 } else { body_of(b, name, s.at) }
+    pen.emit_some(b, monacula.colors.kind.TAG, name, s.at, mut out)
+}
+
+/// The body that an element with this name has, or 0.
+@inline(always)
+priv fn body_of(b: [u8], from: u64, to: u64) -> u8 {
+    let len = to - from
+    if len < 5 || len > 8 { return 0 }
+    match (std.bytes.load_u64_le(b, from) | 0x2020_2020_2020_2020) << (64 - 8 * len) {
+        0x7470_6972_6373_0000 => BODY_SCRIPT
+        0x656c_7974_7300_0000 => BODY_STYLE
+        0x656c_7469_7400_0000 => BODY_TITLE
+        0x6165_7261_7478_6574 => BODY_TEXTAREA
+        _ => 0
+    }
+}
+
+/// One step inside a tag.
+@inline(always)
+priv fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if s.quote != 0 { return s.quoted(b, n, from, mut pen, mut out) }
+    let c = b[from]
+    if is_space(c) {
+        s.at = space_end(b, n, from)
+        pen.to = s.at
+        return
+    }
+    if c == '>' { return s.end_tag(b, n, 1, mut pen, mut out) }
+    if c == '"' || c == '\'' {
+        s.at += 1
+        s.quote = c
+        return s.quoted(b, n, from, mut pen, mut out)
+    }
+    if c == '<' {
+        s.mode = IN_TEXT
+        s.value = false
+        s.resumed = false
+        return
+    }
+    if s.value {
+        s.value = false
+        s.at = one_of(b, n, from, VALUE_ENDS)
+        if s.body & WAITS != 0 { s.body = body_in(s.body, b, from, s.at) }
+        return pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+    }
+    if c == '=' {
+        s.value = true
+        return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER_HTML, mut pen, mut out)
+    }
+    if c == '/' {
+        if b[from + 1] == '>' && from + 1 < n { return s.end_tag(b, n, 2, mut pen, mut out) }
+        return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.at = one_of(b, n, from, NAME_ENDS)
+    if s.body != 0 { s.body = waits_for(s.body, b, from, s.at) }
+    pen.emit(b, monacula.colors.kind.ATTRIBUTE, s.at, mut out)
+}
+
+@inline(always)
+priv fn Html.end_tag(mut s: Html, b: [u8], n: u64, len: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, len, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, mut pen, mut out)
+    s.value = false
+    s.body &= ~WAITS
+    s.mode = if s.body == 0 { IN_TEXT } else { IN_BODY }
+    if s.resumed && s.body == 0 { s.settle(b, n, mut pen) }
+    s.resumed = false
+}
+
+/// A value from `s.at` on; its token starts at `from`.
+@inline(always)
+priv fn Html.quoted(mut s: Html, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, quote) = (s.at, s.quote)
+    let to = find4(b, n, at, quote, quote, quote, quote)
+    let named = s.value
+    s.value = false
+    s.quote = if to < n { 0 } else { quote }
+    s.at = std.num.min(to + 1, n)
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+    if s.body & WAITS != 0 && named { s.body = body_in(s.body, b, at, if to < n { to } else { at }) }
+}
+
+/// The name of an attribute: a `lang`, or the `type` of a script, tells what the body is.
+priv fn waits_for(body: u8, b: [u8], from: u64, to: u64) -> u8 {
+    if body >= BODY_TEXTAREA && body < WAITS { return body }
+    let kind = body & ~WAITS
+    if to - from != 4 { return kind }
+    let word = std.bytes.load_u32_le(b, from) | 0x2020_2020
+    let lang = word == 0x676e_616c && kind != BODY_PLAIN
+    let of_script = word == 0x6570_7974 && (kind == BODY_SCRIPT || kind == BODY_TYPESCRIPT)
+    if lang || of_script { kind | WAITS } else { kind }
+}
+
+/// The body behind `lang` or `type` with this value.
+priv fn body_in(body: u8, b: [u8], from: u64, to: u64) -> u8 {
+    let kind = body & ~WAITS
+    let value = b[from..to]
+    if kind != BODY_SCRIPT && kind != BODY_TYPESCRIPT {
+        if is_word(value, "less") { return BODY_LESS }
+        if is_word(value, "scss") { return BODY_SCSS }
+        if is_word(value, "sass") { return BODY_SASS }
+        return if is_word(value, "stylus") { BODY_STYLUS } else { kind }
+    }
+    if is_word(value, "ts") || is_word(value, "typescript") { return BODY_TYPESCRIPT }
+    if !begins_with(value, "text/") { return kind }
+    let name = value[if begins_with(value[5..value.len], "x-") { 7 } else { 5 }..value.len]
+    if begins_with(name, "type") { return BODY_TYPESCRIPT }
+    if begins_with(name, "java") || begins_with(name, "ecma") || begins_with(name, "babe") || begins_with(name, "jsx") { kind } else { BODY_PLAIN }
+}
+
+priv fn is_word(b: [u8], word: str) -> bool { b.len == word.len() && begins_with(b, word) }
+
+/// In any case.
+priv fn begins_with(b: [u8], word: str) -> bool {
+    if b.len < word.len() { return false }
+    for i in 0..word.len() { if (b[i] | 32) != word.byte(i) { return false } }
+    true
+}
+
+/// The text of `<textarea>` and `<title>`, which may hold `&lt;`, or that of a script we do not know.
+priv fn Html.plain_body(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if s.body == BODY_PLAIN {
+        s.at = element_end(b, n, from, false) ?? n
+        pen.emit_some(b, monacula.colors.kind.NONE, from, s.at, mut out)
+        if s.at < n { s.leave_body() }
+        return
+    }
+    s.at = find4(b, n, from, '<', '&', '<', '&')
+    pen.emit_some(b, monacula.colors.kind.NONE, from, s.at, mut out)
+    if s.at >= n { return }
+    if b[s.at] == '&' { return s.entity(b, n, mut pen, mut out) }
+    let name = s.at + 2
+    let end = name + if s.body == BODY_TITLE { 5 } else { 8 }
+    if b[s.at + 1] == '/' && end < n && (is_space(b[end]) || b[end] == '>' || b[end] == '/') && body_of(b, name, end) == s.body {
+        return s.leave_body()
+    }
+    s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+}
+
+priv fn Html.leave_body(mut s: Html) {
+    s.mode = IN_TEXT
+    s.body = 0
+    s.resumed = false
+}
+
+/// `&name;` or `&#12;`, else a plain `&`.
+priv fn Html.entity(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at + 1
+    let number = b[from] == '#' && from < n
+    let start = if number { from + 1 } else { from }
+    let at = start
+    while at < n && at - s.at <= 32 && (is_letter(b[at]) || is_digit(b[at])) { at += 1 }
+    let whole = at > start && b[at] == ';' && at < n
+    if whole && number {
+        let hex = b[start] | 32 == 'x'
+        let first = if hex { start + 1 } else { start }
+        whole = first < at
+        for c in b[first..at] { if !is_digit(c) && !(hex && is_hex(c)) { whole = false } }
+    }
+    if whole { s.sign(b, at + 1 - s.at, monacula.colors.kind.STRING_SPECIAL, mut pen, mut out) } else { s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+}
+
+/// `<!--`, `<![CDATA[` or another declaration.
+priv fn Html.bang(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if std.bytes.load_u32_le(b, from) == 0x2d2d_213c && from + 4 <= n {
+        s.mode = IN_REMARK
+        // `<!-->` is a whole comment.
+        return s.section(b, n, from + 2, "-->", monacula.colors.kind.COMMENT, mut pen, mut out)
+    }
+    if b[from + 2..from + 9] == b"[CDATA[" && from + 9 <= n {
+        s.mode = IN_CDATA
+        return s.section(b, n, from + 7, "]]>", monacula.colors.kind.TEXT_LITERAL, mut pen, mut out)
+    }
+    s.mode = IN_DECLARATION
+    s.declaration(b, n, from + 2, mut pen, mut out)
+}
+
+/// To the next `end`, looked for from `from` on.
+priv fn Html.section(mut s: Html, b: [u8], n: u64, from: u64, end: str, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let first = end.byte(0)
+    let at = from
+    while at < n {
+        let dashes = (std.simd.u8x16.load(b, at) == std.simd.u8x16.splat(first)) & (std.simd.u8x16.load(b, at + 1) == std.simd.u8x16.splat(first))
+        let hit = (dashes & (std.simd.u8x16.load(b, at + 2) == std.simd.u8x16.splat('>'))).bitmask()
+        if hit != 0 {
+            at += hit.trailing_zeros().to_u64()
+            break
+        }
+        at += 16
+    }
+    s.close(b, n, at + 3, kind, mut pen, mut out)
+}
+
+priv fn Html.declaration(mut s: Html, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.close(b, n, find_byte(b, n, from, '>') + 1, monacula.colors.kind.TAG_DOCTYPE, mut pen, mut out)
+}
+
+/// Ends what is open at `to`, or not at all if that is behind the line.
+priv fn Html.close(mut s: Html, b: [u8], n: u64, to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = std.num.min(to, n)
+    pen.emit(b, kind, s.at, mut out)
+    if to > n { return }
+    s.mode = IN_TEXT
+    if s.resumed { s.settle(b, n, mut pen) }
+}
+
+/// `<?php ... ?>`: to the first `?>` of the line, else to its first `>`, else to its end.
+priv fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let line = line_end(b, n, s.at)
+    let to = find_byte(b, line, s.at + 2, '>') + 1
+    let at = to
+    while at <= line && s.unclosed <= s.at {
+        if b[at - 2] == '?' { break }
+        at = find_byte(b, line, at, '>') + 1
+    }
+    if at > line { s.unclosed = line } else { to = at }
+    s.at = std.num.min(to, line)
+    pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+}
+
+/// The next byte of the set, or `n`.
+@inline(always)
+priv fn one_of(b: [u8], n: u64, from: u64, set: [u8; 16]) -> u64 {
+    let high = std.simd.u8x16.from_array(HIGH)
+    let low = std.simd.u8x16.from_array(set)
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let hit = ((std.simd.u8x16.swizzle(low, v & 15u8) & std.simd.u8x16.swizzle(high, v >> 4u8)) != 0u8).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}

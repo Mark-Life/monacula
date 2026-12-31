@@ -2,7 +2,7 @@
 namespace monacula.colors
 
 @derive(Copy, Eq)
-enum Hand { No, Json, Json5, Lines, Script, Python, Shell, Css, Rust, Go, Blood, Markdown, Literal }
+enum Hand { No, Json, Json5, Lines, Script, Python, Shell, Css, Rust, Go, C, Java, Yaml, Blood, Markdown, Html, Literal, Foreign }
 
 priv const JSON: u32 = number_of("json")
 priv const JSON5: u32 = number_of("json5")
@@ -18,6 +18,10 @@ const SCSS: u32 = number_of("scss")
 const LESS: u32 = number_of("less")
 priv const RUST: u32 = number_of("rust")
 priv const GO: u32 = number_of("go")
+priv const C: u32 = number_of("c")
+priv const CPP: u32 = number_of("cpp")
+priv const JAVA: u32 = number_of("java")
+priv const YAML: u32 = number_of("yaml")
 const MARKDOWN: u32 = number_of("markdown")
 
 fn number_of(name: str) -> u32 {
@@ -37,13 +41,20 @@ fn Hand.of(lang: Lang) -> Hand {
     if lang.id == CSS_LANG || lang.id == SCSS || lang.id == LESS { return .Css }
     if lang.id == RUST { return .Rust }
     if lang.id == GO { return .Go }
+    if lang.id == C || lang.id == CPP { return .C }
+    if lang.id == JAVA { return .Java }
+    if lang.id == YAML { return .Yaml }
     if lang == BLOOD { return .Blood }
     if lang.id == MARKDOWN { return .Markdown }
+    if lang.id == IN_HTML { return .Html }
     .No
 }
 
 /// Lowest first word of a state image from a lexer written by hand. That of a translated one is a length, which is far below.
 const HAND_IMAGES: u32 = 0xf100_0000
+
+/// A translated lexer in the body of an element: the place in the line and the state in front of it, empty for a new text.
+struct Foreign { at: u64 = 0, image: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 /// The lexers written by hand, one of them in use, and what they have put out of the line.
 struct Hands {
@@ -55,8 +66,13 @@ struct Hands {
     css: Css = Css {}
     rust: Rust = Rust {}
     go: Go = Go {}
+    c: Cee = Cee {}
+    java: Java = Java {}
+    yaml: Yaml = Yaml {}
     blood: Blood = Blood {}
     markdown: Markdown = Markdown {}
+    html: Html = Html {}
+    foreign: Foreign = Foreign {}
     pen: Pen = Pen {}
 }
 
@@ -71,10 +87,18 @@ fn Hands.load(mut s: Hands, lang: Lang, image: [u8], first: bool) {
         .Shell => s.shell.load(image)
         .Rust => s.rust.load(image)
         .Go => s.go.load(image)
+        .C => s.c.load(lang.id == CPP, image)
+        .Java => s.java.load(image)
+        .Yaml => s.yaml.load(image)
         .Blood => s.blood.load(image)
         .Css => s.css.load(if lang.id == SCSS { .Scss } else if lang.id == LESS { .Less } else { .Css }, image)
         .Json5 => s.json.load(.Json5, image)
         .Lines => s.json.load(.Lines, image)
+        .Html => s.html.load(image)
+        .Foreign => {
+            s.foreign.image.clear()
+            s.foreign.image.push_bytes(image)
+        }
         .Markdown | .Literal => ()
         _ => s.json.load(.Json, image)
     }
@@ -94,6 +118,9 @@ fn Hands.rest(mut s: Hands, first: bool) {
         .Shell => s.shell.rest()
         .Rust => s.rust.rest()
         .Go => s.go.rest()
+        .C => s.c.rest()
+        .Java => s.java.rest()
+        .Yaml => s.yaml.rest()
         .Blood => {
             s.blood.rest()
             s.blood.first = first
@@ -103,6 +130,8 @@ fn Hands.rest(mut s: Hands, first: bool) {
             s.markdown.rest()
             s.markdown.first = first
         }
+        .Html => s.html.rest()
+        .Foreign => s.foreign.at = 0
         .Literal => ()
         _ => s.json.rest()
     }
@@ -115,8 +144,13 @@ fn Hands.save(s: Hands, mut image: std.bytes.Bytes) {
         .Shell => s.shell.save(mut image)
         .Rust => s.rust.save(mut image)
         .Go => s.go.save(mut image)
+        .C => s.c.save(mut image)
+        .Java => s.java.save(mut image)
+        .Yaml => s.yaml.save(mut image)
         .Blood => s.blood.save(mut image)
         .Css => s.css.save(mut image)
+        .Html => s.html.save(mut image)
+        .Foreign => image.push_bytes(s.foreign.image)
         .Markdown | .Literal => ()
         _ => s.json.save(mut image)
     }
@@ -131,9 +165,14 @@ fn Hands.at(s: Hands) -> u64 {
         .Shell => s.shell.at
         .Rust => s.rust.at
         .Go => s.go.at
+        .C => s.c.at
+        .Java => s.java.at
+        .Yaml => s.yaml.at
         .Blood => s.blood.at
         .Css => s.css.at
         .Markdown => s.markdown.at
+        .Html => s.html.at
+        .Foreign => s.foreign.at
         .Literal => 0
         _ => s.json.at
     }
@@ -148,9 +187,14 @@ fn Hands.run(mut s: Hands, b: [u8], until: u64, mut fuel: u32, mut out: Vec<Toke
         .Shell => s.shell.run(b, until, mut fuel, mut s.pen, mut out)
         .Rust => s.rust.run(b, until, mut fuel, mut s.pen, mut out)
         .Go => s.go.run(b, until, mut fuel, mut s.pen, mut out)
+        .C => s.c.run(b, until, mut fuel, mut s.pen, mut out)
+        .Java => s.java.run(b, until, mut fuel, mut s.pen, mut out)
+        .Yaml => s.yaml.run(b, until, mut fuel, mut s.pen, mut out)
         .Blood => s.blood.run(b, until, mut fuel, mut s.pen, mut out)
         .Css => s.css.run(b, until, mut fuel, mut s.pen, mut out)
         .Markdown => return s.markdown.run(b, until, mut fuel, mut s.pen, mut out)
+        .Html => return s.html.run(b, until, mut fuel, mut s.pen, mut out)
+        .Foreign => return if s.foreign.at + AFTER < b.len { .Hole } else { .End }
         .Literal => {
             s.pen.emit_some(b, monacula.colors.kind.TEXT_LITERAL, 0, b.len - AFTER, mut out)
             s.pen.flush(b, mut out)
@@ -184,7 +228,13 @@ fn Engine.run_hand_to(mut e: Engine, until: u64, mut out: Vec<Token>) -> Stop {
     while e.g.fuel > 0 {
         let stop = e.own.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut out)
         if stop != .Hole { return stop }
-        if e.own.hand == .Markdown { e.fill_tag(mut out) } else { e.fill_hole(mut out) }
+        match e.own.hand {
+            .Markdown => e.fill_tag(mut out)
+            .Html => e.fill_body(mut out)
+            .Foreign => e.run_foreign(mut out)
+            _ => e.fill_hole(mut out)
+        }
+        if e.stuck { return .End }
     }
     .End
 }
@@ -234,6 +284,12 @@ fn Engine.close_hand(mut e: Engine, mut states: States) -> StateId {
     } else if e.own.hand == .Shell && e.own.shell.unchanged {
         e.after = e.before
         return e.after
+    } else if e.own.hand == .Html && e.own.html.is_blank() {
+        if e.before != START && is_blank(e.was) {
+            e.after = e.before
+            return e.after
+        }
+        e.fence_image(0, 0, 0)
     } else {
         e.image.clear()
         e.own.save(mut e.image)

@@ -1,0 +1,49 @@
+/// Real files through the lexers written by hand and the translated ones: whole, and parts of them broken in some places.
+namespace monacula.colors.checker
+
+/// A part of a file that lost, doubled or gained something, or ends in the middle.
+priv fn damaged(mut r: Random, text: [u8]) -> Vec<u8> {
+    let from = below(mut r, text.len)
+    let part = text[from..std.num.min(from + 1 + below(mut r, 3_000), text.len)]
+    let t: Vec<u8> = []
+    let at: u64 = 0
+    for _ in 0..below(mut r, 8) {
+        let to = at + below(mut r, part.len - at + 1)
+        t.push_bytes(part[at..to])
+        match below(mut r, 6) {
+            0 => t.push(below(mut r, 256).to_u8())
+            1 => t.push_bytes(part[to - std.num.min(to, below(mut r, 40))..to])
+            2 | 3 => t.push_str(piece(mut r))
+            4 => t.push(part[below(mut r, part.len)])
+            _ => {}
+        }
+        at = std.num.min(to + below(mut r, 12), part.len)
+    }
+    t.push_bytes(part[at..part.len])
+    t
+}
+
+/// `files`: language and text of each.
+pub fn real(files: Vec<(str, Vec<u8>)>, seed: u64, rounds: u64) -> (str, bool) needs { std.sys.Stdio } {
+    let r = Random { at: seed * 0x9E37 + 1 }
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new().translated()
+    let (texts, lines, bad, split): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for f in files {
+        let lang = monacula.colors.Lang.named(f.0) ?? monacula.colors.PLAIN
+        for i in 0..rounds + 1 {
+            let t = if i == 0 { f.1.clone() } else { damaged(mut r, f.1) }
+            let s = monacula.colors.States.new()
+            let s_old = monacula.colors.States.new()
+            let got = pass(mut e, mut s, lang, cut(t))
+            let want = pass(mut old, mut s_old, lang, cut(t))
+            texts += 1
+            lines += got.lines.len()
+            split += finer(want, got)
+            if got.tokens == want.tokens && (i % 16 != 0 || (alone(mut e, mut s, lang, got) && paused(mut r, mut e, mut s, lang, got))) { continue }
+            bad += 1
+            if bad <= 5 { std.sys.Stdio.eprintln("BAD ${f.0} $i\n${first(t, got.tokens, want.tokens, false)}") }
+        }
+    }
+    ("real files: $texts texts, $lines lines, differ: $bad, states finer than before: $split\n", bad == 0 && split * 2000 <= lines)
+}
