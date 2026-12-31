@@ -1,0 +1,66 @@
+/// Saves side by side, each on a thread of its own: a disk that hangs holds up only its own files. Two saves of one file come one after the other.
+namespace monacula.files
+
+/// A file that is being saved, and the saves that wait for it.
+struct Lane { path: str, waiting: std.VecDeque<Save> }
+
+linear struct Lanes { open: std.sync.Shared<std.sync.Mutex<Vec<Lane>>>, threads: Vec<std.sys.Thread<()>> }
+
+struct Ride { first: Save, dir: str, open: std.sync.Shared<std.sync.Mutex<Vec<Lane>>>, jobs: std.sync.Sink<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>> }
+
+fn Lanes.new() -> Lanes { Lanes { open: std.sync.Shared.new_mutex<Vec<Lane>>([]), threads: Vec.new_linear() } }
+
+fn Lanes.save(mut l: Lanes, move s: Save, dir: str, jobs: std.sync.Sink<Job>, news: std.sync.Shared<std.sync.Mutex<Vec<News>>>) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Extras } {
+    l.sweep()
+    let path = s.order.path.clone()
+    let line: Vec<Save> = [move s]
+    std.sync.Shared.with_mutex(l.open) { mut open =>
+        for i in 0..open.len() { if open[i].path == path { if line.try_pop() is .Some(s) { open[i].waiting.push_back(move s) }; return } }
+        open.push(Lane { path: path.clone(), waiting: std.VecDeque.new() })
+    }
+    let .Some(first) = line.try_pop() else { return }
+    match move std.sys.Thread.spawn(Ride { first: move first, dir: dir.clone(), open: l.open.share(), jobs: jobs.share(), news: news.share() }, std.sys.Thread.Options {}, { move r => ride(move r) }) {
+        .Ok(t) => l.threads.push_linear(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; ride(move arg) }
+    }
+}
+
+fn ride(move r: Ride) needs { std.sys.Fs, std.sys.Clock, Extras } {
+    let Ride { first, dir, open, jobs, news } = move r
+    let path = first.order.path.clone()
+    let next: Option<Save> = .Some(move first)
+    loop {
+        let .Some(s) = std.mem.replace(mut next, .None) else { break }
+        let n = s.do(dir)
+        if over_with(n) is .Some(j) { let _ = jobs.send(j.clone()) }
+        tell(news, n)
+        std.sync.Shared.with_mutex(open) { mut open =>
+            for i in 0..open.len() {
+                if open[i].path != path { continue }
+                next = open[i].waiting.pop_front()
+                if next is .None { let _ = try open.remove(i) }
+                return
+            }
+        }
+    }
+    std.sync.Shared.release_mutex(move open)
+    std.sync.Sink.release(move jobs)
+    std.sync.Shared.release_mutex(move news)
+}
+
+/// Lets go of the threads that have ended.
+priv fn Lanes.sweep(mut l: Lanes) {
+    let rest: Vec<std.sys.Thread<()>> = Vec.new_linear()
+    loop {
+        let t = l.threads.pop_linear() catch { _ => break }
+        if t.is_finished() { std.sys.Thread.join(move t) } else { rest.push_linear(move t) }
+    }
+    rest.drain_with() { move t => l.threads.push_linear(move t) }
+}
+
+/// Waits for all.
+fn Lanes.close(move l: Lanes) {
+    let Lanes { open, threads } = move l
+    threads.drain_with() { move t => std.sys.Thread.join(move t) }
+    std.sync.Shared.release_mutex(move open)
+}
