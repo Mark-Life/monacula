@@ -6,6 +6,7 @@ Real VS Code themes, not changed. Only the tests read them.
 |---|---|---|
 | `dark-vs.json`, `dark-plus.json`, `light-vs.json` | [microsoft/vscode `2b340e8`](https://github.com/microsoft/vscode/tree/2b340e82846db589c2575b1aee8aa9edb49c1479/extensions/theme-defaults/themes) | MIT, Copyright (c) 2015 - present Microsoft Corporation |
 | `nord.json` | [nordtheme/visual-studio-code `8ead098`](https://github.com/nordtheme/visual-studio-code/blob/8ead09822c02d0d49d0f764104505e5a34d3689f/themes/nord-color-theme.json) | MIT, Copyright (c) 2016-present Sven Greb (https://www.svengreb.de) |
+| `one-dark-pro.json` | [Binaryify/OneDark-Pro `c2f18e2`](https://github.com/Binaryify/OneDark-Pro/blob/c2f18e25bd971c25dbbdb15df153d5fefd62b5cf/themes/OneDark-Pro.json) | MIT, Copyright (c) 2013-2022 Binaryify |
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy of
