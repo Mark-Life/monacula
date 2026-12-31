@@ -776,8 +776,8 @@ What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md)
 
 | Demo on the M4 for 10 s, nobody does anything, 60 Hz, 2 runs | Frames | CPU |
 |---|---:|---:|
-| The caret blinks | 19 | 78, 81 ms |
-| It does not | 0 | 3.1, 3.4 ms |
+| The caret blinks | 19 | 78, 81; later 76 ms (one run) |
+| It does not | 0 | 3.1, 3.4; later 3.4, 3.8 ms |
 
 `ui` draws the whole window for a blink: 1.6 to 1.7 ms on the main thread each.
 
@@ -801,14 +801,30 @@ One pane of 480 x 900 points, 100,000 lines, `bench/times people`, median of 400
 
 | | EPYC | EPYC, wrap | M4 | M4, wrap |
 |---|---:|---:|---:|---:|
-| Describe a frame, no reader | 82 | 83 | 45 | 46 |
-| The same, a reader is on | 143 | 101 | 63 | 65 |
-| Describe a block, no reader | 82 | 86 | 44 | 46 |
-| The same, a reader is on | 108 | 93 | 66 | 57 |
-| A letter of an input method, pane only | 1.6 | 8.0 | 1.1 | 3.6 |
-| Describe a frame with a draft | 89 | 115 | 49 | 47 |
+| Describe a frame, no reader | 90 | 69 | 45 | 46 |
+| The same, a reader is on | 96 | 89 | 63 | 64 |
+| Describe a block, no reader | 77 | 68 | 45 | 45 |
+| The same, a reader is on | 102 | 83 | 66 | 56 |
+| A letter of an input method, pane only | 1.5 | 5.0 | 1.0 | 3.5 |
+| Describe a frame with a draft | 82 | 72 | 48 | 46 |
+| 50 rows of Hebrew, 481 bytes each, wider than the pane | 1208 | | 654 | |
+| The same, 2,401 bytes each | 1614 | | 952 | |
 
-Against the version before, taking turns, 3 rounds on the EPYC: a frame of one pane 80 to 83 us before and 86 to 88 now, a key in text and pane 4.1 to 4.3 and 5.5 to 6.0, one step of counting rows after a new width 0.94 to 0.97 ms and 0.86 to 0.91.
+Hebrew costs more because each letter is painted alone, in its cell.
+
+Against the version before, `bench/times view`, taking turns, 3 rounds on the EPYC, other work on the machine, medians in microseconds:
+
+| | Before | Now |
+|---|---:|---:|
+| A million lines: describe a frame | 84, 98, 82 | 82, 83, 85 |
+| A million lines: key, text and pane | 4.4, 6.4, 4.3 | 5.4, 5.2, 5.9 |
+| A million lines: one step of counting rows after a new width | 1016, 994, 946 | 876, 896, 858 |
+| 1 MB line, wrap: key, text and pane | 28, 36, 25 | 34, 29, 28 |
+| 1 MB line, wrap: Down | 41, 43, 40 | 46, 45, 45 |
+| 16 MB line, wrap: key, text and pane | 63, 76, 70 | 99, 80, 76 |
+| Lines of 14 KB, no wrap: describe a frame | 266, 255, 248 | 307, 270, 277 |
+
+The last one is a look for letters from right to left in the first 4 KB of each such line.
 
 ## Themes
 
@@ -1014,18 +1030,18 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random`: edits, many at once too, undo, streams, scroll, clicks, selection, and what a frame paints, in all languages, three texts at a time with one engine, against a list of bytes, a lexer that goes line by line and columns counted from the start of the line | 351,175 sessions, 24,416,212 steps in 990 s: nothing wrong. Before that it found two mistakes in how the caret is drawn and one in the key Right, now fixed. An earlier version, that saw less, ran 744,355 sessions |
 | `tools/random` with changes of several files in one session of three: texts, patches and streams in pieces, folds, layouts, sizes, and what a frame paints, against rows counted from the top | 40,321 sessions, 2,809,144 steps in 100 s: nothing wrong. It found one mistake before: another layout lost half a line of a patch. It did not see a head below a gap that jumped; now it does |
 | `tools/random` with wrap, find, folds, signs, pairs, drags and blocks of full height, against rows cut cell by cell, a plain search and brackets counted from the top | 50,976 sessions, 3,548,683 steps in 500 s on Linux, 10,531 sessions in 60 s on the Mac: nothing wrong. With the add-on for languages: 6,367 sessions in 60 s on Linux, 10,504 on the Mac, nothing wrong. A version before the last fixes ran 108,365 sessions. It found mistakes on the way, all fixed now, some only after more than 20,000 sessions |
-| `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 12,663 sessions, 880,394 steps in 120 s on Linux: nothing wrong. It found one mistake: a draft that went away at the end of a text could leave the scroll place too low |
+| `tools/random` with input methods, the keys of both tables, the part that a reader gets, the blink and text from right to left | 11,439 sessions, 795,679 steps in 120 s on Linux: nothing wrong. A version before found one mistake: a draft that went away at the end of a text could leave the scroll place too low. It does not check where text from right to left is drawn; unit tests do |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | `check twin`, lexers by hand against translated | The gate runs 85,000 random texts, 1,130,411 lines, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
-| 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three |
+| 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
 `bench` also has a check in a real window, on macOS: 36 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
-With the plan `people` it asks the window what the system asks: 12 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere, a real dead key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
+With the plan `people` it asks the window what the system asks: 15 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere and in another pane, a real dead key, a held key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
 With `VIEW=changes` it does 13 steps in a diff (scroll, layout, a click on a number, a fold and a head, a drag in one half, next and previous change): all pass, with and without the loop.
 
 More runs by hand, after `tools/gate.sh`:

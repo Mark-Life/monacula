@@ -22,9 +22,10 @@ static void expect_place(const char *what, double x, double y) {
 }
 
 // A key as the keyboard sends it, with the letter that the chosen layout gives it. It never leaves this process.
-static NSEvent *hard_key(unsigned short code, CGEventFlags flags) {
+static NSEvent *hard_key(unsigned short code, CGEventFlags flags, bool again) {
     CGEventRef c = CGEventCreateKeyboardEvent(NULL, code, true);
     CGEventSetFlags(c, flags);
+    CGEventSetIntegerValueField(c, kCGKeyboardEventAutorepeat, again);
     CGEventSetIntegerValueField(c, 51, win.windowNumber);
     NSEvent *e = [NSEvent eventWithCGEvent:c];
     CFRelease(c);
@@ -48,14 +49,14 @@ static void check_composing(void) {
     key(6, @"z", NSEventModifierFlagCommand, false); nap(0.1);
     arrow(124, NSRightArrowFunctionKey, NSEventModifierFlagCommand); nap(0.1);
     uint64_t len = seen.len;
-    [NSApp postEvent:hard_key(14, kCGEventFlagMaskAlternate) atStart:NO]; nap(0.2);
+    [NSApp postEvent:hard_key(14, kCGEventFlagMaskAlternate, false) atStart:NO]; nap(0.2);
     bool dead = marked();
-    [NSApp postEvent:hard_key(14, 0) atStart:NO]; nap(0.2);
+    [NSApp postEvent:hard_key(14, 0, false) atStart:NO]; nap(0.2);
     // In ABC and U.S. a dead key: then `e` with an accent, two bytes.
     if (dead) said("a dead key waits for its letter", seen.len == len + 2 && !marked(), [NSString stringWithFormat:@"%llu bytes", seen.len - len]);
     else printf("C\tnote\tOption and E is no dead key here: %llu bytes\n", seen.len - len);
     len = seen.len;
-    for (int i = 0; i < 4; i++) key(14, @"e", 0, i > 0);
+    for (int i = 0; i < 4; i++) { [NSApp postEvent:hard_key(14, 0, i > 0) atStart:NO]; nap(i ? 0.05 : 0.5); }
     nap(0.3);
     said("a held key repeats: ui cannot put an accent in the place of its letter", seen.len == len + 4, [NSString stringWithFormat:@"%llu letters", seen.len - len]);
     len = seen.len;
