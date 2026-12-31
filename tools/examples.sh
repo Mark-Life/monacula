@@ -104,6 +104,8 @@ shut
 open changes docs/sample/before/queue.ts docs/sample/queue.ts
 keys F7; keys ctrl+Return
 want 'changes: one is accepted' accepted "$(titled accepted)"
+keys e; xdotool type --delay 40 zz; sleep 0.3
+want 'changes: e starts to write' yes "$(copied | grep -q zz && echo yes)"
 printf OLD | xclip -selection clipboard -i >/dev/null 2>&1
 xdotool mousemove --window "$window" 900 100 click 1; sleep 0.3; burst ctrl+a ctrl+x ctrl+v x y
 want 'changes: cut, paste and letters at once' "$(tail -n 2 docs/sample/queue.ts; echo xy)" "$(copied | tail -n 3)"
