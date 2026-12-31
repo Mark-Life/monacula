@@ -4,7 +4,21 @@ namespace monacula.view
 
 /// The columns of a row and of a tab. `cols` of 0: lines are not cut.
 @derive(Copy, Eq)
-struct Wrap { cols: u64 = 0, tab: u64 = 4 }
+pub struct Wrap { cols: u64 = 0, tab: u64 = 4 }
+
+/// For rows in `width` points. One cell stays free: for a blank, the second half of a wide letter, or the caret.
+pub fn Wrap.of(look: Look, width: f32) -> Wrap { Wrap { cols: std.num.max(whole((width / look.wide()).to_f64()).saturating_sub(1), NARROW), tab: look.stop() } }
+
+/// Lines stay whole.
+pub fn Wrap.none(look: Look) -> Wrap { Wrap { tab: look.stop() } }
+
+pub fn Wrap.is_on(w: Wrap) -> bool { w.cols > 0 }
+
+/// The rows of a line.
+pub fn Wrap.rows(w: Wrap, t: monacula.text.Text, n: u64, rulers: Vec<Ruler>, look: Look) -> u64 {
+    let l = t.line(n)
+    if w.cols == 0 || (l.to - l.from) * w.tab <= w.cols { 1 } else { rows_of(t, n, l, rulers, look, w) }
+}
 
 /// One row of a line: bytes from `from` to `to`, or to the end of the line. Column `base` stands `hang` cells from the left edge.
 @derive(Copy, Eq)
@@ -16,7 +30,7 @@ priv const HANG: u64 = 2
 const NARROW: u64 = 10
 
 /// `starts` are those of the second row and the next ones; a long line has only their number.
-struct Cuts { wrap: Wrap, hang: u64 = 0, starts: Vec<Spot> = [], long: bool = false, rows: u64 = 1 }
+pub struct Cuts { wrap: Wrap, hang: u64 = 0, starts: Vec<Spot> = [], long: bool = false, pub rows: u64 = 1 }
 
 priv fn blanks(b: [u8]) -> u64 {
     let k: u64 = 0
@@ -74,6 +88,14 @@ fn cut(s: str, w: Wrap, mut out: Vec<Spot>) -> u64 {
     }
 }
 
+/// The rows of line `n` of a text.
+pub fn Cuts.line(t: monacula.text.Text, n: u64, rulers: Vec<Ruler>, look: Look, w: Wrap) -> Cuts { Cuts.of(t, n, t.line(n), rulers, look, w) }
+
+/// The row that shows byte `at` of the line.
+pub fn Cuts.row_of(c: Cuts, t: monacula.text.Text, n: u64, rulers: Vec<Ruler>, look: Look, at: u64) -> u64 {
+    if c.rows == 1 { 0 } else if c.long { c.holds(seek_in(rulers, t, n, t.line(n), look, at, std.u64.MAX)) } else { c.holds(Spot { at }) }
+}
+
 /// `rulers` are those of the text.
 fn Cuts.of(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, w: Wrap) -> Cuts {
     let c = Cuts { wrap: w }
@@ -106,7 +128,7 @@ fn Cuts.holds(c: Cuts, at: Spot) -> u64 {
     std.slice.partition_point(c.starts.view_of()) { s => s.at <= at.at }
 }
 
-fn Cuts.piece(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, row: u64) -> Piece {
+pub fn Cuts.piece(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, row: u64) -> Piece {
     let k = std.num.min(row, c.rows - 1)
     let hang = if k == 0 { 0 } else { c.hang }
     if !c.long {
