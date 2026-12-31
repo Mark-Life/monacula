@@ -1,0 +1,70 @@
+/// A VS Code color theme as a theme for the view: https://code.visualstudio.com/api/extension-guides/color-theme
+/// Whatever is missing or broken is left out, and made from the ground and the text color instead.
+namespace monacula.vscode_theme
+
+/// The theme takes colors from another file, which this reader does not open: `include`, or `tokenColors` with a path.
+pub struct Elsewhere { pub file: str }
+
+/// The theme in the file, `None` if there is nothing of one. Fails if the text is no JSON, comments and trailing commas aside.
+pub fn read(file: [u8]) -> Option<monacula.colors.Theme> fails { std.json.Bad, Elsewhere } {
+    let json = monacula.zed_theme.to_json(file)
+    let all = monacula.zed_theme.parts.whole(json)?
+    for name in ["include", "tokenColors"] {
+        if monacula.zed_theme.parts.member(all, name) is .Some(c) { if monacula.zed_theme.parts.text(c) is .Some(file) { fail Elsewhere { file } } }
+    }
+    theme(all)
+}
+
+priv fn theme(all: std.json.Cursor) -> Option<monacula.colors.Theme> {
+    let colors = monacula.zed_theme.parts.member(all, "colors")
+    let rules = monacula.zed_theme.parts.member(all, "tokenColors")
+    if rules is .None { rules = monacula.zed_theme.parts.member(all, "settings") }
+    if colors is .None && rules is .None { return .None }
+    let said = Rules.of(rules, all)
+    let style = colors ?? all
+    let given = appearance(all)
+    let black = monacula.zed_theme.parts.Parts { style, ground: if given == .Some(false) { .hex(0xffffff) } else { .hex(0) } }
+    let ground = black.get(["editor.background"])
+    if ground is .None { ground = said.root.ground }
+    let sum = if ground is .Some(g) { g.r.to_u32() + g.g.to_u32() + g.b.to_u32() } else { 0u32 }
+    let dark = given ?? (sum < 384u32)
+    let base = if dark { monacula.colors.Theme.dark() } else { monacula.colors.Theme.light() }
+    let p = monacula.zed_theme.parts.Parts { style, ground: ground ?? base.ground }
+    let name = if monacula.zed_theme.parts.member(all, "name") is .Some(n) { monacula.zed_theme.parts.text(n) ?? "" } else { "" }
+    let ink = said.root.text ?? p.seen(["editor.foreground", "foreground"]) ?? base.text()
+    let t = monacula.colors.Theme.plain(name, dark, p.ground, if ink == p.ground { base.text() } else { ink })
+    parts(mut t, p)
+    monacula.zed_theme.parts.inks(mut t, said.styles())
+    .Some(t)
+}
+
+/// `None`: the file does not say.
+priv fn appearance(all: std.json.Cursor) -> Option<bool> {
+    for name in ["type", "uiTheme"] {
+        let .Some(c) = monacula.zed_theme.parts.member(all, name) else { continue }
+        let .Some(s) = monacula.zed_theme.parts.text(c) else { continue }
+        if s == "light" || s == "vs" || s == "hcLight" || s == "hc-light" { return .Some(false) }
+        if s == "dark" || s == "vs-dark" || s == "hc" || s == "hcDark" || s == "hc-black" { return .Some(true) }
+    }
+    .None
+}
+
+priv fn parts(mut t: monacula.colors.Theme, p: monacula.zed_theme.parts.Parts) {
+    t.line = p.get(["editor.lineHighlightBackground"]) ?? t.line
+    t.gutter = p.seen(["editorGutter.background"])
+    t.number = p.seen(["editorLineNumber.foreground"]) ?? t.number
+    t.number_here = p.seen(["editorLineNumber.activeForeground", "editorActiveLineNumber.foreground"]) ?? t.number_here
+    t.caret = p.seen(["editorCursor.foreground"]) ?? t.caret
+    if p.seen(["editor.selectionBackground"]) is .Some(x) {
+        t.select = x
+        t.select_idle = p.ground.mix(x, 160)
+    }
+    t.select_idle = p.seen(["editor.inactiveSelectionBackground"]) ?? t.select_idle
+    if p.seen(["editor.findMatchHighlightBackground"]) is .Some(x) { t.find = x; t.find_here = x.mix(t.text(), 50) }
+    t.find_here = p.seen(["editor.findMatchBackground"]) ?? t.find_here
+    t.bracket = p.seen(["editorBracketMatch.background"]) ?? t.bracket
+    t.added = p.seen(["diffEditor.insertedLineBackground", "diffEditor.insertedTextBackground"]) ?? t.added
+    t.removed = p.seen(["diffEditor.removedLineBackground", "diffEditor.removedTextBackground"]) ?? t.removed
+    t.error = p.seen(["editorError.foreground"]) ?? t.error
+    t.warning = p.seen(["editorWarning.foreground"]) ?? t.warning
+}
