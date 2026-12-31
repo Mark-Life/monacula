@@ -13,14 +13,18 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still. Blood since `fad9e64` follows its compiler, and that costs a few percent. The fastest pass, middle of the runs, old and new in turns:
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still.
 
-| Blood files | Before | Now |
-|---|---:|---:|
-| 1.6 MB, M4 | 4.32 ms | 4.43 ms |
-| 1.6 MB, EPYC | 6.39 ms | 6.61 ms |
-| `std`, part of it, M4 | 0.52 ms | 0.54 ms |
-| The same, EPYC | 0.76 ms | 0.83 ms |
+Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
+
+| File, machine | Before the new rules | With them | Now |
+|---|---:|---:|---:|
+| 1.6 MB of Blood, M4 | 4.03 | 4.20 | 4.16 |
+| The same, EPYC | 6.58 | 7.03 | 6.77 |
+| `std/tasks.blood`, 217 KB, M4 | 0.389 | 0.421 | 0.407 |
+| The same, EPYC | 0.542 | 0.597 | 0.585 |
+
+M4: one build of each, 16 rounds in turns, the middle one of the fastest passes. "Now" was the faster one in 13 of 16 rounds, for both files. EPYC: there one build says nothing, as the order of its functions moves it more than this. So each version was linked with its functions in 6 orders, 8 rounds in turns; the number is the median of the 6. For the 1.6 MB the 6 orders took 6.74 to 7.26 ms with the new rules, and 6.71 to 6.87 now. For `tasks.blood` they overlap: 0.581 to 0.603 and 0.581 to 0.602.
 
 ## Without a window
 
@@ -344,7 +348,7 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 - One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
 - **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` we tried a fix. On the EPYC Python was 5% faster, shell 4% slower, the others the same. On the M4 all were 0.4 to 1.2% faster (5 languages, 8 rounds in turns). That is too little, so it is not in.
 - **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
-- **On the EPYC, HTML can lose 14% without a change to its lexer.** The cause is the place of its functions in the program file. We took one program and let the linker put the same functions in 8 other orders: a file of 11,328 lines took 1.38 to 1.54 ms, the machine code the same each time. The loss is spread over all functions of the lexer. On the M4 there is none: 0.93 to 0.94 ms before and after. Blood 0.0.28 gives no say in the order, so we left it.
+- **On the EPYC, HTML can take 16% longer in one build than in the next, without a change to its lexer.** The cause is the place of its functions in the program file. A file of 11,328 lines took 1.38, 1.61, 1.62, 1.40 and 1.45 ms in five builds of this project, one after the other in its history (9 rounds in turns): it comes and goes. One program with the same functions in 8 other orders took 1.38 to 1.54 ms, the machine code the same each time. On the M4 there is none of it: 0.93 to 0.94 ms in four of these builds. Blood 0.0.28 gives no say in the order, so we left it.
 - **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
