@@ -10,13 +10,25 @@ pub enum Do {
     KeepMine, LoadTheirs, Compare, EndCompare
     /// Change a text that cannot be saved under its name.
     Allow
+    /// A file by a few letters of its name, a command by its name.
+    Quick, Commands
+    Forget, Settings, Theme, Blood, Look(Choice), Wrap, Bigger, Smaller, Usual
+    /// Only on macOS.
+    Install, Site
+    Text(monacula.view.Act)
 }
+
+/// Which theme: that for dark, that for light, or as the system is.
+@derive(Copy, Eq, Show)
+pub enum Choice { System, Light, Dark }
+
+fn Choice.name(c: Choice) -> str { match c { .System => "system", .Light => "light", .Dark => "dark" } }
 
 const CMD: ui.Mods = ui.Mods { cmd: true }
 const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
 
 /// `ui` gives Ctrl on Linux and Windows as `cmd`.
-priv const ALL: [monacula.view.Bind<Do>; 11] = [
+priv const ALL: [monacula.view.Bind<Do>; 20] = [
     monacula.view.Bind { key: .Char { ch: 'n' }, mods: CMD, act: .New }
     monacula.view.Bind { key: .Char { ch: 'o' }, mods: CMD, act: .Open }
     monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD, act: .Save }
@@ -28,34 +40,79 @@ priv const ALL: [monacula.view.Bind<Do>; 11] = [
     monacula.view.Bind { key: .F { n: 3 }, act: .Next }
     monacula.view.Bind { key: .F { n: 3 }, mods: ui.Mods { shift: true }, act: .Last }
     monacula.view.Bind { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, opt: true }, act: .Replace }
+    monacula.view.Bind { key: .Char { ch: 'p' }, mods: CMD, act: .Quick }
+    monacula.view.Bind { key: .Char { ch: 'p' }, mods: CMD_SHIFT, act: .Commands }
+    monacula.view.Bind { key: .Char { ch: ',' }, mods: CMD, act: .Settings }
+    monacula.view.Bind { key: .Char { ch: '=' }, mods: CMD, act: .Bigger }
+    monacula.view.Bind { key: .Char { ch: '=' }, mods: CMD_SHIFT, act: .Bigger }
+    monacula.view.Bind { key: .Char { ch: '-' }, mods: CMD, act: .Smaller }
+    monacula.view.Bind { key: .Char { ch: '0' }, mods: CMD, act: .Usual }
+    monacula.view.Bind { key: .Char { ch: ']' }, mods: CMD, act: .Text(.IndentLines) }
+    monacula.view.Bind { key: .Char { ch: '[' }, mods: CMD, act: .Text(.OutdentLines) }
 ]
-priv const MAC: [monacula.view.Bind<Do>; 2] = [monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .Next }, monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD_SHIFT, act: .Last }]
-priv const PC: [monacula.view.Bind<Do>; 2] = [monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .GoTo }, monacula.view.Bind { key: .Char { ch: 'h' }, mods: CMD, act: .Replace }]
+priv const MAC: [monacula.view.Bind<Do>; 3] = [
+    monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .Next }
+    monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD_SHIFT, act: .Last }
+    monacula.view.Bind { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true, ctrl: true }, act: .Wrap }
+]
+priv const PC: [monacula.view.Bind<Do>; 3] = [
+    monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .GoTo }
+    monacula.view.Bind { key: .Char { ch: 'h' }, mods: CMD, act: .Replace }
+    monacula.view.Bind { key: .Char { ch: 'z' }, mods: ui.Mods { opt: true }, act: .Wrap }
+]
 
+/// Those of the system first: a menu shows the first key of a command.
 pub fn keys(p: monacula.view.Platform) -> Vec<monacula.view.Bind<Do>> {
     let all: Vec<monacula.view.Bind<Do>> = []
-    for k in ALL { all.push(k) }
     if p == .Mac { for k in MAC { all.push(k) } } else { for k in PC { all.push(k) } }
+    for k in ALL { all.push(k) }
     all
 }
 
 fn State.act(mut s: State, id: u64, a: Do) {
+    if s.anywhere(id, a) { return }
     let .Some(i) = s.place(id) else { return }
-    let look = s.look
-    let now = std.perf.now_ns()
-    if s.docs[i].loading && !(a is .New | .Open | .Close | .Quit) { return }
+    if a == .Close { s.ask_to_close(i); return }
+    if s.docs[i].loading { return }
+    let (look, now) = (s.docs[i].seen(s.look), std.perf.now_ns())
     match a {
-        .New => { let _ = s.put(Doc.blank()) }
-        .Open => s.todo.push(.AskOpen(id))
         .Save => s.save(i)
         .SaveAs => s.todo.push(.AskSave(id))
-        .Close => s.ask_to_close(i)
-        .Quit => s.quit(now)
         .KeepMine => { keep_mine(mut s.docs[i], now); aim(mut s.docs[i], .Text) }
         .LoadTheirs => { take_theirs(mut s.docs[i], look, now); aim(mut s.docs[i], .Text) }
         .Compare => { let read_aloud = s.wants.read_aloud; compare(mut s.docs[i], look, read_aloud); aim(mut s.docs[i], .Text) }
+        .Text(t) => s.need = run(mut s.docs[i], look, t, now)
+        .Quick | .Commands | .Theme | .Blood => {
+            s.docs[i].box = [match a { .Quick => { s.openings += 1; pick_file(s.openings) }, .Commands => s.pick_command(), .Theme => s.pick_theme(), _ => s.pick_style() }]
+            aim(mut s.docs[i], .Box)
+        }
         _ => act(mut s.docs[i], look, a, now)
     }
+}
+
+/// What needs no text. False: this one does.
+fn State.anywhere(mut s: State, id: u64, a: Do) -> bool {
+    match a {
+        .New => { let _ = s.put(Doc.blank()) }
+        .Open => s.todo.push(.AskOpen(id))
+        .Quit => s.quit(std.perf.now_ns())
+        .Settings => s.open_settings()
+        .Look(c) => s.set("theme", c.name())
+        .Bigger => s.zoom_by(1.0)
+        .Smaller => s.zoom_by(-1.0)
+        .Usual => { s.zoom = 0.0; s.dress() }
+        .Forget => s.note(.Clear)
+        .Install => s.todo.push(.Install)
+        .Site => s.todo.push(.Site)
+        _ => return false
+    }
+    true
+}
+
+priv fn run(mut d: Doc, look: monacula.view.Look, a: monacula.view.Act, now: u64) -> monacula.editor.Need {
+    if !d.compare.is_empty() { return d.compare[0].on(.Do { act: a, extend: false }, now).need.clone() }
+    let r = d.editor.run(mut d.code, mut d.pane, look, a, now)
+    d.told(r, now)
 }
 
 priv fn keep_mine(mut d: Doc, now: u64) { d.keep_mine(now) }
@@ -91,6 +148,7 @@ priv fn act(mut d: Doc, look: monacula.view.Look, a: Do, now: u64) {
         .Indent => d.box = [pick_indent(d.indent())]
         .EndCompare => d.compare = []
         .Allow => d.editor.read_only = false
+        .Wrap => { let was = d.seen(look); d.wraps = !d.wraps; d.pane.restyle(d.code, was, d.seen(look)); return }
         _ => return
     }
     d.aim(if d.box.is_empty() { .Text } else { .Box })
@@ -98,7 +156,7 @@ priv fn act(mut d: Doc, look: monacula.view.Look, a: Do, now: u64) {
 
 /// An answer of a box: `path` and `words` are those of the box.
 fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
-    let look = s.look
+    let look = s.docs[i].seen(s.look)
     let now = std.perf.now_ns()
     let id = s.docs[i].id
     match x {
@@ -112,6 +170,10 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
         .Read(e) => { s.docs[i].reread = true; s.asks.push(.Open { path: s.docs[i].path.clone(), encoding: .Some(e) }) }
         .QuitAnyway => { let lost = std.mem.take(mut s.losing); s.quit(now); s.losing = move lost }
         .Act(a) => s.act(id, a)
+        // For the kind of theme that is on now, so it shows at once.
+        .Theme => s.set(if s.theme.dark { "dark" } else { "light" }, path)
+        .Style => s.set("blood", path)
+        .File => s.ask_open(if split_spot(words) is .Some((name, _)) { "$path${words[name.len()..words.len()]}" } else { path })
         _ => answer(mut s.docs[i], look, x, words, now)
     }
 }

@@ -12,8 +12,9 @@ static IMP fronted;
 
 void times_mark(uint64_t point);
 
-static void ask(const char *path) {
-    [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
+// NULL only wakes the loop, also from another thread.
+void files_ask(const char *path) {
+    if (path) [waiting addObject:[NSData dataWithBytes:path length:strlen(path)]];
     // The loop waits for events, so it gets one.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
@@ -22,12 +23,12 @@ static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *ur
     (void)self, (void)cmd, (void)app;
     times_mark(0);
     // An address of a website is no file: then as if nothing was named.
-    for (NSURL *u in urls) ask(u.isFileURL ? u.fileSystemRepresentation : "");
+    for (NSURL *u in urls) files_ask(u.isFileURL ? u.fileSystemRepresentation : "");
 }
 
 static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
     (void)self, (void)cmd, (void)app;
-    ask("");
+    files_ask("");
     return YES;
 }
 
@@ -46,6 +47,10 @@ static void to_front(id self, SEL cmd, id sender) {
     [CATransaction flush];
 }
 
+// `ui` 0.0.28 hides the title of its windows. To show it again later would cost time and jump.
+static IMP hide_title;
+static void keep_title(id self, SEL cmd, NSWindowTitleVisibility v) { if (object_getClass(self) != NSWindow.class) ((void (*)(id, SEL, NSWindowTitleVisibility))hide_title)(self, cmd, v); }
+
 // Gives 1 when the system will ask, 0 when it never does.
 int32_t files_start(void) {
     Class delegate = NSClassFromString(@"UiAppDelegate");
@@ -60,6 +65,7 @@ int32_t files_start(void) {
     @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO", @"NSAutomaticWindowAnimationsEnabled" : @NO }]; }
     // Such a window goes to the system with the next turn of the main loop, which can be the next blink of the caret: so at once.
     fronted = method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)to_front);
+    hide_title = method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(setTitleVisibility:)), (IMP)keep_title);
     // The driver of the graphics card and the font system load while AppKit starts.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ warm(); });
     return 1;

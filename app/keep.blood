@@ -7,9 +7,14 @@ pub linear struct Store {
     keeper: Option<monacula.files.Keeper>
     /// When to ask again for the threads. 0: nobody has asked yet.
     again: u64 = 0
+    /// The list of files that is open, and the threads of those before.
+    hunt: Option<Hunt> = .None
+    /// Its words of this turn went there: `Box.turn`.
+    told: u64 = 0
+    over: Vec<std.sys.Thread<()>>
 }
 
-pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None } }
+pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None, over: Vec.new_linear() } }
 
 /// A file is looked at so often.
 const LOOK_EACH: u64 = 2_000_000_000
@@ -39,6 +44,8 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
     } else if x.again > 0 { for i in 0..s.docs.len() { if s.docs[i].unkept.is_empty() { s.docs[i].unkept = NO_THREAD; changed = true } } }
     for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
     for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
+    s.send_notes()
+    if s.hunts(mut x, now) { changed = true }
     if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     if s.leave(now) { changed = true }
@@ -125,6 +132,9 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
         .NotKept { trouble, .. } => s.docs[i].unkept = why_unkept(trouble)
         .Saved { .. } => {
             let again = std.mem.replace(mut s.docs[i].again, false)
+            let path = s.docs[i].path.clone()
+            if path == s.config { s.reread_settings() }
+            s.note(.Add(path))
             if s.docs[i].closing { s.docs[i].closing = false; s.ask_to_close(i) } else if again && s.docs[i].changed { s.save(i) }
         }
         .NotSaved { trouble, .. } => {
@@ -179,15 +189,14 @@ priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.
     d.guard = [move g]
     let there: Option<u64> = match s.shows(d.path) { .Some(id) => s.place(id), .None => .None }
     if there is .Some(i) && !s.docs[i].changed && s.docs[i].saving is .None {
-        d.id = s.docs[i].id
-        d.size = s.docs[i].size
-        // A look at the file for the text before says nothing about this one.
-        d.turn = s.docs[i].turn + 1
+        d.sit_for(s.docs[i])
         d.pane.read_aloud = s.wants.read_aloud
         s.let_go(i)
         s.docs[i] = move d
         s.docs[i].shown_indent = s.docs[i].indent()
-        refit(mut s.docs[i], s.look)
+        s.docs[i].wraps = s.settings.wraps(s.docs[i].code.lang())
+        let look = s.look_at(i)
+        refit(mut s.docs[i], look)
         return
     }
     let _ = s.put(move d)
@@ -203,9 +212,12 @@ pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
         .Looked { id, turn, was, now: seen } => if s.place(id) is .Some(i) {
             s.docs[i].looking = false
             s.docs[i].looked = now
-            if s.docs[i].turn == turn && s.docs[i].saving is .None { let look = s.look; return seen_now(mut s.docs[i], look, move was, move seen, now) }
+            if s.docs[i].turn == turn && s.docs[i].saving is .None { let look = s.look_at(i); return seen_now(mut s.docs[i], look, move was, move seen, now) }
             return false
         } else { return false }
+        .Settings(text) => return s.heard_settings(move text)
+        .Installed(words) => s.tell_user(notice(words))
+        .Noted(m) => { s.noted(move m); return false }
     }
     true
 }
@@ -245,8 +257,7 @@ priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: monacula.files.
 
 fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool) {
     for i in 0..s.awaited.len() { if s.awaited[i] == asked { let _ = try s.awaited.remove(i); break } }
-    let look = s.look
-    for i in 0..s.docs.len() { if s.docs[i].reread && s.docs[i].path == asked { reread(mut s.docs[i], look, move file); return } }
+    for i in 0..s.docs.len() { if s.docs[i].reread && s.docs[i].path == asked { let look = s.look_at(i); reread(mut s.docs[i], look, move file); return } }
     if s.shows(path) is .Some(id) && s.place(id) is .Some(i) {
         // Its own text stays. The next look tells if the file has another one.
         s.front = id
@@ -254,7 +265,8 @@ fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move fi
         for n in 0..s.docs.len() { if s.docs[n].loading && s.docs[n].path == asked { let _ = try s.docs.remove(n); break } }
         s.front = id
         s.todo.push(.Front(id))
-        if spot is .Some(at) && s.place(id) is .Some(i) { show_spot(mut s.docs[i], look, at) }
+        s.arrived(asked, i)
+        if spot is .Some(at) && s.place(id) is .Some(i) { let look = s.look_at(i); show_spot(mut s.docs[i], look, at) }
         return
     }
     match move file {
@@ -262,16 +274,28 @@ fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move fi
             // The window that waits for it knows only the name that was asked for.
             for i in 0..s.docs.len() { if s.docs[i].loading && s.docs[i].path == asked { s.docs[i].path = path.clone(); s.front = s.docs[i].id; break } }
             let id = s.put(Doc.of(path, move o, writable))
-            if spot is .Some(at) && s.place(id) is .Some(i) { show_spot(mut s.docs[i], look, at) }
+            s.note(.Add(path.clone()))
+            if s.place(id) is .Some(i) { s.arrived(asked, i) }
+            if spot is .Some(at) && s.place(id) is .Some(i) { let look = s.look_at(i); show_spot(mut s.docs[i], look, at) }
         }
         .Err(t) => {
             let b = notice("\"${name_in(path)}\" is not open. ${t.say()}")
+            loop { let .Some(v) = s.visitor(asked) else { break }; s.left.push((v, false)) }
+            if t == .Missing { s.note(.Drop(path.clone())) }
             for i in 0..s.docs.len() { if s.docs[i].loading && s.docs[i].path == asked { s.docs[i].path = ""; s.docs[i].loading = false; s.docs[i].editor.read_only = false; s.docs[i].note = ""; s.front = s.docs[i].id } }
             if s.docs.is_empty() { let _ = s.put(Doc.blank()) }
             s.tell_user(move b)
         }
     }
 }
+
+/// The first command that waits for this name.
+priv fn State.visitor(mut s: State, asked: str) -> Option<u64> {
+    for i in 0..s.visits.len() { if s.visits[i].0 == asked { let v = s.visits[i].1; let _ = try s.visits.remove(i); return .Some(v) } }
+    .None
+}
+
+priv fn State.arrived(mut s: State, asked: str, i: u64) { loop { let .Some(v) = s.visitor(asked) else { break }; s.docs[i].visits.push(v) } }
 
 priv fn show_spot(mut d: Doc, look: monacula.view.Look, at: Spot) { d.show_spot(look, at) }
 
@@ -320,6 +344,7 @@ pub fn State.due(s: State, x: Store, now: u64) -> u64 {
             if d.guard[0].due() is .Some(t) { at = std.num.min(at, t) } else if d.guard[0].is_open() { busy = true }
         } else if x.keeper is .Some(_) && !d.loading { busy = true }
         if d.saving is .Some(_) { busy = true }
+        if !d.box.is_empty() && d.box[0].hunt > 0 && (d.box[0].turn != d.box[0].seen || !d.box[0].whole) { busy = true }
         if d.path.len() > 0 && !d.looking && d.saving is .None { at = std.num.min(at, d.looked + LOOK_EACH) }
     }
     if busy { at = std.num.min(at, now + s.wait_for(now)) }
@@ -330,8 +355,8 @@ pub fn State.due(s: State, x: Store, now: u64) -> u64 {
 priv fn State.wait_for(s: State, now: u64) -> u64 { if now < s.stirred + 30_000_000 { AT_ONCE } else if now < s.stirred + 500_000_000 { SOON } else { LATER } }
 
 /// Behind the last window. The threads end by themselves, or the end of the program ends them.
-pub fn State.shut(mut s: State, move x: Store) needs { Rights } {
-    let Store { disk, keeper, .. } = move x
+pub fn State.shut(mut s: State, move x: Store) needs { Rights, std.sys.Fs } {
+    let Store { disk, keeper, hunt, over, .. } = move x
     Rights.leave_within(2000)
     match move keeper {
         .Some(k) => {
@@ -342,4 +367,8 @@ pub fn State.shut(mut s: State, move x: Store) needs { Rights } {
         .None => ()
     }
     disk.close()
+    match move hunt { .Some(h) => over.push_linear(h.end()), .None => () }
+    over.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
+    if s.frame is .Some(f) && s.memory.frame != s.frame { s.note(.Stay(f)) }
+    if !s.notes.is_empty() { let _ = note_all(s.recent, s.notes) }
 }
