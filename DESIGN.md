@@ -211,7 +211,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 - **HTML by hand hands over a body at once,** also in the line of its tag (`Engine.fill_body`), and a guest may stand in a guest: a script in HTML in a fence of Markdown. The guest runs up to the closing tag as if the line ended there. Sass and Stylus are guests too, with their translated lexers (`Hand.Foreign`).
 - **Broken letters at the end of a guest.** A guest sees zeros behind its body, but Pierre's lexers read on into `</script>` when the last letter lacks bytes. So `leave` keeps as many bytes there as that letter needs (`cut_letter`).
 - **Not guests,** so lexed as before: in Vue and Svelte a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
-- **A guest can make the states of a host finer** in rare cases: 149 states in 2,471,969 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
+- **A guest can make the states of a host finer** in rare cases: 103 states in 3,277,133 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed. MDX itself is translated.
 - **A fence in a language that is translated** is lexed as one text with Markdown, as before.
 - **States of Markdown are empty** while nothing is open: only fences have an image. It is the one that `capture` would give, so both lexers can go on from it.
@@ -1022,7 +1022,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | 60 themes of the package @shikijs/themes 3.4.2, 22 kinds each, against a small matcher with the rules of VS Code, by a program that is not in this repo | 1,224 of 1,320 colors the same. In 27 a kind has the plain color of the text, but not in VS Code; in 69 it has another color |
-| `check twin`, lexers by hand against translated | The gate runs 200,000 random texts, 2,471,969 lines, half of them other ones for each commit, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
+| `check twin`, lexers by hand against translated | The gate runs 280,000 random texts, 3,277,133 lines, half of them other ones for each commit, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
