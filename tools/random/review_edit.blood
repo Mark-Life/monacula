@@ -12,9 +12,13 @@ priv struct Table { puts: u64 = 0, p: Pile, states: Vec<Vec<Both>> = [], at: Vec
 
 const FIND: [str; 7] = ["let", "a", "x = 1", "(", " ", "end", "const"]
 
+/// What `step` does in a mixed session, by the numbers there: letters, commands, undo, decisions, changes of others, layouts, sizes, folds, blocks and drafts, and now and then the rest.
+priv const MIXED_STEPS: [u64; 28] = [0, 2, 6, 7, 9, 9, 9, 10, 11, 13, 13, 14, 15, 15, 16, 16, 17, 17, 18, 19, 19, 19, 19, 20, 22, 23, 24, 25]
+
 /// Files whose whole texts are there.
-priv fn table(mut seed: u64) -> Table {
+priv fn table(mut seed: u64, mixed: bool) -> Table {
     let look = look_of(mut seed)
+    if mixed { look.wrap = true }
     let options = monacula.diff.Options { layout: if one_in(mut seed, 2) { .One } else { .Two }, context: next(mut seed, 6), space: if one_in(mut seed, 3) { [monacula.diff.Space.Trailing, .Amount, .All][next(mut seed, 3)] } else { .Exact } }
     let k = Table { p: Pile { r: monacula.diff_view.Review.new(look, options), look }, theme: monacula.colors.Theme.dark() }
     k.p.r.edits = true
@@ -23,6 +27,7 @@ priv fn table(mut seed: u64) -> Table {
         let (a, b) = pair(mut seed)
         // Large enough for the slow way.
         if one_in(mut seed, 12) { let c = a.clone(); for _ in 0..next(mut seed, 200) { if a.len() < 400_000 { a.push_bytes(c); b.push_bytes(c) } }; b = changed_text(b, mut seed) }
+        if mixed && one_in(mut seed, 3) { a = near_thousand(a, mut seed); b = near_thousand(b, mut seed) }
         let head = head_of(i, mut seed)
         // A file that was deleted.
         if one_in(mut seed, 12) { head.new_path = []; head.change = .Delete; b = [] }
@@ -40,15 +45,15 @@ priv fn table(mut seed: u64) -> Table {
 
 priv fn size_of(mut seed: u64) -> ui.Size { ui.Size { w: 200.0 + next(mut seed, 1200).to_f32(), h: 60.0 + next(mut seed, 800).to_f32() } }
 
-fn review_edit_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) -> Option<str> needs { ui.WindowHost } {
+fn review_edit_session(start: u64, mut e: monacula.languages.Engine, mixed: bool, mut steps: u64) -> Option<str> needs { ui.WindowHost } {
     let seed = start
-    let k = table(mut seed)
+    let k = table(mut seed, mixed)
     let count = 30 + next(mut seed, 80)
     for step in 0..count {
         steps += 1
         k.now += if one_in(mut seed, 4) { 3_000_000_000 } else { 1000 }
         let at = std.perf.now_ns()
-        let what = next(mut seed, 26)
+        let what = if mixed { MIXED_STEPS[next(mut seed, 28)] } else { next(mut seed, 26) }
         // Each of ten thousands of carets can be in the middle of a long wrapped line.
         let most = SLOWEST + if k.p.r.writes_in() is .Some(f) { k.p.r.sheet(f).pane.count_carets() * 200_000 } else { 0 }
         let wrong = k.step(what, mut e, mut seed)
@@ -355,8 +360,32 @@ priv fn Table.is_wrong(k: Table, painted: bool) -> Option<str> needs { ui.Window
             if !found { return .Some("block ${c.id} is not under its line") }
         }
     }
+    if caret_is_off(k.p) is .Some(w) { return .Some(w) }
     if painted { return changes_picture_is_wrong(k.p, k.theme) }
     .None
+}
+
+/// Where the main caret is, against its row and column counted from the start of its line.
+priv fn caret_is_off(p: Pile) -> Option<str> {
+    let r = p.r
+    let .Some(f) = r.writes_in() else { return .None }
+    let s = r.sheet(f)
+    if !s.is_open() || s.pane.draft is .Some(_) { return .None }
+    let (t, at) = (s.code(.New).text(), s.pane.caret())
+    let n = t.line_of(at)
+    let row = s.diff().row(s.diff().row_of_new(n))
+    if row.kind is .Fold { return .None }
+    let l = t.line(n)
+    let byte = std.num.min(at, l.to) - l.from
+    let cuts = monacula.view.Cuts.line(t, n, [], r.wrap)
+    let k = cuts.row_of(t, n, [], byte)
+    let piece = cuts.show(t, n, [], k)
+    let column = monacula.view.seek(t, l, p.look.tab, byte, std.u64.MAX).column + piece.hang - piece.base
+    let half = r.half_of(.New)
+    let x = (half.x + half.gutter).to_f64() + column.to_f64() * p.look.cell.to_f64() - r.left
+    let y = r.start_of_row(f, s.diff().row_of_new(n)) - r.top + k.to_f64() * p.look.row().to_f64()
+    let now = r.caret_spot(f)
+    if near(now.0, x) && near(now.1, y) { .None } else { .Some("the caret at byte $at, line $n: at ${now.0} ${now.1}, not $x $y, row $k") }
 }
 
 priv fn squashed(move b: Vec<u8>, space: monacula.diff.Space) -> Vec<u8> { if space is .Exact { move b } else { monacula.diff.squash(b, space) } }
