@@ -26,6 +26,7 @@ fn editing(large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
     one_cursor(large, mut e)
     let b = repeated(large, 100_000)
     many_cursors(b, mut e)
+    with_others(b, mut e)
     replacing(b, mut e)
     places_alone(large, mut e)
 }
@@ -105,6 +106,33 @@ priv fn many_cursors(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.
     say("100k lines: a drag that selects columns in 10,000 rows", mut drag)
     say("100k lines: all same words", mut same)
     say("100k lines: the next one of them", mut one)
+}
+
+/// A letter at 10,000 cursors, then 9,000 changes by others beside them, and the undo of the letter.
+priv fn with_others(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {
+    let (each, whole, back): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for once in [false, true] {
+        for _ in 0..5u64 {
+            let d = seat(b, mut e)
+            let list: Vec<monacula.view.Caret> = []
+            let cuts: Vec<monacula.text.Cut> = []
+            for i in 0..10_000u64 {
+                let l = d.r.c.text().line(i * 10 + 3)
+                list.push(monacula.view.Caret.of(l.to, l.to))
+                if i < 9000 { let at = d.r.c.text().line(i * 10 + 6).from + i; cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at + 1, to: at + 1 }, from: 0, to: 1 }) }
+            }
+            d.r.p.set_carets(monacula.view.Carets { list: move list, main: 20 })
+            let _ = d.on(.Type("x"))
+            let x = d.r.c.edit_all(cuts, std.bytes.of_str("y"))
+            let t = now()
+            if once { d.e.heard_all(d.r.c, mut d.r.p, LOOK, x.changes) } else { for y in x.changes { d.e.heard(d.r.c, mut d.r.p, LOOK, y) } }
+            if once { whole.push(now() - t) } else { each.push(now() - t) }
+            back.push(d.act(.Undo))
+        }
+    }
+    say("10,000 cursors, 9,000 changes of others: told one by one", mut each)
+    say("10,000 cursors, 9,000 changes of others: told at once", mut whole)
+    say("10,000 cursors, 9,000 changes of others: undo past them", mut back)
 }
 
 priv fn replacing(b: Vec<u8>, mut e: monacula.colors.Engine) needs { std.sys.Stdio, ui.WindowHost } {

@@ -8,7 +8,7 @@ priv struct Byte { b: u8, id: u64 }
 /// `then`: the carets before the change that led from this text to the next. None after a change of others.
 priv struct State { all: Vec<Byte>, then: Option<monacula.view.Carets> = .None }
 
-priv struct Desk { c: monacula.code.Code, p: monacula.view.Pane, e: monacula.editor.Editor = monacula.editor.Editor.new(), look: monacula.view.Look, states: Vec<State> = [], k: u64 = 0, ids: u64 = 0, now: u64 = 0 }
+priv struct Desk { c: monacula.code.Code, p: monacula.view.Pane, e: monacula.editor.Editor = monacula.editor.Editor.new(), look: monacula.view.Look, states: Vec<State> = [], folds: Vec<monacula.view.Fold> = [], k: u64 = 0, ids: u64 = 0, now: u64 = 0 }
 
 priv const TYPED: [str; 22] = ["a", "b", " ", "x1", "(", ")", "[", "]", "{", "}", "\"", "'", "`", "/", "*", "\u{e9}", "\u{65e5}\u{672c}", ";", ":", ",", "$$", "#"]
 priv const PASTED: [str; 6] = ["x", "one\ntwo", "a\nb\nc\n", "\r\n", "  y\n\tz", "\u{1f469}\u{200d}\u{1f4bb}"]
@@ -22,6 +22,14 @@ priv fn carets_in(t: monacula.text.Text, mut seed: u64, most: u64) -> monacula.v
         let b = if one_in(mut seed, 3) { place_in(t, a + next(mut seed, 12)) } else { a }
         list.push(if one_in(mut seed, 2) { monacula.view.Caret.of(a, b) } else { monacula.view.Caret.of(b, a) })
     }
+    monacula.view.Carets { main: next(mut seed, list.len()), list: move list }
+}
+
+/// At the ends of up to 700 lines, in the upper part.
+priv fn rows_of_carets(t: monacula.text.Text, mut seed: u64) -> monacula.view.Carets {
+    let list: Vec<monacula.view.Caret> = []
+    let step = 1 + next(mut seed, 4)
+    for n in 0..std.num.min(t.lines() / step, 700 / step) { let at = t.line(n * step).to; list.push(monacula.view.Caret.of(at, at)) }
     monacula.view.Carets { main: next(mut seed, list.len()), list: move list }
 }
 
@@ -58,14 +66,18 @@ fn editor_turn(mut d: Doc, mut seed: u64) -> Option<str> {
         d.olds = []
         d.find.moved_all(d.c.text(), r.changes)
     }
-    d.folds = d.pane.folds().to_vec()
-    carets_are_wrong(d.pane, d.bytes.len())
+    let wrong = carets_are_wrong(d.pane, d.bytes.len())
+    d.folds = follow_folds(d.folds, r.changes, d.c, d.pane, mut wrong)
+    wrong
 }
 
 fn editing_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) -> Option<str> {
     let seed = start
     let lang = lang_of(mut seed)
     let text = bits(mut seed, next(mut seed, [40u64, 200, 2000][next(mut seed, 3)]), false)
+    // Very many carets over blocks that are folded.
+    let wide = one_in(mut seed, 8)
+    if wide { text = std.bytes.of_str("${std.text.repeat("ab\n", 700)}${std.text.repeat("if (x) {\n  y\n}\nz\n", 5)}") }
     let k = Desk { c: monacula.code.Code.of(lang, text.clone()), p: monacula.view.Pane.new(), look: look_of(mut seed) }
     k.p.apply(k.c, k.look, .Size(ui.Size { w: 300.0, h: 300.0 }))
     k.states.push(State { all: k.numbered(text) })
@@ -76,8 +88,8 @@ fn editing_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64)
         steps += 1
         k.now += if one_in(mut seed, 4) { 3_000_000_000 } else { 1000 }
         let wrong: Option<str> = match next(mut seed, 12) {
-            0 | 1 => { let most = if one_in(mut seed, 6) { 600 } else { 5u64 }; k.p.set_carets(carets_in(k.c.text(), mut seed, most)); .None }
-            2 => { k.color(mut e, if one_in(mut seed, 2) { std.u64.MAX } else { 500 }); .None }
+            0 | 1 => { let most = if one_in(mut seed, 6) { 600 } else { 5u64 }; k.p.set_carets(if wide { rows_of_carets(k.c.text(), mut seed) } else { carets_in(k.c.text(), mut seed, most) }); .None }
+            2 => { if one_in(mut seed, 3) { k.fold(mut e) } else { k.color(mut e, if one_in(mut seed, 2) { std.u64.MAX } else { 500 }) }; .None }
             3 => k.others(mut seed)
             4 => if text.len() < 4000 { one_by_one(lang, k.c.text(), mut e, mut seed) } else { .None }
             5 | 6 => { let again = one_in(mut seed, 3); k.back(again) }
@@ -99,6 +111,15 @@ priv fn Desk.numbered(mut k: Desk, b: [u8]) -> Vec<Byte> {
 }
 
 priv fn Desk.color(mut k: Desk, mut e: monacula.languages.Engine, bytes: u64) { let look = k.look; let _ = k.p.work(mut k.c, look, mut e, bytes) }
+
+/// All blocks. That these are the right ones is for the other sessions.
+priv fn Desk.fold(mut k: Desk, mut e: monacula.languages.Engine) {
+    let look = k.look
+    while !k.p.work(mut k.c, look, mut e, 1_000_000) {}
+    k.p.fold_all(k.c, look)
+    while !k.p.work(mut k.c, look, mut e, 1_000_000) {}
+    k.folds = k.p.folds().to_vec()
+}
 
 priv fn letters(s: State) -> Vec<u8> { let b: Vec<u8> = Vec.with_capacity(s.all.len()); for x in s.all { b.push(x.b) }; b }
 
@@ -134,9 +155,16 @@ priv fn Desk.own(mut k: Desk, x: monacula.view.Event, mut seed: u64) -> Option<s
     let before = k.p.carets()
     let r = k.e.on(mut k.c, mut k.p, look, x, k.now)
     if r.need == .Paste { r = k.e.paste(mut k.c, mut k.p, look, PASTED[next(mut seed, 6)]) }
-    if r.changes.is_empty() { return .None }
+    let wrong: Option<str> = .None
+    k.folds = follow_folds(k.folds, r.changes, k.c, k.p, mut wrong)
+    if r.changes.is_empty() { return wrong }
+    if x is .Do { act: .DeleteLines, .. } {
+        let at = before.list[before.main].at.from
+        for y in r.changes { if at > y.old_to { at = at - y.old_to + y.new_to } else if at > y.from { at = y.from } }
+        if k.p.caret() != at { wrong = .Some("the main caret after its lines are gone: ${k.p.caret()}, not $at") }
+    }
     let n = k.k
-    let wrong = k.follow(r.changes)
+    if wrong is .None { wrong = k.follow(r.changes) }
     if wrong is .None { k.states[n].then = .Some(move before) }
     wrong
 }
@@ -146,6 +174,9 @@ priv fn Desk.back(mut k: Desk, again: bool) -> Option<str> {
     let look = k.look
     let could = if again { k.e.can_redo() } else { k.e.can_undo() }
     let r = k.e.run(mut k.c, mut k.p, look, if again { .Redo } else { .Undo }, k.now)
+    let wrong: Option<str> = .None
+    k.folds = follow_folds(k.folds, r.changes, k.c, k.p, mut wrong)
+    if wrong.is_some() { return wrong }
     if r.changes.is_empty() { return if could { .Some("an undo that does nothing") } else { .None } }
     let now = all_of(k.c.text())
     loop {
@@ -191,6 +222,7 @@ priv fn Desk.strange(mut k: Desk, from: u64, to: u64, new: [u8]) {
     let look = k.look
     let x = k.c.edit(monacula.text.Range { from, to }, new)
     k.e.heard(k.c, mut k.p, look, x.change)
+    k.folds = refolded(k.folds, x.change)
 }
 
 priv fn Desk.to_both_ends(mut k: Desk) -> Option<str> {
