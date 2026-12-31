@@ -1,0 +1,86 @@
+/// Very many changes at once, such as a replacement in all of a text: one pass, where `Pane.moved` would work for each.
+namespace monacula.view
+
+/// Up to here each change is followed for itself.
+priv const EACH: u64 = 256
+
+/// Where places come to stand. Ask from the first place to the last one.
+struct Mover { k: u64, by: u64 = 0 }
+
+/// `xs` is in the order of `monacula.text.Edits`: last place first.
+fn Mover.of(xs: [monacula.text.Change]) -> Mover { Mover { k: xs.len } }
+
+@overflow(wrap)
+fn Mover.place(mut m: Mover, xs: [monacula.text.Change], at: u64) -> u64 {
+    while m.k > 0 {
+        let x = xs[m.k - 1]
+        if at <= x.from { break }
+        if at <= x.old_to { return x.new_to + m.by }
+        m.by += x.new_to - x.old_to
+        m.k -= 1
+    }
+    at + m.by
+}
+
+/// Moves carets with the text. Their ends are in order each.
+fn move_carets(mut list: Vec<Caret>, xs: [monacula.text.Change]) {
+    let (from, to) = (Mover.of(xs), Mover.of(xs))
+    for x in mut list { x.at = monacula.text.Range { from: from.place(xs, x.at.from), to: to.place(xs, x.at.to) }; x.goal = std.u64.MAX }
+}
+
+/// Where a line comes to stand. A line that is gone: where it was.
+@overflow(wrap)
+priv fn line_after(xs: [monacula.text.Change], line: u64) -> u64 {
+    let (k, by) = (xs.len, 0u64)
+    while k > 0 && xs[k - 1].line < line {
+        let x = xs[k - 1]
+        if x.line + x.old_lines > line { return x.line + by }
+        by += x.new_lines - x.old_lines
+        k -= 1
+    }
+    line + by
+}
+
+/// The folds without those that hold a changed line, as in `Rows.change`.
+@overflow(wrap)
+priv fn moved_folds(folds: [Fold], xs: [monacula.text.Change]) -> Vec<Fold> {
+    let out: Vec<Fold> = []
+    let (k, by) = (xs.len, 0u64)
+    for f in folds {
+        while k > 0 && xs[k - 1].line + xs[k - 1].old_lines <= f.line { by += xs[k - 1].new_lines - xs[k - 1].old_lines; k -= 1 }
+        let j = k
+        while j > 0 && xs[j - 1].line == f.line && xs[j - 1].old_lines == 1 && xs[j - 1].new_lines == 1 { j -= 1 }
+        if j == 0 || xs[j - 1].line > f.last { out.push(Fold { line: f.line + by, last: f.last + by }) }
+    }
+    out
+}
+
+/// `moved` for changes that were made in one go, in the order of `monacula.text.Edits`.
+pub fn Pane.moved_all(mut p: Pane, c: monacula.code.Code, look: Look, xs: [monacula.text.Change]) {
+    if xs.len <= EACH || !p.rows.follows(xs[0]) || xs[xs.len - 1].rev != c.text().rev() {
+        for x in xs { p.moved(c, look, x) }
+        return
+    }
+    let t = c.text()
+    let row = look.row().to_f64()
+    let pos = p.scroll(true) - look.above()
+    let first = p.rows.line_at(whole(pos / row))
+    let off = pos - p.rows.old_above(first).to_f64() * row
+    for x in xs { if p.rulers.is_empty() { break }; follow_rulers(mut p.rulers, t, x) }
+    p.folding = []
+    p.kept = .None
+    p.gone = .None
+    p.rows.folds = moved_folds(p.rows.folds.view_of(), xs)
+    p.rows.restart(t)
+    let all = p.carets()
+    move_carets(mut all.list, xs)
+    move_carets(mut p.held, xs)
+    p.set_carets(move all)
+    p.drag.moved_all(xs)
+    if std.mem.take(mut p.draft) is .Some(d) { let m = Mover.of(xs); let from = m.place(xs, d.at.from); p.draft = .Some(Draft { at: monacula.text.Range { from, to: m.place(xs, d.at.to) }, text: d.text, caret: d.caret }) }
+    p.wake()
+    p.back_to(t, look, Anchor { at: t.line(line_after(xs, first)).from, off, top: p.top })
+    p.settle(c, look)
+    p.ready(c, look)
+    p.measure(c, look)
+}

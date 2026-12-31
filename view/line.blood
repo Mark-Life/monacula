@@ -90,15 +90,14 @@ fn Part.underline<Msg>(p: Part, mut v: ui.View<Msg>, y: f32, look: Look, slot: S
 pub fn Part.end(p: Part, look: Look, slot: Slot) -> f32 { slot.x(look, p.column(p.to, look)) }
 
 /// The text in its colors.
-pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: (Spot, Spot), mut all: Vec<Run>) {
+pub fn Part.paint<Msg>(p: Part, mut v: ui.View<Msg>, c: monacula.code.Code, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: [(Spot, Spot)], mut all: Vec<Run>) {
     let near = c.token_at(p.line, p.start.at)
     let tokens = c.tokens(p.line)
     p.paint_with(mut v, tokens[near.k..tokens.len], near.at, c.hold().saturating_sub(p.at.from), y, look, theme, slot, under, mut all)
 }
 
-/// `tokens` start at byte `first` of the line, and end at `plain`. The character between `under.0` and `under.1`, if there is one, takes the color of the ground.
-fn Part.paint_with<Msg>(p: Part, mut v: ui.View<Msg>, tokens: [monacula.colors.Token], first: u64, plain: u64, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: (Spot, Spot), mut all: Vec<Run>) {
-    let (at, next) = under
+/// `tokens` start at byte `first` of the line, and end at `plain`. Each character of `under`, from its first to its second place, takes the color of the ground.
+fn Part.paint_with<Msg>(p: Part, mut v: ui.View<Msg>, tokens: [monacula.colors.Token], first: u64, plain: u64, y: f32, look: Look, theme: monacula.colors.Theme, slot: Slot, under: [(Spot, Spot)], mut all: Vec<Run>) {
     let cell = look.wide()
     all.clear()
     runs(p.text, p.start, tokens, first, theme, look.stop(), p.last, plain, mut all)
@@ -108,20 +107,22 @@ fn Part.paint_with<Msg>(p: Part, mut v: ui.View<Msg>, tokens: [monacula.colors.T
         let paint = color(ink.color)
         let x = slot.x(look, r.column)
         if ink.underline { rect(mut v, x, std.f32.round(y + (look.row() + look.size_pt) / 2.0 + 1.0), r.cells.to_f32() * cell, 1.0, paint, 0.0) }
-        if p.turns.len() > 0 && p.turn_paint(mut v, r, y, look, slot, face, paint, if next.at > at.at { at.at } else { std.u64.MAX }, color(theme.ground)) { continue }
-        if at.at >= next.at || at.at < r.from || at.at >= r.to {
-            put(mut v, p.text[r.from - p.start.at..r.to - p.start.at], x, y, (r.cells + 2).to_f32() * cell, look, face, paint)
-            continue
+        if p.turns.len() > 0 && p.turn_paint(mut v, r, y, look, slot, face, paint, under, color(theme.ground)) { continue }
+        let at = Spot { at: r.from, column: r.column }
+        for u in under {
+            if u.0.at < at.at || u.0.at >= r.to { continue }
+            for part in [(at, u.0, paint), (u.0, u.1, color(theme.ground))] {
+                if part.0.at < part.1.at { put(mut v, p.text[part.0.at - p.start.at..part.1.at - p.start.at], slot.x(look, part.0.column), y, (part.1.at - part.0.at + 2).to_f32() * cell, look, face, part.2) }
+            }
+            at = u.1
         }
-        for part in [(r.from, at.at, r.column, paint), (at.at, next.at, at.column, color(theme.ground)), (next.at, r.to, next.column, paint)] {
-            if part.0 < part.1 { put(mut v, p.text[part.0 - p.start.at..part.1 - p.start.at], slot.x(look, part.2), y, (part.1 - part.0 + 2).to_f32() * cell, look, face, part.3) }
-        }
+        if at.at < r.to { put(mut v, p.text[at.at - p.start.at..r.to - p.start.at], slot.x(look, at.column), y, (if at.at == r.from { r.cells } else { r.to - at.at } + 2).to_f32() * cell, look, face, paint) }
     }
 }
 
 /// Paints a run that has text from right to left: false if this one has none. Letters of Hebrew stand alone, each in its cell.
-/// Those of Arabic and the like join, so a word is drawn as a whole, from the right edge of its cells. The character at `under` takes the ink `ground`.
-priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look: Look, slot: Slot, face: u8, ink: ui.Color, under: u64, ground: ui.Color) -> bool {
+/// Those of Arabic and the like join, so a word is drawn as a whole, from the right edge of its cells. The characters of `under` take the ink `ground`.
+priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look: Look, slot: Slot, face: u8, ink: ui.Color, under: [(Spot, Spot)], ground: ui.Color) -> bool {
     let all = monacula.text.Range { from: r.column, to: r.column + r.cells }
     if !(std.slice.any(p.turns.view_of()) { x => x.from < all.to && x.to > all.from }) { return false }
     let s = p.text[r.from - p.start.at..r.to - p.start.at]
@@ -130,11 +131,12 @@ priv fn Part.turn_paint<Msg>(p: Part, mut v: ui.View<Msg>, r: Run, y: f32, look:
     let word = Run {}
     cells(s, Spot { at: r.from, column: r.column }, look.stop()) { c =>
         let lead = b[c.at - r.from]
+        let marked = std.slice.any(under) { u => u.0.at == c.at }
         let joins = lead >= 0xD8u8 && lead <= 0xDFu8 && caret_cells(p.turns, monacula.text.Range { from: c.column, to: c.column + c.width }).1
-        if !joins || c.at == under { p.word_paint(mut v, word, y, look, slot, face, ink); word = Run {} }
+        if !joins || marked { p.word_paint(mut v, word, y, look, slot, face, ink); word = Run {} }
         let one = Run { from: c.at, to: c.at + c.len, column: c.column, cells: c.width }
         if lead == ' ' || lead == '\t' { return true }
-        if !joins || c.at == under { p.word_paint(mut v, one, y, look, slot, face, if c.at == under { ground } else { ink }) } else if word.to == c.at { word.to = one.to; word.cells += c.width } else { p.word_paint(mut v, word, y, look, slot, face, ink); word = one }
+        if !joins || marked { p.word_paint(mut v, one, y, look, slot, face, if marked { ground } else { ink }) } else if word.to == c.at { word.to = one.to; word.cells += c.width } else { p.word_paint(mut v, word, y, look, slot, face, ink); word = one }
         true
     }
     p.word_paint(mut v, word, y, look, slot, face, ink)

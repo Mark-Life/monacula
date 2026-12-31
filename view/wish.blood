@@ -4,7 +4,14 @@ namespace monacula.view
 pub enum Wish { Nothing, Replace { at: monacula.text.Range, text: str }, Copy, CopyAll, Cut, Paste, Undo, Redo }
 
 /// What an event asks for, if the pane shows an editor. Without a wish the event goes to `Pane.apply`.
+/// This is for a small field with one caret. The add-on `monacula.editor` changes the text at all carets and has undo, indent and more.
 pub fn Pane.wish(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
+    let wish = p.asked(c, look, e)
+    if wish is .Replace { .. } | .Cut | .Paste { p.others.clear() }
+    wish
+}
+
+priv fn Pane.asked(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) -> Wish {
     p.gone = .None
     match e {
         .Type(s) => {
@@ -71,5 +78,15 @@ fn piece(t: monacula.text.Text, r: monacula.text.Range) -> str {
 /// The whole text, always UTF-8.
 pub fn whole_text(c: monacula.code.Code) -> str { piece(c.text(), monacula.text.Range { from: 0, to: c.text().len() }) }
 
-/// The selected text, exactly as it is stored, but always UTF-8.
-pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str { piece(c.text(), p.chosen(c.text())) }
+/// The selected text, exactly as it is stored, but always UTF-8. What more than one caret selects comes with a line break between the pieces.
+pub fn Pane.selected(p: Pane, c: monacula.code.Code) -> str {
+    if p.others.is_empty() { return piece(c.text(), p.chosen(c.text())) }
+    let b: Vec<u8> = []
+    let more = false
+    for x in p.carets().list {
+        if x.is_empty() { continue }
+        if std.mem.replace(mut more, true) { b.push('\n') }
+        c.text().read(x.at, mut b)
+    }
+    lossy(move b)
+}
