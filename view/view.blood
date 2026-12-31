@@ -5,15 +5,19 @@ pub fn color(c: monacula.colors.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 
 
 /// A text to read: scroll, select, copy.
 pub fn read<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
-    show(mut v, key, c, p, look, theme, false, send)
+    show(mut v, key, c, p, look, theme, .Read, send)
 }
 
 /// The same with a caret. The app carries out what `Pane.wish` gives.
 pub fn edit<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, send: |move Event| -> Msg) {
-    show(mut v, key, c, p, look, theme, true, send)
+    show(mut v, key, c, p, look, theme, .Edit, send)
 }
 
-priv fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, caret: bool, send: |move Event| -> Msg) {
+/// `Within`: a part of a block in a scroll view of the app.
+@derive(Copy, Eq)
+enum Use { Read, Edit, Within }
+
+fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look: Look, theme: monacula.colors.Theme, how: Use, send: |move Event| -> Msg) {
     let gutter = p.gutter(c, look)
     let shown = p.shown(c, look)
     let ground = v.style(ui.Style { bg: .Some(color(theme.ground)), clip_children: true })
@@ -22,13 +26,16 @@ priv fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane,
     v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
         v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
             v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, shown, look, theme, gutter); if look.folds { signs(mut v, c, p, shown, look, theme, gutter) } }
-            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, caret); thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) }
+            v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, how == .Edit); if how != .Within { thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme) } }
         }
         if look.copy { v.stack("copy", ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h) }) { mut v => button(mut v, p, look, theme) } }
     }
     v.describe_label("${c.lang().name()}, ${c.text().lines()} lines")
-    listen(mut v, p.drag.on, send)
+    if how == .Within { v.on_input() { move e => if goes_on(e) { ui.Reply.Pass } else { reply(move e, p.drag.on, send) } } } else { listen(mut v, p.drag.on, send) }
 }
+
+/// A turn of the wheel that is for the scroll view around a block.
+priv fn goes_on(e: ui.InputEvent) -> bool { if e.kind is .Wheel { dx, dy, .. } { std.num.max(dy, 0.0 - dy) >= std.num.max(dx, 0.0 - dx) } else { false } }
 
 /// Gives what the user does with the last container as an `Event`. `down`: the mouse is held.
 pub fn listen<Msg>(mut v: ui.View<Msg>, down: bool, send: |move Event| -> Msg) { v.on_input() { move e => reply(move e, down, send) } }

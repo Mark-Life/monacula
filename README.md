@@ -77,6 +77,21 @@ pane.show_range(code, look, range)                                      // scrol
 
 Call `Pane.work` before each frame, as the demo does. It colors, counts rows, and looks for the end of a long fold and for the bracket that belongs to the one at the caret, in steps.
 
+### Many blocks in one scroll view
+
+For code in a chat: each block is as high as its text, the app scrolls. A block keeps no scroll place up and down and draws only the part on screen.
+
+```blood
+let high = pane.height_for(code, look, width)            // for each block, before a frame; next to nothing when nothing changed
+pane.show_part(code, look, from, visible)                // for each block: which points of it can be seen, 0 for none
+monacula.view.block(mut v, "code", code, pane, look, theme) { move e => .At(i, move e) }
+
+pane.apply(code, look, e)                                // for each event
+list_top += pane.wants()                                 // a key or a drag went past the edge
+```
+
+The wheel goes on to your scroll view, a turn sideways stays in the block. The full example, with an answer that arrives: [demo/chat.blood](demo/chat.blood).
+
 ## Find
 
 `monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of 0.1 to 2 ms, and what is on screen comes first.
@@ -180,6 +195,12 @@ Command and F searches in the pane: type, Enter for the next hit, with Shift the
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
 ```
 
+An answer in Markdown that arrives bit by bit, with blocks of code:
+
+```sh
+.deps/demo --chat docs/sample/answer.md
+```
+
 Changes of two files, or of a patch:
 
 ```sh
@@ -206,7 +227,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find, folds, blocks
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 

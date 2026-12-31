@@ -318,6 +318,21 @@ folds: lines that are hidden ─────────────────
 
 Held outside of the text the mouse pulls at it: 60 points a second at the edge, 12 more for each point further out, 6,000 at most. The view has no clock. While `pulls` is true the app calls `pull` about 60 times a second, with the seconds since the last call.
 
+### Blocks in a scroll view
+
+A chat has hundreds of texts in one scroll view. `block` draws one of them in a box of its full height, but only the part on screen is described. The app asks for the heights (`height_for`), places the blocks, and tells each pane its part (`show_part`). The pane never scrolls by itself: `wants` says how far a key or a drag went past the edge.
+
+500 blocks of 60 lines, 700 points wide, wrapped, Linux, AMD EPYC 9645, shared, `times blocks`, us, two runs (the machine was busier in the second):
+
+| What | Median | Slowest 1% |
+|---|---:|---:|
+| A chunk in the last block, its colors, heights and places of all | 146, 265 | 241, 379 |
+| Scroll: heights and places of all | 109, 195 | 170, 248 |
+| Another width: all rows counted anew | 1,255, 2,141 | 1,462, 2,231 |
+| Describe a frame of one block | 96 | 179 |
+
+An app with thousands of blocks keeps their heights and asks only for those that changed.
+
 ### Folds
 
 ```
