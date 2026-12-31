@@ -5,11 +5,11 @@ fn Changes.event(mut s: Changes, e: monacula.view.Event) {
     if s.finds(e) { return }
     if e is .Key { key: .Char { ch }, mods } {
         // In the text it is the next same word.
-        if chord(mods) && ch == 'd' && s.review.writes_in() is .None { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
-        if chord(mods) && ch == 'c' && mods.shift { s.copy_colors(); return }
-        if chord(mods) && ch == 'p' { s.theme = next_style(s.theme); return }
-        if chord(mods) && ch == 't' { s.chosen += 1; s.theme = s.wants.theme_at(s.chosen, s.theme.style(monacula.colors.BLOOD)); return }
-        if chord(mods) && ch == 'r' { s.look.wrap = !s.look.wrap; s.review.set_wrap(s.look.wrap); return }
+        if monacula.host.chord(mods) && ch == 'd' && s.review.writes_in() is .None { s.review.set_layout(if s.review.layout() is .One { .Two } else { .One }); return }
+        if monacula.host.chord(mods) && ch == 'c' && mods.shift { s.copy_colors(); return }
+        if monacula.host.chord(mods) && ch == 'p' { s.theme = next_style(s.theme); return }
+        if monacula.host.chord(mods) && ch == 't' { s.chosen += 1; s.theme = theme_for(s.wants, s.chosen, s.theme.style(monacula.colors.BLOOD)); return }
+        if monacula.host.chord(mods) && ch == 'r' { s.look.wrap = !s.look.wrap; s.review.set_wrap(s.look.wrap); return }
     }
     let r = s.review.on(e, std.perf.now_ns())
     s.did(r)
@@ -19,7 +19,8 @@ priv fn Changes.did(mut s: Changes, r: monacula.diff_view.Reply) {
     match r.need { .Nothing => (), .Copy(text) => s.needs.push(.Copy(text.clone())), .Paste => s.needs.push(.Paste) }
     if r.wish is .Line { file, side, line, extend } {
         s.clicked = .Some(.Line { file, side, line, extend })
-        s.turn_comment(monacula.diff_view.Anchor { file, side, line })
+        // With Shift an app would select lines.
+        if !extend { s.turn_comment(monacula.diff_view.Anchor { file, side, line }) }
     }
     // Here an app tells its agent.
     for d in r.decisions { if d.accept { s.accepted += 1 } else { s.rejected += 1 } }
@@ -50,7 +51,7 @@ fn Changes.pasted(mut s: Changes, text: str) { let r = s.review.paste(text); s.d
 
 /// Command and F, then type. Enter: next, with Shift the one before, as Command and G. Escape ends it. True if the event was for it.
 priv fn Changes.finds(mut s: Changes, e: monacula.view.Event) -> bool {
-    let chars = if e is .Key { key: .Char { ch }, mods } { if chord(mods) { ch } else { 0 } } else { 0 }
+    let chars = if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) { ch } else { 0 } } else { 0 }
     if chars == 'f' { s.find = .Some(s.find.unwrap_or("")); return true }
     let .Some(was) = s.find.clone() else { return false }
     let q = move was
@@ -59,7 +60,7 @@ priv fn Changes.finds(mut s: Changes, e: monacula.view.Event) -> bool {
         .Compose { .. } => return true
         .Key { key, mods } => match key {
             .Enter => s.review.find_next(mods.shift)
-            .Char { ch } if chord(mods) && ch == 'g' => s.review.find_next(mods.shift)
+            .Char { ch } if monacula.host.chord(mods) && ch == 'g' => s.review.find_next(mods.shift)
             .Backspace => s.look_for(shorter(q))
             .Escape => { s.find = .None; let _ = s.review.look_for(monacula.find.Query {}) }
             _ => return false
@@ -89,7 +90,7 @@ fn Changes.title(s: Changes) -> str {
 
 /// What the window does for it after a turn. True if something has to be drawn.
 fn Changes.serve(mut s: Changes, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
-    announce(sh, s.review.take_words())
+    monacula.host.announce(sh, s.review.take_words())
     s.review.tell_host(ui.Rect { x: 0.0, y: HEAD, w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }, mut sh)
     let again = false
     for need in std.mem.take(mut s.needs) {
