@@ -6,17 +6,11 @@ app=$(realpath "$1") png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/app-check/$$
 mkdir -p "$work"
 # Without the bus of a desktop it asks for paths in a box of its own.
-unset WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
+unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
 export MONACULA_STATE="$work/state"
-Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
-server=$!
-run= manager= bad=0 steps=0
-trap 'kill $run $manager $server 2>/dev/null || true; wait' EXIT
-until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
-export DISPLAY=:$(cat "$work/screen")
-openbox >/dev/null 2>&1 &
-manager=$!
-until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done
+rules= # those of openbox itself: its close button is pressed
+. "$(dirname "$0")/../tools/screen.sh"
+bad=0 steps=0
 
 i=1; : >"$work/one.ts"
 while [ $i -le 400 ]; do echo "const line$i = $i" >>"$work/one.ts"; i=$((i + 1)); done

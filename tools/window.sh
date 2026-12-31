@@ -1,25 +1,15 @@
 #!/bin/sh
 # tools/window.sh DEMO [PNG]: do keys, mouse, wheel and clipboard do the right thing in a window on Linux?
 # Starts an X server of its own without a screen, so it does not touch yours. All answers come through the clipboard.
-# Needs Xvfb, xmodmap, xprop, openbox, xdotool, xclip, ffmpeg and a Vulkan driver; the one of Mesa that needs no graphics card is enough.
+# Needs Xvfb, xmodmap, openbox, xdotool, xclip, ffmpeg and a Vulkan driver; the one of Mesa that needs no graphics card is enough.
 set -eu
 demo=$1 png=${2:-}
 # A folder for each run, so that two at once do not mix. It stays when something is wrong.
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/window/$$
 mkdir -p "$work"
-unset WAYLAND_DISPLAY XAUTHORITY
-Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
-server=$!
-app= manager= bad=0 steps=0
-trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
-# The server takes a free number and writes it when it is ready.
-until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
-export DISPLAY=:$(cat "$work/screen")
-# The mouse is for the program alone: openbox would move the window with Alt and a click.
-printf '<openbox_config xmlns="http://openbox.org/3.4/rc"><keyboard/><mouse/></openbox_config>' >"$work/openbox.xml"
-openbox --config-file "$work/openbox.xml" >/dev/null 2>&1 &
-manager=$!
-until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done
+rules='<keyboard/><mouse/>' # the mouse is for the program alone: openbox would move the window with Alt and a click
+. "$(dirname "$0")/screen.sh"
+bad=0 steps=0
 
 # A key of its own for the letter: xdotool would change the keyboard for each one, too fast to be read right every time.
 xmodmap -e 'keycode 94 = eacute Eacute'

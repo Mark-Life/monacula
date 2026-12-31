@@ -16,7 +16,7 @@ fn Changes.event(mut s: Changes, e: monacula.view.Event) {
 }
 
 priv fn Changes.did(mut s: Changes, r: monacula.diff_view.Reply) {
-    match r.need { .Nothing => (), .Copy(text) => s.needs.push(.Copy(text.clone())), .Paste => s.needs.push(.Paste) }
+    if r.need != .Nothing { s.needs.push(.Plain(r.need.clone())) }
     if r.wish is .Line { file, side, line, extend } {
         s.clicked = .Some(.Line { file, side, line, extend })
         // With Shift an app would select lines.
@@ -47,6 +47,11 @@ fn draw_comment<M: std.Storable>(s: Changes, mut v: ui.View<M>, id: u64) {
     }
 }
 
+/// Right after an event: its work with the clipboard. An open search takes the text.
+fn Changes.settle(mut s: Changes, board: |Need| -> Option<str>) {
+    for x in std.mem.take(mut s.needs) { if board(x) is .Some(text) && !s.finds(.Type(ui.field_single_line(text))) { s.pasted(text) } }
+}
+
 fn Changes.pasted(mut s: Changes, text: str) { let r = s.review.paste(text); s.did(r) }
 
 /// Command and F, then type. Enter: next, with Shift the one before, as Command and G. Escape ends it. True if the event was for it.
@@ -54,6 +59,7 @@ priv fn Changes.finds(mut s: Changes, e: monacula.view.Event) -> bool {
     let chars = if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) { ch } else { 0 } } else { 0 }
     if chars == 'f' { s.find = .Some(s.find.unwrap_or("")); return true }
     let .Some(was) = s.find.clone() else { return false }
+    if pastes(e) { s.needs.push(.Plain(.Paste)); return true }
     let q = move was
     match e {
         .Type(letters) => { s.look_for("$q$letters"); return true }
@@ -88,17 +94,8 @@ fn Changes.title(s: Changes) -> str {
     "${n} changed file${if n == 1 { "" } else { "s" }}, ${if s.review.layout() is .One { "one column" } else { "side by side" }}$done, ${s.theme.name}"
 }
 
-/// What the window does for it after a turn. True if something has to be drawn.
-fn Changes.serve(mut s: Changes, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+/// Once a turn: the caret for input methods, and words for a screen reader.
+fn Changes.tell(mut s: Changes, mut sh: ui.Window) needs { ui.WindowHost } {
     monacula.host.announce(sh, s.review.take_words())
     s.review.tell_host(ui.Rect { x: 0.0, y: HEAD, w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }, mut sh)
-    let again = false
-    for need in std.mem.take(mut s.needs) {
-        match need {
-            .Copy(text) => { let _ = sh.clipboard_write(text) }
-            .Paste => if sh.clipboard_read() is .Some(text) { s.pasted(text); let _ = s.work(); again = true }
-            .Measure => ()
-        }
-    }
-    again
 }

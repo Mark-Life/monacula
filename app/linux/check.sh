@@ -6,18 +6,13 @@ folder=$(cd "$1" && pwd) here=$(cd "$(dirname "$0")/.." && pwd)
 app=$folder/monacula
 work=$here/../.deps/linux-check/$$
 mkdir -p "$work/bin" "$work/home" && work=$(cd "$work" && pwd)
-unset WAYLAND_DISPLAY XAUTHORITY MONACULA_STATE XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS GIT_EDITOR VISUAL EDITOR
+unset MONACULA_STATE XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS GIT_EDITOR VISUAL EDITOR
 export HOME="$work/home" XDG_RUNTIME_DIR="$work"
-Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
-server=$!
-manager= portal= bus= bad=0 steps=0
+rules=
+. "$here/../tools/screen.sh"
+portal= bus= bad=0 steps=0
 number() { pgrep -xf "$folder/lib/monacula --door" || true; }
 trap 'kill $(number) $portal $bus $manager $server 2>/dev/null || true; wait' EXIT
-until grep -q . "$work/screen" 2>/dev/null; do kill -0 $server; sleep 0.1; done
-export DISPLAY=:$(cat "$work/screen")
-openbox --startup "touch $work/ready" >/dev/null 2>&1 &
-manager=$!
-until [ -e "$work/ready" ]; do kill -0 $manager; sleep 0.1; done
 cd "$work"
 
 want() { steps=$((steps + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$2', found '$3'"; bad=$((bad + 1)); fi; }

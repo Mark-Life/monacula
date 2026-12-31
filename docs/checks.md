@@ -60,7 +60,7 @@ sh bench/times.sh .deps/times
 On macOS. A window opens, takes the focus and gets keys and scrolling from the program itself. Each run stops after 60 s at most.
 
 ```sh
-sh bench/build.sh .deps/stock
+sh bench/build.sh .deps/stock     # not on a Mac: only checks that it still builds
 sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
 sh bench/run.sh ".deps/stock|people"                                  # an input method; with READER=1 the tree for screen readers
 F="fling 1,fling 1,fling 1,fling 1"

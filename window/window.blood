@@ -26,19 +26,33 @@ pub fn Next.with(a: Next, b: Next) -> Next { Next { draw: a.draw || b.draw, afte
 /// The id of what `draw` puts right into the window under this key.
 pub fn id_of(key: str) -> ui.Id { ui.key("window").child(key) }
 
-/// The buttons of a window of macOS lie on its content.
-fn head() -> f32 { if std.os.target_os() == 1 { 30.0 } else { 0.0 } }
+/// The title bar of macOS lies on the content, with its three buttons and without the title: 32 points on macOS 27.
+fn head() -> f32 { if std.os.target_os() == 1 { 32.0 } else { 0.0 } }
+
+priv const BUTTONS: f32 = 78.0
+
+/// Without its middle when it is wider than `room`: a path ends with the name of the file. A letter counts as 8 points, one of Asia as 16.
+fn cut(s: str, room: f32) -> str {
+    let (letters, at): (Vec<u64>, u64) = ([], 0)
+    while at < s.len() {
+        let c = std.text.decode_char(s, at)
+        letters.push(at)
+        if c.c >= 0x1100 { letters.push(at) }
+        at += c.len
+    }
+    let most = std.num.max(room / 8.0, 8.0).to_u64()
+    if letters.len() <= most { return s.clone() }
+    "${s[0..letters[most / 3]]}…${s[letters[letters.len() - (most - most / 3 - 1)]..s.len()]}"
+}
+
+priv fn title<Msg>(mut v: ui.View<Msg>, now: Spec) {
+    let ink = ui.Color.mix_srgb(monacula.view.color(now.ground), ui.Color.from_rgb(if now.dark { 0xFFFFFF } else { 0 }, 1.0), 0.65)
+    let bar = v.style(ui.Style { pad: ui.Insets { left: BUTTONS, right: 12.0, top: 0.0, bottom: 0.0 } })
+    let words = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    v.row("head", ui.Box { h: .Fixed(head()), w: .Fill, align: .Center, style: bar }) { mut v => v.text("title", cut(now.title, v.width() - BUTTONS - 12.0), words) }
+}
 
 fn room(w: f32, h: f32) -> ui.Rect { ui.Rect { x: 0.0, y: head(), w, h: std.num.max(h - head(), 0.0) } }
-
-/// Carries out what an editor or a review wants from the clipboard. Gives the text to paste.
-pub fn clipboard(w: ui.Window, need: monacula.editor.Need) -> Option<str> needs { ui.WindowHost } {
-    match need {
-        .Copy(s) => { let _ = w.clipboard_write(s); .None }
-        .Paste => w.clipboard_read()
-        .Nothing => .None
-    }
-}
 
 /// For a caret: `left` is what `Pane.beat` or `Review.beat` gives, `at` keeps the time of the next change.
 pub fn Next.blink(mut at: u64, left: Option<u64>) -> Next {
@@ -97,7 +111,7 @@ pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
         sh.on_change() { w => placed(room(w.w, w.h)) }
     }, { _, s, mut v =>
         v.col("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(monacula.view.color(spec(s).ground)) }) }) { mut v =>
-            if head() > 0.0 { v.row("head", ui.Box { h: .Fixed(head()) }) { _ => () } }
+            if head() > 0.0 { title(mut v, spec(s)) }
             draw(s, mut v)
         }
     }, { mut s, move m, mut c => on(mut s, move m, mut c) }) {

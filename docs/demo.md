@@ -87,12 +87,13 @@ export BLOOD_CC=clang-19
 Without them a program with a window still builds, but it opens none and ends with 2. Blood takes headers only from the usual folders of the system ([issue](https://github.com/anomalyco/blood/issues/2922)): the script is [tools/wgpu.sh](../tools/wgpu.sh), for x86-64 only. Chinese, Japanese and Korean need the font Noto Sans Mono CJK.
 
 ```sh
-sh tools/window.sh .deps/demo    # keys, mouse, wheel and clipboard, in an X server of its own without a screen
+sh tools/window.sh .deps/demo              # keys, mouse, wheel and clipboard, in an X server of its own without a screen
+sh tools/order.sh .deps/demo .deps/app     # keys that come all at once, before the first picture, with a silent clipboard; .deps/app: monacula.app.main
 ```
 
 ## Windows
 
-Blood needs Clang and the Windows SDK; from another system the program cannot be linked. [This job](../.github/workflows/windows.yml) builds it and runs `tools/window.ps1`. The app on Windows, for a person: [docs/windows-test.md](windows-test.md).
+Blood needs Clang and the Windows SDK; from another system the program cannot be linked. [This job](../.github/workflows/windows.yml) builds it and runs `tools/window.ps1` and `tools/examples.ps1`. The app on Windows, for a person: [docs/windows-test.md](windows-test.md).
 
 ## Web
 
