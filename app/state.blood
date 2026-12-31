@@ -28,7 +28,7 @@ pub struct State {
     /// The first window is made before its file is known, and shown after that.
     pub waiting: bool = true
     pub measured: bool = false
-    pub wants: monacula.demo.Wants = monacula.demo.Wants {}
+    pub wants: monacula.host.Wants = monacula.host.Wants {}
     pub copied: Option<str> = .None
     /// The window that the user works in.
     pub front: u64 = FIRST
@@ -61,7 +61,7 @@ pub fn State.add(mut s: State, path: str, move bytes: Vec<u8>, note: str) -> u64
     s.next += 1
     s.waiting = false
     s.front = id
-    let d = Doc { id, path: path.clone(), note: note.clone(), code: monacula.code.Code.of(monacula.demo.lang_of(path), move bytes) }
+    let d = Doc { id, path: path.clone(), note: note.clone(), code: monacula.code.Code.of(monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN, move bytes) }
     d.pane.read_aloud = s.wants.read_aloud
     d.pane.focused = true
     d.pane.apply(d.code, s.look, .Size(room(d.size)))
@@ -105,7 +105,7 @@ pub fn State.set_look(mut s: State, now: monacula.view.Look) {
 priv fn restyle(mut d: Doc, was: monacula.view.Look, now: monacula.view.Look) { d.pane.restyle(d.code, was, now) }
 
 /// Call when they may have changed. True if they have.
-pub fn State.heed(mut s: State, now: monacula.demo.Wants) -> bool {
+pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
     if s.wants == now { return false }
     if now.contrast && !s.wants.contrast { s.theme.sharpen(7.0) }
     s.wants = now
@@ -122,10 +122,10 @@ priv fn resize(mut d: Doc, look: monacula.view.Look, size: ui.Size) {
     d.pane.apply(d.code, look, .Size(room(size)))
 }
 
-/// What has to go on by itself: a drag held outside, the caret.
-priv fn tick(mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, mut cmds: ui.Cmds<Msg>) {
+/// What has to go on by itself: a drag held outside, the caret of the window in front. `ui` draws all windows for each message, so the others stay still.
+priv fn tick(mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
     if !d.pulling && d.pane.pulls(d.code, look) { d.pulling = true; cmds.after(std.time.millis(16), .Pull(d.id)) }
-    if !d.blinking && d.pane.beat(std.perf.now_ns(), beat) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
+    if front && !d.blinking && d.pane.beat(std.perf.now_ns(), beat) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
 }
 
 priv fn pull(mut d: Doc, look: monacula.view.Look) { d.pulling = false; d.pane.pull(d.code, look, 0.016) }
@@ -148,7 +148,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Asked => ()
         .Late => if s.waiting { let _ = s.add("", [], "") }
     }
-    if of is .Some(i) { tick(mut s.docs[i], look, s.wants.beat, mut cmds) }
+    if of is .Some(i) { let front = s.docs[i].id == s.front; tick(mut s.docs[i], look, s.wants.beat, front, mut cmds) }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let done = !sizing && s.color(PATIENCE)
     if !done && !s.working {

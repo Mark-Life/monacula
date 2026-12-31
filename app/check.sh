@@ -64,7 +64,7 @@ want 'the file is as before' same "$(cmp -s "$work/one.ts" "$work/one.before" &&
 run=$!
 window Untitled; want 'no file: an empty text' 'Untitled ' "$(titles)"
 shut; ends; want 'and it ends' 'ended well' "$end"
-want 'a wrong name: no window, a message' "monacula: $work/none: cannot be read" "$("$app" "$work/none" 2>&1 || true)"
+want 'a wrong name: no window, a message' "monacula: $work/none: No such file or directory" "$("$app" "$work/none" 2>&1 || true)"
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
 rm -r "$work"

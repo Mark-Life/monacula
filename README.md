@@ -40,10 +40,12 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `lsp-run` | `monacula.lsp_run` | Add-on: runs a language server on a thread of its own |
 | `rich` | `monacula.rich` | Add-on: code with its colors as HTML and as RTF |
 | `rich-copy` | `monacula.rich_copy` | Add-on: puts that on the clipboard of macOS and Windows |
+| `host` | `monacula.host` | Add-on: a loop with one frame for each refresh, fonts for code, what the user has set in the system |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `vscode-theme` | `monacula.vscode_theme` | Add-on: reads VS Code theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
+| `app` | `monacula.app` | A light text editor for macOS, Linux and Windows. It shows files, it cannot save yet: [app/README.md](app/README.md) |
 | `web` | `monacula.web` | The demo in a browser |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
 
@@ -85,7 +87,7 @@ look.bold_italic = ui.FACE_USER + 3
 look.cell = window.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.0
 ```
 
-`cell` is the width of one character. Measure it again after each change of the font or its size, or letters and caret drift apart. Without fonts of their own, bold and slanted text look like plain text. The demo does both: `faces` and `State.measure` in [demo/main.blood](demo/main.blood).
+`cell` is the width of one character. Measure it again after each change of the font or its size, or letters and caret drift apart. Without fonts of their own, bold and slanted text look like plain text. The demo does both: `faces` and `with_faces` in [host/fonts.blood](host/fonts.blood).
 
 The other parts keep their colors when you change the ground. For a very different ground start with `Theme.plain(name, dark, ground, text)`, which mixes them from your two colors.
 
@@ -196,7 +198,7 @@ pane.keys = [monacula.view.Bind { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: t
 theme.sharpen(7.0)                                                  // more contrast
 ```
 
-`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `demo/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [demo/user.blood](demo/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
+`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `host/native/user.m` does: `ui` 0.0.28 would type "e" and "é". The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [host/user.blood](host/user.blood). Limits: [DESIGN.md](DESIGN.md#for-everyone).
 
 ## Find
 
@@ -355,7 +357,7 @@ Command, Shift and C copies with colors; Command and C copies plain text, as alw
 
 Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression. Tab goes to the words that replace: Enter replaces a hit, Command and Enter all.
 
-On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
+On macOS the demo draws at most one new frame for each refresh of the screen: `monacula.host.Pace`. Your app can use it too. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
 
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
