@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <sddl.h>
 #include <wchar.h>
 
 typedef HANDLE Line;
@@ -41,17 +42,21 @@ static inline size_t line_read(Line l, void *p, size_t n) {
     return ReadFile(l, p, n > 1 << 20 ? 1 << 20 : (DWORD)n, &k, NULL) ? k : 0;
 }
 
+typedef union { TOKEN_USER user; char room[256]; } LineUser;
+static inline PSID line_me(LineUser *t) {
+    HANDLE me = NULL;
+    DWORD n = 0;
+    bool ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &me) && GetTokenInformation(me, TokenUser, t, sizeof *t, &n);
+    if (me) CloseHandle(me);
+    return ok ? t->user.User.Sid : NULL;
+}
+
 // Another user could have made a pipe of this name.
 static inline bool line_is_ours(HANDLE l) {
-    PSID owner = NULL;
+    LineUser t;
+    PSID owner = NULL, me = line_me(&t);
     PSECURITY_DESCRIPTOR all = NULL;
-    HANDLE me = NULL;
-    union { TOKEN_USER user; char room[256]; } t;
-    DWORD n = 0;
-    bool yes = GetSecurityInfo(l, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &all) == ERROR_SUCCESS
-        && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &me)
-        && ((GetTokenInformation(me, TokenUser, &t, sizeof t, &n) && EqualSid(owner, t.user.User.Sid)) || (GetTokenInformation(me, TokenOwner, &t, sizeof t, &n) && EqualSid(owner, ((TOKEN_OWNER *)&t)->Owner)));
-    if (me) CloseHandle(me);
+    bool yes = me && GetSecurityInfo(l, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &all) == ERROR_SUCCESS && EqualSid(owner, me);
     if (all) LocalFree(all);
     return yes;
 }
@@ -76,8 +81,19 @@ static inline Line line_knock(bool *refused) {
 
 static HANDLE line_door;
 
+// The user is named as the owner: for an administrator Windows may take the group, and `git` then sees another owner than the desktop.
 static inline HANDLE line_make(DWORD first) {
-    HANDLE h = CreateNamedPipeW(line_at, PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, NULL);
+    static SECURITY_ATTRIBUTES only = { sizeof only, NULL, FALSE };
+    LineUser t;
+    LPWSTR me = NULL;
+    if (!only.lpSecurityDescriptor && line_me(&t) && ConvertSidToStringSidW(t.user.User.Sid, &me)) {
+        wchar_t s[600];
+        swprintf(s, 600, L"O:%lsD:P(A;;GA;;;%ls)", me, me);
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(s, SDDL_REVISION_1, &only.lpSecurityDescriptor, NULL);
+        LocalFree(me);
+    }
+    if (!only.lpSecurityDescriptor) return NULL;
+    HANDLE h = CreateNamedPipeW(line_at, PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, &only);
     return h == INVALID_HANDLE_VALUE ? NULL : h;
 }
 
