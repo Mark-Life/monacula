@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/window.sh DEMO [PNG]: do keys, mouse, wheel and clipboard do the right thing in a window on Linux?
 # Starts an X server of its own without a screen, so it does not touch yours. All answers come through the clipboard.
-# Needs Xvfb, openbox, xdotool, xclip, ffmpeg and a Vulkan driver; the one of Mesa that needs no graphics card is enough.
+# Needs Xvfb, xmodmap, xprop, openbox, xdotool, xclip, ffmpeg and a Vulkan driver; the one of Mesa that needs no graphics card is enough.
 set -eu
 demo=$1 png=${2:-}
 work=$(cd "$(dirname "$0")/.." && pwd)/.deps/window
@@ -11,16 +11,26 @@ export DISPLAY=:${SCREEN_NUMBER:-97}
 Xvfb "$DISPLAY" -screen 0 1440x900x24 -nolisten tcp >"$work/x.log" 2>&1 &
 server=$!
 app= manager= bad=0 steps=0
-trap 'kill $app $manager $server 2>/dev/null || true' EXIT
+trap 'kill $app $manager $server 2>/dev/null || true; wait' EXIT
 until xdotool getdisplaygeometry >/dev/null 2>&1; do kill -0 $server; sleep 0.1; done
 openbox >/dev/null 2>&1 &
 manager=$!
+until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q '#'; do kill -0 $manager; sleep 0.1; done
+
+# A key of its own for the letter: xdotool would change the keyboard for each one, too fast to be read right every time.
+xmodmap -e 'keycode 94 = eacute Eacute'
 
 i=1; : >"$work/lines.ts"
 while [ $i -le 400 ]; do echo "const line$i = $i" >>"$work/lines.ts"; i=$((i + 1)); done
 "$demo" "$work/lines.ts" >"$work/app.log" 2>&1 &
 app=$!
-window=$(timeout 20 xdotool search --sync --onlyvisible --name '^Monacula$' | head -1)
+window= tries=0
+until [ -n "$window" ]; do
+    [ $((tries += 1)) -le 100 ] || { echo 'no window'; exit 1; }
+    kill -0 $app
+    sleep 0.2
+    window=$(xdotool search --onlyvisible --name '^Monacula$' 2>/dev/null | head -1)
+done
 sleep 2
 xdotool windowactivate --sync "$window" 2>/dev/null || true
 

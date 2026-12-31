@@ -30,6 +30,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen | being used by another package but `bench` |
+| `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 ## Main types
@@ -355,6 +356,28 @@ ui event ──> Event ──┬─> Pane.apply   scroll, caret, selection
 - Attach input handlers after the container closes. Inside it they do nothing.
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
+
+## Systems
+
+`text`, `colors`, `languages`, `code`, `diff`, `themes` and `zed-theme` hold no system code. `tools/layers.sh` runs them here and as WebAssembly without a single import, over whole, edited, undone and streamed text in all languages, diffs and patches: both must give the same number. For Windows x86-64, Linux arm64 and macOS arm64 it stops at machine code: the linker needs files of those systems.
+
+- **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows. `pc_key` turns the other habits of these systems into those of the Mac, so the pane knows one set of keys.
+- **Double click.** Windows tells of a mouse move after each press. A move of less than 3 points does not change a word or line just selected. The diff view does not do this yet.
+- **Fonts.** `ui` on Linux knows one font for letters that the first one lacks, without Chinese. `Look.wide_face` names a font for wide letters; the demo sets it on Linux only.
+- **Web.** `web.blood` runs the demo as it is and gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps.
+
+What `ui` 0.0.28 does not have on Linux: colored emoji, scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
+
+The page in Chrome without a window and without a graphics card, AMD EPYC 9645, shared, 1440 x 900, 200 frames, one run, not under the rules of the other times:
+
+| What | Program | Drawing | Together | 99% |
+|---|---:|---:|---:|---:|
+| A typed letter | 0.6 ms | 1.7 ms | 2.3 ms | 3.6 ms |
+| Wheel, 3 lines | 0.6 ms | 2.0 ms | 2.6 ms | 3.5 ms |
+
+From the first byte of the page: program loaded after 32 ms, first picture after 86 ms, from the same machine (32 to 60 and 86 to 148 ms over all runs). `demo.wasm` is 2.9 MB, 1.08 MB with gzip, with all 192 languages and 71 themes; `page.js` 11 KB. With `--opt z` it is 0.76 MB with gzip; its speed was not measured.
+
+Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 
 ## Diff
 
@@ -741,7 +764,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 230 pass on Linux. Not run on the Mac since the add-on for languages |
+| `tools/test.sh` | 233 pass on Linux and on Windows. Not run on the Mac since the add-on for languages |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
 | `tools/gate.sh`, on Linux | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate. Not run on the Mac |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
