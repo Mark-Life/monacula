@@ -113,14 +113,7 @@ priv fn Table.told(mut k: Table, move x: monacula.diff_view.Reply, seen: bool) -
     if x.changes.is_empty() { return .None }
     let r = k.p.r
     let now = all_of(r.sheet(f).code(.New).text())
-    let all = k.p.new[f].clone()
-    for y in x.changes {
-        if y.from > y.old_to || y.old_to > all.len() { return .Some("a change from ${y.from} to ${y.old_to} of ${all.len()}") }
-        let end = all.slice(y.old_to, all.len())
-        all.truncate(y.from)
-        for _ in y.from..y.new_to { all.push(0) }
-        all.append_copy(end)
-    }
+    let .Some(all) = with_holes(k.p.new[f], x.changes) else { return .Some("a change outside of the text") }
     if now.len() != all.len() { return .Some("the length after the changes") }
     if x.changes.len() == 1 {
         let y = x.changes[0]
@@ -134,6 +127,27 @@ priv fn Table.told(mut k: Table, move x: monacula.diff_view.Reply, seen: bool) -
         if y < r.head() - 0.5 || y + r.look.row().to_f64() > r.size.h.to_f64() + 0.5 { return .Some("the caret at $y, of ${r.size.h}") }
     }
     .None
+}
+
+/// The bytes after the changes, with zeros for what they put in. Changes from the last place to the first take one pass.
+priv fn with_holes(b: Vec<u8>, xs: Vec<monacula.text.Change>) -> Option<Vec<u8>> {
+    let (all, i) = (b.clone(), 0u64)
+    while i < xs.len() {
+        let j = i + 1
+        while j < xs.len() && xs[j].old_to <= xs[j - 1].from { j += 1 }
+        let (out, at): (Vec<u8>, u64) = ([], 0)
+        for k in 0..j - i {
+            let y = xs[j - 1 - k]
+            if y.from < at || y.from > y.old_to || y.old_to > all.len() { return .None }
+            out.push_bytes(all.view_of()[at..y.from])
+            for _ in y.from..y.new_to { out.push(0) }
+            at = y.old_to
+        }
+        out.push_bytes(all.view_of()[at..all.len()])
+        all = move out
+        i = j
+    }
+    .Some(move all)
 }
 
 /// These texts are what undo leads back from.
