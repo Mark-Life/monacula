@@ -1,0 +1,447 @@
+/// C and C++, written by hand.
+/// Same tokens as `c.wat` and `cpp.wat` of @pierre/highlights (Apache-2.0, see NOTICE) give line by line.
+namespace monacula.colors
+
+priv const C_IMAGE: u32 = 0xf100_000b
+
+/// What the next name of C++ is.
+priv const CPP_CLASS: u8 = 1
+priv const CPP_NAMESPACE: u8 = 3
+
+/// Behind `.` and `->`, or behind `::`.
+priv const MEMBER: u8 = 1
+priv const SCOPED: u8 = 2
+
+/// What a line leaves open.
+priv const C_COMMENT: u8 = 1
+priv const C_DOC: u8 = 2
+/// A `//` comment or a directive with a `\` at the end of the line.
+priv const C_LINE_COMMENT: u8 = 3
+priv const C_LINE_DOC: u8 = 4
+priv const C_DIRECTIVE: u8 = 5
+/// Behind a `//` in such a directive.
+priv const C_DIRECTIVE_TAIL: u8 = 6
+priv const C_DOUBLE: u8 = 7
+priv const C_SINGLE: u8 = 8
+priv const CPP_RAW: u8 = 9
+
+priv const C_WORDS: [(str, u8, u8); 6] = [
+    ("do if for case else goto break while return switch default continue", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("auto extern inline static typedef register _Noreturn thread_local _Thread_local", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("int bool char enum long void float short union _Bool double signed struct unsigned _Complex _Imaginary", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("const sizeof typeof alignas alignof restrict volatile _Atomic _Alignas _Alignof _Generic constexpr static_assert typeof_unqual _Static_assert", monacula.colors.kind.KEYWORD, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("nullptr", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+]
+priv const C_MIX: u64 = 0x645d_2dce_235d_ab83
+priv const C_KEYS: [u64; 256] = group_keys(C_WORDS, C_MIX)
+priv const C_ROWS: [Word; 256] = group_rows(C_WORDS, C_MIX)
+
+priv const CPP_WORDS: [(str, u8, u8); 12] = [
+    ("if do for try else case goto while break catch throw switch return default co_await co_yield co_return continue", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("class union struct", monacula.colors.kind.KEYWORD_DECLARATION, CPP_CLASS)
+    ("enum using typedef concept", monacula.colors.kind.KEYWORD_DECLARATION, 2)
+    ("namespace", monacula.colors.kind.KEYWORD_DECLARATION, CPP_NAMESPACE)
+    ("extern inline static register template", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("import module export", monacula.colors.kind.KEYWORD_IMPORT, 0)
+    ("int auto bool char long void float short double signed char8_t wchar_t char16_t unsigned char32_t", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("nullptr", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("this", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+    ("or and not xor bitor compl or_eq and_eq bitand not_eq xor_eq", monacula.colors.kind.OPERATOR, 0)
+    ("asm new const final delete friend public sizeof typeid alignas alignof mutable private virtual decltype explicit noexcept operator override requires typename volatile consteval constexpr constinit protected const_cast static_cast dynamic_cast thread_local static_assert reinterpret_cast", monacula.colors.kind.KEYWORD, 0)
+]
+priv const CPP_MIX: u64 = 0xa6cd_45fa_842a_cd05
+priv const CPP_KEYS: [u64; 256] = group_keys(CPP_WORDS, CPP_MIX)
+priv const CPP_ROWS: [Word; 256] = group_rows(CPP_WORDS, CPP_MIX)
+
+struct Cee {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// C++.
+    plus: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    member: u8 = 0
+    /// Something stands before this in the line, so a `#` is no directive.
+    middle: bool = false
+    /// What stands between the quote and the bracket of a raw string.
+    mark: [u8; 16] = [0; 16]
+    mark_len: u8 = 0
+}
+
+fn Cee.rest(mut s: Cee) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Cee.save(s: Cee, mut image: std.bytes.Bytes) {
+    let names = if s.plus { s.expects.to_u32() | (s.member.to_u32() << 8) | (bit(s.middle, 0).to_u32() << 16) } else { 0 }
+    image.push_u64_le(pair(C_IMAGE, s.mode.to_u32() | (names << 8)))
+    if s.mode != CPP_RAW { return }
+    image.push_u32_le(s.mark_len.to_u32())
+    image.push_bytes(s.mark)
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Cee.load(mut s: Cee, plus: bool, image: [u8]) {
+    s = Cee { plus }
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != C_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.member = image[6]
+    s.middle = image[7] != 0
+    if image.len < 28 { return }
+    s.mark_len = image[8]
+    for i in 0..16u64 { s.mark[i] = image[12 + i] }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Cee.run(mut s: Cee, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Cee.resume(mut s: Cee, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    match s.mode {
+        C_COMMENT | C_DOC => s.comment(b, n, 0, mut pen, mut out)
+        CPP_RAW => s.raw(b, n, 0, mut pen, mut out)
+        _ => ()
+    }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+    let (mode, at) = (s.mode, s.at)
+    if mode < C_LINE_COMMENT || mode == CPP_RAW || n == 0 { return }
+    s.mode = 0
+    match mode {
+        C_LINE_COMMENT | C_LINE_DOC => s.line_comment(b, n, at, mode, mut pen, mut out)
+        C_DIRECTIVE | C_DIRECTIVE_TAIL => s.directive(b, n, at, mode, mut pen, mut out)
+        _ => s.string(b, n, at, at, if mode == C_DOUBLE { '"' } else { '\'' }, mut pen, mut out)
+    }
+}
+
+@inline(always)
+priv fn Cee.token(mut s: Cee, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    if from > gap && s.middle && line_end(b, from, gap) < from { s.middle = false }
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    let c2 = b[from + 1]
+    if starts_name(c) {
+        if !s.prefixed(b, n, c, c2, mut pen, mut out) { s.name(b, n, mut pen, mut out) }
+        s.member = 0
+        s.middle = true
+        return
+    }
+    match c {
+        '(' | ')' | '[' | ']' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        '{' | '}' => {
+            s.expects = 0
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '.' | ',' | ';' | ':' => {
+            if c == '.' && is_digit(c2) { s.number(b, n, mut pen, mut out) } else if c == '.' && s.plus && (c2 == '*' || (c2 == '.' && b[from + 2] == '.')) { s.sign(b, if c2 == '.' { 3 } else { 2 }, monacula.colors.kind.OPERATOR, mut pen, mut out) } else {
+                let scope = c == ':' && c2 == ':'
+                s.sign(b, if scope { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+                s.member = if c == '.' { MEMBER } else if scope { SCOPED } else { 0 }
+                if c == ';' { s.expects = 0 }
+                s.middle = true
+                return
+            }
+        }
+        '/' => if c2 == '/' || c2 == '*' { return s.remark(b, n, c2, mut pen, mut out) } else { s.operator(b, c, c2, mut pen, mut out) }
+        '"' | '\'' => {
+            s.expects = 0
+            s.string(b, n, from, from + 1, c, mut pen, mut out)
+        }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '#' => if if s.plus { !s.middle } else { before_blanks(b, from) == 0 } {
+            s.expects = 0
+            s.directive(b, n, from, 0, mut pen, mut out)
+        } else { s.operator(b, c, c2, mut pen, mut out) }
+        '!' | '%' | '&' | '*' | '+' | '-' | '<' | '=' | '>' | '^' | '|' | '~' | '?' => {
+            s.operator(b, c, c2, mut pen, mut out)
+            s.member = if c == '-' && c2 == '>' { MEMBER } else { 0 }
+            s.middle = true
+            return
+        }
+        _ => {
+            s.at = unknown_end(b, n, from, if s.plus { "!#%&*+-/<=>?^|~\"'(),.:;[]{}" } else { "!#%&*+-/<=>?^|~\"'" })
+            pen.emit(b, monacula.colors.kind.NONE, s.at, mut out)
+        }
+    }
+    s.member = 0
+    s.middle = true
+}
+
+@inline(always)
+priv fn Cee.sign(mut s: Cee, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn Cee.operator(mut s: Cee, b: [u8], c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let c3 = b[s.at + 2]
+    let len: u64 = 1
+    if c == '-' && c2 == '>' { len = if s.plus && c3 == '*' { 3 } else { 2 } } else if s.plus && c == '<' && c2 == '=' && c3 == '>' { len = 3 } else if c2 == '=' || (c == c2 && (s.plus || c == '&' || c == '+' || c == '-' || c == '<' || c == '>' || c == '|')) {
+        len = if (c == '<' || c == '>') && c3 == '=' { 3 } else { 2 }
+    }
+    s.sign(b, len, monacula.colors.kind.OPERATOR, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Cee.name(mut s: Cee, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    // The suffix of a raw string that began in a line before.
+    if s.plus && from > 0 && b[from - 1] == '"' {
+        s.expects = 0
+        s.at = to
+        return pen.emit(b, monacula.colors.kind.STRING, to, mut out)
+    }
+    let word = if s.plus { word_in(b, from, to, CPP_KEYS, CPP_ROWS, CPP_MIX) } else { word_in(b, from, to, C_KEYS, C_ROWS, C_MIX) }
+    s.at = to
+    let kind = word.token
+    if word.len == 0 { kind = if s.plus { s.cpp_name(b, n, from, to) } else { c_name(b, n, from, to) } } else if word.word != 0 { s.expects = word.word }
+    pen.emit(b, kind, to, mut out)
+}
+
+@inline(always)
+priv fn c_name(b: [u8], n: u64, from: u64, to: u64) -> u8 {
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if to - from > 2 && b[to - 2] == '_' && b[to - 1] == 't' { return monacula.colors.kind.TYPE }
+    if b[blanks_end(b, n, to)] == '(' { return monacula.colors.kind.FUNCTION }
+    if is_upper(b[from]) { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+@inline(always)
+priv fn Cee.cpp_name(mut s: Cee, b: [u8], n: u64, from: u64, to: u64) -> u8 {
+    let next = blanks_end(b, n, to)
+    let c = b[next]
+    let scope = c == ':' && b[next + 1] == ':'
+    if s.expects != 0 {
+        if scope { return monacula.colors.kind.NAMESPACE }
+        let expects = s.expects
+        s.expects = 0
+        return match expects {
+            CPP_CLASS => monacula.colors.kind.TYPE_CLASS
+            CPP_NAMESPACE => monacula.colors.kind.NAMESPACE
+            _ => monacula.colors.kind.TYPE
+        }
+    }
+    if c == '(' { return if s.member != 0 { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.FUNCTION } }
+    if s.member == MEMBER { return monacula.colors.kind.PROPERTY }
+    if scope { return monacula.colors.kind.NAMESPACE }
+    if s.member == SCOPED { return monacula.colors.kind.TYPE }
+    if c == ':' {
+        let last = before_blanks(b, from)
+        if last == 0 || last == '}' || last == '{' || last == ';' { return monacula.colors.kind.LABEL }
+    }
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if is_upper(b[from]) { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+priv fn Cee.number(mut s: Cee, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = if s.plus { cpp_number_end(b, n, s.at) } else { quoted_number_end(b, n, c_number_end(b, n, s.at, false)) }
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+/// Past the groups of C, as in `1'000`, and any dot.
+priv fn quoted_number_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && (b[at] == '.' || (b[at] == '\'' && goes_on(b[at + 1]))) { at = number_run(b, n, at + 1, false) }
+    at
+}
+
+priv fn cpp_number_end(b: [u8], n: u64, from: u64) -> u64 {
+    let (at, dotted) = (from, false)
+    while at < n {
+        let c = b[at]
+        let last = if at > from { b[at - 1] | 32 } else { 0 }
+        if goes_on(c) { at = name_end(b, n, at, true) } else if c == '\'' || (c == '.' && !dotted) || ((c == '+' || c == '-') && (last == 'e' || last == 'p')) {
+            dotted = dotted || c == '.'
+            at += 1
+        } else { break }
+    }
+    at
+}
+
+/// A string with letters in front of its quote, as `u8"a"`. False if this is a name.
+@inline(always)
+priv fn Cee.prefixed(mut s: Cee, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    if c != 'L' && c != 'u' && c != 'U' && c != 'R' { return false }
+    if c2 != '"' && c2 != '\'' && c2 != '8' && c2 != 'R' { return false }
+    s.wide_string(b, n, mut pen, mut out)
+}
+
+@inline(never)
+priv fn Cee.wide_string(mut s: Cee, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = s.at
+    let at = from
+    if b[at] == 'u' && b[at + 1] == '8' { at += 2 } else if b[at] != 'R' { at += 1 }
+    let raw = b[at] == 'R' && s.plus
+    if raw { at += 1 } else if b[from] == 'R' { return false }
+    let quote = b[at]
+    if quote != '"' && (raw || quote != '\'') { return false }
+    s.expects = 0
+    if !raw || !s.raw_opens(b, n, at + 1) { s.string(b, n, from, at + 1, quote, mut pen, mut out) } else { s.raw(b, n, at + 2 + s.mark_len.to_u64(), mut pen, mut out) }
+    true
+}
+
+/// Keeps the mark up to the bracket. False: this is no raw string.
+priv fn Cee.raw_opens(mut s: Cee, b: [u8], n: u64, from: u64) -> bool {
+    let at = from
+    while at < n && b[at] != '(' {
+        if b[at] <= 32 || b[at] == ')' || b[at] == '\\' || at - from >= 16 { return false }
+        at += 1
+    }
+    if at >= n { return false }
+    s.mark_len = (at - from).to_u8()
+    s.mark = [0; 16]
+    for i in 0..at - from { s.mark[i] = b[from + i] }
+    true
+}
+
+/// The body of a raw string from `from` on.
+priv fn Cee.raw(mut s: Cee, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let mark = s.mark
+    let len = s.mark_len.to_u64()
+    let at = find_byte(b, n, from, ')')
+    while at + len + 2 <= n && (b[at + 1 + len] != '"' || b[at + 1..at + 1 + len] != mark[0..len]) { at = find_byte(b, n, at + 1, ')') }
+    let closed = at + len + 2 <= n
+    s.mode = if closed { 0 } else { CPP_RAW }
+    s.at = if closed { at + len + 2 } else { n }
+    // Behind a string of this line stands its suffix.
+    if closed && from > 0 && starts_name(b[s.at]) { s.at = name_end(b, n, s.at, true) }
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+}
+
+priv fn Cee.string(mut s: Cee, b: [u8], n: u64, start: u64, from: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let kind = if s.plus && quote == '\'' { monacula.colors.kind.NUMBER } else { monacula.colors.kind.STRING }
+    let (at, end) = c_string(b, n, start, from, quote, kind, mut pen, mut out)
+    if end == .Closed && s.plus && starts_name(b[at]) {
+        at = name_end(b, n, at, true)
+        pen.emit(b, kind, at, mut out)
+    }
+    s.at = at
+    s.mode = if end != .Open { 0 } else if quote == '"' { C_DOUBLE } else { C_SINGLE }
+}
+
+/// `//` or `/*`.
+@inline(always)
+priv fn Cee.remark(mut s: Cee, b: [u8], n: u64, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let c3 = b[s.at + 2]
+    let doc = c3 == '!' || (c3 == c2 && (c2 == '/' || !s.plus || b[s.at + 3] != '/'))
+    if c2 == '/' { return s.line_comment(b, n, s.at + 2, if doc { C_LINE_DOC } else { C_LINE_COMMENT }, mut pen, mut out) }
+    s.mode = if doc { C_DOC } else { C_COMMENT }
+    s.comment(b, n, s.at + 2, mut pen, mut out)
+}
+
+priv fn Cee.comment(mut s: Cee, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = c_comment(b, n, s.at, from, if s.mode == C_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, mut pen, mut out)
+    s.at = at
+    if !open { s.mode = 0 }
+}
+
+/// To the end of the line, or on behind a `\`.
+priv fn Cee.line_comment(mut s: Cee, b: [u8], n: u64, from: u64, mode: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let start = s.at
+    s.at = line_end(b, n, from)
+    while s.at > 0 && b[s.at - 1] == '\\' {
+        s.at = past_line_break(b, n, s.at)
+        if s.at >= n {
+            s.mode = mode
+            break
+        }
+        s.at = line_end(b, n, s.at)
+    }
+    pen.emit_some(b, if mode == C_LINE_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, start, s.at, mut out)
+}
+
+fn past_line_break(b: [u8], n: u64, from: u64) -> u64 {
+    let at = if from < n && b[from] == '\r' { from + 1 } else { from }
+    if at < n && b[at] == '\n' { at + 1 } else { at }
+}
+
+/// A directive from `from` on. In C++ a `\` takes it to the next line. `mode`: how the line before left it, or 0.
+@inline(never)
+priv fn Cee.directive(mut s: Cee, b: [u8], n: u64, from: u64, mode: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let tail = mode == C_DIRECTIVE_TAIL
+    let comment = false
+    let line = from
+    let at = from
+    while true {
+        at = line_end(b, n, line)
+        if !tail {
+            let (stop, found) = remark_in(b, line, at)
+            tail = found == '/' && s.plus
+            comment = found == '*'
+            if comment { at = stop }
+        }
+        if comment || at >= n || !s.plus || at == from || b[at - 1] != '\\' { break }
+        line = past_line_break(b, n, at)
+        at = line
+        if line >= n {
+            s.mode = if tail { C_DIRECTIVE_TAIL } else { C_DIRECTIVE }
+            break
+        }
+    }
+    let first = if s.plus { std.num.min(find_byte(b, at, from, '\n') + 1, at) } else { at }
+    let start = if mode == 0 && include(b, from, first, mut pen, mut out) { first } else { from }
+    pen.emit_some(b, monacula.colors.kind.PREPROC, start, at, mut out)
+    s.at = at
+    if comment {
+        s.mode = C_COMMENT
+        s.comment(b, n, at + 2, mut pen, mut out)
+    }
+}
+
+/// The first comment in a line of a directive that is no whole `/* */`: its place and its second byte, or 0.
+priv fn remark_in(b: [u8], from: u64, to: u64) -> (u64, u8) {
+    let at = find4(b, to, from, '/', '"', '/', '"')
+    while at < to {
+        let c2 = if at + 1 < to { b[at + 1] } else { 0 }
+        if b[at] == '"' { at = find_byte(b, to, at + 1, '"') + 1 } else if c2 == '/' { return (at, c2) } else if c2 == '*' {
+            let end = comment_end(b, to, at + 2)
+            if end < at + 4 || comment_open(b, at + 2, end, 2) { return (at, c2) }
+            at = end
+        } else { at += 1 }
+        at = find4(b, to, at, '/', '"', '/', '"')
+    }
+    (to, 0)
+}
+
+/// `#include <a>` up to `to`. False if it is another directive.
+priv fn include(b: [u8], from: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let word = blanks_end(b, to, from + 1)
+    let at = if b[word..std.num.max(std.num.min(word + 7, to), word)] == b"include" { word + 7 } else if b[word..std.num.max(std.num.min(word + 6, to), word)] == b"import" { word + 6 } else { return false }
+    if at < to && goes_on(b[at]) { return false }
+    let header = blanks_end(b, to, at)
+    if header >= to || (b[header] != '<' && b[header] != '"') { return false }
+    let end = std.num.min(find_byte(b, to, header + 1, if b[header] == '<' { '>' } else { '"' }) + 1, to)
+    pen.emit(b, monacula.colors.kind.PREPROC, header, mut out)
+    pen.emit(b, monacula.colors.kind.STRING, end, mut out)
+    pen.emit_some(b, monacula.colors.kind.PREPROC, end, to, mut out)
+    true
+}

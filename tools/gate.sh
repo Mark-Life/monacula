@@ -23,6 +23,9 @@ done
 seed=$(printf '%d' "0x$(git rev-parse HEAD | cut -c1-7)")
 echo "twin with seed $seed"
 .deps/build/check/check twin "$cases/samples.cases" "$seed" 5000
+sh colors/tools/real.sh
+.deps/build/check/check real "$seed" 3000 .deps/real/*.*
+.deps/build/check/check dense "$seed" 20000
 .deps/build/check/check stress 1 100
 .deps/build/check/check hard
 # Prints only: a busy machine gives false alarms.

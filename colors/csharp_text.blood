@@ -1,0 +1,188 @@
+/// The strings of C#: plain, verbatim and raw ones, and the holes in them.
+/// Follows `$csStringBody` in `csharp.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// `"a"`, `@"a"` and `"""a"""`.
+priv const PLAIN_TEXT: u8 = 1
+priv const VERBATIM: u8 = 2
+priv const RAW: u8 = 3
+/// Added to these: the format behind the `:` in a hole.
+priv const FORMAT: u8 = 3
+
+@derive(Copy, Eq)
+struct Literal {
+    /// 0: none.
+    form: u8 = 0
+    /// How many braces open a hole: that of the `$`.
+    holes: u8 = 0
+    /// How many quotes close a raw one.
+    quotes: u32 = 0
+}
+
+/// Code in a string, and the brackets open in it.
+@derive(Copy)
+struct Slot { braces: u32 = 0, rounds: u32 = 0, literal: Literal = Literal {} }
+
+fn Literal.save(s: Literal, mut image: std.bytes.Bytes) { image.push_u64_le(pair(s.form.to_u32() | (s.holes.to_u32() << 8), s.quotes)) }
+
+fn Literal.of(image: [u8], at: u64) -> Literal { Literal { form: image[at], holes: image[at + 1], quotes: std.bytes.load_u32_le(image, at + 4) } }
+
+fn Literal.format(s: Literal) -> Literal { Literal { form: s.form + FORMAT, holes: s.holes } }
+
+fn Slot.save(s: Slot, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(s.braces, s.rounds))
+    s.literal.save(mut image)
+}
+
+fn Slot.of(image: [u8], at: u64) -> Slot { Slot { braces: std.bytes.load_u32_le(image, at), rounds: std.bytes.load_u32_le(image, at + 4), literal: Literal.of(image, at + 8) } }
+
+/// True if this bracket closes the hole.
+fn Slot.turn(mut s: Slot, c: u8) -> bool {
+    match c {
+        '(' | '[' => s.rounds += 1
+        ')' | ']' => s.rounds = s.rounds.saturating_sub(1)
+        '{' => s.braces += 1
+        _ => s.braces -= 1
+    }
+    s.braces == 0
+}
+
+fn run_of(b: [u8], from: u64, c: u8) -> u64 {
+    let at = from
+    while b[at] == c { at += 1 }
+    at - from
+}
+
+/// The quotes that open a string, with the `$` and `@` in front. False if this is none.
+@inline(never)
+fn Sharp.opens(mut s: Sharp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = s.at
+    let holes = run_of(b, from, '$')
+    let at = from + holes
+    let verbatim = b[at] == '@'
+    if verbatim {
+        at += 1
+        if holes == 0 && (b[at] == '$' || b[at] == '@') {
+            holes = if b[at] == '$' { 1 } else { 0 }
+            at += 1
+        }
+    }
+    if b[at] != '"' || at >= n || holes >= 16 || (verbatim && at - from > 2) { return false }
+    let quotes = run_of(b, at, '"')
+    let raw = quotes >= 3 && !verbatim
+    s.literal = Literal { form: if raw { RAW } else if verbatim { VERBATIM } else { PLAIN_TEXT }, holes: holes.to_u8(), quotes: if raw { quotes.to_u32() } else { 0 } }
+    s.at = at + if raw { quotes } else { 1 }
+    s.member = false
+    s.typed = false
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+    true
+}
+
+/// The open string from `s.at` on, to its end or the next hole.
+@inline(never)
+fn Sharp.text(mut s: Sharp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let t = s.literal
+    let format = t.form > FORMAT
+    let escapes = t.form == PLAIN_TEXT || t.form == PLAIN_TEXT + FORMAT
+    // A string in a hole of one that is itself in a hole has none.
+    let holes = if s.outer.braces > 0 { 0 } else { t.holes.to_u64() }
+    let (start, at) = (s.at, s.at)
+    while true {
+        at = text_end(b, n, at, format, holes > 0, escapes)
+        if at >= n || b[at] == '\n' || b[at] == '\r' { break }
+        let c = b[at]
+        if c == '\\' {
+            if b[at + 1] == '\n' || b[at + 1] == '\r' {
+                at += 1
+                continue
+            }
+            pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+            at = cs_escape_end(b, n, at)
+            pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+            start = at
+            continue
+        }
+        let run = run_of(b, at, c)
+        if format { return s.close_hole(b, start, at, std.num.max(std.num.min(run, t.holes.to_u64()), 1), mut pen, mut out) }
+        if c == '"' {
+            if t.form == VERBATIM && run > 1 {
+                at += run & ~1
+                continue
+            }
+            at += if t.form == RAW { run } else { 1 }
+            if t.form == RAW && run < t.quotes.to_u64() { continue }
+            s.literal = Literal {}
+            s.at = at
+            return pen.emit(b, monacula.colors.kind.STRING, at, mut out)
+        }
+        if holes == 1 && run > 1 { at += run & ~1 } else if c == '}' || run < holes { at += run } else {
+            at += run - holes
+            pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+            s.at = at + holes
+            pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+            s.outer = s.hole
+            s.hole = Slot { braces: 1, literal: t }
+            s.literal = Literal {}
+            return
+        }
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at
+    if !escapes { return }
+    // A plain string ends with its line, and a hole in it too.
+    s.literal = Literal {}
+    if format {
+        s.hole = s.outer
+        s.outer = Slot {}
+    }
+}
+
+/// The `len` braces behind the format of a hole.
+priv fn Sharp.close_hole(mut s: Sharp, b: [u8], start: u64, at: u64, len: u64, mut pen: Pen, mut out: Vec<Token>) {
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at + len
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+    s.literal = s.hole.literal
+    s.hole = s.outer
+    s.outer = Slot {}
+}
+
+/// The next byte that matters: a quote or, in a format, `}`; with `holes` both braces, with `escapes` a `\` and the end of the line.
+@inline(always)
+priv fn text_end(b: [u8], n: u64, from: u64, format: bool, holes: bool, escapes: bool) -> u64 {
+    let quote: u8 = if format { '}' } else { '"' }
+    let (open, close): (u8, u8) = if holes && !format { ('{', '}') } else { (quote, quote) }
+    let (slash, feed, back): (u8, u8, u8) = if escapes { ('\\', '\n', '\r') } else { (quote, quote, quote) }
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let a = (v == std.simd.u8x16.splat(quote)) | (v == std.simd.u8x16.splat(open)) | (v == std.simd.u8x16.splat(close))
+        let hit = (a | (v == std.simd.u8x16.splat(slash)) | (v == std.simd.u8x16.splat(feed)) | (v == std.simd.u8x16.splat(back))).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
+}
+
+priv fn cs_escape_end(b: [u8], n: u64, at: u64) -> u64 {
+    match b[at + 1] {
+        'x' | 'u' => hex_end(b, n, at + 2, 4)
+        'U' => hex_end(b, n, at + 2, 8)
+        '\n' | '\r' => at + 1
+        _ => past_break(b, n, at)
+    }
+}
+
+/// `'a'`, which ends with its line at the latest.
+fn char_end(b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    let (start, at) = (from, find4(b, n, from + 1, '\'', '\\', '\n', '\r'))
+    while at < n && b[at] == '\\' {
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        start = cs_escape_end(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, start, mut out)
+        at = find4(b, n, start, '\'', '\\', '\n', '\r')
+    }
+    let to = if at < n && b[at] == '\'' { at + 1 } else { at }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, to, mut out)
+    to
+}

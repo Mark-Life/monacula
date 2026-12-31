@@ -1,0 +1,136 @@
+/// What C, C++, Java and C# share: strings, comments, numbers and signs.
+/// Follows `common.wat` of @pierre/wat-tools (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// `Cut`: the line broke off, and the string with it. `Open`: it goes on in the next line, behind a `\`.
+@derive(Copy, Eq)
+enum TextEnd { Closed, Cut, Open }
+
+/// The body of a string from `from` on; its token starts at `start`. Gives the place behind it.
+@inline(never)
+fn c_string(b: [u8], n: u64, start: u64, from: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> (u64, TextEnd) {
+    let (begin, at) = (start, from)
+    while true {
+        at = find4(b, n, at, quote, '\\', '\n', '\r')
+        if at < n && b[at] == '\\' {
+            pen.emit_some(b, kind, begin, at, mut out)
+            at = c_escape_end(b, n, at)
+            pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+            begin = at
+            if at == n && ends_line(b, n) { return (n, .Open) }
+            continue
+        }
+        let closed = at < n && b[at] == quote
+        if closed { at += 1 }
+        pen.emit_some(b, kind, begin, at, mut out)
+        return (at, if closed { .Closed } else { .Cut })
+    }
+    (n, .Cut)
+}
+
+/// A text over any number of lines, where `\` takes the next character along. Gives the place behind it, and whether it is still open.
+@inline(never)
+fn escaped_text(b: [u8], n: u64, start: u64, from: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> (u64, bool) {
+    let begin = start
+    let at = find4(b, n, from, quote, '\\', quote, '\\')
+    while at < n && b[at] != quote {
+        pen.emit_some(b, kind, begin, at, mut out)
+        begin = past_break(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, begin, mut out)
+        at = find4(b, n, begin, quote, '\\', quote, '\\')
+    }
+    let to = std.num.min(at + 1, n)
+    pen.emit_some(b, kind, begin, to, mut out)
+    (to, at >= n)
+}
+
+fn ends_line(b: [u8], n: u64) -> bool { b[n - 1] == '\n' || b[n - 1] == '\r' }
+
+fn c_escape_end(b: [u8], n: u64, at: u64) -> u64 {
+    let from = at + 2
+    // Digits behind a stray byte of a letter do not count.
+    let to = if from < n && (b[from] & 0xc0) == 0x80 { from } else if b[at + 1] == 'x' { hex_end(b, n, from, 64) } else { python_escape_end(b, n, at) }
+    past_tail(b, to, n)
+}
+
+/// A `/* */` comment from `start` on, looked through from `from`. Gives the place behind it, and whether it is still open.
+fn c_comment(b: [u8], n: u64, start: u64, from: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> (u64, bool) {
+    let at = comment_end(b, n, from)
+    pen.emit(b, kind, at, mut out)
+    (at, comment_open(b, start, at, 2))
+}
+
+/// The kind of a `/**` comment, but not of `/**/`.
+@inline(always)
+fn starred(b: [u8], from: u64) -> u8 { if b[from + 2] == '*' && b[from + 3] != '/' { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT } }
+
+/// The end of a number of C and Java. `strict`: hex digits behind a dot need an exponent.
+fn c_number_end(b: [u8], n: u64, from: u64, strict: bool) -> u64 {
+    let hex = b[from] == '0' && (b[from + 1] | 32) == 'x'
+    let to = number_run(b, n, from, hex)
+    if !hex || b[to] != '.' || to >= n { return to }
+    let next = b[to + 1]
+    let power = (next | 32) == 'p'
+    if !power && !is_hex(next) || (power || strict) && !has_exponent(b, n, to + 1) { return to }
+    number_run(b, n, to + 1, true)
+}
+
+/// `p`, a sign or none, and a digit behind the hex digits at `from`.
+priv fn has_exponent(b: [u8], n: u64, from: u64) -> bool {
+    let at = from
+    while at < n && (is_hex(b[at]) || b[at] == '_') { at += 1 }
+    if (b[at] | 32) != 'p' || at >= n { return false }
+    at += 1
+    if b[at] == '+' || b[at] == '-' { at += 1 }
+    at < n && is_digit(b[at])
+}
+
+/// `1.e3`: past the exponent behind the dot at `to`, if there is one behind a whole number.
+fn past_exponent(b: [u8], n: u64, from: u64, to: u64) -> u64 {
+    if b[to] != '.' || (b[to + 1] | 32) != 'e' || to + 3 > n { return to }
+    let digits = if b[to + 2] == '+' || b[to + 2] == '-' { to + 3 } else { to + 2 }
+    if digits < n && is_digit(b[digits]) && is_whole(b[from..to]) { number_run(b, n, digits, false) } else { to }
+}
+
+/// `<`, `>` and `?` only: signs that a type may hold.
+@inline(always)
+fn is_glue(b: [u8]) -> bool {
+    for c in b { if c != '<' && c != '>' && c != '?' { return false } }
+    true
+}
+
+/// The byte in front of the blanks at `at`, or 0 at the start of a line.
+fn before_blanks(b: [u8], at: u64) -> u8 {
+    let from = at
+    while from > 0 {
+        from -= 1
+        let c = b[from]
+        if c == '\n' || c == '\r' { return 0 }
+        if c != ' ' && c != '\t' { return c }
+    }
+    0
+}
+
+/// Past bytes that mean nothing, up to the next one of a name, a number, a blank or `ends`.
+fn unknown_end(b: [u8], n: u64, from: u64, ends: str) -> u64 {
+    let at = from + 1
+    while at < n {
+        let c = b[at]
+        if is_space(c) || goes_on(c) || is_in(ends, c) { break }
+        at += 1
+    }
+    at
+}
+
+priv fn is_in(set: str, c: u8) -> bool {
+    for i in 0..set.len() { if set.byte(i) == c { return true } }
+    false
+}
+
+/// A byte that a name may go on with.
+@inline(always)
+fn goes_on(c: u8) -> bool { starts_tag(c) || c >= 128 || is_digit(c) }
+
+/// A byte that starts a name.
+@inline(always)
+fn starts_name(c: u8) -> bool { starts_tag(c) || c >= 128 }
