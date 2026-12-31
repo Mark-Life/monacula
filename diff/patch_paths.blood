@@ -1,0 +1,90 @@
+/// File names in patches: quotes, `a/` and `b/`.
+namespace monacula.diff
+
+/// A name in quotes as C writes it, or the bytes as they are.
+fn unquote(d: [u8]) -> Vec<u8> {
+    if d.len < 2 || d[0] != '"' { return d.to_vec() }
+    let out: Vec<u8> = []
+    let at: u64 = 1
+    while at < d.len && d[at] != '"' {
+        let c = d[at]
+        at += 1
+        if c != '\\' || at == d.len { out.push(c); continue }
+        c = d[at]
+        at += 1
+        if c >= '0' && c <= '7' {
+            let n = (c - '0').to_u32()
+            for _ in 0..2u64 {
+                if at < d.len && d[at] >= '0' && d[at] <= '7' {
+                    n = n * 8 + (d[at] - '0').to_u32()
+                    at += 1
+                }
+            }
+            out.push(n.to_u8())
+            continue
+        }
+        out.push(match c { 'n' => '\n', 't' => '\t', 'r' => '\r', 'a' => 7u8, 'b' => 8u8, 'v' => 11u8, 'f' => 12u8, _ => c })
+    }
+    out
+}
+
+/// The name in a `---` or `+++` line: a tab ends it, `/dev/null` is none.
+fn path_of(d: [u8]) -> Vec<u8> {
+    let name = unquote(if d.len > 0 && d[0] == '"' { d } else { d[0..std.num.min(std.bytes.find_byte(d, 0, d.len, '\t'), d.len)] })
+    if name.view_of().eq("/dev/null") { [] } else { name }
+}
+
+fn is_mark(c: u8) -> bool { c == 'a' || c == 'b' || c == 'c' || c == 'i' || c == 'w' || c == 'o' || c == '1' || c == '2' }
+
+fn has_mark(d: [u8]) -> bool { d.len > 2 && d[1] == '/' && is_mark(d[0]) }
+
+/// Takes `a/` and `b/`, or what git writes in their place, from both names; not from two names that start alike.
+fn strip(old: Vec<u8>, new: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    let marked = (old.is_empty() || has_mark(old)) && (new.is_empty() || has_mark(new)) && (old.is_empty() || new.is_empty() || old[0] != new[0])
+    if !marked { return (old.clone(), new.clone()) }
+    (old.view_of()[std.num.min(2, old.len())..].to_vec(), new.view_of()[std.num.min(2, new.len())..].to_vec())
+}
+
+/// The end of a name in quotes at the start of `d`, or 0.
+fn quoted_end(d: [u8]) -> u64 {
+    if d.len == 0 || d[0] != '"' { return 0 }
+    let at: u64 = 1
+    while at < d.len && d[at] != '"' { at += if d[at] == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, d.len)
+}
+
+/// The names in `diff --git`. Blanks in a name make the border unclear: then both names must be the same, else other lines tell them.
+fn both_paths(d: [u8]) -> Head {
+    let end = quoted_end(d)
+    if end == 0 { end = d.len }
+    if end == d.len {
+        end = d.len / 2
+        if d.len < 5 || d[end] != ' ' || !d[1..end].eq(d[end + 2..]) {
+            let at = std.bytes.find_byte(d, 0, d.len, ' ')
+            let one = at < d.len && std.bytes.count_byte(d, ' ') == 1
+            if !one && (at + 1 >= d.len || d[at + 1] != '"') { return Head {} }
+            end = at
+        }
+    }
+    if end + 1 >= d.len { return Head {} }
+    let (old, new) = strip(unquote(d[0..end]), unquote(d[end + 1..]))
+    Head { old_path: move old, new_path: move new }
+}
+
+/// Adds a name, in quotes when it has bytes that git quotes.
+fn push_path(mut out: Vec<u8>, mark: str, name: [u8]) {
+    let plain = true
+    for c in name { if c < ' ' || c == '"' || c == '\\' || c >= 127 { plain = false } }
+    if !plain { out.push('"') }
+    out.push_str(mark)
+    for c in name {
+        if c == '"' || c == '\\' { out.push('\\') }
+        if c >= ' ' && c < 127 { out.push(c) } else {
+            out.push('\\')
+            out.push('0' + (c >> 6))
+            out.push('0' + ((c >> 3) & 7))
+            out.push('0' + (c & 7))
+        }
+    }
+    if !plain { out.push('"') }
+}

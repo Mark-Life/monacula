@@ -1,0 +1,167 @@
+/// What changed inside a line, and which removed line became which added one.
+namespace monacula.diff
+
+/// Changed parts of two lines, as bytes in each line. `alike` is false when the lines have too little in common for marks to help.
+pub struct Marks { pub old: Vec<monacula.text.Range> = [], pub new: Vec<monacula.text.Range> = [], pub alike: bool = true }
+
+@derive(Copy, Eq)
+pub enum Grain { Word, Char }
+
+/// Where the middle of two lines, without the ends they share, is wider than this, it gets one mark.
+priv const WIDE: u64 = 4096
+
+@overflow(wrap)
+pub fn marks(old: [u8], new: [u8], grain: Grain) -> Marks {
+    let head = snap_head(old, new, std.bytes.common_prefix_len(old, new), grain)
+    let tail = snap_tail(old, new, same_tail(old[head..], new[head..]), grain)
+    let a = old[head..old.len - tail]
+    let b = new[head..new.len - tail]
+    let m = Marks {}
+    if a.len == 0 && b.len == 0 { return m }
+    let shared = ink(old[0..head]) + ink(old[old.len - tail..])
+    if a.len > WIDE || b.len > WIDE || a.len == 0 || b.len == 0 {
+        m.add(head, 0, a.len, 0, b.len)
+    } else {
+        let la = cut_words(a, grain)
+        let lb = cut_words(b, grain)
+        let last = Block {}
+        for x in gaps(name(a, la, b, lb), false) {
+            shared += ink(a[la.from[last.old_end()]..la.from[x.old]])
+            if last.old_len + last.new_len > 0 && is_thin(a[la.from[last.old_end()]..la.from[x.old]], last, x) {
+                last = Block { old: last.old, old_len: x.old_end() - last.old, new: last.new, new_len: x.new_end() - last.new }
+                continue
+            }
+            m.add_words(head, la, lb, last)
+            last = x
+        }
+        m.add_words(head, la, lb, last)
+        shared += ink(a[la.from[last.old_end()]..])
+    }
+    if shared * 8 < ink(old) + ink(new) { return Marks { alike: false } }
+    m
+}
+
+fn Marks.add(mut m: Marks, at: u64, a0: u64, a1: u64, b0: u64, b1: u64) {
+    if a1 > a0 { m.old.push(monacula.text.Range { from: at + a0, to: at + a1 }) }
+    if b1 > b0 { m.new.push(monacula.text.Range { from: at + b0, to: at + b1 }) }
+}
+
+fn Marks.add_words(mut m: Marks, at: u64, la: Lines, lb: Lines, x: Block) {
+    m.add(at, la.from[x.old], la.from[x.old_end()], lb.from[x.new], lb.from[x.new_end()])
+}
+
+/// Bytes that can be seen. In a wide line all count: this is for a rough share only.
+fn ink(d: [u8]) -> u64 {
+    if d.len > WIDE { return d.len }
+    let n: u64 = 0
+    for c in d { if !is_blank(c) { n += 1 } }
+    n
+}
+
+/// Blanks or one sign between two replaced parts: one mark reads better than two.
+fn is_thin(d: [u8], x: Block, y: Block) -> bool {
+    if x.old_len == 0 || x.new_len == 0 || y.old_len == 0 || y.new_len == 0 { return false }
+    ink(d) == 0 || (d.len == 1 && !is_word(d[0]))
+}
+
+@inline
+fn is_rest(c: u8) -> bool { (c & 0xC0u8) == 0x80u8 }
+
+/// True when `at` lies inside a word, or inside a character.
+fn inside(d: [u8], at: u64, grain: Grain) -> bool {
+    if at == 0 || at >= d.len { return false }
+    if grain is .Char { is_rest(d[at]) } else { is_word(d[at - 1]) && is_word(d[at]) || is_blank(d[at - 1]) && is_blank(d[at]) }
+}
+
+fn snap_head(a: [u8], b: [u8], n: u64, grain: Grain) -> u64 {
+    let k = n
+    while inside(a, k, grain) || inside(b, k, grain) { k -= 1 }
+    k
+}
+
+fn snap_tail(a: [u8], b: [u8], n: u64, grain: Grain) -> u64 {
+    let k = n
+    while k > 0 && (inside(a, a.len - k, grain) || inside(b, b.len - k, grain)) { k -= 1 }
+    k
+}
+
+/// Words, runs of blanks, and all other characters one by one; or every character alone.
+fn cut_words(d: [u8], grain: Grain) -> Lines {
+    let from: Vec<u64> = []
+    for i in 0..d.len { if !inside(d, i, grain) { from.push(i) } }
+    from.push(d.len)
+    Lines { from: move from, gap: 0 }
+}
+
+/// Old line `a` of a block became its new line `b`.
+@derive(Copy)
+struct Mate { a: u32, b: u32 }
+
+/// Blocks with more old times new lines than this are paired line by line in order.
+priv const CELLS: u64 = 4096
+
+/// Which groups of three bytes a line has, as 256 bits.
+@derive(Copy)
+struct Look { bits: [u64; 4], n: u32 }
+
+@overflow(wrap)
+fn look_of(line: [u8]) -> Look {
+    let bits: [u64; 4] = [0; 4]
+    let from = first(line)
+    let d = line[from..std.num.min(line.len, from + 200)]
+    let w: u64 = 0
+    for i in 0..d.len {
+        w = ((w << 8) | d[i].to_u64()) & 0xff_ffff
+        if i >= 2 || i + 1 == d.len {
+            let h = mix(w, 7) >> 56
+            bits[h >> 6] |= 1u64 << (h & 63)
+        }
+    }
+    Look { bits, n: bits[0].popcount().to_u32() + bits[1].popcount().to_u32() + bits[2].popcount().to_u32() + bits[3].popcount().to_u32() }
+}
+
+/// 0 to 200: twice the shared groups, in percent of all.
+@inline
+@overflow(wrap)
+fn likeness(x: Look, y: Look) -> u32 {
+    let both = (x.bits[0] & y.bits[0]).popcount() + (x.bits[1] & y.bits[1]).popcount() + (x.bits[2] & y.bits[2]).popcount() + (x.bits[3] & y.bits[3]).popcount()
+    if x.n + y.n == 0 { 0 } else { both.to_u32() * 200 / (x.n + y.n) }
+}
+
+priv const ALIKE: u32 = 50
+
+/// Adds the pairs of like lines in block `x`, in order on both sides, with the highest sum of likeness. None for a very large block.
+@overflow(wrap)
+fn mates(a: [u8], la: Lines, b: [u8], lb: Lines, x: Block, mut out: Vec<Mate>) {
+    let p = x.old_len
+    let q = x.new_len
+    if p == 0 || q == 0 || p * q > CELLS { return }
+    let old: Vec<Look> = Vec.with_capacity(p)
+    let new: Vec<Look> = Vec.with_capacity(q)
+    for i in 0..p { old.push(look_of(la.at(a, x.old + i))) }
+    for i in 0..q { new.push(look_of(lb.at(b, x.new + i))) }
+    let w = q + 1
+    let best = Vec.filled(w * (p + 1), 0u32)
+    for i in 0..p {
+        for j in 0..q {
+            let like = likeness(old[i], new[j])
+            let skip = std.num.max(best[i * w + j + 1], best[(i + 1) * w + j])
+            best[(i + 1) * w + j + 1] = if like >= ALIKE { std.num.max(skip, best[i * w + j] + like) } else { skip }
+        }
+    }
+    let back: Vec<Mate> = []
+    let i = p
+    let j = q
+    while i > 0 && j > 0 {
+        let s = best[i * w + j]
+        if s == best[(i - 1) * w + j] { i -= 1 } else if s == best[i * w + j - 1] { j -= 1 } else {
+            i -= 1
+            j -= 1
+            back.push(Mate { a: i.to_u32(), b: j.to_u32() })
+        }
+    }
+    while back.len() > 0 {
+        out.push(back[back.len() - 1])
+        back.truncate(back.len() - 1)
+    }
+}

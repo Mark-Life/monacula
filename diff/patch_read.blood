@@ -1,0 +1,372 @@
+/// Reads unified patches as `git diff` and `diff -u` write them, whole or in pieces. Broken input gives a file marked `Broken`, never a trap.
+namespace monacula.diff
+
+@derive(Copy, Eq)
+pub enum FileChange { Edit, Add, Delete, Rename, Copy }
+
+/// What a patch says about a file apart from its lines. Paths have no `a/` or `b/`; one that does not exist is empty. A mode is 0 when not named.
+pub struct Head {
+    pub change: FileChange = .Edit
+    pub old_path: Vec<u8> = []
+    pub new_path: Vec<u8> = []
+    pub old_mode: u32 = 0
+    pub new_mode: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Body {
+    Lines
+    /// The patch only says that the bytes differ, or holds them packed. They are not read.
+    Binary
+    /// A merge against several parents (`diff --cc`). Not read.
+    Combined
+    /// The lines up to the damage are there.
+    Broken
+}
+
+/// One `@@`: its first lines by number in the file, and in `File.old` and `File.new`. `title` is the text after the second `@@`.
+pub struct Hunk { pub old: u64, pub new: u64, pub old_at: u64, pub new_at: u64, pub title: Vec<u8> = [] }
+
+/// `old` and `new` hold only the lines the patch shows. `diff` counts lines as the file does; `old_at` and `new_at` lead from there to the texts.
+pub struct File {
+    pub head: Head = Head {}
+    pub body: Body = .Lines
+    pub old: monacula.text.Text = monacula.text.Text.new()
+    pub new: monacula.text.Text = monacula.text.Text.new()
+    pub hunks: Vec<Hunk> = []
+    pub diff: Diff = Diff {}
+    /// The last line has no line break.
+    pub old_open: bool = false
+    pub new_open: bool = false
+    priv old_lines: u64 = 0
+    priv new_lines: u64 = 0
+}
+
+/// The line of `old` that holds line `line` of the file.
+pub fn File.old_at(f: File, line: u64) -> Option<u64> { f.at(line, false) }
+pub fn File.new_at(f: File, line: u64) -> Option<u64> { f.at(line, true) }
+
+@overflow(wrap)
+fn File.at(f: File, line: u64, new_side: bool) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = f.hunks.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if (if new_side { f.hunks[mid].new } else { f.hunks[mid].old }) <= line { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let at = if new_side { f.hunks[lo - 1].new_at + line - f.hunks[lo - 1].new } else { f.hunks[lo - 1].old_at + line - f.hunks[lo - 1].old }
+    let end = if lo < f.hunks.len() { if new_side { f.hunks[lo].new_at } else { f.hunks[lo].old_at } } else if new_side { f.new_lines } else { f.old_lines }
+    if at < end { .Some(at) } else { .None }
+}
+
+/// Line numbers above this are taken for damage.
+priv const LAST_LINE: u64 = 0x100_0000_0000
+
+pub struct Reader {
+    priv options: Options = Options {}
+    priv files: Vec<File> = []
+    /// The start of a header line whose end has not come yet.
+    priv part: Vec<u8> = []
+    priv from: Vec<u8> = []
+    /// The file at hand began with `diff --git`, and its lines have not.
+    priv in_head: bool = false
+    priv old_left: u64 = 0
+    priv new_left: u64 = 0
+    /// The lines of the file after the last hunk.
+    priv old_end: u64 = 0
+    priv new_end: u64 = 0
+    /// The sign of the line at hand, 0 between two lines.
+    priv sign: u8 = 0
+    priv last_sign: u8 = 0
+    /// Lines not yet in the texts, and items not yet in the diff.
+    priv old: Vec<u8> = []
+    priv new: Vec<u8> = []
+    priv items: Vec<monacula.text.tree.Item> = []
+    /// The item that still grows, and where it is shown.
+    priv open: monacula.text.tree.Item = monacula.text.tree.Item {}
+    priv shown: u64 = 0
+    /// The lines of an open change, to find pairs.
+    priv gone: Vec<u8> = []
+    priv come: Vec<u8> = []
+}
+
+pub fn Reader.new(options: Options) -> Reader { Reader { options } }
+pub fn Reader.files(r: Reader) -> [File] from { r } { r.files.view_of() }
+pub fn Reader.into_files(move r: Reader) -> Vec<File> { r.files }
+
+pub fn read_patch(patch: [u8], options: Options) -> Vec<File> {
+    let r = Reader.new(options)
+    r.push(patch)
+    r.finish()
+    r.into_files()
+}
+
+/// Takes the next bytes of a patch. After each call the files hold all that came, up to the last byte of a changed line.
+@overflow(wrap)
+pub fn Reader.push(mut r: Reader, d: [u8]) {
+    let at: u64 = 0
+    while at < d.len {
+        let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
+        if r.sign != 0 {
+            r.text(d[at..end])
+            if end < d.len { r.sign = 0 }
+            at = end + 1
+        } else if r.part.is_empty() && r.old_left + r.new_left > 0 && d[at] != '\\' {
+            at += r.begin(d[at])
+        } else {
+            r.part.push_bytes(d[at..end])
+            if end < d.len { r.header() }
+            at = end + 1
+        }
+    }
+    r.flush()
+}
+
+/// The patch is complete. A last hunk with too few lines is damage.
+pub fn Reader.finish(mut r: Reader) {
+    if !r.part.is_empty() { r.header() }
+    if r.old_left + r.new_left > 0 { r.damage() }
+    r.close()
+    r.flush()
+}
+
+/// The first byte of a line in a hunk. Gives the bytes taken.
+fn Reader.begin(mut r: Reader, c: u8) -> u64 {
+    let sign: u8 = if c == '\n' || c == '\r' { ' ' } else { c }
+    let fits = if sign == ' ' { r.old_left > 0 && r.new_left > 0 } else if sign == '-' { r.old_left > 0 } else { sign == '+' && r.new_left > 0 }
+    if !fits {
+        r.damage()
+        return 0
+    }
+    let k = r.files.len() - 1
+    let kind = if sign == ' ' { SAME } else { CHANGE }
+    if r.open.c > 0 && (r.open.d != kind || (sign == '-' && r.open.b > 0)) { r.close() }
+    r.open.d = kind
+    r.open.c += 1
+    if sign != '+' {
+        if r.files[k].old_lines > 0 { r.old.push('\n') }
+        if sign == '-' && r.open.a > 0 { r.gone.push('\n') }
+        r.files[k].old_lines += 1
+        r.old_left -= 1
+        r.open.a += 1
+    }
+    if sign != '-' {
+        if r.files[k].new_lines > 0 { r.new.push('\n') }
+        if sign == '+' && r.open.b > 0 { r.come.push('\n') }
+        r.files[k].new_lines += 1
+        r.new_left -= 1
+        r.open.b += 1
+    }
+    r.sign = sign
+    r.last_sign = sign
+    if c == '\n' || c == '\r' { 0 } else { 1 }
+}
+
+fn Reader.text(mut r: Reader, d: [u8]) {
+    if r.sign != '+' { r.old.push_bytes(d) }
+    if r.sign != '-' { r.new.push_bytes(d) }
+    if r.sign == '-' && r.open.a <= CELLS { r.gone.push_bytes(d) }
+    if r.sign == '+' && r.open.b <= CELLS { r.come.push_bytes(d) }
+}
+
+/// The open item is complete: a change gets its pairs.
+fn Reader.close(mut r: Reader) {
+    if r.open.c == 0 { return }
+    let i = r.open
+    if i.d == CHANGE {
+        let found: Vec<Mate> = []
+        if i.a > 0 && i.b > 0 && i.a * i.b <= CELLS {
+            let la = Lines.cut(r.gone, 0, i.a)
+            let lb = Lines.cut(r.come, 0, i.b)
+            mates(r.gone, la, r.come, lb, Block { old_len: i.a, new_len: i.b }, mut found)
+        }
+        let k = r.files.len() - 1
+        r.items.push(r.files[k].diff.change(i.a, i.b, found))
+    } else { push_same(mut r.items, i.a) }
+    r.open = monacula.text.tree.Item {}
+    r.gone.clear()
+    r.come.clear()
+}
+
+/// Hands lines and items over to the file at hand.
+fn Reader.flush(mut r: Reader) {
+    if r.files.is_empty() { return }
+    let k = r.files.len() - 1
+    hand(mut r.files[k].old, mut r.old)
+    hand(mut r.files[k].new, mut r.new)
+    let items = std.mem.take(mut r.items)
+    let open = r.open
+    if open.c > 0 && open.d == CHANGE {
+        let none: Vec<Mate> = []
+        open = r.files[k].diff.change(open.a, open.b, none)
+        items.push(open)
+    } else { push_same(mut items, open.a) }
+    if items.is_empty() { return }
+    let rows = r.files[k].diff.rows()
+    r.files[k].diff.put(r.shown, rows, move items)
+    r.shown = r.files[k].diff.rows() - open.c
+}
+
+/// The first bytes become the text as they are, so a small file takes little memory.
+fn hand(mut t: monacula.text.Text, mut bytes: Vec<u8>) {
+    if bytes.is_empty() { return }
+    if t.len() == 0 { t = monacula.text.Text.of(std.mem.take(mut bytes)); return }
+    let _ = t.push(bytes)
+    bytes.clear()
+}
+
+/// Nothing more of this file is read.
+fn Reader.damage(mut r: Reader) {
+    if !r.files.is_empty() {
+        r.close()
+        let k = r.files.len() - 1
+        r.files[k].body = .Broken
+    }
+    r.old_left = 0
+    r.new_left = 0
+}
+
+fn Reader.add(mut r: Reader, move head: Head) {
+    r.close()
+    r.flush()
+    r.files.push(File { head: move head, diff: Diff { options: r.options } })
+    r.shown = 0
+    r.old_end = 0
+    r.new_end = 0
+    r.last_sign = 0
+}
+
+fn Reader.header(mut r: Reader) {
+    let whole = std.mem.take(mut r.part)
+    let line = whole.view_of()[0..if whole.len() > 0 && whole[whole.len() - 1] == '\r' { whole.len() - 1 } else { whole.len() }]
+    let k = r.files.len()
+    let in_merge = k > 0 && r.files[k - 1].body is .Combined
+    if std.bytes.starts_with(line, "diff --git ") {
+        r.add(both_paths(line[11..]))
+        r.in_head = true
+    } else if std.bytes.starts_with(line, "diff --cc ") || std.bytes.starts_with(line, "diff --combined ") {
+        let path = unquote(line[if line[7] == 'c' && line[8] == 'c' { 10 } else { 16 }..])
+        r.add(Head { old_path: path.clone(), new_path: move path })
+        r.files[k].body = .Combined
+        r.in_head = true
+    } else if in_merge && std.bytes.starts_with(line, "@@@") {
+        r.in_head = false
+    } else if std.bytes.starts_with(line, "--- ") && (!in_merge || r.in_head) {
+        r.from = line[4..].to_vec()
+    } else if std.bytes.starts_with(line, "+++ ") && !r.from.is_empty() {
+        let from = std.mem.take(mut r.from)
+        r.paths(from, line[4..])
+    } else if k > 0 && std.bytes.starts_with(line, "@@ ") && r.files[k - 1].body is .Lines {
+        r.hunk(line)
+    } else if k > 0 && std.bytes.starts_with(line, "\\") {
+        if r.last_sign == ' ' || r.last_sign == '-' { r.files[k - 1].old_open = true }
+        if r.last_sign == ' ' || r.last_sign == '+' { r.files[k - 1].new_open = true }
+    } else if r.last_sign != 0 && is_extra(line) {
+        r.damage()
+    } else if k > 0 && (std.bytes.starts_with(line, "Binary files ") || line.eq("GIT binary patch")) && r.files[k - 1].hunks.is_empty() {
+        r.files[k - 1].body = .Binary
+    } else if r.in_head { r.note(line, k - 1) }
+    if !std.bytes.starts_with(line, "\\") && !std.bytes.starts_with(line, "--- ") { r.last_sign = 0 }
+}
+
+/// Right after a full hunk: a line it does not count. `-- ` starts the signature of a mail.
+fn is_extra(line: [u8]) -> bool { line.len > 0 && (line[0] == '+' || line[0] == '-' || line[0] == ' ') && !line.eq("-- ") && !line.eq("--") }
+
+/// The lines between `diff --git` and the first hunk.
+fn Reader.note(mut r: Reader, line: [u8], k: u64) {
+    if after(line, "old mode ") is .Some(v) { r.files[k].head.old_mode = octal(v) }
+    if after(line, "new mode ") is .Some(v) { r.files[k].head.new_mode = octal(v) }
+    if after(line, "new file mode ") is .Some(v) {
+        r.files[k].head.change = .Add
+        r.files[k].head.new_mode = octal(v)
+        r.files[k].head.old_path = []
+    }
+    if after(line, "deleted file mode ") is .Some(v) {
+        r.files[k].head.change = .Delete
+        r.files[k].head.old_mode = octal(v)
+        r.files[k].head.new_path = []
+    }
+    if after(line, "rename from ") is .Some(v) { r.files[k].head.change = .Rename; r.files[k].head.old_path = unquote(v) }
+    if after(line, "rename to ") is .Some(v) { r.files[k].head.new_path = unquote(v) }
+    if after(line, "copy from ") is .Some(v) { r.files[k].head.change = .Copy; r.files[k].head.old_path = unquote(v) }
+    if after(line, "copy to ") is .Some(v) { r.files[k].head.new_path = unquote(v) }
+}
+
+/// `---` and `+++`. Without a `diff --git` before them they start a file.
+/// With `/dev/null` on one side, only `diff --git` shows whether the other name has an `a/` or `b/` in front.
+fn Reader.paths(mut r: Reader, from: [u8], to: [u8]) {
+    let (old, new) = strip(path_of(from), path_of(to))
+    let change = if old.is_empty() { FileChange.Add } else if new.is_empty() { FileChange.Delete } else { FileChange.Edit }
+    if !r.in_head { r.add(Head { change, old_path: move old, new_path: move new }) } else {
+        let k = r.files.len() - 1
+        let known = r.files[k].head.clone()
+        if !(known.change is .Rename | .Copy) {
+            let none = (old.is_empty(), new.is_empty())
+            r.files[k].head.old_path = if none.1 && !known.old_path.is_empty() { known.old_path } else { old }
+            r.files[k].head.new_path = if none.0 && !known.new_path.is_empty() { known.new_path } else { new }
+        }
+    }
+    r.in_head = false
+}
+
+fn Reader.hunk(mut r: Reader, line: [u8]) {
+    r.close()
+    r.last_sign = 0
+    r.in_head = false
+    let at: u64 = 3
+    let old = side(line, mut at, '-')
+    if at < line.len && line[at] == ' ' { at += 1 }
+    let new = side(line, mut at, '+')
+    let k = r.files.len() - 1
+    let a = r.old_end
+    let b = r.new_end
+    if !old.ok || !new.ok || old.from < a || new.from < b || !std.bytes.starts_with(line[at..], " @@") {
+        r.damage()
+        return
+    }
+    if old.from > a || new.from > b { r.items.push(monacula.text.tree.Item { a: old.from - a, b: new.from - b, c: 1, d: GAP }) }
+    at += 3
+    if at < line.len && line[at] == ' ' { at += 1 }
+    r.files[k].hunks.push(Hunk { old: old.from, new: new.from, old_at: r.files[k].old_lines, new_at: r.files[k].new_lines, title: line[at..].to_vec() })
+    r.old_left = old.count
+    r.new_left = new.count
+    r.old_end = old.from + old.count
+    r.new_end = new.from + new.count
+}
+
+@derive(Copy)
+struct Side { from: u64 = 0, count: u64 = 1, ok: bool = false }
+
+/// `-12,3`: 0-based first line and number of lines.
+fn side(d: [u8], mut at: u64, sign: u8) -> Side {
+    if at >= d.len || d[at] != sign { return Side {} }
+    at += 1
+    let s = Side { from: digits(d, mut at) }
+    if at < d.len && d[at] == ',' {
+        at += 1
+        s.count = digits(d, mut at)
+    }
+    s.ok = s.from <= LAST_LINE && s.count <= LAST_LINE && (s.from > 0 || s.count == 0)
+    if s.count > 0 && s.from > 0 { s.from -= 1 }
+    s
+}
+
+/// `NO_LINE` when there is no number, or one too large.
+fn digits(d: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    let from = at
+    while at < d.len && d[at] >= '0' && d[at] <= '9' {
+        n = if n > LAST_LINE { n } else { n * 10 + (d[at] - '0').to_u64() }
+        at += 1
+    }
+    if at == from { NO_LINE } else { n }
+}
+
+fn octal(d: [u8]) -> u32 {
+    let n = 0u32
+    for c in d[0..std.num.min(d.len, 10)] { if c >= '0' && c <= '7' { n = n * 8 + (c - '0').to_u32() } }
+    n
+}
+
+fn after(line: [u8], word: str) -> Option<[u8]> from { line } { if std.bytes.starts_with(line, word) { .Some(line[word.len()..]) } else { .None } }

@@ -1,0 +1,152 @@
+/// Lines of two texts, and small numbers that stand for them: equal numbers mean equal lines.
+namespace monacula.diff
+
+priv const NONE: u32 = 0xffff_ffffu32
+/// A line whose place in the table is this crowded stays alone. Crafted texts then cost time in proportion to their size.
+priv const PROBES: u64 = 64
+
+/// `from[i]` is the start of line `i`; the last entry is one past the end of the last line.
+/// Words of a line are kept in the same way, with nothing between two of them: `gap` is 0 then.
+struct Lines { from: Vec<u64> = [], gap: u64 = 1 }
+
+fn Lines.count(l: Lines) -> u64 { l.from.len() - 1 }
+
+/// Line `i` without its `\n`.
+@inline
+@overflow(wrap)
+fn Lines.at(l: Lines, d: [u8], i: u64) -> [u8] from { d } { d[l.from[i]..l.from[i + 1] - l.gap] }
+
+/// Up to `most` lines from `at` on, which is the start of a line.
+@overflow(wrap)
+fn Lines.cut(d: [u8], start: u64, most: u64) -> Lines {
+    let from: Vec<u64> = Vec.with_capacity(std.num.min(most, (d.len - start) / 24) + 2)
+    from.push(start)
+    let at = start
+    let nl = std.simd.u8x32.splat('\n')
+    while at < d.len {
+        let v = if d.len - at >= 32 { std.simd.u8x32.load(d, at) } else { std.simd.u8x32.load_tail(d, at, 0u8) }
+        let hits = (v == nl).bitmask()
+        while hits != 0 {
+            from.push(at + hits.trailing_zeros().to_u64() + 1)
+            if from.len() > most { return Lines { from: move from } }
+            hits &= hits - 1
+        }
+        at += 32
+    }
+    from.push(d.len + 1)
+    Lines { from: move from }
+}
+
+@inline
+@overflow(wrap)
+fn mix(h: u64, w: u64) -> u64 {
+    let x = (h ^ w) * 0x9E37_79B9_7F4A_7C15u64
+    x ^ (x >> 29)
+}
+
+@overflow(wrap)
+fn hash(d: [u8]) -> u64 {
+    let n = d.len
+    if n < 8 {
+        let w: u64 = 0
+        for i in 0..n { w = (w << 8) | d[i].to_u64() }
+        return mix(mix(n, w), n)
+    }
+    let h = n
+    let at: u64 = 0
+    while n - at > 8 {
+        h = mix(h, std.bytes.load_u64_le(d, at))
+        at += 8
+    }
+    mix(mix(h, std.bytes.load_u64_le(d, n - 8)), n)
+}
+
+/// The number of a line is the first old line equal to it. New lines that the old text lacks have `NONE`.
+struct Names { old: Vec<u32> = [], new: Vec<u32> = [] }
+
+/// Finds lines by their bytes. The low `bits` of an entry are the number of a line plus one, the rest is a part of its hash.
+struct Table { slots: Vec<u32> = [], bits: u32 = 0, read_ahead: u32 = 0 }
+
+@overflow(wrap)
+fn Table.for_lines(n: u64) -> Table {
+    let size: u64 = 16
+    while size < 2 * n { size *= 2 }
+    Table { slots: Vec.filled(size, 0), bits: 32 - n.to_u32().leading_zeros() }
+}
+
+@inline
+@overflow(wrap)
+fn Table.find(mut t: Table, a: [u8], la: Lines, line: [u8], h: u64, add: u32) -> u32 {
+    let slots = t.slots.view_of_mut()
+    let at = h & (slots.len - 1)
+    let low = (1u32 << t.bits) - 1
+    let tag = (h >> 32).to_u32() & ~low
+    for _ in 0..PROBES {
+        let s = slots[at]
+        if s == 0 {
+            if add > 0 { slots[at] = tag | add }
+            break
+        }
+        if ((s ^ tag) & ~low) == 0 && std.bytes.eq(la.at(a, ((s & low) - 1).to_u64()), line) { return (s & low) - 1 }
+        at = (at + 1) & (slots.len - 1)
+    }
+    add - 1
+}
+
+/// The numbers of all lines of `d`. The hashes of some lines come first and their places in the table are read,
+/// so the CPU waits for many of them at a time and not for one after the other.
+@overflow(wrap)
+fn Table.names(mut t: Table, a: [u8], la: Lines, d: [u8], l: Lines, add: bool) -> Vec<u32> {
+    let n = l.count()
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let ahead: [u64; 64] = [0; 64]
+    let i: u64 = 0
+    while i < n {
+        let k = std.num.min(n - i, 64)
+        for j in 0..k {
+            ahead[j] = hash(l.at(d, i + j))
+            t.read_ahead ^= t.slots[ahead[j] & (t.slots.len() - 1)]
+        }
+        for j in 0..k { out.push(t.find(a, la, l.at(d, i + j), ahead[j], if add { (i + j).to_u32() + 1 } else { 0 })) }
+        i += k
+    }
+    out
+}
+
+fn name(a: [u8], la: Lines, b: [u8], lb: Lines) -> Names {
+    let t = Table.for_lines(la.count())
+    let old = t.names(a, la, a, la, true)
+    Names { old: move old, new: t.names(a, la, b, lb, false) }
+}
+
+/// What counts as a difference in blanks.
+@derive(Copy, Eq)
+pub enum Space {
+    Exact
+    /// Blanks at the end of a line do not count.
+    Trailing
+    /// Any run of blanks equals one blank, and blanks at the end do not count.
+    Amount
+    /// No blank counts.
+    All
+}
+
+@inline
+fn is_blank(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r' && c != '\n') }
+
+/// The text without the blanks that do not count. It has the same number of lines.
+fn squash(d: [u8], space: Space) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(d.len)
+    let at: u64 = 0
+    while at < d.len {
+        let from = at
+        while at < d.len && is_blank(d[at]) { at += 1 }
+        let ends = at == d.len || d[at] == '\n'
+        if at > from && !ends && space != .All { if space is .Amount { out.push(' ') } else { out.push_bytes(d[from..at]) } }
+        if at < d.len {
+            out.push(d[at])
+            at += 1
+        }
+    }
+    out
+}
