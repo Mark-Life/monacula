@@ -1,0 +1,70 @@
+/// Changes of files with all that a window has to do for them: the same calls as `Page`.
+namespace monacula.window
+
+pub struct Changes {
+    /// Add files here: `review.add` for two texts, `review.push` for a patch.
+    pub review: monacula.diff_view.Review
+    pub look: monacula.view.Look
+    pub theme: monacula.colors.Theme = monacula.colors.Theme.dark()
+    priv place: ui.Rect = NOWHERE
+    priv drawn: Option<monacula.view.Look> = .None
+    priv need: monacula.editor.Need = .Nothing
+    priv done: bool = false
+    priv blinks: u64 = std.u64.MAX
+}
+
+/// To read only. For editing, and for keys and buttons that accept and reject: `review.edits` and `review.buttons`.
+pub fn Changes.new(layout: monacula.diff.Layout) -> Changes {
+    let look = monacula.host.expected(monacula.view.Look { pad_x: 4.0 })
+    Changes { review: monacula.diff_view.Review.new(look, monacula.diff.Options { layout }), look }
+}
+
+/// Where the changes are in the window: call it when that changes, also at the start.
+pub fn Changes.put<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, place: ui.Rect) {
+    c.place = place
+    c.review.apply(.Size(ui.Size { w: place.w, h: place.h }))
+    c.color(mut e)
+}
+
+pub fn Changes.draw<Msg: std.Storable>(c: Changes, mut v: ui.View<Msg>, key: str, send: |move monacula.view.Event| -> Msg) { monacula.diff_view.show(mut v, key, c.review, c.theme, send) }
+
+/// See `Page.focus`.
+pub fn Changes.focus(_c: Changes, key: str) -> Option<ui.Id> { .Some(monacula.view.focus_id(id_of(key))) }
+
+/// Takes an event of `draw`. Gives what it did: changes of a text, what was accepted or rejected, a click on a line number.
+pub fn Changes.on<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, x: monacula.view.Event) -> monacula.diff_view.Reply {
+    let r = c.review.on(x, std.perf.now_ns())
+    if r.need != .Nothing { c.need = r.need.clone() }
+    c.color(mut e)
+    r
+}
+
+priv fn Changes.color<E: monacula.colors.Lexer>(mut c: Changes, mut e: E) {
+    let end = std.perf.now_ns() + PATIENCE
+    loop {
+        c.done = c.review.work(mut e, STEP)
+        if c.done || std.perf.now_ns() > end { return }
+    }
+}
+
+/// Once a turn, as `Page.turn`. The second part is what a paste did.
+/// A change of very many lines is compared here, and the window waits for it. An app that has such ones calls `review.take_job` itself, and runs it in a thread.
+pub fn Changes.turn<E: monacula.colors.Lexer>(mut c: Changes, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> (Next, Option<monacula.diff_view.Reply>) needs { ui.WindowHost } {
+    let (next, reply): (Next, Option<monacula.diff_view.Reply>) = (Next {}, .None)
+    if c.drawn != .Some(c.look) {
+        c.look = monacula.host.with_faces(c.look, w)
+        c.review.restyle(c.look)
+        c.drawn = .Some(c.look)
+        next.draw = true
+    }
+    if clipboard(w, std.mem.replace(mut c.need, .Nothing)) is .Some(s) { reply = .Some(c.review.paste(s)); next.draw = true }
+    if c.review.take_job() is .Some(j) { j.run(); c.review.took_job(j); next.draw = true }
+    if c.review.pulls() { c.review.pull(0.016); next = next.with(Next { draw: true, after: 16_000_000 }) }
+    if !c.done || next.draw { c.color(mut e); next.draw = true }
+    if !c.done { next.after = 0 }
+    c.review.tell_host(c.place, mut w)
+    next = next.with(blink(mut c.blinks, c.review.beat(std.perf.now_ns(), wants.beat)))
+    c.review.read_aloud = wants.read_aloud
+    monacula.host.announce(w, c.review.take_words())
+    (next, move reply)
+}

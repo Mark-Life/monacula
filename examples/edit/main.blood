@@ -1,0 +1,35 @@
+/// Edits a text and hears of each change. Here it counts them in the title; saving is for you.     edit FILE
+namespace edit
+
+enum Msg { Placed(ui.Rect), At(monacula.view.Event) }
+
+struct State { path: str, page: monacula.window.Page, engine: monacula.colors.Engine, bytes: u64, changes: u64 }
+
+/// All that changes the text comes through here: typing, undo, paste. A change says which bytes and lines went and came.
+fn State.heard(mut s: State, changes: Vec<monacula.text.Change>) {
+    s.changes += changes.len()
+    if changes.len() > 0 { s.bytes = s.page.code.text().len() }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real } {
+        let path = std.os.args()[0].clone()
+        let code = monacula.code.Code.of(monacula.colors.Lang.of_path(path) ?? monacula.colors.PLAIN, std.sys.Fs.read(path)?)
+        let bytes = code.text().len()
+        let state = State { path, page: monacula.window.Page.new(move code), engine: monacula.colors.Engine.new(), bytes, changes: 0 }
+
+        monacula.window.run(move state,
+            { s => monacula.window.Spec { focus: s.page.focus("text"), ..monacula.window.Spec.of("${s.path}: ${s.bytes} bytes, ${s.changes} changes", s.page.theme) } },
+            { place => Msg.Placed(place) },
+            { s, mut v => s.page.draw(mut v, "text") { move e => .At(move e) } },
+            { mut s, move m, mut _cmds => match move m {
+                .Placed(place) => s.page.put(mut s.engine, place)
+                .At(e) => { let changes = s.page.on(mut s.engine, e); s.heard(changes) }
+            } },
+            { mut s, mut w, wants =>
+                let (next, pasted) = s.page.turn(mut s.engine, mut w, wants)
+                s.heard(pasted)
+                next
+            })
+    }
+}
