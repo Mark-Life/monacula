@@ -1,0 +1,104 @@
+/// Marks on a text and the list for completion.
+namespace monacula.bench.times
+
+priv const MARKS: u64 = 100_000
+
+/// One mark on each line, of a word near its start.
+priv fn marks(t: monacula.text.Text) -> Vec<monacula.notes.Note> {
+    let out: Vec<monacula.notes.Note> = Vec.with_capacity(MARKS)
+    for i in 0..MARKS { let l = t.line(i); out.push(monacula.notes.Note { at: monacula.text.Range { from: std.num.min(l.from + 2, l.to), to: std.num.min(l.from + 9, l.to) }, level: monacula.notes.LEVELS[i % 4], message: "no such name" }) }
+    out
+}
+
+fn noted(large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let e = monacula.colors.Engine.new()
+    let theme = monacula.colors.Theme.dark()
+    let c = monacula.code.Code.of(ts(), repeated(large, MARKS))
+    finish(mut c, mut e, 0)
+    let list = marks(c.text())
+    let style = monacula.notes.Style {}
+    let sets: Vec<u64> = []
+    for _ in 0..11u64 { let more = list.clone(); let t = now(); c.set_notes("a", style, move more); sets.push(now() - t) }
+    say("$MARKS marks: replace all of one source", mut sets)
+    note("$MARKS marks: bytes", c.notes().memory())
+    let r = reader(move c, LOOK, 900.0)
+    while !r.work(mut e).1 {}
+    let stage = Stage.of(900.0)
+    let seed: u64 = 7
+    // In turns, so that other work on the machine hits both.
+    let (key, bare, drawn, plain, jump): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    let without = monacula.code.Code.of(ts(), repeated(large, MARKS))
+    finish(mut without, mut e, 0)
+    let w = reader(move without, LOOK, 900.0)
+    while !w.work(mut e).1 {}
+    for _ in 0..2000u64 {
+        let at = next(mut seed, r.c.text().len())
+        r.p.go(at, at)
+        w.p.go(at, at)
+        key.push(r.letter("x"))
+        bare.push(w.letter("x"))
+        while !r.work(mut e).1 {}
+        while !w.work(mut e).1 {}
+    }
+    for _ in 0..400u64 {
+        let line = next(mut seed, MARKS)
+        r.p.top = line.to_f64() * LOOK.row().to_f64()
+        w.p.top = r.p.top
+        while !r.work(mut e).1 {}
+        while !w.work(mut e).1 {}
+        drawn.push(stage.frame(r, theme))
+        plain.push(stage.frame(w, theme))
+        jump.push(r.event(.Do { act: .NextProblem, extend: false }))
+    }
+    say("$MARKS marks: a key at a random place, text and pane", mut key)
+    say("no marks: a key at a random place, text and pane", mut bare)
+    say("$MARKS marks: describe a frame", mut drawn)
+    say("no marks: describe a frame", mut plain)
+    say("$MARKS marks: next problem", mut jump)
+    let one: Vec<u64> = []
+    for _ in 0..2000u64 {
+        let at = next(mut seed, r.c.text().len())
+        let t = now()
+        let _ = r.c.notes().beside(monacula.text.Range { from: at, to: at + 40 })
+        one.push(now() - t)
+    }
+    say("$MARKS marks: the worst one of a line", mut one)
+}
+
+/// As a server gives them for `e` in a large project.
+fn listed() needs { std.sys.Stdio, ui.WindowHost } {
+    let parts = ["get", "set", "Element", "event", "Node", "by", "Name", "remove", "Child", "Listener", "value", "List", "each", "entry"]
+    let seed: u64 = 3
+    let all: Vec<monacula.hints.Choice> = []
+    for i in 0..10_000u64 { all.push(monacula.hints.Choice { label: "${parts[next(mut seed, 14)]}${parts[next(mut seed, 14)]}${parts[next(mut seed, 14)]}$i", about: "method" }) }
+    let (open, first, more, back, drawn): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [], [])
+    let scene = ui.Scene.new<Msg>(900.0, 900.0)
+    let host = ui.Window.headless(ui.tokens.Theme.Dark)
+    let theme = monacula.colors.Theme.dark()
+    let found: u64 = 0
+    for _ in 0..60u64 {
+        let copy = all.clone()
+        let t = now()
+        let l = monacula.hints.List.of(move copy)
+        open.push(now() - t)
+        for typed in ["e", "el", "ele", "elen", "elena"] {
+            t = now()
+            l.filter(typed)
+            if typed == "e" { first.push(now() - t) } else { more.push(now() - t) }
+            if typed == "el" { found = l.len() }
+            t = now()
+            scene.invalidate()
+            let _ = scene.step_host_with(l, mut host, { l, mut v => monacula.hints.list(mut v, "list", l, LOOK, theme, ui.Rect { x: 40.0, y: 40.0, w: 1.0, h: 18.0 }, ui.Size { w: 900.0, h: 900.0 }, { move _ => Msg {} }) })
+            drawn.push(now() - t)
+        }
+        t = now()
+        l.filter("ele")
+        back.push(now() - t)
+    }
+    note("10,000 items: that fit two letters", found)
+    say("10,000 items: open the list", mut open)
+    say("10,000 items: the first letter", mut first)
+    say("10,000 items: each letter after it", mut more)
+    say("10,000 items: a letter taken back", mut back)
+    say("10,000 items: describe the list", mut drawn)
+}

@@ -30,10 +30,14 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `languages` | `monacula.languages` | Add-on: 152 rarer languages |
 | `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches |
 | `find` | `monacula.find` | Finds words or a pattern, in small steps, kept right under edits |
-| `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
+| `notes` | `monacula.notes` | Marks on a text, such as errors or changes, that move with its edits |
+| `code` | `monacula.code` | A text, its colors and notes, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `editor` | `monacula.editor` | Add-on: changes the text at all carets, undo, brackets, indent, comments |
 | `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
+| `hints` | `monacula.hints` | Add-on: a list for completion and a box for messages |
+| `lsp` | `monacula.lsp` | Add-on: talks to language servers; bytes in, bytes out |
+| `lsp-run` | `monacula.lsp_run` | Add-on: runs a language server on a thread of its own |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
@@ -198,6 +202,50 @@ let reply = e.replace(mut code, mut pane, look, std.mem.take(mut r.cuts), std.me
 
 `f.count()` counts so far, `f.is_done()` says if that is all, `f.number(at)` tells "3 of 12". The full example: [demo/search.blood](demo/search.blood).
 
+## Errors, hints and completion
+
+![Errors under the text, beside it and in the scroll bar, a message and a list for completion](docs/hints.png)
+
+Three parts, each good without the others:
+
+| Part | Gives |
+|---|---|
+| `Code.set_notes` | Marks from any source. The view draws them, and they move with the text |
+| `monacula.hints` | The list and the box, as plain data and as a drawing |
+| `monacula.lsp`, `monacula.lsp_run` | A client for language servers, and the process |
+
+```blood
+code.set_notes("git", monacula.notes.Style { lines: false, signs: .All }, notes)      // all notes of one source, in place of its old ones
+code.notes().each(range) { x => ...; more }                                          // or next, around, find, count
+pane.hovers = true                                                                   // tells where the pointer is: then pane.pointed(code, look)
+
+let list = monacula.hints.List.of(choices)
+list.filter(typed)                                                                   // after each letter
+match list.press(act) { .Take => put(list.chosen()), ... }                           // Up, Down, Enter, Tab, Escape
+monacula.hints.list(mut v, "list", list, look, theme, pane.rect_of(code, look, at), size) { move e => .List(move e) }
+```
+
+An error has a wave, a disc and a wide mark. A warning has dashes and a triangle, an info dots and a ring, a hint dots and a small dot. F8 goes to the next problem, with Shift to the one before.
+
+A language server:
+
+```blood
+let server = monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program: "typescript-language-server", args: ["--stdio"], folder }, monacula.lsp_run.Options {}, now)
+let client = monacula.lsp.Client.new(monacula.lsp.Options { root: monacula.lsp.uri_of(folder) }, now)
+let doc = client.open(monacula.lsp.uri_of(path), "typescript")
+
+client.changed_all(doc, reply.changes, now)                                          // after each change of the text
+let ticket = client.ask(doc, code.text(), .Hover { at }, now)                        // or Items, Signatures, Definition, References, Rename, Format, Actions
+
+let _ = server.turn(mut client, now)                                                 // once a turn of the app; waits for nothing
+client.sync(doc, code.text(), now)
+for n in client.take_news() { match n { .Notes { notes, .. } => code.set_notes("server", style, notes), .Answer { what, .. } => ..., _ => () } }
+
+server.close()
+```
+
+Only the program that you name is started: a full path, or a name from `PATH`. A name is never looked up in the opened folder. The server itself can still read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust. The full example: [demo/tools.blood](demo/tools.blood). More: [DESIGN.md](DESIGN.md#notes).
+
 ## Diffs
 
 ![The same changes in one column and side by side](docs/diff.png)
@@ -288,6 +336,15 @@ On macOS the demo draws at most one new frame for each refresh of the screen: `d
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
 ```
 
+A file with a language server. The program and its arguments are one word for the shell:
+
+```sh
+.deps/demo --server "typescript-language-server --stdio" docs/sample/basket.ts
+.deps/demo --server "blood lsp" text/text.blood
+```
+
+Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats.
+
 An answer in Markdown that arrives bit by bit, with blocks of code:
 
 ```sh
@@ -348,7 +405,7 @@ One part alone:
 ```sh
 sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, all
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, notes, all
 .deps/times .deps/texts file python FILE     # a file of your own
 .deps/times .deps/texts changes              # diffs; patches of your own may follow
 ```
