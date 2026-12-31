@@ -31,6 +31,8 @@ static BOOL open_untitled(id self, SEL cmd, NSApplication *app) {
     return YES;
 }
 
+static void quit(id self, SEL cmd, id sender) { (void)self, (void)cmd; [NSApp terminate:sender]; }
+
 static void warm(void) {
     (void)MTLCreateSystemDefaultDevice();
     CTFontRef f = CTFontCreateWithName(CFSTR("Menlo"), 13, NULL);
@@ -51,6 +53,8 @@ int32_t files_start(void) {
     waiting = [NSMutableArray new];
     class_addMethod(delegate, @selector(application:openURLs:), (IMP)open_urls, "v@:@@");
     class_addMethod(delegate, @selector(applicationOpenUntitledFile:), (IMP)open_untitled, "B@:@");
+    // "Quit" of `ui` 0.0.28 tells only the windows, so without one it does nothing. `terminate:` tells them too, or ends the app.
+    method_setImplementation(class_getInstanceMethod(delegate, NSSelectorFromString(@"cmdQuit:")), (IMP)quit);
     // The program reads its own arguments: without the first line AppKit would open them a second time.
     // Without the second a new window takes a quarter of a second to grow to its size.
     @autoreleasepool { [NSUserDefaults.standardUserDefaults registerDefaults:@{ @"NSTreatUnknownArgumentsAsOpen" : @"NO", @"NSAutomaticWindowAnimationsEnabled" : @NO }]; }
