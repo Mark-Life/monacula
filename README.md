@@ -17,9 +17,10 @@ Not built yet: input methods (Chinese, Japanese), caret blink, soft wrap, scroll
 |---|---|---|
 | `text` | `monacula.text` | Text tree, edits, undo |
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
-| `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches. No view draws it yet |
+| `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
+| `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
@@ -62,7 +63,28 @@ To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh
 
 ## Diffs
 
-`monacula.diff` has all a diff view needs except the drawing.
+![The same changes in one column and side by side](docs/diff.png)
+
+`monacula.diff_view` draws them. The app owns the `Review` and gives it events, as with a `Pane`.
+
+```blood
+let r = monacula.diff_view.Review.new(look, monacula.diff.Options { layout: .Two })
+r.add(monacula.diff_view.Sheet.of(head, old_bytes, new_bytes, options))   // two texts; may be made in another thread
+r.push(bytes)                                                             // or a patch, whole or in pieces; r.finish() at the end
+let _ = r.work(mut engine, 65_536)                                        // before each frame: colors and marks for the screen
+
+monacula.diff_view.show(mut v, "review", r, theme) { move e => .Changes(move e) }
+
+match r.wish(e) {                                                         // for each event, then r.apply(e)
+    .Copy => clipboard = r.selected()
+    .Line { file, side, line, extend } => comment_on(file, side, line)    // a click on a number
+    .Nothing => ()
+}
+```
+
+`set_layout`, `open_file`, `expand` and `go` do from code what keys and mouse do. The full example: [demo/diff.blood](demo/diff.blood).
+
+`monacula.diff` alone has no drawing and needs no window.
 
 ```blood
 let d = monacula.diff.Diff.of(old, new, monacula.diff.Options {})    // two monacula.text.Text
@@ -122,6 +144,25 @@ In the window, Command and T gives the next theme, with Shift the one before. Co
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
 ```
 
+Changes of two files, or of a patch:
+
+```sh
+.deps/demo --diff docs/sample/before/queue.ts docs/sample/queue.ts
+git diff > .deps/a.patch && .deps/demo --diff .deps/a.patch
+.deps/demo --diff-shot docs/diff.png docs/sample/before/queue.ts docs/sample/queue.ts docs/sample/before/weather.ts docs/sample/weather.ts
+.deps/demo --diff-time .deps/a.patch    # frame times without a window
+```
+
+| Keys | Do |
+|---|---|
+| Command and D | One column or side by side |
+| Option and Up or Down | Previous or next change |
+| Enter, with Shift | 20 more lines around the change, all of them |
+| Option and Left or Right | Close or open the file |
+| Command and A, Command and C | Select one side of a file, copy |
+
+Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a head closes the file.
+
 On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 
 ## Times without a window
@@ -130,6 +171,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 
 ## Times in a real window
@@ -146,6 +188,7 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 ```
 
 - `FILE` and `STREAM` name the texts. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier.
+- `VIEW=changes FILE=old STREAM=new` shows a diff, `VIEW=changes FILE=patch` a patch. Its `check` needs `docs/sample/before/queue.ts` and `docs/sample/queue.ts`.
 - `check` leaves the clipboard alone. `run.sh` fails if a step fails.
 - Eight blocks of `fling` or `page` try eight places between two refreshes. One block alone says little.
 - To compare with a changed `ui`: `sh bench/build.sh .deps/changed FOLDER`, where the folder is a changed copy of Blood's `pkg`. Build the other side the same way from an unchanged copy.
