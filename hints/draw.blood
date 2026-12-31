@@ -33,13 +33,12 @@ priv const PAD: f32 = 6.0
 /// The width of the widest row on screen counts, so the card stays while letters are typed only if the rows do: 36 cells at least.
 priv fn List.size(l: List, look: monacula.view.Look) -> ui.Size {
     let widest: u64 = 36
-    for i in l.rows() { let c = l.all[i]; widest = std.num.max(widest, cells(c.label) + cells(c.about) + std.num.min(cells(c.detail), 40) + 6) }
+    for i in l.rows() { let c = l.all[i]; widest = std.num.max(widest, head(c.label, MOST).1 + head(c.about, MOST).1 + head(c.detail, 40).1 + 6) }
     ui.Size { w: std.num.min(widest, 90).to_f32() * look.wide() + 2.0 * PAD, h: std.num.min(l.fits.len(), ROWS).to_f32() * look.row() + 2.0 * PAD }
 }
 
-/// Letters are cut before the drawing: a label may be as long as the server likes.
-priv fn cells(s: str) -> u64 { std.num.min(s.len(), 200) }
-priv fn short(s: str) -> str { let k = std.bytes.find(s, 0, std.num.min(s.len(), 200), b"\n"); s[0..std.text.floor_char_boundary(s, k)].clone() }
+/// Cells of a label that are drawn: it may be as long as the server likes.
+priv const MOST: u64 = 200
 
 /// `at`: the start of the word that is typed. `room`: the size of the pane.
 pub fn list<Msg>(mut v: ui.View<Msg>, key: str, l: List, look: monacula.view.Look, theme: monacula.colors.Theme, at: ui.Rect, room: ui.Size, send: |move Event| -> Msg) {
@@ -62,14 +61,14 @@ pub fn list<Msg>(mut v: ui.View<Msg>, key: str, l: List, look: monacula.view.Loo
             }
             let ink = monacula.view.color(if c.old { theme.number } else { theme.text() })
             let dim = monacula.view.color(theme.number_here)
-            let (label, about) = (short(c.label), short(c.about))
-            let wide = cells(label).to_f32() * cell
-            let side = r.w - PAD - cells(about).to_f32() * cell
+            let ((label, long), (about, short)) = (head(c.label, MOST), head(c.about, MOST))
+            let wide = long.to_f32() * cell
+            let side = r.w - PAD - short.to_f32() * cell
             monacula.view.put(mut v, label, PAD + 4.0, y, std.num.max(side - PAD - 4.0, cell), look, if here { look.bold } else { look.face }, ink)
             if c.old { monacula.view.rect(mut v, PAD + 4.0, y + row / 2.0, std.num.min(wide, side - PAD), 1.0, ink, 0.0) }
             let free = side - (PAD + 4.0 + wide + 2.0 * cell) - cell
-            if !c.detail.is_empty() && free > 4.0 * cell { monacula.view.put(mut v, short(c.detail)[0..std.text.floor_char_boundary(short(c.detail), monacula.view.whole((free / cell).to_f64()))], PAD + 4.0 + wide + 2.0 * cell, y, free, look, look.face, dim) }
-            if !about.is_empty() { monacula.view.put(mut v, about, side, y, cells(about).to_f32() * cell + cell, look, look.italic, dim) }
+            if !c.detail.is_empty() && free > 4.0 * cell { monacula.view.put(mut v, head(c.detail, monacula.view.whole((free / cell).to_f64())).0, PAD + 4.0 + wide + 2.0 * cell, y, free, look, look.face, dim) }
+            if !about.is_empty() { monacula.view.put(mut v, about, side, y, (short + 1).to_f32() * cell, look, look.italic, dim) }
             words.push(monacula.view.Said { key: "${rows[k]}", y, words: "${c.label}, ${c.about}${if here { ", selected" } else { "" }}" })
         }
         monacula.view.thumb(mut v, r.w - 1.0, r.h.to_f64(), from.to_f64() * row.to_f64(), l.fits.len().saturating_sub(ROWS).to_f64() * row.to_f64(), theme)
@@ -86,13 +85,18 @@ pub fn list<Msg>(mut v: ui.View<Msg>, key: str, l: List, look: monacula.view.Loo
 /// Rows of a message on screen.
 pub const MESSAGE_ROWS: u64 = 12
 
+priv fn fold(said: Vec<Said>, look: monacula.view.Look, room: ui.Size) -> Vec<Row> { rows(said, std.num.min(monacula.view.whole(((room.w - 5.0 * PAD) / look.wide()).to_f64()), 80)) }
+
+/// The first row on screen after the wheel or the keys went on by `by` rows. Stays the same if all rows are on screen.
+pub fn scrolled(said: Vec<Said>, look: monacula.view.Look, room: ui.Size, top: f32, by: f32) -> f32 { std.num.clamp(top + by, 0.0, fold(said, look, room).len().saturating_sub(MESSAGE_ROWS).to_f32()) }
+
 /// `top`: the first row on screen, if it is longer than the card.
 pub fn message<Msg>(mut v: ui.View<Msg>, key: str, said: Vec<Said>, top: u64, look: monacula.view.Look, theme: monacula.colors.Theme, at: ui.Rect, room: ui.Size, send: |move Event| -> Msg) {
     let (row, cell) = (look.row(), look.wide())
-    let all = rows(said, std.num.min(monacula.view.whole(((room.w - 5.0 * PAD) / cell).to_f64()), 80))
+    let all = fold(said, look, room)
     if all.is_empty() { return }
     let widest: u64 = 0
-    for x in all { widest = std.num.max(widest, x.text.len()) }
+    for x in all { widest = std.num.max(widest, head(x.text, MOST).1) }
     let from = std.num.min(top, all.len().saturating_sub(MESSAGE_ROWS))
     let to = std.num.min(from + MESSAGE_ROWS, all.len())
     let r = beside(at, ui.Size { w: widest.to_f32() * cell + 4.0 * PAD + 4.0, h: (to - from).to_f32() * row + 2.0 * PAD }, room)

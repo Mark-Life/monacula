@@ -14,29 +14,12 @@ pub struct Options {
     /// After this time a request is given up, and a start.
     pub patience: u64 = 10_000_000_000
     pub start_patience: u64 = 60_000_000_000
-    /// Notes of one text at most.
-    pub most_notes: u64 = 20_000
+    /// A longer text is not given to the server: it has to be written as JSON in one turn of the app.
+    pub most_text: u64 = 16_777_216
 }
 
 @derive(Copy, Eq, Show)
 pub enum State { Starting, Ready, Stopping, Stopped }
-
-struct Doc {
-    id: u64
-    uri: str
-    lang: str
-    told: bool = false
-    /// It is no UTF-8 or has a lone CR. A later change can repair that.
-    unfit: bool = false
-    version: i64 = 0
-    known: Known = Known {}
-    pending: Option<monacula.text.Change> = .None
-    changed_at: u64 = 0
-    problems: Vec<Problem> = []
-    placed: u64 = 0
-    notes: Vec<monacula.notes.Note> = []
-    fresh: bool = false
-}
 
 @derive(Copy)
 struct Asked {
@@ -59,6 +42,10 @@ pub struct Client {
     out: Out = Out {}
     news: Vec<News> = []
     next: u64 = 1
+    /// Why the server does not want to start.
+    refusal: Option<str> = .None
+    /// The number of the last `Run`.
+    last_run: u64 = 0
 }
 
 @derive(Eq)
@@ -74,7 +61,7 @@ pub enum News {
     /// The server wants to change files, as part of a command. Say with `applied` whether it was done.
     Apply { id: str, edits: Vec<FileEdit> }
     Said { level: monacula.notes.Level, text: str, log: bool }
-    /// This text is not given to the server: it is no UTF-8, or a lone CR in it would make all places wrong.
+    /// This text is not given to the server: it is no UTF-8, a lone CR in it would make all places wrong, or it is longer than `Options.most_text`.
     Unfit { doc: u64 }
 }
 
@@ -111,23 +98,42 @@ priv fn Client.start(mut c: Client, now: u64) {
 
 /// The server ended and a new one runs. It gets all texts again with the next `sync`.
 pub fn Client.restart(mut c: Client, now: u64) {
-    c.fail_all()
+    c.ended()
     c.state = .Starting
     c.can = Can {}
-    c.out = Out {}
-    for d in mut c.docs { d.told = false; d.pending = .None; d.fresh = false; d.problems = [] }
+    for d in mut c.docs { d.told = false; d.pending = .None }
     c.start(now)
 }
 
-/// The server ended: nothing that was asked gets an answer.
-pub fn Client.ended(mut c: Client) { c.fail_all(); c.state = .Stopped; c.out = Out {} }
-
-priv fn Client.fail_all(mut c: Client) {
+/// The server ended: nothing that was asked gets an answer, and nobody looks after its notes any more, so they go.
+pub fn Client.ended(mut c: Client) {
     for a in std.mem.take(mut c.asked) { if Kind.of(a.id) != .Start { c.news.push(.Failed { ticket: a.id, why: .TooLate }) } }
+    c.state = .Stopped
+    c.refusal = .None
+    c.out = Out {}
+    for i in 0..c.docs.len() { c.wipe(i) }
+}
+
+/// Takes the notes of a text away.
+priv fn Client.wipe(mut c: Client, i: u64) {
+    let (doc, shown) = (c.docs[i].id, c.docs[i].shown)
+    c.docs[i].forget()
+    c.docs[i].shown = false
+    if shown { c.show(doc, []) }
+}
+
+/// Only the last notes of a text wait for the app.
+priv fn Client.show(mut c: Client, doc: u64, move notes: Vec<monacula.notes.Note>) {
+    c.news.retain() { n => match n { .Notes { doc: other, .. } => other != doc, _ => true } }
+    c.news.push(.Notes { doc, notes: move notes })
 }
 
 pub fn Client.state(c: Client) -> State { c.state }
 pub fn Client.can(c: Client) -> view Can from { c } { c.can }
+
+/// So much waits to be taken that nothing is added for now. Changes gather meanwhile.
+priv const FULL: u64 = 16_777_216
+priv fn Client.is_full(c: Client) -> bool { c.out.bytes.len() > FULL }
 
 /// Bytes for the server, once.
 pub fn Client.take_out(mut c: Client) -> Vec<u8> { std.mem.take(mut c.out.bytes) }
@@ -156,42 +162,41 @@ pub fn Client.close(mut c: Client, doc: u64) {
 /// Call after each change of a text. It costs next to nothing.
 pub fn Client.changed(mut c: Client, doc: u64, x: monacula.text.Change, now: u64) {
     let .Some(i) = c.index(doc) else { return }
-    let d = std.mem.take(mut c.docs[i].pending)
-    c.docs[i].pending = .Some(match d { .Some(w) => cover(w, x), .None => x })
-    c.docs[i].changed_at = now
-    c.docs[i].fresh = false
-    c.docs[i].problems = []
-    for a in mut c.asked { if a.doc == doc { if x.from >= a.at { a.typed = true } else { a.late = true } } }
-    c.news.retain() { n => match n { .Notes { doc: other, .. } | .Answer { doc: other, .. } => other != doc, _ => true } }
+    c.docs[i].changed(x, now)
+    for a in mut c.asked { if a.doc == doc { a.changed(x) } }
+    for n in std.mem.take(mut c.news) {
+        match n {
+            // Marks to take away are right for any text.
+            .Notes { doc: other, notes } if other == doc && !notes.is_empty() => continue
+            .Answer { ticket, doc: other, at, .. } if other == doc => {
+                let a = Asked { id: ticket, doc, at, until: 0 }
+                a.changed(x)
+                c.news.push(if a.fits() { n.clone() } else { .Failed { ticket, why: .Changed } })
+            }
+            _ => c.news.push(n.clone())
+        }
+    }
 }
+
+priv fn Asked.changed(mut a: Asked, x: monacula.text.Change) { if x.from >= a.at { a.typed = true } else { a.late = true } }
+
+/// Is the answer right for the text of now? More letters behind the caret leave the list of words right. All else is about a text that is gone.
+priv fn Asked.fits(a: Asked) -> bool { match Kind.of(a.id) { .Run | .Rest => true, .Items => !a.late, _ => !a.late && !a.typed } }
 
 pub fn Client.changed_all(mut c: Client, doc: u64, xs: [monacula.text.Change], now: u64) { for x in xs { c.changed(doc, x, now) } }
 
 priv fn Client.index(c: Client, doc: u64) -> Option<u64> { std.slice.find_index(c.docs.view_of(), { d => d.id == doc }) }
 
-/// So many notes are placed in one call: it takes about a millisecond.
-priv const PLACED: u64 = 1000
-
 /// Once a turn for each open text: tells the server what has changed after a rest, and gives its notes their places, some in each call.
 pub fn Client.sync(mut c: Client, doc: u64, t: monacula.text.Text, now: u64) {
     let .Some(i) = c.index(doc) else { return }
     if c.state != .Ready { return }
-    if !c.docs[i].told || (c.docs[i].pending.is_some() && now >= c.docs[i].changed_at.saturating_add(c.options.rest)) { c.tell(i, t) }
-    if c.docs[i].fresh && c.docs[i].place(t, c.can.units, c.options.most_notes) { let notes = std.mem.take(mut c.docs[i].notes); c.news.push(.Notes { doc, notes: move notes }) }
-}
-
-/// Places some of the problems. True when that was the last one.
-priv fn Doc.place(mut d: Doc, t: monacula.text.Text, u: Units, most: u64) -> bool {
-    let end = std.num.min(std.num.min(d.placed + PLACED, d.problems.len()), most)
-    for k in d.placed..end {
-        let p = d.problems[k]
-        d.notes.push(monacula.notes.Note { at: u.range(t, p.at), level: p.level, message: p.message.clone(), code: p.code.clone() })
+    if !c.is_full() && (!c.docs[i].told || (c.docs[i].pending.is_some() && now >= c.docs[i].changed_at.saturating_add(c.options.rest))) { c.tell(i, t) }
+    if c.docs[i].fresh && c.docs[i].place(t, c.can.units) {
+        let notes = std.mem.take(mut c.docs[i].notes)
+        c.docs[i].shown = !notes.is_empty()
+        c.show(doc, move notes)
     }
-    d.placed = end
-    if end < d.problems.len() && end < most { return false }
-    d.problems = []
-    d.fresh = false
-    true
 }
 
 /// Brings the server up to date with one text.
@@ -201,10 +206,13 @@ priv fn Client.tell(mut c: Client, i: u64, t: monacula.text.Text) {
     let x = std.mem.take(mut c.docs[i].pending)
     let uri = quoted(c.docs[i].uri)
     let told = c.docs[i].told
+    let long = t.len() > c.options.most_text
+    c.docs[i].told_at = c.next
     // Most changes touch little text. After a refusal all of it is looked at again.
     let part = if told && !c.docs[i].unfit && x is .Some(one) { c.docs[i].known.change(t, units, one) } else { Option<Send>.None }
     if told && c.can.sync == .Nothing { return }
-    if part is .None && !is_plain(bytes_of(t, 0, t.len())) {
+    if long || (part is .None && !is_plain(bytes_of(t, 0, t.len()))) {
+        c.wipe(i)
         if !c.docs[i].unfit { c.news.push(.Unfit { doc: c.docs[i].id }) }
         if told && !c.docs[i].unfit { c.out.notify("textDocument/didClose", json("{\"textDocument\":{\"uri\":$uri}}")) }
         c.docs[i].unfit = true
@@ -245,17 +253,19 @@ fn Client.wait_for(mut c: Client, k: Kind, doc: u64, at: u64, until: u64) -> u64
     id
 }
 
-/// Asks the server. The answer comes with the news, under the number that this gives. None: the server cannot do it, or is not there.
+/// Asks the server. The answer comes with the news, under the number that this gives. None: the server cannot do it, is not there, or has not taken what it was told.
 /// Another question of the same kind takes the place of the one before, but not `Run`.
 pub fn Client.ask(mut c: Client, doc: u64, t: monacula.text.Text, what: Ask, now: u64) -> Option<u64> {
     let .Some(i) = c.index(doc) else { return .None }
     let k = what.kind()
-    if c.state != .Ready || !c.can.has(k) { return .None }
+    if c.state != .Ready || !c.can.has(k) || c.is_full() { return .None }
     if !c.docs[i].told || c.docs[i].pending.is_some() { c.tell(i, t) }
     if c.docs[i].unfit { return .None }
     if k != .Run { for a in c.asked.clone() { if a.doc == doc && Kind.of(a.id) == k { c.cancel(a.id) } } }
     let id = c.wait_for(k, doc, what.place(), now.saturating_add(c.options.patience))
-    let (method, params) = what.message(t, c.can.units, quoted(c.docs[i].uri))
+    if k == .Run { c.last_run = id }
+    let problems = if what is .Actions { at } { c.docs[i].problems_at(t, c.can.units, at) } else { "" }
+    let (method, params) = what.message(t, c.can.units, quoted(c.docs[i].uri), problems)
     c.out.request(id, method, params)
     .Some(id)
 }
@@ -270,16 +280,16 @@ pub fn Client.cancel(mut c: Client, ticket: u64) {
 /// Whether the edits of `Apply` were made.
 pub fn Client.applied(mut c: Client, id: str, done: bool) { c.out.reply(id, "{\"applied\":$done}") }
 
-/// Once a turn: gives up what takes too long. False when the server never said that it is there.
-pub fn Client.tick(mut c: Client, now: u64) -> bool {
-    let alive = true
+/// Once a turn: gives up what takes too long. Gives a reason when the server is of no use and has to be ended.
+pub fn Client.tick(mut c: Client, now: u64) -> Option<str> {
+    let why = c.refusal.clone()
     for a in c.asked.clone() {
         if now < a.until { continue }
-        if Kind.of(a.id) == .Start { alive = false; continue }
+        if Kind.of(a.id) == .Start { why = .Some("it does not answer"); continue }
         c.cancel(a.id)
         if Kind.of(a.id) != .Stop { c.news.push(.Failed { ticket: a.id, why: .TooLate }) }
     }
-    alive
+    why
 }
 
 /// Asks the server to end. `is_over` says when it may be closed.
@@ -303,20 +313,25 @@ pub fn Client.hear(mut c: Client, move m: Message) {
         }
         .Refused { id, why } => {
             let .Some(a) = c.answered(id) else { return }
-            if Kind.of(id) == .Stop { c.out.notify("exit", json("null")) } else if Kind.of(id) == .Start { c.state = .Stopped } else { c.news.push(.Failed { ticket: a.id, why: if a.late || a.typed { .Changed } else { .No(why) } }) }
+            if Kind.of(id) == .Stop { c.out.notify("exit", json("null")) } else if Kind.of(id) == .Start { if c.state == .Starting { c.refusal = .Some("it does not want to start: $why") } } else { c.news.push(.Failed { ticket: a.id, why: if a.late || a.typed { .Changed } else { .No(why) } }) }
         }
         .Answer { id, what } => {
             let .Some(a) = c.answered(id) else { return }
             if Kind.of(id) == .Stop { c.out.notify("exit", json("null")); return }
-            // More letters behind the caret leave the list of words right. All else is about a text that is gone.
-            let fits = Kind.of(id) is .Run | .Rest || !(a.late || (a.typed && !(what is .Items { .. })))
+            if !a.fits() { c.news.push(.Failed { ticket: id, why: .Changed }); return }
             // The answer to `Format` does not name the file.
             let home = if c.index(a.doc) is .Some(i) { c.docs[i].uri.clone() } else { "" }
-            c.news.push(if fits { .Answer { ticket: id, doc: a.doc, at: a.at, what: what.in_file(home) } } else { .Failed { ticket: id, why: .Changed } })
+            let right = if what is .Edits(files) { Answer.Edits(c.dated(files, home, id)) } else { what.clone() }
+            c.news.push(.Answer { ticket: id, doc: a.doc, at: a.at, what: move right })
         }
         .Question { id, what } => match what {
             .Settings(n) => c.out.reply(id, "[${std.text.repeat("null,", std.num.min(n, 100).saturating_sub(1))}${if n > 0 { "null" } else { "" }}]")
-            .Apply(edits) => c.news.push(.Apply { id: id.clone(), edits: edits.clone() })
+            .Apply(edits) => {
+                // They belong to the oldest command that is still on its way, or to the last one.
+                let run = match std.slice.find_index(c.asked.view_of(), { a => Kind.of(a.id) == .Run }) { .Some(i) => c.asked[i].id, .None => c.last_run }
+                let dated = c.dated(edits, "", run)
+                c.news.push(.Apply { id: id.clone(), edits: move dated })
+            }
             .Nothing => c.out.reply(id, "null")
             .Unknown => c.out.refuse(id)
         }
@@ -326,12 +341,17 @@ pub fn Client.hear(mut c: Client, move m: Message) {
     }
 }
 
-priv fn Answer.in_file(move a: Answer, uri: str) -> Answer {
-    let .Edits(files) = a else { return a }
+/// Edits without a version get the one that the text had when question `id` was sent, so `fits` can tell. An older one is only known to be older.
+priv fn Client.dated(c: Client, files: Vec<FileEdit>, home: str, id: u64) -> Vec<FileEdit> {
     let all = files.clone()
-    for f in mut all { if f.uri.is_empty() { f.uri = uri.clone() } }
-    .Edits(all)
+    for f in mut all {
+        if f.uri.is_empty() { f.uri = home.clone() }
+        if f.version is .None && c.index_of(f.uri) is .Some(i) { f.version = .Some(if c.docs[i].told_at <= id / 16 { c.docs[i].version } else { c.docs[i].version - 1 }) }
+    }
+    all
 }
+
+priv fn Client.index_of(c: Client, uri: str) -> Option<u64> { std.slice.find_index(c.docs.view_of(), { d => same_uri(d.uri, uri) }) }
 
 priv fn Client.answers(c: Client, k: Kind) -> bool { std.slice.any(c.asked.view_of(), { a => Kind.of(a.id) == k }) }
 
@@ -345,23 +365,20 @@ priv fn Client.answered(mut c: Client, id: u64) -> Option<Asked> {
 
 /// Problems count only for the text that the server has now, and only while nothing was typed since. After a change it sends them again.
 priv fn Client.blame(mut c: Client, uri: str, version: Option<i64>, move list: Vec<Problem>) {
-    let .Some(i) = std.slice.find_index(c.docs.view_of(), { d => same_uri(d.uri, uri) }) else { return }
+    let .Some(i) = c.index_of(uri) else { return }
     let d = c.docs[i]
     if !d.told || d.unfit || d.pending.is_some() || (version ?? d.version) != d.version { return }
-    c.docs[i].problems = move list
-    c.docs[i].placed = 0
-    c.docs[i].notes = []
-    c.docs[i].fresh = true
+    c.docs[i].blame(move list)
 }
 
 /// Servers write some signs of a URI in another way than we do.
 fn same_uri(a: str, b: str) -> bool { a == b || (match (path_of(a), path_of(b)) { (.Some(x), .Some(y)) => x == y, _ => false }) }
 
 /// The number of an open text with this URI.
-pub fn Client.doc_of(c: Client, uri: str) -> Option<u64> { std.slice.find_index(c.docs.view_of(), { d => same_uri(d.uri, uri) }).map() { move i => c.docs[i].id } }
+pub fn Client.doc_of(c: Client, uri: str) -> Option<u64> { c.index_of(uri).map() { move i => c.docs[i].id } }
 
-/// Do edits fit the text of `doc` as it is now?
+/// Do edits fit the text of `doc` as it is now? Edits in the news have a version for each text that is open.
 pub fn Client.fits(c: Client, doc: u64, version: Option<i64>) -> bool {
     let .Some(i) = c.index(doc) else { return false }
-    c.docs[i].pending is .None && (version ?? c.docs[i].version) == c.docs[i].version
+    c.docs[i].pending is .None && version == .Some(c.docs[i].version)
 }

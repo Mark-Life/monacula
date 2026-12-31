@@ -1,5 +1,5 @@
 # A language server that behaves as its first argument says. For the tests only.
-# It must not need more than `sh`, `dd`, `head`, `tr` and `yes`.
+# It must not need more than `sh`, `cat`, `dd`, `head`, `tr` and `yes`.
 say() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
 cr=$(printf '\r')
 hear() {
@@ -25,6 +25,9 @@ case $1 in
     good) start; echo done >&2; answer ;;
     dies) start; echo 'out of luck' >&2; exit 7 ;;
     junk) yes nonsense ;;
+    refuses) hear; say '{"id":'"$id"',"error":{"code":1,"message":"no licence"}}'; while :; do sleep 1; done ;;
+    reads) start; cat >/dev/null ;;
+    deaf) start; while :; do sleep 1; done ;;
     mute) trap '' TERM; while :; do sleep 1; done ;;
     side) yes noise >&2 & start; answer ;;
     flood)

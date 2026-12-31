@@ -3,15 +3,13 @@ namespace monacula.lsp_run
 
 /// Messages that the app has not taken yet may hold so many bytes. Then nothing more is read, and the server has to wait.
 const HELD: u64 = 16_777_216
-/// A server that does not read what it is told is stopped when so much waits for it.
-const WAITING: u64 = 67_108_864
 /// What it says at the side: the last bytes of it.
 const TAIL: u64 = 4096
 
 /// What the thread has for the app.
-struct Got { messages: Vec<monacula.lsp.Message> = [], bytes: u64 = 0, tail: Vec<u8> = [], over: Option<str> = .None }
+struct Got { messages: Vec<monacula.lsp.Message> = [], bytes: u64 = 0, tail: Vec<u8> = [], over: Option<str> = .None, behind: bool = false }
 
-struct Work { path: str, args: Vec<str>, folder: str, env: Vec<str>, longest: u64, out: std.sync.Channel<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>> }
+struct Work { path: str, args: Vec<str>, folder: str, env: Vec<str>, options: Options, out: std.sync.Channel<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>> }
 
 /// While something happens the thread looks for bytes all the time and each millisecond at what is to be sent.
 /// Else it waits for something to send, and looks for bytes 50 times a second: Blood has no wait for both.
@@ -20,12 +18,12 @@ priv const SHORT: u64 = 1_000_000
 priv const LONG: u64 = 20_000_000
 
 fn work(move w: Work) needs { std.sys.Process } {
-    let Work { path, args, folder, env, longest, out, got } = move w
+    let Work { path, args, folder, env, options, out, got } = move w
     let cmd = std.sys.command(path)
     cmd.args = move args
     cmd.cwd = move folder
     cmd.env = .Some(move env)
-    let why = try { talk(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?, longest, out, got) } catch { std.sys.IoError { kind, .. } => "cannot start: ${std.sys.IoKind.message(kind)}" }
+    let why = try { talk(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?, options, out, got) } catch { std.sys.IoError { kind, .. } => "cannot start: ${std.sys.IoKind.message(kind)}" }
     std.sync.Shared.with_mutex(got) { mut g => g.over = .Some(why.clone()) }
     std.sync.Channel.close(out)
     std.sync.Channel.release(move out)
@@ -40,14 +38,16 @@ priv fn read_some(mut c: std.sys.IoChild, mut b: std.bytes.Bytes, side: bool, ns
 }
 
 /// Until the server ends, breaks the rules or the app lets go of it. Gives the reason, empty for the last.
-priv fn talk(move child: std.sys.IoChild, longest: u64, out: std.sync.Channel<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>>) -> str needs { std.sys.Process } {
+priv fn talk(move child: std.sys.IoChild, options: Options, out: std.sync.Channel<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>>) -> str needs { std.sys.Process } {
     let c = move child
     let f = monacula.lsp.Frames.new()
-    f.longest = longest
+    f.longest = options.longest
     let b = std.bytes.Bytes.new()
     let (wait, sent): (Vec<u8>, u64) = ([], 0)
     let active = std.perf.now_ns()
     let (side, full) = (true, false)
+    // Since when too much waits for the server.
+    let behind: Option<u64> = .None
     let why = loop {
         let now = std.perf.now_ns()
         let idle = sent == wait.len() && now > active + AWAKE
@@ -55,13 +55,16 @@ priv fn talk(move child: std.sys.IoChild, longest: u64, out: std.sync.Channel<Ve
             .Ok(more) => { active = now; if sent == wait.len() { wait = more; sent = 0 } else { wait.push_bytes(more) } }
             .Err(e) => if e == .Closed { break "" }
         }
-        if wait.len() - sent > WAITING { break "it does not read what it is told" }
         if sent < wait.len() {
             let n = c.write_some(wait.view_of()[sent..wait.len()]) catch { std.sys.IoError { kind, .. } => if kind is .WouldBlock { 0 } else { std.u64.MAX } }
             if n == std.u64.MAX { break ending(mut c) }
             sent += n
             if sent == wait.len() { wait = []; sent = 0 }
         }
+        let late = wait.len() - sent > options.most_waiting
+        if late != behind.is_some() { std.sync.Shared.with_mutex(got) { mut g => g.behind = late } }
+        behind = if late { .Some(behind ?? now) } else { .None }
+        if behind is .Some(from) && now >= from.saturating_add(options.read_patience) { break "it does not read what it is told" }
         while side {
             match read_some(mut c, mut b, true, 0) {
                 .Bytes => std.sync.Shared.with_mutex(got) { mut g => keep_tail(mut g.tail, b.view_of()) }
@@ -84,8 +87,8 @@ priv fn talk(move child: std.sys.IoChild, longest: u64, out: std.sync.Channel<Ve
             match x {
                 .Body(body) => {
                     let m = monacula.lsp.read(body)
-                    let size = body.len()
-                    std.sync.Shared.with_mutex(got) { mut g => g.bytes += size + 64; g.messages.push(move m) }
+                    let size = m.weight(body.len())
+                    std.sync.Shared.with_mutex(got) { mut g => g.bytes += size; g.messages.push(move m) }
                 }
                 .TooLong(n) => std.sync.Shared.with_mutex(got) { mut g => g.messages.push(.Said { level: .Warning, text: "a message of $n bytes was passed over", log: true }) }
                 .Broken => broken = true

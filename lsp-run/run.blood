@@ -24,6 +24,9 @@ pub struct Options {
     /// After so many ends in a row it stays ended. The first wait is a second, each next one twice as long.
     pub most_fails: u64 = 5
     pub first_wait: u64 = 1_000_000_000
+    /// When more bytes than this wait for the server it gets nothing new, and if that lasts longer than `read_patience` it is stopped.
+    pub most_waiting: u64 = 67_108_864
+    pub read_patience: u64 = 10_000_000_000
 }
 
 @derive(Eq)
@@ -39,13 +42,13 @@ priv const STEADY: u64 = 60_000_000_000
 /// Starts with the first `turn`.
 pub fn Server.new(move spec: Spec, options: Options, now: u64) -> Server { Server { spec: move spec, options, again: .Some(now) } }
 
-priv fn Spec.launch(s: Spec, longest: u64) -> Option<Line> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+priv fn Spec.launch(s: Spec, options: Options) -> Option<Line> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let .Some(path) = s.found() else { return .None }
     let out = std.sync.Channel.unbounded<Vec<u8>>()
     let sink = out.sink()
     let got = std.sync.Shared.new_mutex(Got {})
     let mine = got.share()
-    let job = Work { path, args: s.args.clone(), folder: s.folder.clone(), env: s.env(), longest, out: move out, got: move got }
+    let job = Work { path, args: s.args.clone(), folder: s.folder.clone(), env: s.env(), options, out: move out, got: move got }
     match move std.sys.Thread.spawn(move job, std.sys.Thread.Options { stack_bytes: .Some(8_388_608) }, { move w => work(move w) }) {
         .Ok(thread) => .Some(Line { out: move sink, got: move mine, thread: move thread })
         .Err(e) => {
@@ -78,27 +81,29 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
         s.again = .None
         if s.since > 0 { c.restart(now) }
         s.since = std.num.max(now, 1)
-        let next = s.spec.launch(s.options.longest)
+        let next = s.spec.launch(s.options)
         match std.mem.replace(mut s.line, move next) { .Some(l) => l.close(), .None => () }
-        if s.line is .None { c.ended(); return .Ended { why: "there is no program ${s.spec.program}", tail: "", again: false } }
+        if s.line is .None { c.ended(); return .Ended { why: s.spec.missing(), tail: "", again: false } }
     }
     let over: Option<str> = .None
     let heard = std.mem.take(mut s.heard)
     match s.line {
         .Some(l) => {
-            let bytes = c.take_out()
-            if bytes.len() > 0 { let _ = l.out.send(move bytes) }
+            let behind = false
             std.sync.Shared.with_mutex(l.got) { mut g =>
+                behind = g.behind
                 if heard.is_empty() { heard = std.mem.take(mut g.messages); heard.reverse(); g.bytes = 0 }
                 if heard.is_empty() && g.over is .Some(why) { over = .Some(why.clone()) }
             }
+            let bytes = if behind { [] } else { c.take_out() }
+            if bytes.len() > 0 { let _ = l.out.send(move bytes) }
         }
         .None => return .Fine
     }
     for _ in 0..SOME { let .Some(m) = heard.try_pop() else { break }; c.hear(move m) }
     s.heard = move heard
-    let alive = c.tick(now)
-    let why = if over is .Some(w) { w.clone() } else if !alive { "it does not answer" } else { return .Fine }
+    let useless = c.tick(now)
+    let .Some(why) = (if over.is_some() { move over } else { move useless }) else { return .Fine }
     let tail = s.hang_up()
     s.heard = []
     let asked = c.state() == .Stopping

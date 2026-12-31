@@ -1,18 +1,37 @@
 /// The window of the file with a server, and its picture. The server stays beside the loop: it must be closed.
 namespace monacula.demo
 
+priv const MARKS: [str; 7] = ["package.json", "tsconfig.json", "package.blood", "workspace.blood", "Cargo.toml", "go.mod", "pyproject.toml"]
+
+/// The root of the project that a file is in: the nearest folder with `.git`, else the highest one with another mark, else the folder of the file. Looks below the home of the user only.
+fn project_of(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let first = std.path.parent(path) ?? ""
+    let home = std.sys.Fs.resolve(std.sys.home_dir() ?? "") catch { _ => "" }
+    let (dir, best) = (first.clone(), first.clone())
+    while !std.path.is_under_in(std.path.host_flavor(), "$home/x", dir) {
+        if is_there("$dir/.git") { return dir }
+        if std.slice.any(MARKS, { m => is_there("$dir/$m") }) { best = dir.clone() }
+        let up = std.path.parent(dir) ?? ""
+        if up.len() >= dir.len() { break }
+        dir = move up
+    }
+    best
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
 /// `line`: the program and its arguments, as the user typed them. Nothing in the folder of the file can change what runs.
-priv fn server_of(line: str, path: str) -> monacula.lsp_run.Server {
+priv fn server_of(line: str, path: str) -> monacula.lsp_run.Server needs { std.sys.Env, std.sys.Fs } {
     let words: Vec<str> = []
     for w in std.text.split(line, " ") { if !w.is_empty() { words.push(w.clone()) } }
     let program = if words.is_empty() { "" } else { words[0].clone() }
-    monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program, args: words.slice(std.num.min(1, words.len()), words.len()), folder: std.path.parent(path) ?? "" }, monacula.lsp_run.Options {}, std.perf.now_ns())
+    monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program, args: words.slice(std.num.min(1, words.len()), words.len()), folder: project_of(path) }, monacula.lsp_run.Options {}, std.perf.now_ns())
 }
 
 /// One turn for the server. True when something new is to be drawn.
 fn Tools.listen(mut s: Tools, mut server: monacula.lsp_run.Server, now: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
     let ended = false
-    if server.turn(mut s.client, now) is .Ended { why, again, .. } { s.status = "$why${if again { ", it starts again" } else { "" }}"; ended = true }
+    if server.turn(mut s.client, now) is .Ended { why, again, .. } { s.status = "$why${if again { ", it starts again" } else { "" }}"; s.close_list(); s.close_box(); ended = true }
     s.heed_server(now) || ended
 }
 

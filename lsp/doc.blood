@@ -1,0 +1,77 @@
+/// One open text: what the server was told of it, and what the server finds wrong in it.
+namespace monacula.lsp
+
+struct Doc {
+    id: u64
+    uri: str
+    lang: str
+    told: bool = false
+    /// The number that the next question had when the server was last told of a change.
+    told_at: u64 = 0
+    /// It is no UTF-8, has a lone CR or is too long. A later change can repair that.
+    unfit: bool = false
+    version: i64 = 0
+    known: Known = Known {}
+    pending: Option<monacula.text.Change> = .None
+    changed_at: u64 = 0
+    /// The last list of the server, the bytes of those that have their place, and all changes since, as one.
+    problems: Vec<Problem> = []
+    places: Vec<monacula.text.Range> = []
+    since: Option<monacula.text.Change> = .None
+    notes: Vec<monacula.notes.Note> = []
+    /// Not all have their place yet.
+    fresh: bool = false
+    /// The app shows notes of this text.
+    shown: bool = false
+}
+
+fn Doc.forget(mut d: Doc) { d.problems = []; d.places = []; d.notes = []; d.since = .None; d.fresh = false }
+
+fn Doc.blame(mut d: Doc, move list: Vec<Problem>) { d.forget(); d.problems = move list; d.fresh = true }
+
+fn Doc.changed(mut d: Doc, x: monacula.text.Change, now: u64) {
+    d.pending = .Some(joined(d.pending, x))
+    d.changed_at = now
+    if d.fresh { d.forget() } else if d.problems.len() > 0 { d.since = .Some(joined(d.since, x)) }
+}
+
+priv fn joined(was: Option<monacula.text.Change>, x: monacula.text.Change) -> monacula.text.Change { match was { .Some(w) => cover(w, x), .None => x } }
+
+/// So many notes are placed in one call: it takes about a millisecond.
+priv const PLACED: u64 = 1000
+
+/// Places some of the problems. True when that was the last one.
+fn Doc.place(mut d: Doc, t: monacula.text.Text, u: Units) -> bool {
+    let end = std.num.min(d.places.len() + PLACED, d.problems.len())
+    for k in d.places.len()..end {
+        let p = d.problems[k]
+        let at = u.range(t, p.at)
+        d.places.push(at)
+        d.notes.push(monacula.notes.Note { at, level: p.level, message: p.message.clone(), code: p.code.clone() })
+    }
+    d.fresh = end < d.problems.len()
+    !d.fresh
+}
+
+/// More are not sent with a question.
+priv const SENT: u64 = 100
+
+/// The problems that touch `at`, as the server wrote them, but with their places of now. Those in a part that was changed since are left out.
+fn Doc.problems_at(d: Doc, t: monacula.text.Text, u: Units, at: monacula.text.Range) -> str {
+    let out: Vec<str> = []
+    for k in 0..d.places.len() {
+        let .Some(r) = moved(d.places[k], d.since) else { continue }
+        if r.to < at.from || r.from > at.to { continue }
+        out.push("{\"range\":${span_json(u.span(t, r))}${d.problems[k].rest}}")
+        if out.len() == SENT { break }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+@overflow(wrap)
+priv fn moved(r: monacula.text.Range, since: Option<monacula.text.Change>) -> Option<monacula.text.Range> {
+    let .Some(x) = since else { return .Some(r) }
+    if r.to <= x.from { return .Some(r) }
+    if r.from < x.old_to { return .None }
+    .Some(monacula.text.Range { from: r.from - x.old_to + x.new_to, to: r.to - x.old_to + x.new_to })
+}

@@ -1,18 +1,23 @@
 /// Which program runs. Only one that the app names: an opened folder can hold a program with the name of a server.
 namespace monacula.lsp_run
 
-/// `program`: a full path, or a bare name that is looked up in `PATH`. `folder`: the project, where the server starts.
+/// `program`: a full path, or a bare name that is looked up in `PATH`. `folder`: the root of the project, where the server starts. No program in it is started by a bare name.
 @derive(Eq)
 pub struct Spec { pub program: str, pub args: Vec<str> = [], pub folder: str = "" }
 
-/// Folders of a `PATH` outside of the project, also behind a link.
-priv fn trusted(dirs: str, folder: str) -> Vec<str> needs { std.sys.Fs } {
-    let f = std.path.host_flavor()
-    let home = real(folder)
+/// Folders of a `PATH` outside of the project, also behind a link. A folder that holds the home of the user is no project: the user's own programs are in it.
+priv fn trusted(dirs: str, folder: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let root = real(folder)
+    let project = !folder.is_empty() && !(std.sys.home_dir() is .Some(home) && holds(root, home))
     let out: Vec<str> = []
-    for d in std.path.split_paths_in(f, dirs) { if std.path.is_abs_in(f, d) && (folder.is_empty() || !std.path.is_under_in(f, real(d), home)) { out.push(d.clone()) } }
+    for d in absolute(dirs) { if !project || !holds(root, d) { out.push(d.clone()) } }
     out
 }
+
+priv fn absolute(dirs: str) -> Vec<str> { let f = std.path.host_flavor(); std.path.split_paths_in(f, dirs).filter() { d => std.path.is_abs_in(f, d) } }
+
+/// Is `path` this folder, or in it? `dir` is a real path.
+priv fn holds(dir: str, path: str) -> bool needs { std.sys.Fs } { std.path.is_under_in(std.path.host_flavor(), "${real(path)}/x", dir) }
 
 /// One that is not there has no links.
 priv fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => std.path.normalize_in(std.path.host_flavor(), path) } }
@@ -22,7 +27,17 @@ fn Spec.found(s: Spec) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let f = std.path.host_flavor()
     if std.path.is_abs_in(f, s.program) { return std.sys.which(s.program, .BinaryOnly) }
     if s.program.is_empty() || std.slice.any(std.bytes.of_str(s.program).view_of(), { b => std.path.is_sep_in(f, b) || b == ':' }) { return .None }
-    for dir in trusted(std.sys.Env.var("PATH") ?? "", s.folder) {
+    s.found_in(trusted(std.sys.Env.var("PATH") ?? "", s.folder))
+}
+
+/// Why `found` gives none.
+fn Spec.missing(s: Spec) -> str needs { std.sys.Env, std.sys.Fs } {
+    if s.found_in(absolute(std.sys.Env.var("PATH") ?? "")) is .Some(p) { "$p is not started: it lies in the opened folder" } else { "there is no program ${s.program}" }
+}
+
+priv fn Spec.found_in(s: Spec, dirs: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let f = std.path.host_flavor()
+    for dir in dirs {
         let path = std.path.join_in(f, dir, s.program)
         if std.sys.which(path, .BinaryOnly) is .Some(p) { return .Some(p) }
         if f == .Windows && std.sys.which("$path.exe", .BinaryOnly) is .Some(p) { return .Some(p) }
