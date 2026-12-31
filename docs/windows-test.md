@@ -80,7 +80,7 @@ $one = Get-Content queue.ts; 1..2000 | ForEach-Object { $one } | Set-Content big
 .\monacula-demo.exe --diff queue-old.ts queue.ts
 ```
 
-25. Red lines are gone, green lines are new. Ctrl and D puts them side by side, and back.
+25. Red lines are gone, green lines are new. Ctrl and D changes between one column and side by side.
 26. Alt and Down goes to the next change. A click on a grey bar opens the lines hidden there.
 
 **Chinese, Japanese, Korean**
