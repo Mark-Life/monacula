@@ -30,7 +30,7 @@ text() { sed -i.old "s/$2/$3/" "$work/$1/main.blood"; rm "$work/$1/main.blood.ol
 for what in "$@"; do case $what in
     readme)
         rm -rf "${work:?}/readme"; mkdir -p "$work/readme"
-        block 1 | sed "s/branch: \"main\"/$at/" >"$work/readme/package.blood"
+        block 1 | sed -E "s/(branch|tag|rev): \"[^\"]*\"/$at/" >"$work/readme/package.blood"
         block 2 >"$work/readme/main.blood"
         build readme ;;
     listed) copy show listed; more listed 'languages themes lsp diff'; build listed ;;

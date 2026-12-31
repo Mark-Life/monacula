@@ -1,0 +1,92 @@
+/// Find and replace in one text. The words are typed into fields of `ui`.
+namespace monacula.app
+
+/// Bytes of one step of the search: about 0.2 milliseconds.
+const LOOKED: u64 = 1_048_576
+
+pub struct Search {
+    pub open: bool = false
+    pub find: monacula.find.Find = monacula.find.Find.new()
+    pub with: str = ""
+    /// None, or the replacement of all hits, which is made ready in steps.
+    priv all: Vec<monacula.find.Replacing> = []
+}
+
+pub fn Search.query(s: Search) -> monacula.find.Query { let q = s.find.query(); monacula.find.Query { text: q.text.clone(), same_case: q.same_case, whole_words: q.whole_words, regex: q.regex } }
+
+priv fn Search.swap(s: Search) -> monacula.find.Swap { monacula.find.Swap { with: s.with.clone(), groups: s.find.query().regex, keep_case: !s.find.query().same_case } }
+
+/// Looks for what is selected, if that is in one line.
+fn Doc.open_search(mut d: Doc) {
+    d.search.open = true
+    let words = d.pane.selected(d.code)
+    if words.is_empty() || words.len() > 200 || words.contains("\n") { return }
+    let q = d.search.query()
+    q.text = move words
+    d.look_for(move q)
+}
+
+fn Doc.close_search(mut d: Doc) {
+    d.search.open = false
+    d.search.all = []
+    let q = d.search.query()
+    q.text = ""
+    d.look_for(move q)
+}
+
+fn Doc.look_for(mut d: Doc, move q: monacula.find.Query) { if d.search.find.set(d.code.text(), move q) { d.search.find.go(d.pane.select.from, false) } }
+
+fn Doc.go_on(mut d: Doc, back: bool) { d.search.find.go(if back { d.pane.select.from } else { d.pane.select.from + 1 }, back) }
+
+/// How many there are, and which one is selected.
+fn Doc.found(d: Doc) -> str {
+    let f = d.search.find
+    if !f.error().is_empty() { return f.error().to_owned() }
+    if !f.is_on() { return "" }
+    if f.count() == 0 { return if f.is_done() { "Not found" } else { "Looking" } }
+    let all = "${f.count()}${if f.is_done() { "" } else { " so far" }}"
+    if f.number(d.pane.select.from) is .Some(n) { "${n + 1} of $all" } else { all }
+}
+
+/// The hit that is selected. If none is, the next one gets selected first.
+fn Doc.swap_one(mut d: Doc, look: monacula.view.Look, now: u64) {
+    let at = d.pane.select
+    if d.search.find.number(at.from) is .Some(_) && at.from < at.to && d.search.find.replacement(d.code.text(), at, d.search.swap()) is .Some(new) {
+        let r = d.editor.replace(mut d.code, mut d.pane, look, [monacula.text.Cut { at, from: 0, to: new.len() }], new.clone())
+        let _ = d.told(r, now)
+        d.search.find.go(d.pane.select.to, false)
+    } else { d.go_on(false) }
+}
+
+fn Doc.start_all(mut d: Doc) { if d.search.find.is_on() { d.search.all = [d.search.find.replacing(d.search.swap(), [])] } }
+
+priv fn Doc.swap_all(mut d: Doc, look: monacula.view.Look, now: u64) -> bool {
+    if d.search.all.is_empty() { return true }
+    if !d.search.all[0].work(mut d.search.find, d.code.text(), LOOKED) { return false }
+    let .Some(x) = d.search.all.try_pop() else { return true }
+    let n = x.cuts.len()
+    let r = d.editor.replace(mut d.code, mut d.pane, look, move x.cuts, move x.bytes)
+    let _ = d.told(r, now)
+    d.note = "$n replaced"
+    false
+}
+
+/// One step. Shows the hit that was asked for as soon as it is known. True when nothing is left.
+fn Doc.hunt(mut d: Doc, look: monacula.view.Look, now: u64) -> bool {
+    let swapped = d.swap_all(look, now)
+    if !d.search.find.is_on() {
+        d.pane.set_marks([])
+        return swapped
+    }
+    let seen = d.pane.seen_bytes(d.code, look)
+    let done = d.search.find.work(d.code.text(), seen, LOOKED)
+    if d.search.find.take() is .Hit { at, .. } {
+        d.pane.show_range(d.code, look, at)
+        seen = d.pane.seen_bytes(d.code, look)
+    }
+    let here = d.pane.select
+    let marks: Vec<monacula.view.Mark> = []
+    for r in seen { for h in d.search.find.hits(r) { marks.push(monacula.view.Mark { at: h, here: h == here }) } }
+    d.pane.set_marks(move marks)
+    done && swapped
+}

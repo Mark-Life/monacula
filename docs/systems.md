@@ -1,6 +1,8 @@
 # Systems
 
-Early. Typing, selection, mouse and clipboard work on four systems:
+Early. Typing, selection, mouse and clipboard work on four systems. This table is about the demo and the packages in it.
+
+The packages `window` and `diff-window`, the examples and the five-minute start have run only on Linux x86-64, in a window under X11 without a graphics card. On macOS and Windows nobody has tried them yet: the free strip at the top for the buttons of macOS is a guess.
 
 | System | State | Missing |
 |---|---|---|

@@ -7,7 +7,7 @@ A text is stored once, and whole, streamed and edited text get equal colors. A y
 
 ## Five-minute start
 
-You need Blood 0.0.28 and Clang 16 or newer. [Linux](docs/demo.md#linux) and [Windows](docs/demo.md#windows) need a bit more for a window. In a new folder make two files.
+You need Blood 0.0.28 and Clang 16 or newer. For a window, [Linux](docs/demo.md#linux) needs four commands before, and [Windows](docs/demo.md#windows) its SDK. In a new folder make two files.
 
 `package.blood`:
 
@@ -97,7 +97,7 @@ Not for use as packages: `demo` has all parts in one program ([how](docs/demo.md
 
 ## Limits
 
-- Daily work is done on macOS, arm64. Linux, Windows and Chrome are checked by scripts, without a real screen: [what works where](docs/systems.md).
+- Daily work is done on macOS, arm64. Linux, Windows and Chrome are checked by scripts, without a real screen. The start above, `window`, `diff-window` and the examples have run only on Linux so far: [what works where](docs/systems.md).
 - Only Blood 0.0.28 is tried. Names may still change before 1.0: see the [changelog](CHANGELOG.md).
 - `monacula.window` opens one window. In a browser, or in a loop of your own, use `view` and `editor` directly, as the demo does.
 - 40 languages are in the core, 152 more in `languages`. All others show as plain text.

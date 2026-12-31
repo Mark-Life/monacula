@@ -78,12 +78,13 @@ Mouse: a click on a fold opens all of it, on its arrows 20 lines. A click on a h
 A window needs these packages of the system (names of Ubuntu 24.04), a driver for Vulkan, and wgpu-native v29:
 
 ```sh
-sudo apt install clang-19 lld-19 libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
-sudo sh tools/wgpu.sh        # wgpu-native v29 into /usr/local
+sudo apt install clang-19 lld-19 curl unzip libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers
+curl -fsSLO https://raw.githubusercontent.com/Mark-Life/monacula/main/tools/wgpu.sh
+sudo sh wgpu.sh              # wgpu-native v29 into /usr/local. In this repo: tools/wgpu.sh
 export BLOOD_CC=clang-19
 ```
 
-Without them a program with a window still builds, but it opens none and ends with 2. Blood takes headers only from the usual folders of the system ([issue](https://github.com/anomalyco/blood/issues/2922)): the script is [tools/wgpu.sh](../tools/wgpu.sh). Chinese, Japanese and Korean need the font Noto Sans Mono CJK.
+Without them a program with a window still builds, but it opens none and ends with 2. Blood takes headers only from the usual folders of the system ([issue](https://github.com/anomalyco/blood/issues/2922)): the script is [tools/wgpu.sh](../tools/wgpu.sh), for x86-64 only. Chinese, Japanese and Korean need the font Noto Sans Mono CJK.
 
 ```sh
 sh tools/window.sh .deps/demo    # keys, mouse, wheel and clipboard, in an X server of its own without a screen

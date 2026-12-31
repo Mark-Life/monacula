@@ -10,6 +10,7 @@ pub shareable extern service Refresh {
     fn every() -> u64 = "refresh_every";
     fn sleep(until: u64) = "refresh_sleep";
     fn work() -> u64 = "refresh_work";
+    fn wait(ms: u64, windows: u64) -> u64 = "idle_wait";
 }
 
 /// What the loop knows of the screen. Times are nanoseconds of the host clock.
@@ -23,7 +24,13 @@ pub service Screen {
     /// CPU time of this thread. Waiting is not in it.
     fn work() -> u64
     fn sleep(until: u64) -> ()
+    /// Until something comes for one of so many windows, or the time is over.
+    fn idle(ms: u64, windows: u64) -> Came
 }
+
+/// What `Screen.idle` waited for.
+@derive(Copy, Eq)
+pub enum Came { Something, Nothing, Unknown }
 
 /// The real screen.
 pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
@@ -33,6 +40,7 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
     fn every() -> u64 { Refresh.every() }
     fn work() -> u64 { Refresh.work() }
     fn sleep(until: u64) -> () { Refresh.sleep(until) }
+    fn idle(ms: u64, windows: u64) -> Came { match Refresh.wait(ms, windows) { 1 => .Something, 0 => .Nothing, _ => .Unknown } }
 }
 
 /// Holds a frame back until the screen can show it, so that a key is seen soon.
@@ -43,7 +51,21 @@ pub struct Pace {
     priv read: u64 = 0
     /// Until then it does not wait: the window changed size a moment ago. `ui` hands such a frame over together with the window, at another time.
     priv resizing: u64 = 0
+    /// The app wants a turn after so many nanoseconds, also when nothing comes.
+    pub due: u64 = LONGEST
+    /// Something was drawn or told since the last look for input.
+    priv busy: bool = true
+    /// The first timer of the last turn, and the last time that something came which was no timer.
+    priv timer: u64 = 0
+    priv lively: u64 = 0
+    /// So many times in a row something came of which `ui` knew nothing.
+    priv false_calls: u64 = 0
 }
+
+/// `due` when the app wants no turn by itself: it still gets one each second.
+pub const LONGEST: u64 = 1_000_000_000
+/// On Linux `ui` repeats a held key by itself, but only while it looks. So it goes on looking for so long after a key.
+priv const HELD: u64 = 1_000_000_000
 
 /// With `off` it draws as `ui` does.
 pub fn Pace.new(off: bool = false) -> Pace { Pace { off } }
@@ -69,6 +91,31 @@ fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
     if now < p.resizing { return }
     let taken = Screen.after(now + ahead(every))
     if taken != 0 { Screen.sleep(next_start(now, Screen.work() - p.read, taken, every)) }
+}
+
+/// `ui` 0.0.28 looks for input each 16 ms when there is more than one window, or none. This waits first, until there is some.
+/// Only after a turn in which nothing happened: so all that `ui` has kept for later is done.
+/// An app with several windows has to use `Cmds.after` or `due`: this does not know about `Shell.every`, `Shell.at` and `Shell.fd`.
+fn Pace.idle<Id: std.Copy + std.Eq, Msg>(mut p: Pace, mut r: ui.app.Runner<Id, Msg>) needs { Screen } {
+    let (now, count) = (Screen.now(), r.open_count())
+    if p.busy && (p.timer == 0 || now < p.timer) { p.lively = now }
+    let quiet = !p.busy
+    if p.busy { p.false_calls = 0 }
+    p.busy = false
+    let left = std.num.min(p.due, LONGEST)
+    r.set_idle_wait_ms(std.num.max(left / 1_000_000, 1))
+    if count == 1 { return }
+    p.timer = now + left
+    for i in 0..count {
+        if move r.take_slot(i) is .Some(w) {
+            defer r.restore_slot(i, move w)
+            if w.session.has_work() || w.session.scene.wants_frame_now() || w.sh.has_pending_submit() { quiet = false }
+            if w.session.scene.next_deadline_ns() is .Some(at) { p.timer = std.num.min(p.timer, at) }
+        }
+    }
+    let ms = p.timer.saturating_sub(now) / 1_000_000
+    if p.off || !quiet || ms <= 16 || p.false_calls > 3 || (std.os.target_os() == 0 && now < p.lively + HELD) { p.false_calls = p.false_calls.saturating_sub(1); return }
+    if Screen.idle(ms, count) == .Something { p.false_calls += 2 }
 }
 
 /// See `ui.app.Runner.next`.
@@ -130,11 +177,13 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 }
                 p.rest(r.window_handle(id))
                 r.reconcile_wakes()
+                p.idle(mut r)
                 r.begin_post_route()
                 pump = r.poll_and_begin_route()
                 p.read = Screen.work()
             }
             .Draw { slot } => {
+                p.busy = true
                 let name = r.slot_id(slot)
                 let leased = r.take_slot(slot)
                 if move leased is .Some(w) {
@@ -144,11 +193,13 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 pump = r.after_draw()
             }
             .On { slot, msg } => {
+                p.busy = true
                 let sink = r.begin_on_any(slot)
                 update(mut state, move msg, mut sink)
                 pump = r.end_on_any(slot, move sink)
             }
             .ShellChange { slot, info } => {
+                p.busy = true
                 p.resized()
                 probe = slot
                 seen = info

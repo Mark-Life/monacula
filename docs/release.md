@@ -17,7 +17,11 @@ All must end without an error. `Windows` under Actions must be green for the sam
 
 ## Release
 
-Only the owner does this. With the version in all `package.blood` files and at the top of [CHANGELOG.md](../CHANGELOG.md), where "Not released yet" becomes the date:
+Only the owner does this. First a commit on `main`: the version in all `package.blood` files and at the top of [CHANGELOG.md](../CHANGELOG.md), where "Not released yet" becomes the date. Under the first block of the README, this line:
+
+> For a release put `tag: "v0.1.0"` in place of each `branch: "main"`, and read the README of that tag.
+
+Then:
 
 ```sh
 git switch main && git pull
@@ -27,7 +31,7 @@ sh tools/outside.sh v0.1.0        # the same check with the tag
 gh release create v0.1.0 --verify-tag --title "Monacula 0.1.0" --notes-file CHANGELOG.md
 ```
 
-In the README, `branch: "main"` becomes `tag: "v0.1.0"`. A tag that is out is never moved: a mistake gets a new version.
+The README itself keeps `branch: "main"`: its program and its packages are then always of the same commit, and the checks build them at the commit under test. A tag that is out is never moved: a mistake gets a new version.
 
 ## For those who use it
 
@@ -35,6 +39,7 @@ In the README, `branch: "main"` becomes `tag: "v0.1.0"`. A tag that is out is ne
 blood pkg add github:Mark-Life/monacula@v0.1.0 --path=rich --name=monacula.rich
 ```
 
-This writes the package and its address into `package.blood`. A package that opens a window also needs `--allow-ffi`: `view`, `host`, `window`, `diff-view`, `diff-window`, `hints`, `rich-copy`. Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
+This writes the package and its address into `package.blood`. @@
+Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
 
 Each package brings its own `LICENSE`. `colors`, `languages` and `themes` hold work of others: they bring `NOTICE` and `licenses/` too. Whoever hands on a program with them hands on these files as well.

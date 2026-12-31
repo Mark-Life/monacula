@@ -34,6 +34,8 @@ look.cell = window.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.
 
 `cell` is the width of one character. Measure it again after each change of the font or its size, or letters and caret drift apart. Without fonts of their own, bold and slanted text look like plain text. The demo does both: `faces` and `with_faces` in [host/fonts.blood](../../host/fonts.blood).
 
+`monacula.window` does this for you, with the fonts for code of the system: there `Page` and `Changes` set the faces and `cell` themselves, and yours are lost. For your own fonts use `view` directly, as the demo does.
+
 The other parts keep their colors when you change the ground. For a very different ground start with `Theme.plain(name, dark, ground, text)`, which mixes them from your two colors.
 
 Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.

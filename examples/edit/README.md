@@ -18,7 +18,7 @@ The whole program: [main.blood](main.blood). To open and save files without dama
 | `placed` | At the start and when the size changes | Makes the message `Placed`: `Page.put` gets the place |
 | `draw` | Each frame | `Page.draw`: its events become the message `At` |
 | `on` | For each message | `Page.on` gives the changes |
-| `turn` | After the events of a moment | `Page.turn`: clipboard, caret, input methods. It gives the changes of a paste, and when it must be called again |
+| `turn` | After the events of a moment | `Page.turn`: clipboard, caret, input methods. It gives the changes of a paste and of what was typed right after it, and when it must be called again |
 
 A blocking call in one of them stops the window. Do long work in a thread.
 

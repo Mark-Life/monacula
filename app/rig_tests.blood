@@ -1,0 +1,57 @@
+/// What the tests share: an app without windows on a real disk.
+namespace monacula.app
+
+const TEXT: str = "const a = 1\nconst b = 2\n"
+
+layer MayWrite: Rights {
+    fn may_write(_path: str) -> bool { true }
+    fn leave_within(_ms: u64) -> () { () }
+}
+
+fn text_of(d: Doc) -> str { d.bytes().to_str() ?? "" }
+
+fn put_file(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(path, std.bytes.of_str(text)) }
+
+fn file_of(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(std.sys.Fs.read(path) catch { _ => b"no such file".to_vec() }) }
+
+fn step_on(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { on(mut s, move m, mut cmds); move cmds }
+
+fn does(mut s: State, move m: Msg) { let _ = step_on(mut s, move m, ui.Cmds.new<Msg>()) }
+
+fn kind(mut s: State, id: u64, words: str) { does(mut s, .At(id, .Type(words.clone()))) }
+
+fn show(s: State, mut v: ui.View<Msg>) { draw(s.front, s, mut v) }
+
+/// The loop without windows: one turn. Panels of the system are not there.
+fn turn(mut s: State, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    let now = std.perf.now_ns()
+    let _ = s.keep(mut x, now)
+    std.mem.take(mut s.todo).drain_with() { move t => if t is .Save { id, path, over } { s.start_save(x, id, path, over, now) } }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+/// Turns until it is so, for at most ten seconds.
+fn until(mut s: State, mut x: Store, ok: |State| -> bool) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    for _ in 0..5000 { turn(mut s, mut x); if ok(s) { return true } }
+    false
+}
+
+fn start(files: [str], drafts: str) -> (State, Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+    let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+    let _ = s.open_all(mut x, files.to_vec(), std.u64.MAX)
+    if s.waiting { let _ = s.put(Doc.blank()) }
+    x.start(drafts)
+    let _ = until(mut s, mut x, { s => s.docs.all({ d => d.guard.len() > 0 }) })
+    (move s, move x)
+}
+
+/// Quits, and waits until it may.
+fn quit(mut s: State, move x: Store) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    does(mut s, .Quit)
+    let ok = until(mut s, mut x, { s => s.done || s.quitting is .None })
+    s.shut(move x)
+    ok && s.done
+}
+
+/// The words of the strip above the text.
+fn said(d: Doc) -> str { match d.news() { .Some(b) => b.title.clone(), .None => "" } }

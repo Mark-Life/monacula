@@ -270,7 +270,16 @@ Where the time goes, small file, first run:
 - Most of the time is AppKit's own: 59 of the 149 ms are between `main` and "AppKit is ready".
 - What helped: a flush after the window is ordered to the front (`open`: 726 to 239 ms, medians of 12), and one frame less before it (the program itself: 176 to 142 ms, medians of 12).
 
-**Left alone,** in 6 s: 0.04 to 0.22 s of CPU with one window, 0.18 to 0.56 s with two. So two open windows take 3 to 9% of a core all the time, as `ui.app.Runner` then looks for events each 16 ms.
+**Left alone,** the caret does not blink any more, CPU time in 15 s:
+
+| Windows | Before saving came | Now |
+|---|---:|---:|
+| 1 | 10 ms | 10 ms |
+| 2 | 430 and 440 ms | 20 and 20 ms |
+
+The app waits for the system itself now, where `ui.app.Runner` looks for events each 16 ms. In the first minute after a key the caret blinks: 120 ms with one window, 180 to 190 ms with two, before 110 to 120 and 450 to 570 ms.
+
+The start did not change with saving, old and new in turns, two rounds of 6 each, medians: the program itself 149 and 156 ms before, 152 and 146 now; through `open` 218 and 216 before, 231 and 216 now; a second file 102 and 98 before, 104 and 95 now.
 
 How to run it: [app/README](../app/README.md#how-long-the-start-takes).
 

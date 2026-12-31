@@ -1,0 +1,223 @@
+/// Save, drafts and changes from outside, on a real disk.
+namespace monacula.app
+
+test "type, save, and the file has just these bytes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, w) = (t.join("a.ts")?, t.join("w.txt")?)
+        put_file(a, TEXT)
+        put_file(w, "one\r\ntwo\r\n")
+        let (s, x) = start([a.clone(), w.clone()], t.join("drafts")?)
+        let whole = std.sys.Fs.resolve(a) catch { _ => a.clone() }
+        let id = s.shows(whole) ?? 0
+        assert s.docs.len() == 2 && s.docs[0].marked() == "a.ts"
+        kind(mut s, id, "// é\n")
+        assert s.docs[0].marked() == "• a.ts"
+        kind(mut s, id + 1, "zero\n")
+        does(mut s, .Act(id, .Save))
+        does(mut s, .Act(id + 1, .Save))
+        // Typed while the save is under way.
+        turn(mut s, mut x)
+        kind(mut s, id, "more")
+        assert until(mut s, mut x, { s => s.docs[0].saving is .None && s.docs[1].saving is .None && s.docs[0].clean is .Some(c) && c.rev > 0 })
+        assert file_of(a) == "// é\n$TEXT" && file_of(w) == "zero\r\none\r\ntwo\r\n"
+        assert s.docs[0].changed && !s.docs[1].changed && s.docs[1].note == "Saved"
+        // Back to what is saved by undo: nothing to save.
+        s.docs[0].editor.options.pause = 0
+        while s.docs[0].changed && s.docs[0].editor.can_undo() { does(mut s, .At(id, .Do { act: .Undo, extend: false })) }
+        assert !s.docs[0].changed && text_of(s.docs[0]) == "// é\n$TEXT"
+        assert quit(mut s, move x)
+        let (s2, x2) = start([], t.join("drafts")?)
+        for _ in 0..50 { turn(mut s2, mut x2) }
+        assert s2.docs.len() == 1 && s2.docs[0].is_blank()
+        assert quit(mut s2, move x2)
+    }
+}
+
+test "quit does not ask: the texts come back, and the file is as it was" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, drafts) = (t.join("a.ts")?, t.join("drafts")?)
+        put_file(a, TEXT)
+        let (s, x) = start([a.clone()], drafts)
+        kind(mut s, FIRST, "mine ")
+        does(mut s, .Act(FIRST, .New))
+        kind(mut s, s.front, "no name yet")
+        assert quit(mut s, move x) && file_of(a) == TEXT
+        // The file is asked for again, so its window gets the draft, and stays in front.
+        let (s2, x2) = start([a.clone()], drafts)
+        assert until(mut s2, mut x2, { s => s.docs.len() == 2 && s.docs[0].changed })
+        assert s2.docs[0].turn > 0 && s2.front == FIRST && text_of(s2.docs[0]) == "mine $TEXT" && text_of(s2.docs[1]) == "no name yet" && s2.docs[1].path.is_empty()
+        does(mut s2, .Act(FIRST, .Save))
+        assert until(mut s2, mut x2, { s => !s.docs[0].changed }) && file_of(a) == "mine $TEXT"
+        // The other one goes away for good.
+        does(mut s2, .Act(s2.docs[1].id, .Close))
+        assert s2.docs[1].box[0].picks[1].does == .Discard
+        does(mut s2, .Pick(s2.docs[1].id, .Discard))
+        let (fine, ended) = (s2.docs.len() == 1, quit(mut s2, move x2))
+        assert fine && ended
+        let (s3, x3) = start([], drafts)
+        for _ in 0..50 { turn(mut s3, mut x3) }
+        let (fine, ended) = (s3.docs.len() == 1 && s3.docs[0].is_blank(), quit(mut s3, move x3))
+        assert fine && ended
+    }
+}
+
+test "changed outside: loaded without own text, and with it the user picks" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.ts")?
+        put_file(a, TEXT)
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        s.docs[0].pane.go(12, 17)
+        put_file(a, "// new\n${TEXT}end")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => text_of(s.docs[0]).starts_with("// new") })
+        assert text_of(s.docs[0]) == "// new\n${TEXT}end" && s.docs[0].pane.selected(s.docs[0].code) == "const" && !s.docs[0].changed
+
+        s.docs[0].pane.go(0, 0)
+        kind(mut s, FIRST, "mine ")
+        let mine = text_of(s.docs[0])
+        put_file(a, "theirs\n$TEXT")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Changed(_) })
+        assert text_of(s.docs[0]) == mine && said(s.docs[0]).starts_with("Another program")
+        // No save goes over it before the user has picked.
+        does(mut s, .Act(FIRST, .Save))
+        for _ in 0..20 { turn(mut s, mut x) }
+        assert file_of(a) == "theirs\n$TEXT"
+        does(mut s, .Act(FIRST, .Compare))
+        assert s.docs[0].compare.len() == 1 && s.docs[0].compare[0].changed_lines() == (2, 2)
+        does(mut s, .At(FIRST, .Type("lost?")))
+        assert text_of(s.docs[0]) == mine
+        does(mut s, .Act(FIRST, .EndCompare))
+        does(mut s, .PickStrip(FIRST, .Act(.LoadTheirs)))
+        assert text_of(s.docs[0]) == "theirs\n$TEXT" && !s.docs[0].changed && said(s.docs[0]).is_empty()
+        does(mut s, .At(FIRST, .Do { act: .Undo, extend: false }))
+        assert text_of(s.docs[0]) == mine
+        assert s.docs[0].changed
+
+        put_file(a, "again\n")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Changed(_) })
+        does(mut s, .PickStrip(FIRST, .Act(.KeepMine)))
+        assert s.docs[0].changed && said(s.docs[0]).is_empty()
+        does(mut s, .Act(FIRST, .Save))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == mine
+
+        let _ = try std.sys.Fs.remove(a)
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Gone }) && s.docs[0].changed && said(s.docs[0]).starts_with("The file is gone")
+        does(mut s, .PickStrip(FIRST, .Act(.Save)))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == mine
+        assert quit(mut s, move x)
+    }
+}
+
+test "a file that hangs gets its window without the text, and the draft of before still comes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let s = State.new(monacula.colors.Theme.dark())
+        let a = t.join("a.ts")?
+        put_file(a, TEXT)
+        s.expect(a)
+        kind(mut s, FIRST, "x")
+        assert s.docs[0].loading && !s.docs[0].changed && text_of(s.docs[0]).is_empty()
+        let whole = std.sys.Fs.resolve(a) catch { _ => a.clone() }
+        // Its text is there already, from a draft: the window that waits goes.
+        let d = Doc.blank()
+        d.path = whole.clone()
+        let _ = s.put(move d)
+        s.opened(a, whole, .None, monacula.files.open(a, monacula.files.Wish {}), true)
+        assert s.docs.len() == 1 && !s.docs[0].loading
+        s.close(s.docs[0].id)
+        s.expect(a)
+        s.opened(a, whole, .None, monacula.files.open(a, monacula.files.Wish {}), true)
+        assert s.docs.len() == 1 && text_of(s.docs[0]) == TEXT && !s.docs[0].editor.read_only
+    }
+}
+
+test "a file is asked for again: its own text stays, and no second window comes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.ts")?
+        put_file(a, TEXT)
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        kind(mut s, FIRST, "mine ")
+        s.ask_open("$a:2:3")
+        turn(mut s, mut x)
+        assert until(mut s, mut x, { s => s.awaited.is_empty() })
+        assert s.docs.len() == 1 && text_of(s.docs[0]) == "mine $TEXT" && s.docs[0].where_is() == "Line 2, column 3"
+        // An empty text gives its window to a file, a name that is wrong gives words.
+        does(mut s, .Act(FIRST, .New))
+        s.ask_open("$a.none")
+        assert until(mut s, mut x, { s => s.awaited.is_empty() }) && s.docs.len() == 2 && said(s.docs[1]) == "\"a.ts.none\" is not open. There is no such file."
+        assert quit(mut s, move x)
+    }
+}
+
+test "save as: never over a file unasked, never over another window" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, b) = (t.join("a.txt")?, std.path.join(std.sys.Fs.resolve(t.path())?, "b.ts"))
+        put_file(a, "a")
+        put_file(b, "b")
+        let (s, x) = start([], t.join("drafts")?)
+        kind(mut s, FIRST, "new")
+        does(mut s, .Act(FIRST, .Save))
+        assert s.todo[0] is .AskSave(_)
+        s.todo = []
+        s.docs[0].box = [ask_path(true, b)]
+        does(mut s, .Enter(FIRST))
+        assert until(mut s, mut x, { s => !s.docs[0].strip.is_empty() }) && file_of(b) == "b" && s.docs[0].changed
+        does(mut s, .PickStrip(FIRST, .Over))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(b) == "new" && s.docs[0].title() == "b.ts" && s.docs[0].code.lang().name() == "typescript"
+        s.ask_open(a)
+        assert until(mut s, mut x, { s => s.docs.len() == 2 })
+        s.save_as(1, b, true)
+        for _ in 0..20 { turn(mut s, mut x) }
+        assert file_of(b) == "new" && said(s.docs[1]).starts_with("Not saved")
+        // A letter that the encoding cannot hold.
+        kind(mut s, s.docs[1].id, "漢")
+        does(mut s, .Act(s.docs[1].id, .Encoding))
+        does(mut s, .Pick(s.docs[1].id, .Write(.Latin1)))
+        s.docs[1].strip = []
+        does(mut s, .Act(s.docs[1].id, .Save))
+        assert until(mut s, mut x, { s => !s.docs[1].strip.is_empty() }) && file_of(a) == "a" && said(s.docs[1]).contains("漢")
+        does(mut s, .PickStrip(s.docs[1].id, .AsUtf8))
+        assert until(mut s, mut x, { s => !s.docs[1].changed }) && file_of(a) == "漢a"
+        assert quit(mut s, move x)
+    }
+}
+
+test "close: save, then it goes. No place for drafts: quit asks" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, no) = (t.join("a.txt")?, t.join("file")?)
+        put_file(a, "a")
+        put_file(no, "")
+        let (s, x) = start([a.clone()], "$no/drafts")
+        does(mut s, .Act(FIRST, .New))
+        let other = s.front
+        kind(mut s, FIRST, "b")
+        does(mut s, .Act(FIRST, .Close))
+        does(mut s, .Cancel(FIRST))
+        assert s.docs.len() == 2 && s.docs[0].changed && s.docs[0].aimed == .Text
+        does(mut s, .Act(FIRST, .Close))
+        does(mut s, .Enter(FIRST))
+        assert until(mut s, mut x, { s => s.docs.len() == 1 }) && file_of(a) == "ba"
+        kind(mut s, other, "text")
+        does(mut s, .Quit)
+        assert until(mut s, mut x, { s => s.quitting is .None }) && !s.done && s.docs[0].box[0].title.starts_with("Quit now")
+        does(mut s, .Pick(other, .QuitAnyway))
+        assert until(mut s, mut x, { s => s.done })
+        s.shut(move x)
+    }
+}

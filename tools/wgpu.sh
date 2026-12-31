@@ -2,6 +2,8 @@
 # sudo sh tools/wgpu.sh: puts wgpu-native v29 for Linux x86-64 into /usr/local, for windows of Blood's `ui`.
 # It has to be there: Blood 0.0.28 refuses headers from other folders when `ui` is a package from outside.
 set -eu
+[ "$(uname -sm)" = "Linux x86_64" ] || { echo "only for Linux on x86-64, this is $(uname -sm)"; exit 1; }
+for t in curl unzip; do command -v $t >/dev/null || { echo "needs $t"; exit 1; }; done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -fsSLo "$work/wgpu.zip" https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip

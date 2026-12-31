@@ -1,7 +1,7 @@
 // bun tools/release.ts [--write]: is each package complete for others? Whoever takes a package gets only its folder, so its license has to be in it.
 // --write copies the license files into the folders. Publishes nothing. What the owner does: docs/release.md.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
-import { dirname, join, normalize } from 'node:path'
+import { basename, dirname, join, normalize } from 'node:path'
 
 const git = (...args: string[]) => Bun.spawnSync(['git', ...args]).stdout.toString().trim().split('\n').filter((l) => l)
 const read = (file: string) => readFileSync(file, 'utf8')
@@ -44,6 +44,7 @@ const links = git('ls-files', '*.md').flatMap((file) =>
     const [path, anchor] = link.split('#')
     const to = path ? normalize(join(dirname(file), path)) : file
     if (!existsSync(to)) return [`${file}: no file for the link ${link}`]
+    if (basename(file).startsWith('NOTICE') && dirname(file) !== '.' && link.startsWith('..')) return [`${file}: others get only this folder, so not the link ${link}`]
     return anchor && to.endsWith('.md') && !anchorsOf(to).includes(anchor) ? [`${file}: no title for the link ${link}`] : []
   }))
 
