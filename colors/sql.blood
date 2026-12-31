@@ -1,0 +1,214 @@
+/// SQL, written by hand. PL/SQL keeps the translated lexer.
+/// Same tokens as `sql.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const SQL_IMAGE: u32 = 0xf100_000e
+
+/// What a line leaves open. Else the quote of a text where only a second quote is an escape.
+priv const SQL_COMMENT: u8 = 1
+/// `E'...'`, with `\` as an escape.
+priv const SQL_ESCAPED: u8 = 2
+/// Between `$tag$` and `$tag$`.
+priv const SQL_DOLLAR: u8 = 3
+
+/// Longer tags are known by their last bytes.
+priv const TAG_ROOM: u64 = 32
+
+priv const SQL_WORDS: [(str, u8, u8); 6] = [
+    ("all alter as asc begin by check column commit create cross default delete desc distinct drop end except foreign from full function grant group having index inner insert into join key left limit offset on order outer over primary replace returns right rollback select set table to union unique update using values view where with partition returning intersect", monacula.colors.kind.KEYWORD, 0)
+    ("and between exists in is like not or", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("bigint blob boolean char date decimal double float int integer interval json jsonb nchar numeric real smallint text time uuid varchar timestamp", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("case else if then when", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("false true", monacula.colors.kind.BOOLEAN, 0)
+    ("null", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+]
+priv const SQL_MIX: u64 = 0x8cf1_deef_a81f_1345
+priv const SQL_KEYS: [u64; 256] = group_keys(SQL_WORDS, SQL_MIX)
+priv const SQL_ROWS: [Word; 256] = group_rows(SQL_WORDS, SQL_MIX)
+
+struct Sql {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    tag_len: u8 = 0
+    tag: [u8; 32] = [0; 32]
+}
+
+fn Sql.rest(mut s: Sql) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Sql.save(s: Sql, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(SQL_IMAGE, s.mode.to_u32() | (if s.mode == SQL_DOLLAR { s.tag_len.to_u32() } else { 0 } << 8)))
+    if s.mode == SQL_DOLLAR { image.push_bytes(s.tag) }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Sql.load(mut s: Sql, image: [u8]) {
+    s = Sql {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != SQL_IMAGE { return }
+    s.mode = image[4]
+    s.tag_len = image[5]
+    if image.len == 8 + TAG_ROOM { for i in 0..TAG_ROOM { s.tag[i] = image[8 + i] } }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Sql.run(mut s: Sql, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        match s.mode {
+            0 => ()
+            SQL_COMMENT => s.comment(b, n, 0, mut pen, mut out)
+            SQL_ESCAPED => s.escaped(b, n, 0, mut pen, mut out)
+            SQL_DOLLAR => s.dollar(b, n, 0, mut pen, mut out)
+            _ => s.string(b, n, 0, s.mode, mut pen, mut out)
+        }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Sql.token(mut s: Sql, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = space_end(b, n, s.at)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    let c2 = b[from + 1]
+    if c == '$' && s.dollar_opens(b, n) { return s.dollar(b, n, tag_end_of(b, n, from), mut pen, mut out) }
+    if c == '$' && is_digit(c2) { return s.sign(b, name_end(b, n, from + 1, true) - from, monacula.colors.kind.VARIABLE_SPECIAL, mut pen, mut out) }
+    if starts_name(c) { return s.name(b, n, mut pen, mut out) }
+    match c {
+        '(' | ')' | '[' | ']' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        '.' | ',' | ';' => if c == '.' && is_digit(c2) { s.number(b, n, mut pen, mut out) } else { s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) }
+        '\'' | '"' | '`' => s.string(b, n, from + 1, c, mut pen, mut out)
+        '-' if c2 == '-' => s.sign(b, line_end(b, n, from + 2) - from, monacula.colors.kind.COMMENT, mut pen, mut out)
+        '/' if c2 == '*' => s.comment(b, n, from + 2, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '!' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '=' | '>' | '^' | '|' | '~' => s.sign(b, if c2 == '=' || c2 == c || (c == '<' && c2 == '@') { 2 } else { 1 }, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        '?' | ':' | '@' => {
+            let to = name_end(b, n, from + 1, true)
+            if to == from + 1 && c2 == (if c == ':' { ':' } else { '>' }) { s.sign(b, 2, monacula.colors.kind.OPERATOR, mut pen, mut out) } else { s.sign(b, to - from, monacula.colors.kind.VARIABLE_SPECIAL, mut pen, mut out) }
+        }
+        '#' => s.hash(b, n, c2, mut pen, mut out)
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+}
+
+@inline(always)
+priv fn Sql.sign(mut s: Sql, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Sql.number(mut s: Sql, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = number_run(b, n, s.at, b[s.at] == '0' && (b[s.at + 1] | 32) == 'x')
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+/// `#>` of PostgreSQL, a table `#a` of T-SQL, or a comment of MySQL.
+priv fn Sql.hash(mut s: Sql, b: [u8], n: u64, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if c2 == '>' || c2 == '-' { return s.sign(b, if c2 == '>' && b[from + 2] == '>' { 3 } else { 2 }, monacula.colors.kind.OPERATOR, mut pen, mut out) }
+    let start = from + if c2 == '#' { 2 } else { 1 }
+    if !starts_name(b[start]) { return s.sign(b, line_end(b, n, from + 1) - from, monacula.colors.kind.COMMENT, mut pen, mut out) }
+    let to = name_end(b, n, start, true)
+    s.sign(b, to - from, if b[to] == '(' && !behind_table(b, from) { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Sql.name(mut s: Sql, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    if b[to] == '\'' && to == from + 1 && (b[from] | 32) == 'e' { return s.escaped(b, n, to + 1, mut pen, mut out) }
+    let word = word_in(b, from, to, SQL_KEYS, SQL_ROWS, SQL_MIX, SMALL_LETTERS)
+    s.at = to
+    let named = word.len == 0 || (from > 0 && b[from - 1] == '.')
+    let kind = if !named { word.token } else if b[to] == '(' && !behind_table(b, from) { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }
+    pen.emit(b, kind, to, mut out)
+}
+
+/// `into` or `table` stands in front of the name at `at`, or in front of `a.` before it: a list of columns follows, no call.
+priv fn behind_table(b: [u8], at: u64) -> bool {
+    let to = at
+    if to > 0 && b[to - 1] == '.' { to = name_start(b, to - 1) }
+    while to > 0 && (b[to - 1] == ' ' || b[to - 1] == '\t') { to -= 1 }
+    let from = name_start(b, to)
+    let word = std.bytes.load_u64_le(b, from) | 0x2020_2020_2020_2020
+    (to - from == 4 && word << 32 == 0x6f74_6e69_0000_0000) || (to - from == 5 && word << 24 == 0x656c_6261_7400_0000)
+}
+
+priv fn name_start(b: [u8], to: u64) -> u64 {
+    let at = to
+    while at > 0 && goes_on(b[at - 1]) { at -= 1 }
+    at
+}
+
+/// Past the second `$` of a tag at `from`, or `from`.
+priv fn tag_end_of(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from + 1
+    if is_digit(b[at]) { return from }
+    while at < n && b[at] != '$' {
+        if !goes_on(b[at]) { return from }
+        at += 1
+    }
+    if at < n { at + 1 } else { from }
+}
+
+/// Keeps the tag at `s.at`. False: this is none.
+priv fn Sql.dollar_opens(mut s: Sql, b: [u8], n: u64) -> bool {
+    let end = tag_end_of(b, n, s.at)
+    if end == s.at { return false }
+    let from = std.num.max(s.at, end.saturating_sub(TAG_ROOM))
+    s.tag_len = (end - from).to_u8()
+    s.tag = [0; 32]
+    for i in 0..end - from { s.tag[i] = b[from + i] }
+    true
+}
+
+/// The body of `$tag$...$tag$` from `from` on; its token starts at `s.at`.
+priv fn Sql.dollar(mut s: Sql, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    // In the line where it starts a long tag must fit as a whole.
+    let tag = if from > 0 { b[s.at..from] } else { s.tag[0..s.tag_len.to_u64()] }
+    let at = find_byte(b, n, from, tag[0])
+    while at + tag.len <= n && b[at..at + tag.len] != tag { at = find_byte(b, n, at + 1, tag[0]) }
+    let closed = at + tag.len <= n
+    s.mode = if closed { 0 } else { SQL_DOLLAR }
+    s.at = if closed { at + tag.len } else { n }
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+}
+
+priv fn Sql.string(mut s: Sql, b: [u8], n: u64, from: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let to = find_byte(b, n, from, quote)
+    s.mode = if to < n { 0 } else { quote }
+    s.at = std.num.min(to + 1, n)
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+}
+
+priv fn Sql.escaped(mut s: Sql, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = escaped_text(b, n, s.at, from, '\'', monacula.colors.kind.STRING, mut pen, mut out)
+    s.at = at
+    s.mode = if open { SQL_ESCAPED } else { 0 }
+}
+
+priv fn Sql.comment(mut s: Sql, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = c_comment(b, n, s.at, from, monacula.colors.kind.COMMENT, mut pen, mut out)
+    s.at = at
+    s.mode = if open { SQL_COMMENT } else { 0 }
+}

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the checker in a workspace of its own, so it is no member of the package family.
-# usage: check.sh <empty or earlier work folder>      then: <folder>/check cases|twin|stress|hard|slope|time ...
+# usage: check.sh <empty or earlier work folder>      then: <folder>/check cases|twin|real|dense|stress|hard|slope|time ...
 set -eu
 tools=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"

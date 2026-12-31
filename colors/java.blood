@@ -1,0 +1,259 @@
+/// Java, written by hand.
+/// Same tokens as `java.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const JAVA_IMAGE: u32 = 0xf100_000c
+
+/// What the next name is.
+priv const JAVA_TYPE: u8 = 1
+priv const JAVA_PACKAGE: u8 = 2
+/// `record` heads a type only in front of a name.
+priv const JAVA_RECORD: u8 = 4
+
+/// What a line leaves open.
+priv const JAVA_COMMENT: u8 = 1
+priv const JAVA_DOC: u8 = 2
+/// Between `"""` and `"""`.
+priv const JAVA_BLOCK: u8 = 3
+/// Behind a `\` at the end of the line.
+priv const JAVA_DOUBLE: u8 = 4
+priv const JAVA_SINGLE: u8 = 5
+
+priv const JAVA_WORDS: [(str, u8, u8); 11] = [
+    ("if do for try case else goto break catch throw while yield assert return switch default finally continue", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("enum class interface", monacula.colors.kind.KEYWORD_DECLARATION, JAVA_TYPE)
+    ("package", monacula.colors.kind.KEYWORD_DECLARATION, JAVA_PACKAGE)
+    ("import", monacula.colors.kind.KEYWORD_IMPORT, JAVA_PACKAGE)
+    ("var const final native sealed static throws extends permits private abstract strictfp volatile protected public transient implements synchronized", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("int byte char long void float short double boolean", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("null", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("this super", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+    ("new instanceof", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("record", monacula.colors.kind.KEYWORD_DECLARATION, JAVA_RECORD)
+]
+priv const JAVA_MIX: u64 = 0x62a6_c33a_6e31_2263
+priv const JAVA_KEYS: [u64; 256] = group_keys(JAVA_WORDS, JAVA_MIX)
+priv const JAVA_ROWS: [Word; 256] = group_rows(JAVA_WORDS, JAVA_MIX)
+
+struct Java {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind `.` or `::`.
+    member: bool = false
+    /// Behind a type and what may follow it in one: a lowercase name in front of a `(` is a method here.
+    typed: bool = false
+}
+
+fn Java.rest(mut s: Java) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Java.save(s: Java, mut image: std.bytes.Bytes) {
+    let bits = bit(s.member, 0) | bit(s.typed, 1)
+    image.push_u64_le(pair(JAVA_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | (bits.to_u32() << 16)))
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Java.load(mut s: Java, image: [u8]) {
+    s = Java {}
+    if image.len != 8 || std.bytes.load_u32_le(image, 0) != JAVA_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.member = image[6] & 1 != 0
+    s.typed = image[6] & 2 != 0
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Java.run(mut s: Java, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Java.resume(mut s: Java, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.mode == JAVA_COMMENT || s.mode == JAVA_DOC { s.comment(b, n, 0, mut pen, mut out) }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+    if s.mode == JAVA_BLOCK { s.block(b, n, s.at, mut pen, mut out) } else if s.mode >= JAVA_DOUBLE && n > 0 { s.string(b, n, s.at, if s.mode == JAVA_DOUBLE { '"' } else { '\'' }, mut pen, mut out) }
+}
+
+@inline(always)
+priv fn Java.token(mut s: Java, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if starts_name(c) { return s.name(b, n, mut pen, mut out) }
+    let c2 = b[from + 1]
+    match c {
+        '(' | ')' | '{' | '}' => {
+            s.expects = 0
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '[' | ']' => {
+            s.member = false
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ',' | ';' | ':' => {
+            let scope = c == ':' && c2 == ':'
+            s.expects = 0
+            s.member = scope
+            s.typed = s.typed && c == ','
+            return s.sign(b, if scope { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => {
+            if is_digit(c2) { s.number(b, n, mut pen, mut out) } else if c2 == '.' {
+                s.sign(b, if b[from + 2] == '.' { 3 } else { 1 }, monacula.colors.kind.OPERATOR, mut pen, mut out)
+            } else {
+                s.member = true
+                return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+            }
+        }
+        '/' => if c2 == '/' {
+            let doc = b[from + 2] == '/'
+            s.at = line_end(b, n, from + 2)
+            return pen.emit(b, if doc { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+        } else if c2 == '*' {
+            s.mode = if starred(b, from) == monacula.colors.kind.COMMENT_DOC { JAVA_DOC } else { JAVA_COMMENT }
+            return s.comment(b, n, from + 2, mut pen, mut out)
+        } else { s.sign(b, sign_len(b, from, c, c2), monacula.colors.kind.OPERATOR, mut pen, mut out) }
+        '"' | '\'' => if c == '"' && c2 == '"' && b[from + 2] == '"' { s.block(b, n, from + 3, mut pen, mut out) } else { s.string(b, n, from + 1, c, mut pen, mut out) }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '!' | '%' | '&' | '*' | '+' | '-' | '=' | '^' | '|' | '~' => s.sign(b, sign_len(b, from, c, c2), monacula.colors.kind.OPERATOR, mut pen, mut out)
+        '<' | '>' | '?' => {
+            s.sign(b, sign_len(b, from, c, c2), monacula.colors.kind.OPERATOR, mut pen, mut out)
+            s.member = false
+            // A type has no blanks there, and `Collections.<T>emptyList()` is a call.
+            s.typed = s.typed && from == gap && from > 0 && is_glue(b[from..s.at]) && !(c == '>' && starts_name(b[s.at]))
+            return
+        }
+        '@' => if starts_name(c2) {
+            s.at = name_end(b, n, from + 2, true)
+            s.member = false
+            return pen.emit(b, monacula.colors.kind.ATTRIBUTE, s.at, mut out)
+        } else { s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.member = false
+    s.typed = false
+}
+
+@inline(always)
+priv fn Java.sign(mut s: Java, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn sign_len(b: [u8], from: u64, c: u8, c2: u8) -> u64 {
+    if c == '-' && c2 == '>' { return 2 }
+    if c2 != '=' && (c != c2 || !(c == '&' || c == '+' || c == '-' || c == '<' || c == '>' || c == '|')) { return 1 }
+    let c3 = b[from + 2]
+    if c == '>' && (c3 == '>' || c3 == '=') { return if b[from + 3] == '=' { 4 } else { 3 } }
+    if c == '<' && c3 == '=' { 3 } else { 2 }
+}
+
+@inline(always)
+priv fn Java.name(mut s: Java, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, JAVA_KEYS, JAVA_ROWS, JAVA_MIX)
+    let next = blanks_end(b, n, to)
+    let kind = word.token
+    if word.len > 0 && (word.word != JAVA_RECORD || (!s.member && next > to && starts_name(b[next]))) {
+        let modifier = kind == monacula.colors.kind.KEYWORD_DECLARATION && word.word == 0
+        // `import static` waits for a package too, and `A.class` for nothing.
+        if !s.member && !(modifier && s.expects == JAVA_PACKAGE) { s.expects = if word.word == JAVA_RECORD { JAVA_TYPE } else { word.word } }
+        s.typed = kind == monacula.colors.kind.TYPE_BUILTIN
+    } else { kind = s.name_kind(b, from, to, b[next]) }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = false
+}
+
+@inline(always)
+priv fn Java.name_kind(mut s: Java, b: [u8], from: u64, to: u64, next: u8) -> u8 {
+    let upper = is_upper(b[from])
+    if s.expects != 0 {
+        s.typed = upper || s.expects == JAVA_TYPE
+        if s.typed || next != '.' { s.expects = 0 }
+        return if s.typed { monacula.colors.kind.TYPE } else { monacula.colors.kind.NAMESPACE }
+    }
+    let declared = s.typed
+    s.typed = upper && next != '('
+    if next == '(' {
+        if s.member { return monacula.colors.kind.FUNCTION_METHOD }
+        if upper { return monacula.colors.kind.TYPE }
+        return if declared { monacula.colors.kind.FUNCTION_DEFINITION } else { monacula.colors.kind.FUNCTION }
+    }
+    if s.member { return if upper { monacula.colors.kind.TYPE } else { monacula.colors.kind.PROPERTY } }
+    if shouts(b, from, to) {
+        s.typed = false
+        return monacula.colors.kind.CONSTANT
+    }
+    if upper { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+priv fn Java.number(mut s: Java, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    s.at = past_exponent(b, n, from, c_number_end(b, n, from, true))
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+priv fn Java.string(mut s: Java, b: [u8], n: u64, from: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, end) = c_string(b, n, s.at, from, quote, monacula.colors.kind.STRING, mut pen, mut out)
+    s.at = at
+    s.mode = if end != .Open { 0 } else if quote == '"' { JAVA_DOUBLE } else { JAVA_SINGLE }
+}
+
+/// A block of text from `from` on; its token starts at `s.at`.
+@inline(never)
+priv fn Java.block(mut s: Java, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    s.mode = JAVA_BLOCK
+    while true {
+        at = find4(b, n, at, '"', '\\', '"', '\\')
+        if at >= n { break }
+        if b[at] == '"' {
+            let last = b[at + 1] == '"' && b[at + 2] == '"'
+            at += if last { 3 } else { 1 }
+            if !last { continue }
+            s.mode = 0
+            break
+        }
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        at = c_escape_end(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        start = at
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at
+}
+
+priv fn Java.comment(mut s: Java, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = c_comment(b, n, s.at, from, if s.mode == JAVA_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, mut pen, mut out)
+    s.at = at
+    if !open { s.mode = 0 }
+}

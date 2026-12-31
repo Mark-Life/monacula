@@ -110,7 +110,7 @@ More: [how it works](DESIGN.md), [how fast it is](docs/speed.md), [tests](docs/c
 Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
-Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, Blood and the text of Markdown are written by hand after the same sources.
+Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, C, C++, Java, C#, YAML, SQL, HTML, Blood and the text of Markdown are written by hand after the same sources.
 The rules for Blood and two of its styles come from the [Blood](https://github.com/anomalyco/blood) repository, Copyright (c) 2026 Anomaly, MIT. The third has the colors of VS Code, Copyright (c) Microsoft Corporation, MIT.
 The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
