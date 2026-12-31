@@ -15,6 +15,13 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
     let gutter = d.pane.gutter(d.c, d.look)
     let shown = d.pane.shown(d.c, d.look)
     let painted = Vec.filled(shown.len(), 0u64)
+    let lines: Vec<Walked> = []
+    let turns: Vec<Vec<monacula.view.Turn>> = []
+    for x in shown {
+        if lines.is_empty() || lines[lines.len() - 1].n != x.line { lines.push(walked(d, x.line)) }
+        turns.push(monacula.view.turns_in(d.c.text(), d.c.text().line(x.line), d.look, x.slot.from, x.slot.to))
+    }
+    let carets = marked(d, lines)
     for r in fb.runs {
         let at = std.simd.f32x4.to_array(r.rect)
         // Line numbers and signs end before the text, and three dots stand behind a line that hides others.
@@ -26,7 +33,8 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
         let x = shown[i]
         if part == "\u{2026}" && std.slice.any(d.folds.view_of(), { f => f.line == x.line }) { continue }
         painted[i] += part.len
-        if run_is_wrong(d, theme, x.line, x.slot, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
+        let line = std.slice.partition_point(lines.view_of()) { w => w.n < x.line }
+        if run_is_wrong(d, theme, lines[line], turns[i], carets, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
     }
     let i = next(mut seed, shown.len())
     let least = letters_on_screen(d, shown[i])
@@ -43,13 +51,12 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
 priv fn rgb(c: monacula.colors.Rgb) -> [u8; 3] { [c.r, c.g, c.b] }
 
 /// `x` is counted from the start of the line, in points.
-priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, slot: monacula.view.Slot, x: f64, part: str, color: [u8; 3]) -> Option<str> {
-    let t = d.c.text()
-    let l = t.line(line)
+priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, w: Walked, turns: Vec<monacula.view.Turn>, carets: Marked, x: f64, part: str, color: [u8; 3]) -> Option<str> {
+    let (t, l) = (d.c.text(), w.l)
     let column = std.f64.round(x / d.look.cell.to_f64()).to_u64()
     if std.num.max(x - column.to_f64() * d.look.cell.to_f64(), column.to_f64() * d.look.cell.to_f64() - x) > 0.3 { return .Some("a run between two columns, at $x") }
-    column = unmirrored(monacula.view.turns_in(t, l, d.look, slot.from, slot.to), column, monacula.view.width(part))
-    let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, column)
+    column = unmirrored(turns, column, monacula.view.width(part))
+    let s = w.column(column)
     if s.column != column { return .Some("a run in the middle of a character, column $column") }
     let b: Vec<u8> = []
     t.read(monacula.text.Range { from: l.from + s.at, to: std.num.min(l.from + s.at + part.len(), l.to) }, mut b)
@@ -58,19 +65,14 @@ priv fn run_is_wrong(d: Doc, theme: monacula.colors.Theme, line: u64, slot: mona
     // The view shows `?` for broken bytes.
     for i in 0..b.len() { if b[i] != shown[i] && !(shown[i] == '?' && b[i] >= 0x80u8) { return .Some("\"$part\" in column $column") } }
     // The first and the last character: its first byte gives the color.
-    for i in [0u64, monacula.view.seek(t, l, 1, s.at + b.len() - 1, std.u64.MAX).at - s.at] {
-        let chosen = chosen_ink(d, theme, line, l.from + s.at + i)
-        if b[i] == ' ' || color == rgb(chosen ?? theme.ink_in(d.c.lang_at(line), kind_at(d, line, s.at + i)).color) { continue }
-        if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && (std.slice.any(d.pane.carets().list.view_of()) { k => l.from + s.at + i == marked(d, k.head()) }) { continue }
+    for i in [0u64, w.byte(s.at + b.len() - 1).at - s.at] {
+        let at = l.from + s.at + i
+        let chosen: Option<monacula.colors.Rgb> = if std.slice.any(carets.selected.view_of(), { r => r.from <= at && at < r.to }) { theme.selection(d.c.lang_at(w.n), d.pane.focused).1 } else { .None }
+        if b[i] == ' ' || color == rgb(chosen ?? theme.ink_in(d.c.lang_at(w.n), kind_at(d, w.n, s.at + i)).color) { continue }
+        if d.look.caret == .Block && d.pane.focused && color == rgb(theme.ground) && carets.heads.contains(at) { continue }
         return .Some("the color of byte ${s.at + i} in \"$part\", column $column")
     }
     .None
-}
-
-/// The ink of a selected character, if the selection gives one. An edit by another view can leave an end of it inside of one.
-priv fn chosen_ink(d: Doc, theme: monacula.colors.Theme, line: u64, at: u64) -> Option<monacula.colors.Rgb> {
-    if !(std.slice.any(d.pane.carets().list.view_of()) { k => marked(d, k.at.from) <= at && at < marked(d, k.at.to) }) { return .None }
-    theme.selection(d.c.lang_at(line), d.pane.focused).1
 }
 
 /// The column of the first letter of what is painted from column `at` on: in a stretch from right to left it stands at the other end.
@@ -84,11 +86,14 @@ fn unmirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
     at
 }
 
-/// The character that holds a caret or an end of a selection: after an edit by another view it can be inside of one.
-priv fn marked(d: Doc, caret: u64) -> u64 {
-    let t = d.c.text()
-    let l = t.line(t.line_of(caret))
-    l.from + monacula.view.seek(t, l, 1, caret - l.from, std.u64.MAX).at
+/// The other way round: where a caret `wide` columns wide is painted. A bar has none and stands at the right edge of a letter from right to left.
+priv fn mirrored(turns: Vec<monacula.view.Turn>, at: u64, wide: u64) -> u64 {
+    for x in turns {
+        if at < x.from || at >= x.to { continue }
+        for n in x.numbers { if at >= n.from && at < n.to { return x.from + x.to - n.to + at - n.from } }
+        return x.from + x.to - at - std.num.min(wide, x.to - at)
+    }
+    at
 }
 
 priv fn kind_at(d: Doc, line: u64, at: u64) -> monacula.colors.Kind {
@@ -122,7 +127,10 @@ priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown:
     let .Some(i) = std.slice.find_index(shown.view_of()) { r => r.line == line && r.slot.from.at <= byte && (byte < r.slot.to || r.ends) } else { return true }
     if !d.pane.focused { return true }
     let bar = d.look.caret == .Bar
-    let x = column(d, caret).to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
+    let t = d.c.text()
+    let wide = if bar { 0 } else { std.num.max(column(d, monacula.view.right_of(t, caret)).saturating_sub(column(d, caret)), 1) }
+    let at = mirrored(monacula.view.turns_in(t, t.line(line), d.look, shown[i].slot.from, shown[i].slot.to), column(d, caret), wide)
+    let x = at.to_f64() * d.look.cell.to_f64() - shown[i].slot.left + gutter.to_f64() - (if bar { 1.0 } else { 0.0 })
     if x < gutter.to_f64() || x + d.look.cell.to_f64() > d.size.w.to_f64() { return true }
     let y = shown[i].y.to_f64() + 1.0
     std.slice.any(fb.quads.view_of()) { q =>

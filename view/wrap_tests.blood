@@ -221,6 +221,64 @@ test "an edit counts its lines anew and a pane that missed one starts over" {
     assert p.height(c, look()) == 303.0 * 18.0
 }
 
+test "very many changes in one go cut the lines anew when the numbers need one more digit" {
+    let look = monacula.view.Look { numbers: true, ..look() }
+    let c = code(long(900))
+    let p = monacula.view.Pane.new()
+    p.apply(c, look, .Size(ui.Size { w: 200.0, h: 180.0 }))
+    let cuts: Vec<monacula.text.Cut> = []
+    for i in 0..300u64 { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: i * 28, to: i * 28 }, from: 0, to: 1 }) }
+    let x = c.edit_all(cuts, b"\n")
+    p.moved_all(c, look, x.changes)
+    let fresh = monacula.view.Pane.new()
+    fresh.apply(c, look, .Size(ui.Size { w: 200.0, h: 180.0 }))
+    assert p.rows.wrap == fresh.rows.wrap
+}
+
+test "keys work by rows also when the line of the caret is far from the screen and nobody has cut it yet" {
+    let c = code(long(5000))
+    // "one two ", "..three four ", "..five six"
+    let from = c.text().line(3000).from
+    for (key, want) in [(ui.KeyIn.Home, 8u64), (.End, 18), (.Up, 5), (.Down, 22)] {
+        let p = pane(c, 12, 180.0)
+        p.go(from + 11, from + 11)
+        assert !p.is_counted() && p.caret_place(c, look()) == (3000, 1, 5)
+        press(mut p, c, key, ui.Mods {})
+        assert p.caret() == from + want
+    }
+}
+
+/// Carets after a drag over columns from one place to another, many rows further down or up.
+fn columns(mut p: monacula.view.Pane, c: monacula.code.Code, dy: f32) -> monacula.view.Carets {
+    p.apply(c, look(), .Column { x: 28.0, y: 40.0 })
+    // The end of the text moves down while lines are cut.
+    for _ in 0..2u64 { p.apply(c, look(), .Scroll { dx: 0.0, dy }) }
+    p.apply(c, look(), .Drag { x: 60.0, y: 76.0 })
+    p.carets()
+}
+
+test "columns are selected in rows also where nobody has cut the lines yet" {
+    let c = code(long(5000))
+    let e = monacula.colors.Engine.new()
+    for up in [false, true] {
+        let (p, q) = (pane(c, 12, 180.0), pane(c, 12, 180.0))
+        while !q.work(mut c, look(), mut e, 65_536) {}
+        if up { press(mut p, c, .Down, ui.Mods { cmd: true }); press(mut q, c, .Down, ui.Mods { cmd: true }) }
+        assert !p.is_counted() && q.is_counted()
+        let dy: f32 = if up { -1.0e6 } else { 1.0e6 }
+        let got = columns(mut p, c, dy)
+        assert got.list.len() > 5000 && got == columns(mut q, c, dy)
+    }
+}
+
+test "a drag over columns cuts no more lines than can get a caret" {
+    let c = code(long(250_000))
+    let p = pane(c, 12, 180.0)
+    let all = columns(mut p, c, 1.0e9)
+    assert all.list.len() > 60_000 && all.list.len() <= monacula.view.MOST_CARETS
+    assert p.rows.left() > 140_000
+}
+
 test "a taller window at the end stays at the end while the rows above it are not counted" {
     let c = code(long(400))
     let p = pane(c, 10, 90.0)
