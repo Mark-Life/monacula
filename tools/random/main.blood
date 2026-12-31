@@ -58,11 +58,12 @@ fn session(start: u64, mut e: monacula.colors.Engine, mut checker: monacula.colo
         if wrong is .None && one_in(mut seed, 10) { wrong = picture_is_wrong(docs[i], theme, mut seed) }
         if wrong is .None && one_in(mut seed, 12) { wrong = text_is_wrong(docs[i], mut seed) }
         if wrong is .None && one_in(mut seed, 12) { wrong = colors_are_wrong(docs[i].c, docs[i].bytes, mut checker) }
+        if wrong is .None && one_in(mut seed, 12) { wrong = hits_are_wrong(mut docs[i], mut seed) }
         if wrong is .Some(w) { return .Some("step $step of $count, ${docs[i].c.lang().name()}, ${docs[i].bytes.len()} bytes: $w") }
     }
     for d in mut docs {
         while !d.work(mut e, 1 + next(mut seed, 60_000)) {}
-        let wrong = text_is_wrong(d, mut seed) ?? rows_are_wrong(d, all_rows(d)) ?? colors_are_wrong(d.c, d.bytes, mut checker) ?? ""
+        let wrong = text_is_wrong(d, mut seed) ?? rows_are_wrong(d, all_rows(d)) ?? hits_are_wrong(mut d, mut seed) ?? colors_are_wrong(d.c, d.bytes, mut checker) ?? ""
         if wrong != "" { return .Some("at the end, ${d.c.lang().name()}, ${d.bytes.len()} bytes: $wrong") }
     }
     .None
@@ -89,7 +90,7 @@ fn open(mut seed: u64) -> Doc {
 
 /// One thing that a user, a stream or a frame does.
 fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.Engine, mut seed: u64) -> Option<str> {
-    match next(mut seed, 13) {
+    match next(mut seed, 15) {
         0 | 1 => {
             let new = bits(mut seed, next(mut seed, 12), one_in(mut seed, 2))
             let x = d.c.push(new)
@@ -115,14 +116,14 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.
             let now = d.bytes.clone()
             let x = d.c.undo(move u)
             d.bytes = move old
-            d.pane.moved(d.c, d.look, x.change)
+            d.heard(x.change)
             if all_of(d.c.text()) != d.bytes { return .Some("an undo") }
             if one_in(mut seed, 2) { return .None }
             d.olds.push(d.bytes.clone())
             let back = d.c.undo(x.undo.clone())
             d.undos.push(back.undo.clone())
             d.bytes = move now
-            d.pane.moved(d.c, d.look, back.change)
+            d.heard(back.change)
             if all_of(d.c.text()) != d.bytes { return .Some("a redo") }
         }
         6 => {
@@ -138,6 +139,7 @@ fn turn(mut d: Doc, mut e: monacula.colors.Engine, mut checker: monacula.colors.
             _ => return resize(mut d, mut seed)
         }
         8 | 9 => d.pane.apply(d.c, d.look, event(mut seed))
+        10 | 11 => return search_turn(mut d, mut seed)
         _ => {
             let was = d.pane.shown(d.c, d.look)[0]
             let _ = d.work(mut e, 1 + next(mut seed, 30_000))
@@ -166,7 +168,7 @@ fn many(mut d: Doc, mut seed: u64) -> Option<str> {
         d.bytes = replaced(d.bytes, c.at.from, c.at.to, new)
     }
     // A pane that has not heard of the changes must take care of itself.
-    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)) } else { for x in all { d.pane.moved(d.c, d.look, x.change) } }
+    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)) } else { for x in all { d.heard(x.change) } }
     .None
 }
 
@@ -206,7 +208,7 @@ fn shifted(at: u64, from: u64, to: u64, new: u64) -> u64 { if at <= from { at } 
 fn changed(mut d: Doc, x: monacula.text.Change, from: u64, to: u64, new: [u8]) -> Option<str> {
     let was = d.pane.select
     d.bytes = replaced(d.bytes, from, to, new)
-    d.pane.moved(d.c, d.look, x)
+    d.heard(x)
     if x.from != from || x.old_to != to || x.new_to != from + new.len { return .Some("the places in a change") }
     if d.pane.select != (monacula.text.Range { from: shifted(was.from, from, to, new.len), to: shifted(was.to, from, to, new.len) }) { return .Some("the selection after a change") }
     .None

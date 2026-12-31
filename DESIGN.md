@@ -12,6 +12,7 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
  └──> themes, zed-theme ─────┘       (add-ons: nothing in the core knows them)
 
 diff ──> text                        (changes, rows, patches)
+find ──> text                        (hits of words or a pattern)
 
 diff-view ──> diff, view             (add-on: changes of many files; the core does not know it)
 ```
@@ -21,6 +22,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `text` | `monacula.text`, `monacula.text.tree` | `std` | caps, FFI, `colors` |
 | `colors` | `monacula.colors`, `monacula.colors.gen` | `std` | caps, FFI, `text` |
 | `diff` | `monacula.diff` | `std`, `text` | caps, FFI, a clock, `ui`, changing a text |
+| `find` | `monacula.find` | `std`, `text`, Blood's own `regex` | caps, FFI, a clock, `ui`, being used by `code` or `view` |
 | `code` | `monacula.code` | `std`, `text`, `colors` | caps, FFI, a clock, `ui` |
 | `view` | `monacula.view` | the three above, `ui` | own C code, changing a text |
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
@@ -46,6 +48,7 @@ diff-view ──> diff, view             (add-on: changes of many files; the cor
 | `diff.Reader`, `File` | A patch as it arrives, and what it says about one file |
 | `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
+| `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
 | `view.Look` | Font, size, line height, free space, line numbers, shape of the caret |
 | `view.Pane` | Scroll, size, selection, and rulers for long lines. The app owns it. It belongs to one `Code`: a new text needs a new pane |
 
@@ -310,6 +313,43 @@ folds: lines that are hidden ─────────────────
 - The caret has one place at a border of two rows: the start of the lower one. A click behind the end of a row takes the last place before it, a drag the end.
 
 Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens nothing itself. The app registers the four fonts and names them in `Look`. If it names one, all text looks the same. `ui` draws no lines under text, so the view draws them as rectangles.
+
+## Find
+
+`find` and `view` do not know each other. The app joins them: `Pane.seen_bytes` tells what is on screen, `Find.hits` gives the hits there, `Pane.set_marks` paints them and `Pane.show_range` goes to one. See `Block.hunt` in `demo/search.blood`.
+
+```
+Find.set ──> one item, not searched ──work, in steps──> pages of 32 KB with their hits ──> tree: bytes, hits, bytes not searched
+change ──> pages near it are not searched again ────────────┘
+```
+
+- **Order of the work:** the hit that `go` asked for, then the bytes on screen, then the rest. So the first hit and the marks do not wait for the whole text.
+- **The tree** gives the number of a hit, the hit before or after a place and the count in log time.
+- **Words** (`words.blood`): two bytes of the word are compared at 32 places at a time. Without `same_case` each character may have either case, if both take the same number of bytes: `ſ` finds no `s`.
+- **Patterns** (`pattern.blood`): Blood's own `regex`. One search takes time in line with its text, but all hits of a line could still take its square: `a|a.*z` reads to the end of the line for each `a`. So a search sees 4 KB at most, and a step counts what it reads.
+- **An edit** searches the pages it touches again, for a pattern also the rest of the line. A page whose first hit is cut by a hit from the page before is searched again too.
+
+| Limit | What happens |
+|---|---|
+| Words or a pattern over 1,000 bytes, a pattern that `regex` refuses (look-around, back references, too large) | `Find.set` gives false, `Find.error` says why |
+| A pattern over more than one line | Finds nothing: each line is searched alone. Plain words may hold a line break |
+| A hit of a pattern over 2 KB | May be cut, at 2 to 4 KB |
+| Hits without a length (`x*`, `^`) | Do not count |
+
+48.9 MB, a million lines of TypeScript, steps as in the demo (1 MB of words, 128 KB for a pattern), Linux, AMD EPYC 9645, shared, `times find`:
+
+| Search | Hits | A new search | One step, median | Slowest | All of it | After one edit |
+|---|---:|---:|---:|---:|---:|---:|
+| A word that is not there | 0 | 11 us | 117 us | 232 us | 5.9 ms | 5 us |
+| `return` | 116,161 | 203 us | 290 us | 421 us | 14 ms | 12 us |
+| `e` | 4,146,399 | 651 us | 1.1 ms | 2.2 ms | 51 ms | 35 us |
+| Pattern `return` | 116,161 | 304 us | 106 us | 290 us | 56 ms | 51 us |
+| Pattern `\w+\(` | 415,548 | 585 us | 351 us | 738 us | 177 ms | 128 us |
+| Pattern `a\|a.*\x01`, made to be slow | 2,164,284 | 736 us | 552 us | 1.2 ms | 403 ms | 262 us |
+| `return` in one line of 16 MB | 45,660 | 67 us | 362 us | 509 us | 5.9 ms | 11 us |
+| Pattern `\w+\(` in one line of 16 MB | 165,909 | 307 us | 60 us | 303 us | 27 ms | 17 ms, in steps |
+
+"A new search" is `Find.set`: it reads the pattern and frees the old hits. Four million hits take 33 MB, `return` 1.3 MB.
 
 ## Diff
 
@@ -662,7 +702,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 9 packages
+sh tools/test.sh    # blood test, all 10 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```

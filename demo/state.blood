@@ -11,6 +11,7 @@ pub struct Block {
     pub code: monacula.code.Code
     pub pane: monacula.view.Pane
     pub editable: bool = false
+    pub search: Search = Search {}
     /// Steps of one group come back together.
     priv undo: Vec<Vec<monacula.text.Undo>> = []
     priv redo: Vec<Vec<monacula.text.Undo>> = []
@@ -84,12 +85,16 @@ pub fn State.color(mut s: State, i: u64) -> bool {
 
 priv fn Block.apply(mut b: Block, look: monacula.view.Look, e: monacula.view.Event) { b.pane.apply(b.code, look, e) }
 
-priv fn Block.work(mut b: Block, look: monacula.view.Look, mut e: monacula.colors.Engine) -> bool { b.pane.work(mut b.code, look, mut e, STEP) }
+priv fn Block.work(mut b: Block, look: monacula.view.Look, mut e: monacula.colors.Engine) -> bool {
+    let done = b.pane.work(mut b.code, look, mut e, STEP)
+    b.hunt(look) && done
+}
 
 priv fn Block.restyle(mut b: Block, was: monacula.view.Look, now: monacula.view.Look) { b.pane.restyle(b.code, was, now) }
 
 priv fn Block.changed(mut b: Block, look: monacula.view.Look, x: monacula.text.Change, own: bool) {
     b.pane.moved(b.code, look, x)
+    b.search.find.moved(b.code.text(), x)
     if own {
         b.pane.go(x.new_to, x.new_to)
         b.pane.reveal(b.code, look)
@@ -166,6 +171,7 @@ fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
     if e is .Key { key, mods } {
         if key is .Char { ch } && mods.cmd && s.style(ch, mods.shift) { return }
     }
+    if s.blocks[i].searches(e) { return }
     let look = s.look
     let wish = s.blocks[i].pane.wish(s.blocks[i].code, look, e)
     let chosen = s.blocks[i].pane.select
@@ -220,7 +226,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         for i in 0..s.blocks.len() {
             let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
             v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                title_bar(mut v, s.theme, i == 0, "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}")
+                title_bar(mut v, s.theme, i == 0, if s.blocks[i].search.open { s.blocks[i].found() } else { "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}" })
                 if s.blocks[i].editable { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
             }
         }

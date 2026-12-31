@@ -1,0 +1,133 @@
+/// Finds words or a pattern in a text. The app owns the `Find` and calls `moved` after each change and `work` before each frame.
+///
+/// A tree has one item for each page of the text, about 32 KB: `a` = bytes, `b` = hits, `c` = bytes not searched yet,
+/// `d` = the page. So the number of a hit, the n-th hit and those on screen are found without looking at the others.
+namespace monacula.find
+
+/// `same_case`: capital and small letters differ. `whole_words`: no letter, digit or `_` stands beside a hit.
+@derive(Eq)
+pub struct Query { pub text: str = "", pub same_case: bool = false, pub whole_words: bool = false, pub regex: bool = false }
+
+@derive(Copy)
+struct Hit { at: u64, len: u64 }
+
+@derive(Copy)
+struct Near { at: u32, len: u32 }
+
+/// Hits that start in a part of the text, counted from its start. `enter`: how far a hit from the part before reaches into it.
+struct Page { hits: Vec<Near> = [], enter: u64 = 0 }
+
+/// What `go` asked for.
+@derive(Copy, Eq)
+struct Goal { from: u64, back: bool, turned: bool = false }
+
+/// The hit that was asked for. `turned`: it is on the other side of the end of the text.
+@derive(Copy, Eq)
+pub enum Found { Waits, None, Hit { at: monacula.text.Range, turned: bool } }
+
+pub struct Find {
+    query: Query = Query {}
+    words: Words = Words {}
+    /// None or one.
+    pattern: Vec<Pattern> = []
+    error: str = ""
+    rev: monacula.text.Rev = monacula.text.Rev {}
+    tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    pages: Vec<Page> = []
+    free: Vec<u64> = []
+    goal: Option<Goal> = .None
+    /// Smaller in tests.
+    page: u64 = PAGE
+}
+
+const BLANK: u64 = std.u64.MAX
+const PAGE: u64 = 32_768
+/// Longer words and patterns are not looked for.
+pub const LONGEST: u64 = 1000
+
+pub fn Find.new() -> Find { Find {} }
+
+/// Looks for something else. False if the pattern cannot be read: see `Find.error`. An empty query finds nothing.
+pub fn Find.set(mut f: Find, t: monacula.text.Text, move q: Query) -> bool {
+    f.error = ""
+    f.pattern = []
+    f.goal = .None
+    if q.text.len() > LONGEST { f.error = "longer than $LONGEST bytes" } else if q.regex && !q.text.is_empty() {
+        try { f.pattern = [Pattern.of(q.text, q.same_case, q.whole_words)?] } catch { regex.Refused { why, .. } => f.error = "$why" }
+    } else if !q.text.is_empty() { f.words = Words.of(q.text, q.same_case, q.whole_words) }
+    f.query = move q
+    f.restart(t)
+    f.error.is_empty()
+}
+
+pub fn Find.query(f: Find) -> view Query from { f } { f.query }
+pub fn Find.error(f: Find) -> view str from { f } { f.error }
+
+/// Is there something to look for?
+pub fn Find.is_on(f: Find) -> bool { !f.query.text.is_empty() && f.error.is_empty() }
+
+/// Hits so far.
+pub fn Find.count(f: Find) -> u64 { f.tree.sum.b }
+
+/// Has all of the text been searched?
+pub fn Find.is_done(f: Find) -> bool { f.tree.sum.c == 0 }
+
+pub fn Find.memory(f: Find) -> u64 {
+    let n = f.tree.memory() + f.pages.cap() * std.mem.size_of<Page>() + f.free.cap() * 8
+    for p in f.pages { n += p.hits.cap() * 8 }
+    n
+}
+
+fn unsearched(bytes: u64) -> monacula.text.tree.Item { monacula.text.tree.Item { a: bytes, c: bytes, d: BLANK } }
+
+fn Find.restart(mut f: Find, t: monacula.text.Text) {
+    f.rev = t.rev()
+    f.tree = monacula.text.tree.Tree.new()
+    f.pages = []
+    f.free = []
+    if f.is_on() && t.len() > 0 { f.tree.splice(.A, 0, 0, [unsearched(t.len())]) }
+}
+
+/// A place where a page may start: any for words; for a pattern the start of a line or of a block.
+fn Find.border(f: Find, t: monacula.text.Text, at: u64) -> u64 {
+    if f.pattern.is_empty() { return at }
+    let from = t.line(t.line_of(at)).from
+    at - (at - from) % BLOCK
+}
+
+/// Call after each change of the text, in their order. Hits near it are looked for again.
+@overflow(wrap)
+pub fn Find.moved(mut f: Find, t: monacula.text.Text, x: monacula.text.Change) {
+    if f.rev.n + 1 != x.rev.n { f.restart(t); return }
+    f.rev = x.rev
+    if f.goal is .Some(g) { f.goal = .Some(Goal { from: if g.from <= x.from { g.from } else if g.from <= x.old_to { x.new_to } else { g.from + x.new_to - x.old_to }, back: g.back, turned: g.turned }) }
+    if !f.is_on() { return }
+    if f.tree.sum.a == 0 { f.restart(t); return }
+    let n = if f.pattern.is_empty() { f.words.a.len() } else { 2 * BLOCK + 64 }
+    let l = f.tree.seek(.A, x.from.saturating_sub(n))
+    let (lo, hi) = (l.before.a, l.before.a + l.item.a)
+    // The next page may look at the last byte that went, or hold the rest of the line.
+    if hi <= x.old_to { let r = f.tree.seek(.A, x.old_to); hi = r.before.a + r.item.a }
+    let by = x.new_to - x.old_to
+    if f.pattern.len() > 0 {
+        // Blocks count from the start of the line. After many changes at once only the last one can tell where that is.
+        if x.rev != t.rev() { hi = f.tree.sum.a }
+        while hi < f.tree.sum.a && t.line(t.line_of(hi + by)).from != hi + by {
+            let r = f.tree.seek(.A, hi)
+            hi = r.before.a + r.item.a
+        }
+    }
+    f.blank(lo, hi, hi + by - lo)
+}
+
+/// The bytes `[lo, hi)`, whole pages, became `bytes` bytes that are not searched.
+fn Find.blank(mut f: Find, lo: u64, hi: u64, bytes: u64) {
+    let gone: Vec<u64> = []
+    if hi > lo { f.tree.each(.A, lo) { h => if h.item.d != BLANK { gone.push(h.item.d) }; h.before.a + h.item.a < hi } }
+    for id in gone { f.pages[id] = Page {}; f.free.push(id) }
+    let (from, to, n) = (lo, hi, bytes)
+    if lo > 0 { let h = f.tree.seek(.A, lo - 1); if h.item.d == BLANK { from = h.before.a; n += h.item.a } }
+    if hi < f.tree.sum.a { let h = f.tree.seek(.A, hi); if h.item.d == BLANK { to = hi + h.item.a; n += h.item.a } }
+    let one = [unsearched(n)]
+    f.tree.splice(.A, from, to, one[0..if n > 0 { 1 } else { 0 }])
+}

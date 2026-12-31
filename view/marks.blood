@@ -1,0 +1,49 @@
+/// Marks behind the text, such as the hits of a search. The view does not know where they come from.
+namespace monacula.view
+
+/// `here`: the one the user stands on.
+@derive(Copy, Eq)
+pub struct Mark { pub at: monacula.text.Range = monacula.text.Range {}, pub here: bool = false }
+
+/// The bytes on screen, in order: whole lines, but only the part that can be seen of very long ones.
+pub fn Pane.seen_bytes(p: Pane, c: monacula.code.Code, look: Look) -> Vec<monacula.text.Range> {
+    let t = c.text()
+    let out: Vec<monacula.text.Range> = []
+    for x in p.shown(c, look) {
+        let l = t.line(x.line)
+        let r = monacula.text.Range { from: l.from + x.slot.from.at, to: if x.ends { l.next } else { l.from + x.slot.to } }
+        if x.ends && l.to - l.from >= LONG {
+            let from = p.seek(t, x.line, l, look, std.u64.MAX, x.slot.first(look))
+            let to = p.seek(t, x.line, l, look, std.u64.MAX, x.slot.last(look))
+            r = monacula.text.Range { from: l.from + std.num.max(from.at, x.slot.from.at), to: std.num.min(l.from + to.at + 1, l.to) }
+        }
+        let n = out.len()
+        if n > 0 && out[n - 1].to == r.from { out[n - 1].to = r.to } else { out.push(r) }
+    }
+    out
+}
+
+/// Takes marks for what is on screen, in order. Call before each frame: they do not move with the text.
+pub fn Pane.set_marks(mut p: Pane, move marks: Vec<Mark>) { p.marks = move marks }
+
+/// The marks that reach into the bytes `[from, to)`.
+fn Pane.marks_in(p: Pane, from: u64, to: u64) -> [Mark] from { p } {
+    let all = p.marks.view_of()
+    let a = std.slice.partition_point(all) { m => m.at.to <= from }
+    let b = std.slice.partition_point(all) { m => m.at.from < to }
+    all[a..std.num.max(a, b)]
+}
+
+/// Selects a part of the text and shows it, with a third of the view above it if it was not on screen. Opens folds.
+pub fn Pane.show_range(mut p: Pane, c: monacula.code.Code, look: Look, r: monacula.text.Range) {
+    let t = c.text()
+    p.go(r.from, r.to)
+    p.follow = false
+    p.unfold_line(c, look, t.line_of(r.from))
+    p.near(t, look, t.line_of(r.from))
+    let row = look.row().to_f64()
+    let y = p.spot(c, look, r.from).row.to_f64() * row + look.above()
+    let high = p.size.h.to_f64()
+    if y < p.top || y + row > p.top + high { p.top = y - whole(high / row / 3.0).to_f64() * row }
+    p.reveal(c, look)
+}

@@ -18,6 +18,7 @@ Not built yet: input methods (Chinese, Japanese), caret blink, scroll while you 
 | `text` | `monacula.text` | Text tree, edits, undo |
 | `colors` | `monacula.colors` | Lexers, states, tokens, themes |
 | `diff` | `monacula.diff` | Line and word diffs, rows for a diff view, patches |
+| `find` | `monacula.find` | Finds words or a pattern, in small steps, kept right under edits |
 | `code` | `monacula.code` | A text and its colors, kept right under edits and streams |
 | `view` | `monacula.view` | Draws it in a Blood `ui` window |
 | `diff-view` | `monacula.diff_view` | Add-on: draws changes of many files, in one column or side by side |
@@ -60,6 +61,24 @@ Give the view another theme and the next frame shows it. No line is lexed again.
 Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). VS Code theme files cannot be read yet.
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
+
+## Find
+
+`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of about 1 ms or less, and what is on screen comes first.
+
+```blood
+let f = monacula.find.Find.new()
+let ok = f.set(text, monacula.find.Query { text: "return", whole_words: true })   // or same_case, regex; false: see f.error()
+f.go(pane.caret(), false)                                                         // the next hit, or with true the one before
+
+let done = f.work(text, pane.seen_bytes(code, look), 1_048_576)                   // before each frame
+if f.take() is .Hit { at, .. } { pane.show_range(code, look, at) }
+pane.set_marks(marks)                                                             // from f.hits(range)
+
+f.moved(text, change)                                                             // after each edit or chunk
+```
+
+`f.count()` counts so far, `f.is_done()` says if that is all, `f.number(at)` tells "3 of 12". The full example: [demo/search.blood](demo/search.blood).
 
 ## Diffs
 
@@ -139,6 +158,8 @@ blood build monacula.demo.main -o .deps/demo
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not.
 
+Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression.
+
 ```sh
 .deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
@@ -170,7 +191,7 @@ On Linux, `ui` also needs the Wayland, XCB and xkbcommon headers.
 ```sh
 sh tools/pierre.sh    # the texts come with Pierre
 sh bench/times.sh .deps/times
-.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open
+.deps/times .deps/pierre/packages/highlights/benchmark/fixtures           # all; or one part: table, lines, memory, open, view, find
 .deps/times .deps/pierre/packages/highlights/benchmark/fixtures changes   # diffs; patches of your own may follow
 ```
 

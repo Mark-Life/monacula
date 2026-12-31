@@ -1,0 +1,67 @@
+/// Search in one pane: Command and F, then type. Enter: next, with Shift the one before. Escape ends it.
+namespace monacula.demo
+
+/// Bytes of one step of the search: about 0.2 milliseconds.
+const LOOKED: u64 = 1_048_576
+
+pub struct Search {
+    /// Letters go to the search, not to the text.
+    pub open: bool = false
+    pub find: monacula.find.Find = monacula.find.Find.new()
+}
+
+/// What the title says about it.
+fn Block.found(b: Block) -> str {
+    let f = b.search.find
+    let q = f.query()
+    let how = "${if q.same_case { " Aa" } else { "" }}${if q.whole_words { " word" } else { "" }}${if q.regex { " regex" } else { "" }}"
+    if !f.error().is_empty() { return "find$how: ${q.text} : ${f.error()}" }
+    if !f.is_on() { return "find$how: " }
+    let here = b.pane.select
+    let at = if f.number(here.from) is .Some(n) { "${n + 1} of " } else { "" }
+    "find$how: ${q.text} : $at${f.count()}${if f.is_done() { "" } else { " so far" }}"
+}
+
+priv fn Block.look_for(mut b: Block, move q: monacula.find.Query) {
+    if b.search.find.set(b.code.text(), move q) { b.search.find.go(b.pane.select.from, false) }
+}
+
+/// True if the event was for the search. Command and I: upper and lower case. Command and B: whole words. Command and E: regular expression.
+fn Block.searches(mut b: Block, e: monacula.view.Event) -> bool {
+    let old = b.search.find.query()
+    let q = monacula.find.Query { text: old.text.clone(), same_case: old.same_case, whole_words: old.whole_words, regex: old.regex }
+    let here = b.pane.select
+    match e {
+        .Type(letters) if b.search.open => { q.text = "${q.text}$letters"; b.look_for(move q) }
+        .Key { key, mods } => match key {
+            .Char { ch } if mods.cmd && ch == 'f' => b.search.open = true
+            .Char { ch } if mods.cmd && ch == 'g' => b.search.find.go(if mods.shift { here.from } else { here.from + 1 }, mods.shift)
+            .Char { ch } if mods.cmd && b.search.open && ch == 'i' => { q.same_case = !q.same_case; b.look_for(move q) }
+            .Char { ch } if mods.cmd && b.search.open && ch == 'b' => { q.whole_words = !q.whole_words; b.look_for(move q) }
+            .Char { ch } if mods.cmd && b.search.open && ch == 'e' => { q.regex = !q.regex; b.look_for(move q) }
+            .Enter if b.search.open => b.search.find.go(if mods.shift { here.from } else { here.from + 1 }, mods.shift)
+            .Backspace if b.search.open => {
+                let n = q.text.len()
+                while n > 0 && (n == q.text.len() || q.text.byte(n) & 0xC0u8 == 0x80u8) { n -= 1 }
+                q.text = q.text[0..n].clone()
+                b.look_for(move q)
+            }
+            .Escape if b.search.open => { b.search.open = false; q.text = ""; b.look_for(move q) }
+            _ => return false
+        }
+        _ => return false
+    }
+    true
+}
+
+/// One step. Shows the hit that was asked for as soon as it is known. True when nothing is left.
+fn Block.hunt(mut b: Block, look: monacula.view.Look) -> bool {
+    let t = b.code.text()
+    let done = b.search.find.work(t, b.pane.seen_bytes(b.code, look), LOOKED)
+    if b.search.find.take() is .Hit { at, .. } { b.pane.show_range(b.code, look, at) }
+    let here = b.pane.select
+    let marks: Vec<monacula.view.Mark> = []
+    for r in b.pane.seen_bytes(b.code, look) { for h in b.search.find.hits(r) { marks.push(monacula.view.Mark { at: h, here: h == here }) } }
+    b.pane.set_marks(move marks)
+    done
+}

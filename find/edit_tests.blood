@@ -1,0 +1,67 @@
+/// One edit after a finished search, at each place of a small text and in long lines.
+namespace monacula.find.edit_tests
+
+fn same_as_new(mut f: monacula.find.Find, t: monacula.text.Text) -> bool {
+    monacula.find.tests.done(mut f, t)
+    let g = monacula.find.Find.new()
+    let old = f.query()
+    let _ = g.set(t, monacula.find.Query { text: old.text.clone(), whole_words: old.whole_words, regex: old.regex })
+    monacula.find.tests.done(mut g, t)
+    std.slice.eq(monacula.find.tests.all(f, t).view_of(), monacula.find.tests.all(g, t).view_of())
+}
+
+test "each small edit, on the borders of pages too" {
+    let s = "a aa_a baab a\naaaa b a"
+    for page in 2..6u64 {
+        for (word, whole) in [("a", true), ("aa", false), ("aba", false)] {
+            for from in 0..s.len() + 1 {
+                for to in from..std.num.min(from + 3, s.len()) + 1 {
+                    for new in ["", "a", " ", "ab"] {
+                        let t = monacula.find.tests.text(s)
+                        let f = monacula.find.Find.new()
+                        f.page = page
+                        let _ = f.set(t, monacula.find.Query { text: word.clone(), whole_words: whole })
+                        monacula.find.tests.done(mut f, t)
+                        let x = t.edit(monacula.text.Range { from, to }, std.bytes.of_str(new))
+                        f.moved(t, x.change)
+                        assert same_as_new(mut f, t)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The blocks of a line count from its start, so all behind an edit in the line is searched again, also when lines are joined.
+test "a pattern after an edit in a long line, one more line break and one less" {
+    let long = std.text.repeat("${std.text.repeat("x", 997)}b", 20)
+    let s = "$long\n$long"
+    for (from, to, new) in [(10u64, 10u64, "0123456789"), (10, 40, ""), (long.len(), long.len() + 1, ""), (9000, 9000, "\n"), (9000, 9000, "b")] {
+        let t = monacula.find.tests.text(s)
+        let f = monacula.find.Find.new()
+        f.page = 4096
+        assert f.set(t, monacula.find.Query { text: "b.*", regex: true })
+        monacula.find.tests.done(mut f, t)
+        let x = t.edit(monacula.text.Range { from, to }, std.bytes.of_str(new))
+        f.moved(t, x.change)
+        assert same_as_new(mut f, t)
+    }
+}
+
+test "a pattern after many edits that are told at once" {
+    let long = std.text.repeat("${std.text.repeat("x", 997)}b", 20)
+    for (first, second) in [(5000u64, 10u64), (12_288, 100), (100, 12_000), (0, 0)] {
+        for new in ["\n", "yy"] {
+            let t = monacula.find.tests.text("$long\n$long")
+            let f = monacula.find.Find.new()
+            f.page = 4096
+            assert f.set(t, monacula.find.Query { text: "b.*", regex: true })
+            monacula.find.tests.done(mut f, t)
+            let x = t.edit(monacula.text.Range { from: first, to: first }, std.bytes.of_str(new))
+            let y = t.edit(monacula.text.Range { from: second, to: second + 1 }, std.bytes.of_str(std.text.repeat("x", 4097)))
+            let z = t.edit(monacula.text.Range { from: 4096, to: 4097 }, b"\n")
+            for c in [x.change, y.change, z.change] { f.moved(t, c) }
+            assert same_as_new(mut f, t)
+        }
+    }
+}

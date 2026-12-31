@@ -1,0 +1,78 @@
+/// Plain words: 32 places at a time. In one case or both, a hit has as many bytes as what is looked for.
+namespace monacula.find
+
+/// `a` is the text in one case and `b` in the other, byte below byte. A character with cases of unequal length stays as typed.
+struct Words {
+    a: Vec<u8> = []
+    b: Vec<u8> = []
+    /// The first byte of each character.
+    starts: Vec<u64> = []
+    /// A second byte that is looked at before the rest.
+    probe: u64 = 0
+    whole: bool = false
+}
+
+fn Words.of(s: str, same_case: bool, whole: bool) -> Words {
+    let w = Words { whole }
+    for c in s.chars() {
+        let (low, high) = if same_case { (c, c) } else { (std.text.lower_char(c), std.text.upper_char(c)) }
+        let (x, y, z): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+        let _ = x.push_scalar(low)
+        let _ = y.push_scalar(high)
+        let _ = z.push_scalar(c)
+        w.starts.push(w.a.len())
+        if x.len() == y.len() { w.a.append_copy(x); w.b.append_copy(y) } else { w.a.append_copy(z); w.b.append_copy(z) }
+    }
+    w.starts.push(w.a.len())
+    // A letter is in most lines, a capital or a sign is not; the last byte differs most from the first.
+    w.probe = w.a.len() - 1
+    for k in 1..w.a.len() { if !is_word(w.a[k]) && w.a[k] > ' ' { w.probe = k } }
+    w
+}
+
+fn is_word(b: u8) -> bool {
+    let low = b | 32u8
+    b >= 0x80u8 || b == '_' || (b >= '0' && b <= '9') || (low >= 'a' && low <= 'z')
+}
+
+/// Do the words stand at byte `at` of `d`?
+priv fn Words.stand(w: Words, d: [u8], at: u64) -> bool {
+    if at + w.a.len() > d.len { return false }
+    for i in 0..w.starts.len() - 1 {
+        let (x, y) = (true, true)
+        for k in w.starts[i]..w.starts[i + 1] {
+            let c = d[at + k]
+            x = x && c == w.a[k]
+            y = y && c == w.b[k]
+        }
+        if !x && !y { return false }
+    }
+    if !w.whole { return true }
+    let end = at + w.a.len()
+    !(at > 0 && is_word(d[at - 1]) && is_word(d[at])) && !(end < d.len && is_word(d[end]) && is_word(d[end - 1]))
+}
+
+/// Hits in `d` that start in `[from, to)`, first to last, none over the one before. `d` goes on behind `to` for the length of the words and a byte.
+fn Words.scan(w: Words, d: [u8], from: u64, to: u64, mut out: Vec<Hit>) {
+    let n = w.a.len()
+    let (a, b) = (w.a[0], w.b[0])
+    let (c, e) = (w.a[w.probe], w.b[w.probe])
+    let i = from
+    let next = from
+    while i < to {
+        if i + w.probe + 32 > d.len {
+            if i >= next && (d[i] == a || d[i] == b) && w.stand(d, i) { out.push(Hit { at: i, len: n }); next = i + n }
+            i += 1
+            continue
+        }
+        let (v, p) = (std.simd.u8x32.load(d, i), std.simd.u8x32.load(d, i + w.probe))
+        let bits = (((v == a) | (v == b)) & ((p == c) | (p == e))).bitmask()
+        while bits != 0u32 {
+            let at = i + bits.trailing_zeros().to_u64()
+            bits &= bits - 1u32
+            if at >= to { return }
+            if at >= next && w.stand(d, at) { out.push(Hit { at, len: n }); next = at + n }
+        }
+        i += 32
+    }
+}

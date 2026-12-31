@@ -1,0 +1,67 @@
+/// Regular expressions, with Blood's own engine: its time grows with the text, never with its square, for one search.
+/// A search looks at a line at most, and at most at `2 * BLOCK` bytes of it. So one step stays short with any pattern.
+namespace monacula.find
+
+/// A long line is cut here, counted from its start. A hit starts in one block and ends in it or in the next.
+const BLOCK: u64 = 2048
+
+struct Pattern { m: regex.Matcher, scratch: regex.Scratch }
+
+fn Pattern.of(s: str, same_case: bool, whole: bool) -> Pattern fails { regex.Refused } {
+    let m = regex.Matcher.compile(if same_case { s.clone() } else { "(?i)$s" }, regex.CompileOptions { word: whole })?
+    Pattern { m: move m, scratch: regex.Scratch.new() }
+}
+
+/// Hits that start in `[from, to)` of `d`, but none before `enter`. `from` and `to` are starts of lines or of blocks.
+/// `d` goes on behind `to` for two blocks, or to the end of the text. Gives about what it cost, in bytes.
+fn Pattern.scan(mut p: Pattern, d: [u8], from: u64, to: u64, enter: u64, mut out: Vec<Hit>) -> u64 {
+    let cost: u64 = 0
+    let line = from
+    let least = enter
+    while line < to {
+        let k = std.bytes.find_byte(d, line, d.len, '\n')
+        let end = if k < d.len && k > line && d[k - 1] == '\r' { k - 1 } else { k }
+        let a = line
+        while a < end && a < to {
+            cost += p.block(d, a, end, mut least, mut out)
+            a += BLOCK
+        }
+        cost += 16
+        line = k + 1
+    }
+    cost
+}
+
+/// Hits that start in the block at `a` of a line that ends at `end`.
+priv fn Pattern.block(mut p: Pattern, d: [u8], a: u64, end: u64, mut least: u64, mut out: Vec<Hit>) -> u64 {
+    let cut = std.num.min(a + 2 * BLOCK, end)
+    let stop = std.num.min(a + BLOCK, end)
+    let left = if a == 0 || d[a - 1] == '\n' { a } else { a - std.num.min(a, 4) }
+    let at = std.num.max(a, least)
+    while at < stop && (d[at] & 0xC0u8) == 0x80u8 { at += 1 }
+    let cost: u64 = 0
+    while at < stop {
+        cost += cut - at
+        let .Some(s) = p.m.find_bytes_at_scratch(d[left..cut], at - left, mut p.scratch) else { break }
+        let (from, to) = (left + s.lo, left + s.hi)
+        if from >= stop { break }
+        if to == from { at = after(d, from, cut); continue }
+        // The pattern must not take the cut for the end of the line.
+        if to == cut && cut < end && !p.goes_on(d[left..std.num.min(cut + 64, end)], from - left) { at = after(d, from, cut); continue }
+        out.push(Hit { at: from, len: to - from })
+        least = to
+        at = to
+    }
+    // Most searches end at the next hit: only a pattern that looks far ahead costs all that it could.
+    std.num.min(cost, 64 * (cut - a) + BLOCK)
+}
+
+priv fn Pattern.goes_on(mut p: Pattern, d: [u8], at: u64) -> bool {
+    if p.m.find_bytes_at_scratch(d, at, mut p.scratch) is .Some(s) { s.lo == at && s.hi > at } else { false }
+}
+
+priv fn after(d: [u8], at: u64, end: u64) -> u64 {
+    let k = at + 1
+    while k < end && (d[k] & 0xC0u8) == 0x80u8 { k += 1 }
+    k
+}

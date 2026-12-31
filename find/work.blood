@@ -1,0 +1,184 @@
+/// The search itself, in steps, and the way to a hit.
+namespace monacula.find
+
+/// Searches about `bytes` bytes: first for the hit that `go` asked for, then in `seen`, the bytes on screen, then the rest.
+/// A pattern costs more for each byte, so it gets fewer. True when nothing is left. 1 MB of words takes about 0.2 ms.
+pub fn Find.work(mut f: Find, t: monacula.text.Text, seen: [monacula.text.Range], bytes: u64) -> bool {
+    if f.rev != t.rev() { f.restart(t) }
+    let left = if f.pattern.is_empty() { bytes } else { bytes / 8 }
+    while left > 0 && f.tree.sum.c > 0 {
+        let at = f.wanted() ?? f.unseen(seen) ?? f.next_blank(if seen.len > 0 { seen[0].from } else { 0 }) ?? f.next_blank(0) ?? 0
+        left = left.saturating_sub(f.search(t, at))
+    }
+    f.tree.sum.c == 0
+}
+
+/// The first byte from `at` on that is not searched yet.
+priv fn Find.next_blank(f: Find, at: u64) -> Option<u64> {
+    if f.tree.sum.c == 0 || at >= f.tree.sum.a { return .None }
+    let h = f.tree.seek(.A, at)
+    if h.item.d == BLANK { return .Some(at) }
+    let r = f.tree.seek(.C, h.before.c)
+    if r.item.d == BLANK && r.before.a > at { .Some(r.before.a) } else { .None }
+}
+
+priv fn Find.unseen(f: Find, seen: [monacula.text.Range]) -> Option<u64> {
+    for r in seen { if f.next_blank(r.from) is .Some(at) { if at < r.to { return .Some(at) } } }
+    .None
+}
+
+/// Where the search for the hit of `go` is held up.
+priv fn Find.wanted(f: Find) -> Option<u64> {
+    let .Some(g) = f.goal else { return .None }
+    match f.look(g) { .At(at) => .Some(at), _ => .None }
+}
+
+/// Where a hit from the parts before `at`, the start of a part, ends.
+priv fn Find.end_of(f: Find, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let h = f.tree.seek(.A, at - 1)
+    if h.item.d == BLANK { return at }
+    let p = f.pages[h.item.d]
+    let end = std.num.max(h.before.a + p.enter, at)
+    if p.hits.is_empty() { return end }
+    let last = p.hits[p.hits.len() - 1]
+    std.num.max(end, h.before.a + last.at.to_u64() + last.len.to_u64())
+}
+
+/// Searches one page that holds byte `at`, which is not searched yet.
+priv fn Find.search(mut f: Find, t: monacula.text.Text, at: u64) -> u64 {
+    let h = f.tree.seek(.A, at)
+    let (lo, hi) = (h.before.a, h.before.a + h.item.a)
+    let from = f.border(t, at)
+    if from < lo + f.page { from = lo }
+    let to = if hi - from < f.page + f.page / 2 { hi } else { f.border(t, from + f.page) }
+    let enter = if from == lo { f.end_of(lo) } else { from }
+    let hits: Vec<Hit> = []
+    let (cost, base) = f.scan(t, from, to, enter, mut hits)
+    let p = Page { hits: Vec.with_capacity(hits.len()), enter: enter - from }
+    for x in hits { p.hits.push(Near { at: (base + x.at - from).to_u32(), len: x.len.to_u32() }) }
+    let id = f.keep(move p)
+    let items: Vec<monacula.text.tree.Item> = []
+    if from > lo { items.push(unsearched(from - lo)) }
+    items.push(monacula.text.tree.Item { a: to - from, b: hits.len(), d: id })
+    if hi > to { items.push(unsearched(hi - to)) }
+    f.tree.splice(.A, lo, hi, items)
+    if to == hi && to < f.tree.sum.a { f.check(to) }
+    cost
+}
+
+/// The part that starts at `at` was searched with another end of the hit before it: again.
+priv fn Find.check(mut f: Find, at: u64) {
+    let r = f.tree.seek(.A, at)
+    if r.item.d == BLANK { return }
+    if at + f.pages[r.item.d].enter != f.end_of(at) { f.blank(at, at + r.item.a, r.item.a) }
+}
+
+/// Hits that start in `[from, to)`, counted from the place that comes second; first what it cost.
+priv fn Find.scan(mut f: Find, t: monacula.text.Text, from: u64, to: u64, enter: u64, mut out: Vec<Hit>) -> (u64, u64) {
+    let base = from.saturating_sub(4)
+    let more = if f.pattern.is_empty() { f.words.a.len() } else { 2 * BLOCK + 64 }
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: base, to: to + more }, mut b)
+    if f.pattern.len() > 0 { return (f.pattern[0].scan(b, from - base, to - base, enter - base, mut out), base) }
+    if enter < to { f.words.scan(b, enter - base, to - base, mut out) }
+    (to - from, base)
+}
+
+priv fn Find.keep(mut f: Find, move p: Page) -> u64 {
+    if f.free.try_pop() is .Some(id) { f.pages[id] = move p; return id }
+    f.pages.push(move p)
+    f.pages.len() - 1
+}
+
+/// The hits that lie in `r` or reach into it, as far as they are known, in order.
+pub fn Find.hits(f: Find, r: monacula.text.Range) -> Vec<monacula.text.Range> {
+    let out: Vec<monacula.text.Range> = []
+    if f.tree.sum.b == 0 || r.from >= r.to { return out }
+    f.tree.each(.A, r.from.saturating_sub(2 * BLOCK)) { h =>
+        if h.item.d != BLANK {
+            let p = f.pages[h.item.d].hits.view_of()
+            let k = std.slice.partition_point(p) { x => h.before.a + x.at.to_u64() + x.len.to_u64() <= r.from }
+            for x in p[k..p.len] {
+                let from = h.before.a + x.at.to_u64()
+                if from >= r.to { break }
+                out.push(monacula.text.Range { from, to: from + x.len.to_u64() })
+            }
+        }
+        h.before.a + h.item.a < r.to
+    }
+    out
+}
+
+/// The hit with number `n`, counted from 0, and the bytes not searched before it.
+priv fn Find.nth(f: Find, n: u64) -> (monacula.text.Range, u64) {
+    let h = f.tree.seek(.B, n)
+    let x = f.pages[h.item.d].hits[n - h.before.b]
+    let from = h.before.a + x.at.to_u64()
+    (monacula.text.Range { from, to: from + x.len.to_u64() }, h.before.c)
+}
+
+/// Known hits that start before byte `at`, and the bytes before it that are not searched.
+priv fn Find.before(f: Find, at: u64) -> (u64, u64) {
+    if f.tree.sum.a == 0 { return (0, 0) }
+    let h = f.tree.seek(.A, at)
+    if h.item.d == BLANK { return (h.before.b, h.before.c + std.num.min(at - h.before.a, h.item.a)) }
+    let k = std.slice.partition_point(f.pages[h.item.d].hits.view_of()) { x => h.before.a + x.at.to_u64() < at }
+    (h.before.b + k, h.before.c)
+}
+
+/// The number of the hit that starts at byte `at`, counted from 0, once all before it is searched.
+pub fn Find.number(f: Find, at: u64) -> Option<u64> {
+    let (n, blank) = f.before(at)
+    if blank > 0 || n >= f.count() { return .None }
+    if f.nth(n).0.from == at { .Some(n) } else { .None }
+}
+
+/// Asks for the first hit that starts at `from` or later, or with `back` the last one that starts before it.
+/// After the last hit comes the first one. `take` gives it when it is known: at once, or after some steps of `work`.
+pub fn Find.go(mut f: Find, from: u64, back: bool) { f.goal = .Some(Goal { from, back }) }
+
+/// The hit that `go` asked for, once.
+pub fn Find.take(mut f: Find) -> Found {
+    let .Some(g) = f.goal else { return .None }
+    if !f.is_on() { f.goal = .None; return .None }
+    match f.look(g) {
+        .At(_) => .Waits
+        .Nothing => { f.goal = .None; .None }
+        .Hit(at, turned) => { f.goal = .None; .Hit { at, turned } }
+    }
+}
+
+/// A hit, or the byte where the search must go on first.
+enum Look { At(u64), Nothing, Hit(monacula.text.Range, bool) }
+
+priv fn Find.look(f: Find, g: Goal) -> Look {
+    let from = std.num.min(g.from, f.tree.sum.a)
+    if f.tree.sum.a == 0 { return .Nothing }
+    let (n, blank) = f.before(from)
+    if !g.back {
+        if n < f.count() {
+            let (r, c) = f.nth(n)
+            return if c == blank { Look.Hit(r, false) } else { Look.At(f.next_blank(from) ?? 0) }
+        }
+        if f.next_blank(from) is .Some(at) { return .At(at) }
+        if f.count() == 0 { return if blank > 0 { Look.At(f.next_blank(0) ?? 0) } else { Look.Nothing } }
+        let (r, c) = f.nth(0)
+        return if c == 0 { Look.Hit(r, true) } else { Look.At(f.next_blank(0) ?? 0) }
+    }
+    if n > 0 {
+        let (r, c) = f.nth(n - 1)
+        return if c == blank { Look.Hit(r, false) } else { Look.At(f.last_blank(blank)) }
+    }
+    if blank > 0 { return .At(f.last_blank(blank)) }
+    let all = f.tree.sum.c
+    if f.count() == 0 { return if all > 0 { Look.At(f.last_blank(all)) } else { Look.Nothing } }
+    let (r, c) = f.nth(f.count() - 1)
+    if c == all { .Hit(r, true) } else { .At(f.last_blank(all)) }
+}
+
+/// A page before the end of the last part that is not searched, before which `blank` such bytes are.
+priv fn Find.last_blank(f: Find, blank: u64) -> u64 {
+    let h = f.tree.seek(.C, blank - 1)
+    h.before.a + (blank - 1 - h.before.c).saturating_sub(PAGE - 1)
+}
