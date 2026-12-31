@@ -75,11 +75,9 @@ static void explain(int code) {
     bool old = strstr(said, "GLIBC_"), driver = strstr(said, "Vulkan") || strstr(said, "no adapter");
     if (strstr(said, "shared librar") && !old) {
         // The loader of the system names all that is missing, not only the first.
-        setenv("LD_TRACE_LOADED_OBJECTS", "1", 1);
         char call[PATH_MAX + 80];
-        snprintf(call, sizeof call, "'%s' 2>/dev/null", app);
+        snprintf(call, sizeof call, "LD_TRACE_LOADED_OBJECTS=1 '%s' 2>/dev/null", app);
         FILE *f = strchr(app, '\'') ? NULL : popen(call, "r");
-        unsetenv("LD_TRACE_LOADED_OBJECTS");
         while (f && fgets(line, sizeof line, f)) {
             char *end = strstr(line, " => not found"), *name = line + strspn(line, " \t");
             if (!end) continue;

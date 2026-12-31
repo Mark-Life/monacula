@@ -38,7 +38,7 @@ want() {
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$(brief "$2")', found '$(brief "$3")'"; bad=$((bad + 1)); fi
 }
 # `ui` 0.0.28 writes the old name of a window wrong when it is not ASCII, so the new one is read.
-titles() { for w in $(xdotool search --onlyvisible --name '^(.* )?(one.ts|two.md|three.txt|slow.txt|well.txt|hay.txt|needle.txt|settings.json|Untitled)$' 2>/dev/null); do xprop -id "$w" -f _NET_WM_NAME 8u ' $0\n' _NET_WM_NAME | sed 's/.*"\(.*\)"/\1/'; done | sort | tr '\n' ' '; }
+titles() { for w in $(xdotool search --onlyvisible --name '^(.* )?(one.ts|two.md|three.txt|slow.txt|well.txt|hay.txt|needle.txt|settings.json|Untitled)$' 2>/dev/null); do xprop -id "$w" -f _NET_WM_NAME 8u ' $0\n' _NET_WM_NAME | sed 's/.*"\(.*\)"/\1/'; done | LC_ALL=C sort | tr '\n' ' '; }
 # The close button of openbox stands at the right end of its bar, above our window.
 shut() { eval "$(xdotool getwindowgeometry --shell "$id")"; xdotool mousemove --window "$id" -- $((WIDTH - 10)) -10; xdotool click 1; sleep 1; }
 # Sets `end`.
@@ -60,7 +60,7 @@ window one.ts
 keys ctrl+a; want 'the first file' "$(cat "$work/one.ts")" "$(copied)"
 want 'one window for each file' 'one.ts two.md ' "$(titles)"
 keys ctrl+Home; type '// typed'; keys Return
-want 'typed, and the title has a mark' '• one.ts two.md ' "$(titles)"
+want 'typed, and the title has a mark' 'two.md • one.ts ' "$(titles)"
 want 'the file is as before' same "$(cmp -s "$work/one.ts" "$work/one.before" && echo same)"
 keys ctrl+s
 { echo '// typed'; cat "$work/one.before"; } >"$work/one.want"
@@ -73,7 +73,7 @@ keys ctrl+f; kill -STOP $run; type 'line3 '; keys Escape; type 'XYZ'; kill -CONT
 want 'letters right after Escape, in a slow moment' 'const XYZ' "$(copied)"; keys ctrl+z ctrl+z ctrl+z
 keys ctrl+g; type '399'; keys Return Home shift+End; want 'go to line' 'const line399 = 399' "$(copied)"
 keys ctrl+p; type 'none'; keys Escape; keys ctrl+shift+p; type 'copy lines down'; keys Return Home shift+End; want 'the list of commands does what it says' 'const line399 = 399' "$(copied)"
-want 'and once more' '• one.ts two.md ' "$(titles)"; keys ctrl+z
+want 'and once more' 'two.md • one.ts ' "$(titles)"; keys ctrl+z
 [ -z "$png" ] || ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$png"
 
 echo 'from outside' >"$work/two.md"
