@@ -200,7 +200,12 @@ fn Diff.renew(mut d: Diff, part: Block, blocks: [Block], found: Found, first: u6
 /// Call this after each edit of the new text, with what the edit gave. True: the diff is as good as a new one near the edit.
 /// False: the edit lies in a very large change or a very long line. The rows are right, but call `refresh` when there is time.
 pub fn Diff.edited(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, change: monacula.text.Change) -> bool {
-    let at = d.recount(change)
+    let at = d.recount(change, true)
+    d.near(old, new, at)
+}
+
+/// Looks at a change and what lies around it again. False when that is too much.
+fn Diff.near(mut d: Diff, old: monacula.text.Text, new: monacula.text.Text, at: Block) -> bool {
     let near = d.around(at)
     if is_heavy(old, new, near) { near = at }
     if is_heavy(old, new, near) {
@@ -222,12 +227,14 @@ fn size(t: monacula.text.Text, from: u64, n: u64) -> u64 {
 }
 
 /// The edited lines become one change together with the changes they touch. This gives its place.
-fn Diff.recount(mut d: Diff, change: monacula.text.Change) -> Block {
-    let l = d.tree.seek(.B, change.line)
-    let from = if kind(l.item) == CHANGE { 0 } else { change.line - l.before.b }
+/// `new_side`: whose lines were edited. Equal lines have as many on both sides.
+fn Diff.recount(mut d: Diff, change: monacula.text.Change, new_side: bool) -> Block {
+    let by = if new_side { monacula.text.tree.By.B } else { monacula.text.tree.By.A }
+    let l = d.tree.seek(by, change.line)
+    let from = if kind(l.item) == CHANGE { 0 } else { change.line - (if new_side { l.before.b } else { l.before.a }) }
     let last = change.line + change.old_lines - 1
-    let r = d.tree.seek(.B, last)
-    let to = if kind(r.item) == CHANGE { 0 } else { last + 1 - r.before.b }
+    let r = d.tree.seek(by, last)
+    let to = if kind(r.item) == CHANGE { 0 } else { last + 1 - (if new_side { r.before.b } else { r.before.a }) }
     let old = l.before.a + from
     let new = l.before.b + from
     let old_end = r.before.a + if kind(r.item) == CHANGE { r.item.a } else { to }
@@ -252,7 +259,8 @@ fn Diff.recount(mut d: Diff, change: monacula.text.Change) -> Block {
             hi += q.item.c
         }
     }
-    let at = Block { old, old_len: old_end - old, new, new_len: new_end - new - change.old_lines + change.new_lines }
+    let at = Block { old, old_len: old_end - old, new, new_len: new_end - new }
+    if new_side { at.new_len = at.new_len - change.old_lines + change.new_lines } else { at.old_len = at.old_len - change.old_lines + change.new_lines }
     let empty: Vec<Mate> = []
     out.push(d.change(at.old_len, at.new_len, empty))
     for i in rest { out.push(i) }
