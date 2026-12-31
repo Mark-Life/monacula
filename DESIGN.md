@@ -637,7 +637,8 @@ Code, parts, theme ──> rich.each ──┬─> html ──┐
 ```
 
 - **Text stays text.** Only `&`, `<`, `>`, CR and zero need care in HTML, only `\`, `{`, `}` and what is not ASCII in RTF. The name of the font keeps letters, digits, blanks and `-`. A test reads random hostile texts back: equal letters, equal colors.
-- **What changes:** CR LF becomes one line break. A zero and broken bytes become U+FFFD. macOS reads no U+FFFD in RTF and shows `?`.
+- **What changes:** CR LF becomes one line break. A zero and broken bytes become U+FFFD. macOS reads no U+FFFD in RTF and shows `?`, and it drops some signs for the direction of text there (seen: U+202A, U+202E).
+- **Styles** sit only on the parts, never around all of them: a part inside could not take an underline of the whole away.
 - **Colors on macOS** need the second table of RTF, `expandedcolortbl`. With the first alone they come out brighter.
 - **macOS ends a `pre` with a line break** when it reads the HTML. The RTF has none.
 - **Many carets.** The plain text is letter by letter that of a plain copy. By it the editor knows its pieces when they come back.
@@ -656,7 +657,7 @@ All three forms, median of 400 runs, of 40 for the last line. TypeScript, colore
 | 1,000 lines, 51 KB | 2.2 ms | 1.2 ms |
 | 10,826 lines, 529 KB | 19 ms | 12 ms |
 
-`.deps/times .deps/texts rich` prints them.
+`.deps/times .deps/texts rich` prints them. Both packages make the demo 42 KB larger (6.02 to 6.06 MB, release, Linux on x86-64).
 
 ## For everyone
 

@@ -148,7 +148,7 @@ function clip(ev: ClipboardEvent) {
 typed.addEventListener('keydown', ev => {
   if (ev.isComposing || ev.keyCode === 229) return
   // Like the other keys of the demo: Alt, on a Mac Control.
-  if (ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey)) {
+  if (ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
     ev.preventDefault()
     colors = true
     document.execCommand('copy')
