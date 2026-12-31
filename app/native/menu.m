@@ -1,6 +1,7 @@
 // The menu bar. Its commands come from commands.blood; what belongs to every app of macOS is made here.
 // A key goes first to what has the focus: with a window of ours in front the menu only shows it, and the app looks it up in its own tables.
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -111,11 +112,12 @@ void menu_add(uint64_t n, const uint8_t *label, size_t len, uint64_t key, uint64
 }
 
 static BOOL validate_edit(id self, SEL cmd, NSMenuItem *item) {
-    (void)self, (void)cmd;
-    return trying || !item.tag || (able & 1ull << (item.tag - 1)) != 0;
+    (void)cmd;
+    // macOS adds items of its own, such as those for a dictation.
+    if (item.menu != menus[EDIT] || !item.tag) return [self validateUserInterfaceItem:item];
+    return trying || (able & 1ull << (item.tag - 1)) != 0;
 }
 
-#import <objc/runtime.h>
 void menu_show(void) {
     @autoreleasepool {
         if (!bar || !NSApp) return;

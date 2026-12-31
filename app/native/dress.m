@@ -29,9 +29,11 @@ void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed
     @autoreleasepool {
         NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
         if (!w) return;
+        w.titleVisibility = NSWindowTitleVisible;
         w.documentEdited = changed != 0;
         w.representedURL = n ? [NSURL fileURLWithPath:[[NSString alloc] initWithBytes:path length:n encoding:NSUTF8StringEncoding] ?: @""] : nil;
-        w.titleVisibility = NSWindowTitleVisible;
+        // The second window of an app came without a picture.
+        if (n) [w standardWindowButton:NSWindowDocumentIconButton].image = [NSWorkspace.sharedWorkspace iconForFile:w.representedURL.path];
         NSView *v = text_view(w.contentView);
         if (!v || v.registeredDraggedTypes.count) return;
         class_addMethod(v.class, @selector(draggingEntered:), (IMP)entered, "Q@:@");
