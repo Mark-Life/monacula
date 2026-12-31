@@ -58,7 +58,7 @@ demo, app ──> host ──> view          (the loop of a window, fonts for co
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
 | `host` | `monacula.host` | `view`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
-| `app` | `monacula.app` | all, `ui`, own C code for files from the system | being used by another package |
+| `app` | `monacula.app` | all, `ui`, `ui.desktop`, own C code for files from the system | being used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -920,21 +920,32 @@ Checks of the parts, from programs that are not in this repo:
 
 ## App
 
-`app` shows each file in a window of its own: one `Doc` with a `Code`, a `Pane` and an `Editor`, one engine for all. `state.blood` opens no window and reads no file, so its tests need neither.
+`app` shows each file in a window of its own: one `Doc` with a `Code`, a `Pane` and an `Editor`, one engine for all.
 
 ```
-system ──> native/files.m ──> bell (a pipe) ──> the loop wakes ──> State.answer ──> State.docs ──> a window for each
+keys, mouse ──> on (state.blood, acts.blood) ──> Todo, Ask ──> the loop (window.blood)
+                 no window, no file, no wait                     │
+                                                                 ├─ Disk: one thread for each file that is read or looked at
+Doc <── State.keep (keep.blood) <── Answer, News <───────────────┴─ files.Keeper: one thread for drafts, one for saves
 ```
 
-- **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made. The delegate rings a bell that `Shell.fd` waits for; the loop takes the paths and reads the files.
-- **No empty page.** With a file on the command line the first frame has its text: `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. `ui` shows a window after its first frame. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty. No clock decides that, so a slow start gives no extra window.
+- **No typed letter is lost.** Each change of a text goes to its `files.Guard`, so it is in a draft on the disk at most 5 seconds later. To quit asks nothing: it waits until the drafts are written, and the next start brings the texts back. Only when that fails for 5 seconds, a box asks. To close one window with unsaved text asks: Save, Discard, Cancel.
+- **The thread of the window reads and writes no file.** A disk that hangs stops the texts on it, nothing else. At the end the app waits 2 seconds for its threads, then it goes: the drafts are safe before that.
+- **News never takes the keys.** What comes by itself (not saved, changed outside, a wrong name) stands in a strip above the text with its answers. A box over the text comes only when the user asks for something.
+- **A command first ends the text of an input method.** Letters typed before a new field is there go into its words.
+- **Changed outside.** Each file is looked at every 2 seconds and when its window comes to the front. Without own text the new one is loaded as one step of undo: only the lines that differ change, so caret and scroll stay. With own text the user picks: keep mine, load theirs, compare. Until then nothing is saved. To load theirs is one step of undo too. The answer of a look counts only if the file was not read or saved meanwhile (`Doc.turn`).
+- **Opened again,** a file comes to the front. Its unsaved text stays.
+- **A mark in the title** says that the text is not that of the file. Texts up to 1 MB are compared after each change, by length and checksum: undo takes the mark away.
+- **No right to write** is asked with `access`. To open the file for writing would wake all that watch it.
+- **Files from the system.** The delegate of `ui` 0.0.28 has no `application:openURLs:`. `files.m` adds it to that class before it is made, and sends an event so that the loop wakes.
+- **No empty page.** A file on the command line is read on its thread, and the first frame waits for it, at most 200 ms. After that the window says "Opening". `host.expected` knows the width of Menlo before there is a window, and the measured width replaces it if they differ. For a file from the system the first window is declared hidden until the file is there. When macOS says that there is no file (`applicationOpenUntitledFile:`), the text is empty.
+- **Drafts come after the first frame.** What is typed before that is told to the guard later.
 - **A fast start** on macOS: no opening animation, the driver of the graphics card loads while AppKit starts, and a new window is sent to the system at once (`CATransaction flush`). Without the last, a start through `open` often waited half a second, until the first blink of the caret. All in `files.m`. [Times](docs/speed.md#start-of-the-app).
-- **It stays without a window** on macOS: the quit policy is `Explicit`. The system wakes the loop for the next file.
-- **Only files are read,** and only up to 1 GB. A pipe or a device could hold up the loop, and with it all windows.
-- **Asked again for an open file,** it reads the file again and changes what lies between the first and the last difference. So caret and scroll stay with their text when one place has changed. It watches no file.
-- **Read only.** `Editor.read_only` until files can be saved. A test runs each command of `ACTS` against the text.
+- **It stays without a window** on macOS: the quit policy is `Explicit`. On Linux and Windows it ends with its last window.
+- **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
-- With more than one window `ui.app.Runner` looks for events each 16 ms, not when they come. That takes 3 to 9% of a core on an M4 while nothing happens.
+- **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
+- **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
 
 ## Tests
 

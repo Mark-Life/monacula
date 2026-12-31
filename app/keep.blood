@@ -34,6 +34,7 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
         for i in 0..s.docs.len() { guard(mut s.docs[i], k, now, s.quitting is .Some(_)) }
         loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
     }
+    for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
     for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
     if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
@@ -46,6 +47,16 @@ priv fn guard(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool) needs {
     if d.guard.is_empty() { d.give_guard(k.guard(d.header(), d.code.text()), now) }
     k.keep(mut d.guard[0], d.code.text(), now, all && (d.changed || d.unsure))
 }
+
+/// Saves go one after the other, so one that hangs holds up those behind it. The drafts do not wait for it.
+priv fn waits(mut d: Doc, now: u64) -> bool {
+    if !(d.saving is .Some(x) && now > x.since + SLOW) || d.note == NO_ANSWER { return false }
+    d.note = NO_ANSWER
+    true
+}
+
+priv const SLOW: u64 = 3_000_000_000
+const NO_ANSWER: str = "Not saved yet: the disk does not answer. Your text is in a draft"
 
 priv fn look(mut d: Doc, now: u64) -> Option<Ask> {
     if d.looking || d.loading || d.saving is .Some(_) || now < d.looked + LOOK_EACH { return .None }
@@ -69,7 +80,7 @@ priv fn start_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, 
     if d.saving is .Some(x) { if x.path == path { d.again = true } else { d.note = "Still saving. Ask again in a moment" }; return }
     let was = if path != d.path || d.theirs is .Gone { Option<monacula.files.Was>.None } else { d.was.clone() }
     k.save(mut d.guard[0], d.code.text(), monacula.files.Order { path: path.clone(), form: d.form, was, over }, now)
-    d.saving = .Some(Saving { path: path.clone(), clean: d.as_now() })
+    d.saving = .Some(Saving { path: path.clone(), clean: d.as_now(), since: now })
     d.note = "Saving"
 }
 
@@ -154,6 +165,7 @@ priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.
         d.pane.read_aloud = s.wants.read_aloud
         s.let_go(i)
         s.docs[i] = move d
+        s.docs[i].shown_indent = s.docs[i].indent()
         refit(mut s.docs[i], s.look)
         return
     }
