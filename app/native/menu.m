@@ -13,10 +13,22 @@ static NSMenu *bar, *menus[MENUS];
 static NSMutableArray<NSNumber *> *picked;
 static NSMutableArray<NSEvent *> *later;
 static NSArray<NSString *> *recent;
-static uint64_t able = ~0ull, on;
+// `able` with the text of `front` before the user, else only `alone`.
+static uint64_t able = ~0ull, alone = ~0ull, on;
+static __weak NSWindow *front;
+static NSInteger closes;
 static bool trying, refused;
 
 static bool ours(void) { return [NSApp.keyWindow.contentView isKindOfClass:NSClassFromString(@"UiMetalView")] || [NSApp.keyWindow.firstResponder isKindOfClass:NSClassFromString(@"UiMetalView")]; }
+
+// The window that the user sees in front. One in the Dock is none.
+static NSWindow *top(void) {
+    __block NSWindow *found = NSApp.keyWindow;
+    if (!found) [NSApp enumerateWindowsWithOptions:NSWindowListOrderedFrontToBack usingBlock:^(NSWindow *w, BOOL *stop) { if (w.visible && w.canBecomeKeyWindow) found = w, *stop = YES; }];
+    return found;
+}
+static bool on_text(void) { NSWindow *w = top(); return w && w == front; }
+static bool can(NSInteger tag) { return ((on_text() ? able : alone) & 1ull << (tag - 1)) != 0; }
 
 static void wake(void) { [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO]; }
 
@@ -37,6 +49,8 @@ static void wake(void) { [NSApp postEvent:[NSEvent otherEventWithType:NSEventTyp
 @implementation MonaculaPicker
 - (void)pick:(NSMenuItem *)item {
     if (trying) { refused = true; return; }
+    // "About" has no text of ours: Close is for that panel.
+    if (item.tag == closes && !on_text()) { [top() performClose:nil]; return; }
     [picked addObject:@(item.tag)];
     // `ui` reads all events at once, and the command is done after that. What was typed behind it has to wait.
     for (NSEvent *e; (e = [NSApp nextEventMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES]);) [later addObject:e];
@@ -48,7 +62,8 @@ static void wake(void) { [NSApp postEvent:[NSEvent otherEventWithType:NSEventTyp
     if (item.tag > 1000) return YES;
     uint64_t bit = 1ull << (item.tag - 1);
     item.state = on & bit ? NSControlStateValueOn : NSControlStateValueOff;
-    return (able & bit) != 0;
+    if (item.tag == closes && !on_text()) return (top().styleMask & NSWindowStyleMaskClosable) != 0;
+    return can(item.tag);
 }
 - (void)menuNeedsUpdate:(NSMenu *)m {
     while (m.numberOfItems && m.itemArray[0].tag >= 1000) [m removeItemAtIndex:0];
@@ -108,6 +123,7 @@ void menu_add(uint64_t n, const uint8_t *label, size_t len, uint64_t key, uint64
         NSMenuItem *i = stock(n, title, own ?: @selector(pick:), key ? [NSString stringWithCharacters:&c length:1] : @"",
             (mods & 1 ? NSEventModifierFlagCommand : 0) | (mods & 2 ? NSEventModifierFlagShift : 0) | (mods & 4 ? NSEventModifierFlagOption : 0) | (mods & 8 ? NSEventModifierFlagControl : 0));
         i.tag = (NSInteger)tag;
+        if ([title isEqualToString:@"Close"]) closes = i.tag;
         // Undo and the like go to what has the focus: a text of ours, or the field of a panel.
         if (!own) i.target = picker;
         if (n == RECENT) menu(n).delegate = picker;
@@ -118,7 +134,7 @@ static BOOL validate_edit(id self, SEL cmd, NSMenuItem *item) {
     (void)cmd;
     // macOS adds items of its own, such as those for a dictation.
     if (item.menu != menus[EDIT] || !item.tag) return [self validateUserInterfaceItem:item];
-    return trying || (able & 1ull << (item.tag - 1)) != 0;
+    return trying || can(item.tag);
 }
 
 void menu_show(void) {
@@ -151,7 +167,8 @@ void menu_show(void) {
     }
 }
 
-void menu_state(uint64_t can, uint64_t marks) { able = can, on = marks; }
+void *blood_mac_nswindow(uint64_t host);
+void menu_state(uint64_t now, uint64_t without, uint64_t marks, uint64_t host) { able = now, alone = without, on = marks, front = host ? (__bridge NSWindow *)blood_mac_nswindow(host) : nil; }
 
 // Paths, each with a zero behind it.
 void menu_recent(const uint8_t *paths, size_t n) {

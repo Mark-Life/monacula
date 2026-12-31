@@ -45,6 +45,7 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
     for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
     for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
     s.send_notes()
+    s.send_settings()
     if s.hunts(mut x, now) { changed = true }
     if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
@@ -133,7 +134,8 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
         .Saved { .. } => {
             let again = std.mem.replace(mut s.docs[i].again, false)
             let path = s.docs[i].path.clone()
-            if path == s.config { s.reread_settings() }
+            // Links can lead to the settings under any name.
+            s.reread = true
             s.note(.Add(path))
             if s.docs[i].closing { s.docs[i].closing = false; s.ask_to_close(i) } else if again && s.docs[i].changed { s.save(i) }
         }
@@ -215,7 +217,7 @@ pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
             if s.docs[i].turn == turn && s.docs[i].saving is .None { let look = s.look_at(i); return seen_now(mut s.docs[i], look, move was, move seen, now) }
             return false
         } else { return false }
-        .Settings(text) => return s.heard_settings(move text)
+        .Settings { text, chosen } => return s.heard_settings(move text, chosen)
         .Installed(words) => s.tell_user(notice(words))
         .Noted(m) => { s.noted(move m); return false }
     }
@@ -370,5 +372,6 @@ pub fn State.shut(mut s: State, move x: Store) needs { Rights, std.sys.Fs } {
     match move hunt { .Some(h) => over.push_linear(h.end()), .None => () }
     over.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
     if s.frame is .Some(f) && s.memory.frame != s.frame { s.note(.Stay(f)) }
+    if !s.sets.is_empty() && !s.config.is_empty() { let _ = set_all(s.config, s.sets) }
     if !s.notes.is_empty() { let _ = note_all(s.recent, s.notes) }
 }

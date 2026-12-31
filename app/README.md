@@ -35,7 +35,7 @@ blood build monacula.app.main -o .deps/monacula    # Blood 0.0.28
 
 ## Settings
 
-One JSON file, opened in the app. It counts when you save it. If something in it is wrong, the app says what, and the old settings stay.
+One JSON file, opened in the app. It counts when you save it. If something in it is wrong, the app says what, and the old settings stay. A link to a file elsewhere works, and stays a link.
 
 | Name | Usual | |
 |---|---|---|
@@ -65,7 +65,7 @@ The number in brackets under "About Monacula" is the count of commits it was bui
 ```sh
 monacula FILE:12                                # into the app that runs
 git diff | monacula -
-git config --global core.editor "monacula --wait"    # git goes on when the window closes
+git config --global core.editor "monacula --wait"    # git goes on when the window closes, and stops if you quit without a save
 ```
 
 **Which app opens a file.** Drop any file on the window or on the Dock icon. "Open With" has Monacula for all that macOS knows as text or source code, such as `.py`, `.json`, `.md`, but not `.ts`, `.go`, `.rs`. It never makes itself the default. You can, for the endings you name:

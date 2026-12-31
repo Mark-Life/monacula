@@ -63,7 +63,7 @@ static int knock(const struct sockaddr_un *a) {
 
 // Starts the app, or brings it to the front.
 static void raise_app(const char *app, const char *state) {
-    char env[PATH_MAX + 32];
+    char env[2 * PATH_MAX + 32];
     snprintf(env, sizeof env, "MONACULA_STATE=%s", state ? state : "");
     char *with[] = { "open", "-a", (char *)app, "--env", env, NULL }, *plain[] = { "open", "-a", (char *)app, NULL };
     pid_t p;
@@ -84,6 +84,13 @@ int main(int n, char **all) {
 
     const char *state = getenv("MONACULA_STATE"), *home = getenv("HOME");
     if (state && !*state) state = NULL;
+    // The app runs in another folder.
+    char here[PATH_MAX], own[2 * PATH_MAX];
+    if (state && *state != '/') {
+        if (!getcwd(here, sizeof here)) return fail(state, strerror(errno));
+        snprintf(own, sizeof own, "%s/%s", here, state);
+        state = own;
+    }
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     int len = state ? snprintf(a.sun_path, sizeof a.sun_path, "%s/door", state) : snprintf(a.sun_path, sizeof a.sun_path, "%s/Library/Application Support/Monacula/door", home ? home : "");
     if (len >= (int)sizeof a.sun_path) return fail(a.sun_path, "this name is too long for a socket");
