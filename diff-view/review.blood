@@ -200,13 +200,19 @@ fn Review.place_of(r: Review, m: Mark, old_first: bool) -> f64 {
         .Byte { at, .. } => match s.line_in(side, line) { .Some(i) => s.row_in_line(side, i, s.code(side).text().line(i).from + at), .None => 0 }
         .Block => s.text_rows(s.file.diff.row(row))
     }
-    let off = std.num.min((above * r.line_high()).to_f64() + m.off, (s.heights.above(row + 1) - s.heights.above(row)).to_f64() - 1.0)
+    let high = (s.heights.above(row + 1) - s.heights.above(row)).to_f64()
+    let off = (above * r.line_high()).to_f64() + m.off
+    if off >= high { off = high - 1.0 }
     start + r.head() + s.heights.above(row).to_f64() + off
 }
 
 /// Scrolls so that the marked place is where it was. See `place_of`.
 fn Review.back_to(mut r: Review, m: Mark, old_first: bool) {
-    if !r.follow && !r.sheets.is_empty() { r.top = r.place_of(m, old_first) }
+    if !r.follow && !r.sheets.is_empty() {
+        r.top = r.place_of(m, old_first)
+        // Before the limits: rows that are not measured yet can make the end look nearer than it is.
+        r.ready(m, old_first)
+    }
     r.settle()
 }
 
@@ -218,7 +224,16 @@ fn Review.limit(mut r: Review) {
 }
 
 /// The same, and what is on screen then gets its height.
-fn Review.settle(mut r: Review) { r.limit(); r.ready() }
+fn Review.settle(mut r: Review) {
+    r.limit()
+    if !r.wrap.is_on() { return }
+    let top = -1.0
+    while r.top != top {
+        top = r.top
+        r.ready(r.first_line(), false)
+        r.limit()
+    }
+}
 
 /// The first line that no head covers.
 fn Review.first_line(r: Review) -> Mark { r.mark(r.head()) }
@@ -243,6 +258,8 @@ pub fn Review.finish(mut r: Review) { r.read([], true) }
 priv fn Review.read(mut r: Review, patch: [u8], ends: bool) {
     let m = r.first_line()
     r.most = std.num.max(r.most, ROOM)
+    // The last line of each side can go on.
+    let last = if r.reads is .Some(i) { let d = r.sheets[i].file.diff; Mark { file: i, old: d.old_lines().saturating_sub(1), new: d.new_lines().saturating_sub(1) } } else { Mark { file: std.u64.MAX } }
     if r.reads is .Some(i) { r.reader.resume(std.mem.replace(mut r.sheets[i].file, monacula.diff.File.of(monacula.diff.Head {}, monacula.diff.Diff.empty()))) }
     if ends { r.reader.finish() } else { r.reader.push(patch) }
     let known = r.reads.is_some()
@@ -254,6 +271,10 @@ priv fn Review.read(mut r: Review, patch: [u8], ends: bool) {
         }
         known = false
         if r.reads is .Some(i) { r.sheets[i].feed(); r.recount(i) }
+    }
+    if last.file < r.sheets.len() && r.wrap.is_on() {
+        for x in [(Side.Old, last.old), (Side.New, last.new)] { r.sheets[last.file].remeasure(r.sheets[last.file].row_of(x.0, x.1)) }
+        r.recount(last.file)
     }
     if ends {
         r.end_file()
@@ -330,8 +351,7 @@ pub fn Review.open_file(mut r: Review, file: u64, open: bool) {
     r.sheets[file].open = open
     r.recount(file)
     r.follow = false
-    r.top = r.start_of(file) - y
-    r.settle()
+    r.back_to(Mark { file, off: 0.0, y }, false)
 }
 
 /// Where the head of a file that is on screen stands, below the top edge: it does not leave before its rows do.
