@@ -1,0 +1,40 @@
+/// The lexers alone, MB/s: line by line with the state after each line, as `code` calls them, and the whole text in one go, without states.
+namespace monacula.bench.times
+
+priv const PASSES: u64 = 200
+
+fn lexers(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let e = monacula.colors.Engine.new()
+    for (name, file) in [("typescript", "ts"), ("json", "jsonc"), ("css", "css"), ("html", "html")] {
+        let b = std.sys.Fs.read("$folder/large.$file.txt")?
+        let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
+        let ends = line_ends(b)
+        let (lines, whole): (Vec<u64>, Vec<u64>) = ([], [])
+        for _ in 0..PASSES { lines.push(lexed(b, ends, lang, mut e)); whole.push(lexed(b, [b.len()], lang, mut e)) }
+        std.sys.Stdio.eprintln("lexer $name\t${b.len() * 1000 / median(mut lines)}\t${b.len() * 1000 / median(mut whole)}\tMB/s\t$PASSES")
+    }
+}
+
+priv fn line_ends(b: [u8]) -> Vec<u64> {
+    let r: Vec<u64> = []
+    let at: u64 = 0
+    while at < b.len { at = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len); r.push(at) }
+    r
+}
+
+@inline(never)
+priv fn lexed(b: [u8], ends: [u64], lang: monacula.colors.Lang, mut e: monacula.colors.Engine) -> u64 {
+    let states = monacula.colors.States.new()
+    let out: Vec<monacula.colors.Token> = []
+    let start = now()
+    let from: u64 = 0
+    for to in ends {
+        if from == 0 { e.open(states, lang, monacula.colors.START, to) } else { e.next(to - from) }
+        e.put(b[from..to])
+        out.clear()
+        while !e.run(std.u64.MAX, mut out) {}
+        if ends.len > 1 { let _ = e.close(mut states) }
+        from = to
+    }
+    now() - start
+}

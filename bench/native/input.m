@@ -1,5 +1,5 @@
 // Sends keys, mouse and scrolling to our own window only, following the plan in the first argument:
-// "check", "people", "shot PNG" or a list such as "single 40,repeat 60,fast 250,steady 3,fling 3,page 3,idle 1,resize 3".
+// "check", "people", "shot PNG" or a list such as "single 40,repeat 60,fast 250,steady 3,fling 3,page 3,theme 3,idle 1,resize 3".
 #include "probe.h"
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -95,6 +95,12 @@ static void scroll(const char *mode, double secs) {
     }
 }
 
+// Command and T held down, as fast as the screen: another theme for each refresh.
+static void themes(double secs) {
+    double start = CACurrentMediaTime();
+    for (double at = start; at < start + secs; at += tick_len) { until(at); key(17, @"t", NSEventModifierFlagCommand, at > start); }
+}
+
 static void resize(double secs) {
     __block NSRect f; on_main(^{ f = win.frame; });
     double y = NSHeight(win.contentView.frame) - 1, x = NSWidth(f) - 1;
@@ -127,6 +133,7 @@ static void block(const char *mode, double amount, CADisplayLink *link) {
     int f0 = frame_count, p0 = posts;
     if (!strcmp(mode, "single") || !strcmp(mode, "repeat") || !strcmp(mode, "fast")) keys(mode, (int)amount);
     else if (!strcmp(mode, "resize")) resize(amount);
+    else if (!strcmp(mode, "theme")) themes(amount);
     else if (!strcmp(mode, "idle")) nap(amount);
     else scroll(mode, amount);
     double end = CACurrentMediaTime(), c1 = cpu_ms();
@@ -201,6 +208,8 @@ static void check(void) {
     press(column(3), line(0), 1); expect("click after the wide letter", 39, 4, 4);
     press(column(0) + 0.6 * places.cell, line(0), 1); expect("click on its left half", 39, 0, 0);
     press(column(1) + 0.2 * places.cell, line(0), 1); expect("click on its right half", 39, 3, 3);
+    key(3, @"f", NSEventModifierFlagCommand, false); key(14, @"e", 0, false); key(35, @"p", 0, false); key(1, @"s", 0, false); expect("command and f, then letters: the hit is selected", 39, 31, 34);
+    key(53, @"\x1b", 0, false); key(12, @"q", 0, false); expect("escape ends the search, the pane has the focus", 37, 32, 32);
     double x = places.file + 50;
     wheel(x, 200, 60, 1, 0, false); wheel(x, 200, 40, 2, 0, false); expect_top("trackpad down", 100);
     wheel(x, 200, -30, 2, 0, false); expect_top("trackpad up", 70);
