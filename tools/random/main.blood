@@ -20,8 +20,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let checker = monacula.languages.Engine.new()
         while (one && count == 0) || (!one && std.perf.now_ns() - from < seconds * 1_000_000_000) {
             std.sys.Stdio.eprintln("seed $seed")
-            // One seed in three is for changes of files.
-            let found = if seed % 3 == 0 { review_session(seed, mut e, mut steps) } else { session(seed, mut e, mut checker, mut steps) }
+            // One seed in three is for changes of files, and one for the editor.
+            let found = if seed % 3 == 0 { review_session(seed, mut e, mut steps) } else if seed % 3 == 1 { editing_session(seed, mut e, mut steps) } else { session(seed, mut e, mut checker, mut steps) }
             if found is .Some(wrong) {
                 std.sys.Stdio.eprintln("WRONG: $wrong\nagain with: random one $seed")
                 return 1
@@ -51,7 +51,7 @@ fn session(start: u64, mut e: monacula.languages.Engine, mut checker: monacula.l
         steps += 1
         let i = next(mut seed, 3)
         let at = std.perf.now_ns()
-        let wrong = if one_in(mut seed, 8) { people_turn(mut docs[i], theme, mut seed) } else { turn(mut docs[i], mut e, mut checker, mut seed) }
+        let wrong = if one_in(mut seed, 8) { people_turn(mut docs[i], theme, mut seed) } else if one_in(mut seed, 8) { editor_turn(mut docs[i], mut seed) } else { turn(mut docs[i], mut e, mut checker, mut seed) }
         if std.perf.now_ns() - at > SLOWEST { return .Some("step $step took ${(std.perf.now_ns() - at) / 1_000_000} ms, ${docs[i].c.lang().name()}") }
         if wrong is .None { wrong = folds_are_wrong(docs[i]) }
         if wrong is .None { wrong = pane_is_wrong(docs[i], mut seed) }
@@ -131,7 +131,7 @@ fn turn(mut d: Doc, mut e: monacula.languages.Engine, mut checker: monacula.lang
             let (was, e) = (d.pane.select, key(mut seed))
             d.pane.apply(d.c, d.look, e.clone())
             // These leave the caret where it is.
-            if e is .Key { key: k, mods } { if d.pane.act(k, mods).0 is .Nothing | .ScrollUp | .ScrollDown { return .None } }
+            if e is .Key { key: k, mods } { if d.pane.act(k, mods).0 is .Nothing | .ScrollUp | .ScrollDown | .LinesUp | .LinesDown | .CopyLinesUp | .CopyLinesDown { return .None } }
             d.opened(d.pane.caret())
             let wrong = caret_is_hidden(d)
             return if wrong is .None { step_is_wrong(d, was, e) } else { wrong }
@@ -162,25 +162,35 @@ fn turn(mut d: Doc, mut e: monacula.languages.Engine, mut checker: monacula.lang
 }
 
 /// The same text put in at up to six places at once.
+@overflow(wrap)
 fn many(mut d: Doc, mut seed: u64) -> Option<str> {
     let new = bits(mut seed, next(mut seed, 4), one_in(mut seed, 2))
-    let cuts: Vec<monacula.code.Cut> = []
+    let cuts: Vec<monacula.text.Cut> = []
     let at: u64 = 0
     for _ in 0..next(mut seed, 7) {
         let from = at + next(mut seed, d.bytes.len() - at + 1)
         at = std.num.min(from + next(mut seed, 20), d.bytes.len())
-        cuts.push(monacula.code.Cut { at: monacula.text.Range { from, to: at }, from: 0, to: new.len() })
+        cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to: at }, from: 0, to: new.len() })
     }
+    let old = d.bytes.clone()
     let all = d.c.edit_all(cuts, new)
-    for x in all { d.undos.push(x.undo.clone()) }
-    for i in 0..cuts.len() {
-        let c = cuts[cuts.len() - 1 - i]
+    // The undo of the last place is used first.
+    for u in all.undo.each() { d.undos.push(u.clone()) }
+    let grown: u64 = 0
+    for c in cuts {
         d.olds.push(d.bytes.clone())
-        d.bytes = replaced(d.bytes, c.at.from, c.at.to, new)
+        d.bytes = replaced(d.bytes, c.at.from + grown, c.at.to + grown, new)
+        grown = grown + new.len() - (c.at.to - c.at.from)
     }
     // A pane that has not heard of the changes must take care of itself.
-    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)); if all.len() > 0 { d.folds = [] } } else { for x in all { d.heard(x.change) } }
-    .None
+    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Size(d.size)); if all.changes.len() > 0 { d.folds = [] } } else { for x in all.changes { d.heard(x) } }
+    if !one_in(mut seed, 3) { return .None }
+    // All at once.
+    for _ in cuts { let _ = d.undos.try_pop(); let _ = d.olds.try_pop() }
+    let back = d.c.undo_all(move all.undo)
+    d.bytes = move old
+    for x in back.changes { d.heard(x) }
+    if all_of(d.c.text()) != d.bytes { .Some("an undo of many places") } else { .None }
 }
 
 fn edited(mut d: Doc, from: u64, to: u64, new: [u8]) -> Option<str> {
@@ -218,9 +228,11 @@ fn shifted(at: u64, from: u64, to: u64, new: u64) -> u64 { if at <= from { at } 
 /// Does the same to the model and compares what the change tells.
 fn changed(mut d: Doc, x: monacula.text.Change, from: u64, to: u64, new: [u8]) -> Option<str> {
     let was = d.pane.select
+    // Carets that meet become one.
+    let alone = d.pane.count_carets() == 1
     d.bytes = replaced(d.bytes, from, to, new)
     d.heard(x)
     if x.from != from || x.old_to != to || x.new_to != from + new.len { return .Some("the places in a change") }
-    if d.pane.select != (monacula.text.Range { from: shifted(was.from, from, to, new.len), to: shifted(was.to, from, to, new.len) }) { return .Some("the selection after a change") }
+    if alone && d.pane.select != (monacula.text.Range { from: shifted(was.from, from, to, new.len), to: shifted(was.to, from, to, new.len) }) { return .Some("the selection after a change") }
     .None
 }

@@ -1,0 +1,258 @@
+/// The editor against slow and simple models: many carets against one after the other, and undo against a list of all texts so far,
+/// where each byte has a number, so that a change of others can be made in all of them.
+namespace monacula.random
+
+@derive(Copy, Eq)
+priv struct Byte { b: u8, id: u64 }
+
+/// `then`: the carets before the change that led from this text to the next. None after a change of others.
+priv struct State { all: Vec<Byte>, then: Option<monacula.view.Carets> = .None }
+
+priv struct Desk { c: monacula.code.Code, p: monacula.view.Pane, e: monacula.editor.Editor = monacula.editor.Editor.new(), look: monacula.view.Look, states: Vec<State> = [], k: u64 = 0, ids: u64 = 0, now: u64 = 0 }
+
+priv const TYPED: [str; 22] = ["a", "b", " ", "x1", "(", ")", "[", "]", "{", "}", "\"", "'", "`", "/", "*", "\u{e9}", "\u{65e5}\u{672c}", ";", ":", ",", "$$", "#"]
+priv const PASTED: [str; 6] = ["x", "one\ntwo", "a\nb\nc\n", "\r\n", "  y\n\tz", "\u{1f469}\u{200d}\u{1f4bb}"]
+/// Those that each caret does for itself.
+priv const EACH: [monacula.view.Act; 11] = [.Enter, .Space, .Indent, .DeleteLeft, .DeleteRight, .DeleteWordLeft, .DeleteWordRight, .DeleteToLineStart, .DeleteToLineEnd, .Kill, .Transpose]
+
+priv fn carets_in(t: monacula.text.Text, mut seed: u64, most: u64) -> monacula.view.Carets {
+    let list: Vec<monacula.view.Caret> = []
+    for _ in 0..1 + next(mut seed, most) {
+        let a = place_in(t, next(mut seed, t.len() + 1))
+        let b = if one_in(mut seed, 3) { place_in(t, a + next(mut seed, 12)) } else { a }
+        list.push(if one_in(mut seed, 2) { monacula.view.Caret.of(a, b) } else { monacula.view.Caret.of(b, a) })
+    }
+    monacula.view.Carets { main: next(mut seed, list.len()), list: move list }
+}
+
+/// Between two characters.
+priv fn place_in(t: monacula.text.Text, at: u64) -> u64 { let x = std.num.min(at, t.len()); if x == t.len() { x } else { monacula.view.left_of(t, monacula.view.right_of(t, x)) } }
+
+priv fn carets_are_wrong(p: monacula.view.Pane, len: u64) -> Option<str> {
+    let all = p.carets()
+    if all.main >= all.list.len() || p.count_carets() != all.list.len() { return .Some("the number of the main caret") }
+    for i in 0..all.list.len() {
+        let x = all.list[i].at
+        if x.from > x.to || x.to > len { return .Some("a caret from ${x.from} to ${x.to} of $len") }
+        if i == 0 { continue }
+        let last = all.list[i - 1].at
+        if last.to > x.from || (last.to == x.from && (last.from == last.to || x.from == x.to)) { return .Some("two carets at ${x.from}") }
+    }
+    .None
+}
+
+/// In a session with all other checks: one command of the editor.
+fn editor_turn(mut d: Doc, mut seed: u64) -> Option<str> {
+    let most = [2u64, 9, 400][next(mut seed, 3)]
+    if one_in(mut seed, 2) { d.pane.set_carets(carets_in(d.c.text(), mut seed, most)) }
+    d.editor.read_only = one_in(mut seed, 8)
+    let look = d.look
+    let x: monacula.view.Event = match next(mut seed, 4) { 0 => .Type(TYPED[next(mut seed, 22)].clone()), _ => .Do { act: monacula.view.ACTS[next(mut seed, monacula.view.ACTS.len)], extend: one_in(mut seed, 4) } }
+    let r = d.editor.on(mut d.c, mut d.pane, look, x, next(mut seed, 1_000_000_000_000))
+    let more = if r.need == .Paste { d.editor.paste(mut d.c, mut d.pane, look, PASTED[next(mut seed, 6)]).changes } else { [] }
+    r.changes.append_copy(more)
+    if d.editor.read_only && r.changes.len() > 0 { return .Some("a read-only editor changed the text") }
+    if r.changes.len() > 0 {
+        d.bytes = all_of(d.c.text())
+        d.undos = []
+        d.olds = []
+        d.find.moved_all(d.c.text(), r.changes)
+    }
+    d.folds = d.pane.folds().to_vec()
+    carets_are_wrong(d.pane, d.bytes.len())
+}
+
+fn editing_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) -> Option<str> {
+    let seed = start
+    let lang = lang_of(mut seed)
+    let text = bits(mut seed, next(mut seed, [40u64, 200, 2000][next(mut seed, 3)]), false)
+    let k = Desk { c: monacula.code.Code.of(lang, text.clone()), p: monacula.view.Pane.new(), look: look_of(mut seed) }
+    k.p.apply(k.c, k.look, .Size(ui.Size { w: 300.0, h: 300.0 }))
+    k.states.push(State { all: k.numbered(text) })
+    if one_in(mut seed, 4) { k.e.options.memory = 20_000 }
+    let safe = k.e.options.memory > 1_000_000
+    let count = 20 + next(mut seed, 60)
+    for step in 0..count {
+        steps += 1
+        k.now += if one_in(mut seed, 4) { 3_000_000_000 } else { 1000 }
+        let wrong: Option<str> = match next(mut seed, 12) {
+            0 | 1 => { let most = if one_in(mut seed, 6) { 600 } else { 5u64 }; k.p.set_carets(carets_in(k.c.text(), mut seed, most)); .None }
+            2 => { k.color(mut e, if one_in(mut seed, 2) { std.u64.MAX } else { 500 }); .None }
+            3 => k.others(mut seed)
+            4 => if text.len() < 4000 { one_by_one(lang, k.c.text(), mut e, mut seed) } else { .None }
+            5 | 6 => { let again = one_in(mut seed, 3); k.back(again) }
+            7 | 8 => { let x: monacula.view.Event = .Type(TYPED[next(mut seed, 22)].clone()); k.own(x, mut seed) }
+            _ => { let x: monacula.view.Event = .Do { act: monacula.view.ACTS[next(mut seed, monacula.view.ACTS.len)], extend: one_in(mut seed, 4) }; k.own(x, mut seed) }
+        }
+        if wrong is .None { wrong = k.is_wrong() }
+        if wrong is .Some(w) { return .Some("editor, step $step of $count, ${lang.name()}: $w") }
+    }
+    if safe { if k.to_both_ends() is .Some(w) { return .Some("editor, at the end, ${lang.name()}: $w") } }
+    for _ in 0..20u64 { if k.wild(mut seed) is .Some(w) { return .Some("editor, others anywhere, ${lang.name()}: $w") } }
+    .None
+}
+
+priv fn Desk.numbered(mut k: Desk, b: [u8]) -> Vec<Byte> {
+    let out: Vec<Byte> = Vec.with_capacity(b.len)
+    for x in b { k.ids += 1; out.push(Byte { b: x, id: k.ids }) }
+    out
+}
+
+priv fn Desk.color(mut k: Desk, mut e: monacula.languages.Engine, bytes: u64) { let look = k.look; let _ = k.p.work(mut k.c, look, mut e, bytes) }
+
+priv fn letters(s: State) -> Vec<u8> { let b: Vec<u8> = Vec.with_capacity(s.all.len()); for x in s.all { b.push(x.b) }; b }
+
+priv fn Desk.is_wrong(k: Desk) -> Option<str> {
+    if all_of(k.c.text()) != letters(k.states[k.k]) { return .Some("the text") }
+    if !k.c.audit() { return .Some("the pages do not fit the text") }
+    carets_are_wrong(k.p, k.c.text().len())
+}
+
+/// The bytes that no change names must be those from before, with their numbers.
+priv fn Desk.follow(mut k: Desk, changes: Vec<monacula.text.Change>) -> Option<str> {
+    let all = k.states[k.k].all.clone()
+    for x in changes {
+        if x.from > x.old_to || x.old_to > all.len() { return .Some("a change from ${x.from} to ${x.old_to} of ${all.len()}") }
+        let end = all.slice(x.old_to, all.len())
+        all.truncate(x.from)
+        for _ in x.from..x.new_to { all.push(Byte { b: 0, id: 0 }) }
+        all.append_copy(end)
+    }
+    let now = all_of(k.c.text())
+    if now.len() != all.len() { return .Some("the length after the changes") }
+    for i in 0..now.len() { if all[i].id == 0 { k.ids += 1; all[i] = Byte { b: now[i], id: k.ids } } else if all[i].b != now[i] { return .Some("byte $i changed and nobody said so") } }
+    k.states.truncate(k.k + 1)
+    k.states.push(State { all: move all })
+    k.k += 1
+    .None
+}
+
+/// The user does something.
+priv fn Desk.own(mut k: Desk, x: monacula.view.Event, mut seed: u64) -> Option<str> {
+    if x is .Do { act, .. } { if act is .Undo | .Redo { return k.back(act == .Redo) } }
+    let look = k.look
+    let before = k.p.carets()
+    let r = k.e.on(mut k.c, mut k.p, look, x, k.now)
+    if r.need == .Paste { r = k.e.paste(mut k.c, mut k.p, look, PASTED[next(mut seed, 6)]) }
+    if r.changes.is_empty() { return .None }
+    let n = k.k
+    let wrong = k.follow(r.changes)
+    if wrong is .None { k.states[n].then = .Some(move before) }
+    wrong
+}
+
+/// Undo leads to one of the texts before, redo to one of those after.
+priv fn Desk.back(mut k: Desk, again: bool) -> Option<str> {
+    let look = k.look
+    let could = if again { k.e.can_redo() } else { k.e.can_undo() }
+    let r = k.e.run(mut k.c, mut k.p, look, if again { .Redo } else { .Undo }, k.now)
+    if r.changes.is_empty() { return if could { .Some("an undo that does nothing") } else { .None } }
+    let now = all_of(k.c.text())
+    loop {
+        if again { k.k += 1; if k.k >= k.states.len() { return .Some("a redo to a text that never was") } } else { if k.k == 0 { return .Some("an undo to a text that never was") }; k.k -= 1 }
+        if letters(k.states[k.k]) != now { continue }
+        if !again && k.states[k.k].then is .Some(was) {
+            // Texts can be equal by chance: then one further back may be meant.
+            let same = std.slice.any(k.states.view_of()[0..k.k + 1]) { s => if s.then is .Some(x) { x == k.p.carets() } else { true } }
+            if !same { return .Some("the carets after an undo: ${was.list.len()} before, ${k.p.count_carets()} now") }
+        }
+        return .None
+    }
+}
+
+/// Someone else changes a place where in each of the texts the same bytes are neighbors, so there is one right answer.
+priv fn Desk.others(mut k: Desk, mut seed: u64) -> Option<str> {
+    let here = k.states[k.k].all.clone()
+    if here.len() < 8 { return .None }
+    let at = 1 + next(mut seed, here.len() - 7)
+    let n = next(mut seed, 5)
+    let new = bits(mut seed, next(mut seed, 3), false)
+    let want = here.slice(at - 1, at + n + 1)
+    let places: Vec<u64> = []
+    for s in k.states {
+        let i: u64 = 0
+        while i < s.all.len() && s.all[i].id != want[0].id { i += 1 }
+        if i + want.len() > s.all.len() || s.all.slice(i, i + want.len()) != want { return .None }
+        places.push(i + 1)
+    }
+    let own = k.numbered(new)
+    for i in 0..places.len() {
+        let end = k.states[i].all.slice(places[i] + n, k.states[i].all.len())
+        k.states[i].all.truncate(places[i])
+        k.states[i].all.append_copy(own)
+        k.states[i].all.append_copy(end)
+        k.states[i].then = .None
+    }
+    k.strange(at, at + n, new)
+    .None
+}
+
+priv fn Desk.strange(mut k: Desk, from: u64, to: u64, new: [u8]) {
+    let look = k.look
+    let x = k.c.edit(monacula.text.Range { from, to }, new)
+    k.e.heard(k.c, mut k.p, look, x.change)
+}
+
+priv fn Desk.to_both_ends(mut k: Desk) -> Option<str> {
+    let look = k.look
+    while k.e.can_undo() { let _ = k.e.run(mut k.c, mut k.p, look, .Undo, k.now) }
+    if all_of(k.c.text()) != letters(k.states[0]) { return .Some("all undone is not the first text") }
+    while k.e.can_redo() { let _ = k.e.run(mut k.c, mut k.p, look, .Redo, k.now) }
+    if all_of(k.c.text()) != letters(k.states[k.states.len() - 1]) { return .Some("all done again is not the last text") }
+    .None
+}
+
+/// Changes anywhere: an undo and a redo after it lead back to the same text.
+priv fn Desk.wild(mut k: Desk, mut seed: u64) -> Option<str> {
+    let look = k.look
+    let len = k.c.text().len()
+    let from = next(mut seed, len + 1)
+    k.strange(from, std.num.min(from + next(mut seed, 30), len), bits(mut seed, next(mut seed, 4), false))
+    if one_in(mut seed, 3) { let x: monacula.view.Event = .Type(TYPED[next(mut seed, 22)].clone()); let _ = k.e.on(mut k.c, mut k.p, look, x, k.now) }
+    let was = all_of(k.c.text())
+    let (first, second): (monacula.view.Act, monacula.view.Act) = if one_in(mut seed, 3) { (.Redo, .Undo) } else { (.Undo, .Redo) }
+    let r = k.e.run(mut k.c, mut k.p, look, first, k.now)
+    if r.changes.len() > 0 {
+        let _ = k.e.run(mut k.c, mut k.p, look, second, k.now)
+        if all_of(k.c.text()) != was { return .Some("undo and redo do not lead back") }
+        if one_in(mut seed, 2) { let _ = k.e.run(mut k.c, mut k.p, look, first, k.now) }
+    }
+    if !k.c.audit() { return .Some("the pages do not fit the text") }
+    carets_are_wrong(k.p, k.c.text().len())
+}
+
+/// Many carets in one go against an editor with one caret that goes from the last place to the first.
+priv fn one_by_one(lang: monacula.colors.Lang, t: monacula.text.Text, mut e: monacula.languages.Engine, mut seed: u64) -> Option<str> {
+    let text: Vec<u8> = []
+    for b in all_of(t) { if b != '\r' { text.push(b) } }
+    let all = desk(lang, text, mut e)
+    all.p.set_carets(carets_in(all.c.text(), mut seed, 6))
+    let x: monacula.view.Event = if one_in(mut seed, 2) { .Type(TYPED[next(mut seed, 22)].clone()) } else { .Do { act: EACH[next(mut seed, 11)], extend: false } }
+    let list = all.p.carets().list
+    let now = text.clone()
+    for i in 0..list.len() {
+        let c = list[list.len() - 1 - i]
+        // Tab over many lines is for all of them.
+        if x is .Do { act: .Indent, .. } { if all.c.text().line_of(c.at.from) != all.c.text().line_of(c.at.to) { return .None } }
+        let one = desk(lang, now, mut e)
+        one.p.go(c.at.from, c.at.to)
+        let look = one.look
+        for y in one.e.on(mut one.c, mut one.p, look, x, 0).changes {
+            // Two that touch each other's place do something else together.
+            if (i + 1 < list.len() && y.from < list[list.len() - 2 - i].at.to + 2) || (i > 0 && y.old_to + 2 > list[list.len() - i].at.from) { return .None }
+        }
+        now = all_of(one.c.text())
+    }
+    let look = all.look
+    let _ = all.e.on(mut all.c, mut all.p, look, x, 0)
+    if all_of(all.c.text()) == now { .None } else { .Some("${list.len()} carets in one go: ${if x is .Do { act, .. } { act.name() } else if x is .Type(s) { "type $s" } else { "" }}") }
+}
+
+priv fn desk(lang: monacula.colors.Lang, text: Vec<u8>, mut e: monacula.languages.Engine) -> Desk {
+    let k = Desk { c: monacula.code.Code.of(lang, text.clone()), p: monacula.view.Pane.new(), look: monacula.view.Look { cell: 8.0 } }
+    k.e.options.indent = .Some(.Spaces(4))
+    k.p.apply(k.c, k.look, .Size(ui.Size { w: 300.0, h: 300.0 }))
+    let look = k.look
+    while !k.p.work(mut k.c, look, mut e, 1_000_000) { }
+    k
+}
