@@ -19,7 +19,12 @@ for set in samples random; do
   .deps/build/check/check cases "$cases/$set.cases"
 done
 .deps/build/check/check twin "$cases/samples.cases" 1 5000
+# Other texts for each commit.
+seed=$(printf '%d' "0x$(git rev-parse HEAD | cut -c1-7)")
+echo "twin with seed $seed"
+.deps/build/check/check twin "$cases/samples.cases" "$seed" 5000
 .deps/build/check/check stress 1 100
+.deps/build/check/check hard
 # Prints only: a busy machine gives false alarms.
 .deps/build/check/check slope 1 20
 sh diff/tools/gate.sh .deps/build/diff $(git -C .deps/pierre ls-files | grep -E '\.(ts|md|json|wat)$' | sed 's|^|.deps/pierre/|' | xargs ls -d 2>/dev/null | head -400)

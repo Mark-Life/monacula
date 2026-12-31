@@ -3,7 +3,6 @@
 /// So the guest takes whole lines, and the host waits in the state that it had after the opening line.
 namespace monacula.colors
 
-priv const MARKDOWN: u32 = number_of("markdown")
 priv const MDX: u32 = number_of("mdx")
 priv const IN_HTML: u32 = number_of("html")
 priv const VUE: u32 = number_of("vue")
@@ -19,8 +18,13 @@ priv const STYLE_SCSS: u32 = 15
 priv const GUEST_IMAGE: u32 = 0xf200_0000
 priv const GUEST_HEAD: u64 = 24
 
+/// Whether a line ends the body of a fence: with a closing one, or because it has left the item of a list.
+@derive(Copy, Eq)
+priv enum FenceEnd { No, Closed, Left }
+
 struct Guest {
-    /// Plain: there is no guest.
+    on: bool = false
+    /// Plain: a fence that names no language we know.
     lang: Lang = PLAIN
     /// Before the first line of the body.
     first: bool = false
@@ -35,18 +39,24 @@ struct Guest {
 }
 
 @inline
-fn Guest.is_on(s: Guest) -> bool { s.lang != PLAIN }
+fn Guest.is_on(s: Guest) -> bool { s.on }
+
+fn Guest.hand(s: Guest) -> Hand { if s.lang == PLAIN { .Literal } else { Hand.of(s.lang) } }
 
 /// The body of a text has begun, so the state after this line is that of the guest and the host. `e.image` holds that of the host.
 @inline
 fn Engine.invite(mut e: Engine) {
     if e.only_translated { return }
     let id = e.lang.id
-    let lang = if id == MARKDOWN || id == MDX { e.fence_language() } else if id == IN_HTML || id == VUE || id == SVELTE { e.element_language() } else { return }
-    e.own.hand = Hand.of(lang)
-    if e.own.hand == .No { return }
     let script = id != MARKDOWN && id != MDX
+    if script && id != IN_HTML && id != VUE && id != SVELTE { return }
+    let .Some(lang) = if script { e.element_language() } else { e.fence_language() } else { return }
     e.guest.lang = lang
+    let hand = e.guest.hand()
+    // Markdown in Markdown has a state that its lexer by hand cannot keep.
+    if hand == .No || hand == .Markdown { return }
+    e.own.hand = hand
+    e.guest.on = true
     e.guest.first = !script
     e.guest.fence = if script { 0 } else { e.g.markdownStreamFence }
     e.guest.len = if script { 0 } else { e.g.markdownStreamFenceLen }
@@ -58,25 +68,25 @@ fn Engine.invite(mut e: Engine) {
 }
 
 /// An open fence whose body has not begun. Behind quote marks each line has a prefix: no guest there.
-priv fn Engine.fence_language(e: Engine) -> Lang {
+priv fn Engine.fence_language(e: Engine) -> Option<Lang> {
     let word = e.g.markdownStreamLang
-    if e.g.markdownStreamFence < 3 || e.g.markdownStreamFenceLen > 0xffff || word & 0x8000 != 0 { return PLAIN }
-    Lang { id: word & 0x7fff }
+    if e.g.markdownStreamFence < 3 || e.g.markdownStreamFenceLen > 0xffff || word & 0x8000 != 0 { return .None }
+    .Some(Lang { id: word & 0x7fff })
 }
 
 /// A script or style that this line opened, with nothing but blanks in it yet.
-priv fn Engine.element_language(e: Engine) -> Lang {
-    if e.guest.hosted { return PLAIN }
+priv fn Engine.element_language(e: Engine) -> Option<Lang> {
+    if e.guest.hosted { return .None }
     let id = match e.g.streamRegionKind {
         SCRIPT_JS => JAVASCRIPT
         SCRIPT_TS => TYPESCRIPT
         STYLE_CSS => CSS_LANG
         STYLE_LESS => LESS
         STYLE_SCSS => SCSS
-        _ => return PLAIN
+        _ => return .None
     }
     let used = if id == JAVASCRIPT || id == TYPESCRIPT { e.g.lto | e.g.prevLto | e.g.prevTok | e.g.tsxStreamMode != 0 } else { e.g.streamMode != 0 || !e.is_new_sheet() }
-    if used { PLAIN } else { Lang { id } }
+    if used { .None } else { .Some(Lang { id }) }
 }
 
 /// The variables of the translated CSS lexer, first in its memory: only the third one is set, a statement starts.
@@ -110,7 +120,8 @@ fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
     e.guest.indent = std.bytes.load_u32_le(saved, 16)
     e.guest.host.clear()
     e.guest.host.push_bytes(saved[GUEST_HEAD..host])
-    e.own.hand = Hand.of(e.guest.lang)
+    e.guest.on = true
+    e.own.hand = e.guest.hand()
     e.own.load(e.guest.lang, saved[host..saved.len], e.guest.first)
     true
 }
@@ -135,7 +146,12 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
         e.last = out[out.len() - 1].kind()
         e.fresh = false
     }
-    e.guest.lang = PLAIN
+    if e.lang.id == MARKDOWN && is_only_fence(e.guest.host) {
+        let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+        e.leave_fence(at, fence_ends(b, line_end(b, e.ink_end(), at), at, e.guest) == .Closed, mut out)
+        return false
+    }
+    e.guest.on = false
     e.own.hand = .No
     let host = std.mem.replace(mut e.guest.host, std.bytes.Bytes.new())
     e.restore(host)
@@ -152,7 +168,7 @@ fn Engine.body_end(e: Engine) -> Option<u64> {
     let (at, ink) = (0u64, e.ink_end())
     while at < ink {
         let to = line_end(b, ink, at)
-        if fence_ends(b, to, at, e.guest) { return .Some(at) }
+        if fence_ends(b, to, at, e.guest) != .No { return .Some(at) }
         at = to + 1
     }
     .None
@@ -176,16 +192,16 @@ priv fn ends_tag_name(b: [u8], n: u64, at: u64) -> bool { at == n || b[at] == '>
 
 /// `$markdownFenceClose` of `src/langs/markdown.wat` in @pierre/highlights (Apache-2.0, see NOTICE) for one line:
 /// a closing fence, or in a list a line with less indent than the item.
-priv fn fence_ends(b: [u8], n: u64, start: u64, s: Guest) -> bool {
+priv fn fence_ends(b: [u8], n: u64, start: u64, s: Guest) -> FenceEnd {
     let at = start
     let column: u32 = 0
     let loose = s.indent & 0x8000 != 0
     let most = (s.indent & 0x7fff) + 3
     while loose || column < s.indent {
-        if at >= n { if loose { break } else { return false } }
-        if b[at] != ' ' && b[at] != '\t' { if loose { break } else { return true } }
+        if at >= n { if loose { break } else { return .No } }
+        if b[at] != ' ' && b[at] != '\t' { if loose { break } else { return .Left } }
         column += if b[at] == '\t' { 4 - (column & 3) } else { 1 }
-        if loose && column > most { return false }
+        if loose && column > most { return .No }
         at += 1
     }
     if !loose {
@@ -194,7 +210,7 @@ priv fn fence_ends(b: [u8], n: u64, start: u64, s: Guest) -> bool {
     }
     let from = at
     while at < n && b[at].to_u32() == s.fence { at += 1 }
-    if at - from < s.len.to_u64() { return false }
+    if at - from < s.len.to_u64() { return .No }
     while at < n && (b[at] == ' ' || b[at] == '\t') { at += 1 }
-    at == n
+    if at == n { .Closed } else { .No }
 }

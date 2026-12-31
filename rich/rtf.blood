@@ -1,0 +1,65 @@
+namespace monacula.rich
+
+/// All of it is ASCII. `\uc1`: one sign follows each `\u`, for readers that do not know it.
+priv fn escape_rtf(mut out: str, s: str) {
+    let b: [u8] = s
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let x = b[i]
+        if x >= 32 && x < 127 && x != '\\' && x != '{' && x != '}' { i += 1; continue }
+        out.push(s[from..i])
+        if x >= 128 {
+            let d = std.text.decode_char(s, i)
+            let c: u32 = d.c
+            if c >= 0x1_0000 { unit(mut out, 0xd800 + ((c - 0x1_0000) >> 10)); unit(mut out, 0xdc00 + ((c - 0x1_0000) & 0x3ff)) } else { unit(mut out, c) }
+            i += d.len
+        } else {
+            match x { '\t' => out.push("\\tab "), '\\' => out.push("\\\\"), '{' => out.push("\\{"), '}' => out.push("\\}"), 0 => unit(mut out, 0xfffd), _ => unit(mut out, x.to_u32()) }
+            i += 1
+        }
+        from = i
+    }
+    out.push(s[from..b.len])
+}
+
+/// The number has a sign: 16 bits.
+priv fn unit(mut out: str, u: u32) { if u > 0x7fff { out.push("\\u-${0x1_0000 - u}?") } else { out.push("\\u$u?") } }
+
+/// The number of a color in the table, where 0 is that of the reader.
+priv fn number(mut table: Vec<monacula.colors.Rgb>, c: monacula.colors.Rgb) -> u64 {
+    for i in 0..table.len() { if table[i] == c { return i + 1 } }
+    table.push(c)
+    table.len()
+}
+
+priv fn share(x: u8) -> u64 { (x.to_u64() * 100_000 + 127) / 255 }
+
+/// Empty when it would be over `o.most`.
+pub fn rtf(code: monacula.code.Code, parts: [monacula.text.Range], theme: monacula.colors.Theme, o: Options) -> str {
+    if too_long(code, parts, o.most) { return "" }
+    let base = monacula.colors.Ink { color: theme.text() }
+    let table: Vec<monacula.colors.Rgb> = [base.color]
+    // Word reads only the second pair, TextEdit only the first.
+    let ground = if o.ground { let g = number(mut table, theme.ground); "\\cb$g\\chshdng0\\chcbpat$g" } else { "" }
+    let body = ""
+    each(code, parts, theme) { b, ink =>
+        if b[0] == '\n' { body.push("\\par\n") } else {
+            if ink != base { body.push("{\\cf${number(mut table, ink.color)}${if ink.bold { "\\b" } else { "" }}${if ink.italic { "\\i" } else { "" }}${if ink.underline { "\\ul" } else { "" }} ") }
+            escape_rtf(mut body, std.text.from_utf8_lossy(b))
+            if ink != base { body.push("}") }
+        }
+        body.len() <= o.most
+    }
+    // A letter is 0.6 times as wide as high: right for nearly all fonts for code.
+    let (half, tab) = (o.half_points(), o.tab_stop() * o.half_points() * 6)
+    let out = "{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl{\\f0\\fmodern\\fcharset0 ${o.font()};}}{\\colortbl;"
+    for c in table { out.push("\\red${c.r}\\green${c.g}\\blue${c.b};") }
+    // macOS takes the first table for the colors of old screens, so it gets one more. Others skip it.
+    out.push("}{\\*\\expandedcolortbl;")
+    for c in table { out.push("\\cssrgb\\c${share(c.r)}\\c${share(c.g)}\\c${share(c.b)};") }
+    out.push("}\\deftab$tab\\pard\\pardeftab$tab\\f0\\fs$half\\cf1$ground ")
+    out.push(body)
+    out.push("}")
+    if out.len() > o.most { "" } else { out }
+}

@@ -1,0 +1,358 @@
+/// Go, written by hand.
+/// Same tokens as `go.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const GO_IMAGE: u32 = 0xf100_0008
+priv const GO_HEAD: u64 = 24
+
+/// What the next name is, from what stands before it.
+priv const GO_FUNCTION: u8 = 1
+priv const GO_TYPE: u8 = 2
+priv const GO_PACKAGE: u8 = 3
+/// Behind a receiver: a method, if a `(` follows.
+priv const GO_METHOD: u8 = 4
+/// `struct` waits for its `{`.
+priv const GO_STRUCT: u8 = 5
+/// `if`, `for` and `switch` have a block behind their head: no place for a name.
+priv const GO_HEADER: u8 = 6
+
+/// Two bits for each open bracket: this for those that are none of the below.
+priv const IN_BLOCK: u8 = 0
+priv const IN_LITERAL: u8 = 1
+priv const IN_STRUCT: u8 = 2
+/// In front of the block of a statement.
+priv const BEFORE_BLOCK: u8 = 3
+
+/// Whether a `{` opens a literal: behind a type yes, also as the type of an element, and behind `]` a type may follow.
+priv const CAN_OPEN: u8 = 1
+priv const ELEMENT: u8 = 2
+priv const BEHIND_BRACKET: u8 = 3
+
+/// What a line leaves open.
+priv const GO_COMMENT: u8 = 1
+priv const GO_DOC: u8 = 2
+priv const GO_RAW: u8 = 3
+/// Behind a `\` at the end of the line.
+priv const GO_DOUBLE: u8 = 4
+priv const GO_SINGLE: u8 = 5
+
+priv const GO_WORDS: [(str, u8, u8); 51] = [
+    ("go", monacula.colors.kind.KEYWORD_CONTROL, 0), ("else", monacula.colors.kind.KEYWORD_CONTROL, 0), ("goto", monacula.colors.kind.KEYWORD_CONTROL, 0), ("break", monacula.colors.kind.KEYWORD_CONTROL, 0), ("defer", monacula.colors.kind.KEYWORD_CONTROL, 0), ("range", monacula.colors.kind.KEYWORD_CONTROL, 0), ("return", monacula.colors.kind.KEYWORD_CONTROL, 0), ("select", monacula.colors.kind.KEYWORD_CONTROL, 0), ("case", monacula.colors.kind.KEYWORD_CONTROL, 0), ("default", monacula.colors.kind.KEYWORD_CONTROL, 0), ("continue", monacula.colors.kind.KEYWORD_CONTROL, 0), ("fallthrough", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("if", monacula.colors.kind.KEYWORD_CONTROL, GO_HEADER), ("for", monacula.colors.kind.KEYWORD_CONTROL, GO_HEADER), ("switch", monacula.colors.kind.KEYWORD_CONTROL, GO_HEADER)
+    ("func", monacula.colors.kind.KEYWORD_DECLARATION, GO_FUNCTION), ("type", monacula.colors.kind.KEYWORD_DECLARATION, GO_TYPE), ("package", monacula.colors.kind.KEYWORD_DECLARATION, GO_PACKAGE), ("struct", monacula.colors.kind.KEYWORD_DECLARATION, GO_STRUCT)
+    ("var", monacula.colors.kind.KEYWORD_DECLARATION, 0), ("const", monacula.colors.kind.KEYWORD_DECLARATION, 0), ("map", monacula.colors.kind.KEYWORD_DECLARATION, 0), ("chan", monacula.colors.kind.KEYWORD_DECLARATION, 0), ("interface", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("import", monacula.colors.kind.KEYWORD_IMPORT, 0)
+    ("int", monacula.colors.kind.TYPE_BUILTIN, 0), ("bool", monacula.colors.kind.TYPE_BUILTIN, 0), ("byte", monacula.colors.kind.TYPE_BUILTIN, 0), ("rune", monacula.colors.kind.TYPE_BUILTIN, 0), ("uint", monacula.colors.kind.TYPE_BUILTIN, 0), ("error", monacula.colors.kind.TYPE_BUILTIN, 0), ("string", monacula.colors.kind.TYPE_BUILTIN, 0), ("uintptr", monacula.colors.kind.TYPE_BUILTIN, 0), ("int8", monacula.colors.kind.TYPE_BUILTIN, 0), ("int16", monacula.colors.kind.TYPE_BUILTIN, 0), ("int32", monacula.colors.kind.TYPE_BUILTIN, 0), ("int64", monacula.colors.kind.TYPE_BUILTIN, 0), ("uint8", monacula.colors.kind.TYPE_BUILTIN, 0), ("uint16", monacula.colors.kind.TYPE_BUILTIN, 0), ("uint32", monacula.colors.kind.TYPE_BUILTIN, 0), ("uint64", monacula.colors.kind.TYPE_BUILTIN, 0), ("float32", monacula.colors.kind.TYPE_BUILTIN, 0), ("float64", monacula.colors.kind.TYPE_BUILTIN, 0), ("complex64", monacula.colors.kind.TYPE_BUILTIN, 0), ("complex128", monacula.colors.kind.TYPE_BUILTIN, 0), ("any", monacula.colors.kind.TYPE_BUILTIN, 0), ("comparable", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true", monacula.colors.kind.BOOLEAN, 0), ("false", monacula.colors.kind.BOOLEAN, 0)
+    ("nil", monacula.colors.kind.CONSTANT_BUILTIN, 0), ("iota", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+]
+priv const GO_MIX: u64 = 0xe052_6c9d_3468_dadb
+priv const GO_KEYS: [u64; 256] = word_keys(GO_WORDS, GO_MIX)
+priv const GO_ROWS: [Word; 256] = word_rows(GO_WORDS, GO_MIX)
+
+struct Go {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind a dot.
+    member: bool = false
+    /// In the parentheses right behind `func`.
+    receiver: bool = false
+    literal: u8 = 0
+    /// Open brackets in `type ( ... )`. At 1 each line starts a type.
+    types: u32 = 0
+    brackets: u64 = 0
+}
+
+fn Go.rest(mut s: Go) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Go.save(s: Go, mut image: std.bytes.Bytes) {
+    let bits = bit(s.member, 0) | bit(s.receiver, 1)
+    image.push_u64_le(pair(GO_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | (s.literal.to_u32() << 16) | (bits.to_u32() << 24)))
+    image.push_u64_le(s.brackets)
+    image.push_u64_le(s.types.to_u64())
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Go.load(mut s: Go, image: [u8]) {
+    s = Go {}
+    if image.len != GO_HEAD || std.bytes.load_u32_le(image, 0) != GO_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.literal = image[6]
+    s.member = image[7] & 1 != 0
+    s.receiver = image[7] & 2 != 0
+    s.brackets = std.bytes.load_u64_le(image, 8)
+    s.types = std.bytes.load_u32_le(image, 16)
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Go.run(mut s: Go, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode != 0 { s.resume(b, n, mut pen, mut out) }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut fuel, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Go.resume(mut s: Go, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    match s.mode {
+        GO_COMMENT | GO_DOC => s.comment(b, n, 0, mut pen, mut out)
+        GO_RAW => s.raw(b, n, 0, mut pen, mut out)
+        _ => s.string(b, n, 0, if s.mode == GO_DOUBLE { '"' } else { '\'' }, mut pen, mut out)
+    }
+}
+
+@inline(always)
+priv fn Go.token(mut s: Go, b: [u8], n: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    if s.types == 1 && from > gap && line_end(b, from, gap) < from { s.expects = GO_TYPE }
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if starts_tag(c) || c >= 128 { return s.name(b, n, mut fuel, mut pen, mut out) }
+    let c2 = b[from + 1]
+    match c {
+        '(' | '[' | '{' => return s.open(b, c, mut pen, mut out)
+        ')' | ']' | '}' => return s.close(b, n, c, mut pen, mut out)
+        '.' | ',' | ';' | ':' => {
+            if c == ':' && c2 == '=' { s.sign(b, 2, monacula.colors.kind.OPERATOR, mut pen, mut out) } else if c == '.' && is_digit(c2) { s.number(b, n, mut pen, mut out) } else if c == '.' && c2 == '.' && b[from + 2] == '.' { s.sign(b, 3, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) } else {
+                s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+                s.member = c == '.'
+                s.literal = if (c == ',' || c == ':') && s.inside() == IN_LITERAL { CAN_OPEN } else { 0 }
+                if c == ';' {
+                    s.receiver = false
+                    s.expects = 0
+                }
+                return
+            }
+        }
+        '/' => if c2 == '/' {
+            let doc = starts_doc(b, from)
+            s.at = line_end(b, n, from + 2)
+            return pen.emit(b, if doc { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+        } else if c2 == '*' {
+            s.mode = if starts_doc(b, from) { GO_DOC } else { GO_COMMENT }
+            return s.comment(b, n, from + 2, mut pen, mut out)
+        } else { s.operator(b, c, c2, mut pen, mut out) }
+        '"' | '\'' => s.string(b, n, from + 1, c, mut pen, mut out)
+        '`' => s.raw(b, n, from + 1, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '!' | '%' | '&' | '*' | '+' | '-' | '<' | '=' | '>' | '^' | '|' => s.operator(b, c, c2, mut pen, mut out)
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.literal = 0
+    s.member = false
+}
+
+@inline(always)
+priv fn Go.inside(s: Go) -> u8 { (s.brackets & 3).to_u8() }
+
+@inline(always)
+priv fn Go.sign(mut s: Go, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn Go.operator(mut s: Go, b: [u8], c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let len: u64 = 1
+    if c2 == '=' || (c == c2 && (c == '&' || c == '+' || c == '-' || c == '<' || c == '>' || c == '|')) { len = if (c == '<' || c == '>') && b[s.at + 2] == '=' { 3 } else { 2 } }
+    s.sign(b, len, monacula.colors.kind.OPERATOR, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Go.open(mut s: Go, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+    let kind = IN_BLOCK
+    if c == '{' {
+        if s.expects == GO_STRUCT { kind = IN_STRUCT } else if s.inside() == BEFORE_BLOCK && s.literal != ELEMENT { s.brackets &= ~3 } else if s.literal != 0 { kind = IN_LITERAL }
+    }
+    s.literal = if kind == IN_LITERAL { CAN_OPEN } else { 0 }
+    s.brackets = (s.brackets << 2) | kind.to_u64()
+    if s.types > 0 { s.types += 1 }
+    if c == '(' {
+        if s.expects == GO_TYPE && s.types == 0 { s.types = 1 }
+        s.receiver = s.expects == GO_FUNCTION
+        s.expects = 0
+    } else if c == '{' {
+        s.receiver = false
+        s.expects = 0
+    }
+    s.member = false
+}
+
+@inline(always)
+priv fn Go.close(mut s: Go, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+    s.literal = if c == ']' { BEHIND_BRACKET } else if s.inside() == IN_STRUCT { CAN_OPEN } else { 0 }
+    s.brackets = s.brackets >> 2
+    if s.types > 0 {
+        s.types -= 1
+        if s.types == 0 { s.expects = 0 }
+    }
+    if c == ')' && s.receiver {
+        s.receiver = false
+        let next = b[blanks_end(b, n, s.at)]
+        if starts_tag(next) || next >= 128 { s.expects = GO_METHOD }
+    } else if c == '}' {
+        s.receiver = false
+        s.expects = 0
+    }
+    s.member = false
+}
+
+@inline(always)
+priv fn Go.name(mut s: Go, b: [u8], n: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, GO_KEYS, GO_ROWS, GO_MIX)
+    let element = s.literal == BEHIND_BRACKET
+    let kind = word.token
+    if word.len > 0 {
+        if s.expects >= GO_METHOD { s.expects = 0 }
+        if word.word == GO_HEADER { s.brackets |= BEFORE_BLOCK.to_u64() } else if word.word != 0 { s.expects = word.word }
+        s.literal = if kind == monacula.colors.kind.TYPE_BUILTIN { CAN_OPEN } else { 0 }
+    } else {
+        s.literal = if s.expects != GO_METHOD { CAN_OPEN } else { 0 }
+        kind = s.name_kind(b, n, from, to, mut fuel)
+    }
+    if element && s.literal != 0 { s.literal = ELEMENT }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = false
+}
+
+@inline(always)
+priv fn Go.name_kind(mut s: Go, b: [u8], n: u64, from: u64, to: u64, mut fuel: u32) -> u8 {
+    let next = blanks_end(b, n, to)
+    let inside = s.inside()
+    if (inside == IN_LITERAL || inside == IN_STRUCT) && b[next] == '/' && b[next + 1] == '*' { next = remarks_end(b, n, next, mut fuel) }
+    let c = b[next]
+    let expects = s.expects
+    s.expects = 0
+    if expects != 0 && expects != GO_STRUCT && (expects != GO_METHOD || c == '(') {
+        if expects == GO_PACKAGE { return monacula.colors.kind.NAMESPACE }
+        if expects == GO_TYPE { return monacula.colors.kind.TYPE }
+        s.brackets |= BEFORE_BLOCK.to_u64()
+        return monacula.colors.kind.FUNCTION_DEFINITION
+    }
+    if c == '(' { return if s.member { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.FUNCTION } }
+    // A key of a literal, and a field of a struct with its type behind it.
+    let field = match inside {
+        IN_LITERAL => c == ':' && b[next + 1] != '='
+        IN_STRUCT => c == ',' || c == '*' || c == '<' || starts_tag(c) || c >= 128 || (c == '[' && next > to)
+        _ => false
+    }
+    if s.member || field { return monacula.colors.kind.PROPERTY }
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if is_upper(b[from]) { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+/// Past the comments at `from` and the blanks behind them. One that the line does not close stops the search, at its last `*` or the line break.
+@inline(never)
+priv fn remarks_end(b: [u8], n: u64, from: u64, mut fuel: u32) -> u64 {
+    let at = from
+    while b[at] == '/' && b[at + 1] == '*' && at + 2 <= n {
+        let start = at
+        at += 2
+        while true {
+            at = find4(b, n, at, '*', '\n', '\r', '*')
+            if b[at] != '*' || at >= n { break }
+            at += 1
+            if b[at] == '/' && at < n { break }
+        }
+        charge(mut fuel, at - start)
+        if b[at] != '/' || at >= n { return at }
+        at = blanks_end(b, n, at + 1)
+    }
+    at
+}
+
+priv fn Go.number(mut s: Go, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let hex = b[from] == '0' && (b[from + 1] | 32) == 'x'
+    let to = number_run(b, n, from, hex)
+    if hex && b[to] == '.' && to < n && (is_hex(b[to + 1]) || (b[to + 1] | 32) == 'p') && has_exponent(b, n, to + 1) { to = number_run(b, n, to + 1, true) }
+    if b[to] == '.' && (b[to + 1] | 32) == 'e' && to + 3 <= n {
+        let digits = if b[to + 2] == '+' || b[to + 2] == '-' { to + 3 } else { to + 2 }
+        if digits < n && is_digit(b[digits]) && is_whole(b[from..to]) { to = number_run(b, n, digits, false) }
+    }
+    s.at = to
+    pen.emit(b, monacula.colors.kind.NUMBER, to, mut out)
+}
+
+/// `p`, a sign or none, and a digit behind the hex digits at `from`.
+priv fn has_exponent(b: [u8], n: u64, from: u64) -> bool {
+    let at = from
+    while at < n && (is_hex(b[at]) || b[at] == '_') { at += 1 }
+    if (b[at] | 32) != 'p' || at >= n { return false }
+    at += 1
+    if b[at] == '+' || b[at] == '-' { at += 1 }
+    at < n && is_digit(b[at])
+}
+
+/// The body from `from` on, whose token starts at `s.at`. It goes on in the next line only behind a `\`.
+@inline(never)
+priv fn Go.string(mut s: Go, b: [u8], n: u64, from: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    let mode = if quote == '"' { GO_DOUBLE } else { GO_SINGLE }
+    // As in Pierre: one that came from the line before and runs to the end of the text stays open.
+    let open = s.mode != 0
+    s.mode = 0
+    while true {
+        at = find4(b, n, at, quote, '\\', '\n', '\r')
+        if at >= n {
+            if open { s.mode = mode }
+            break
+        }
+        if b[at] == quote {
+            at += 1
+            break
+        }
+        if b[at] != '\\' { break }
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        at = past_break(b, n, at)
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        start = at
+        if at == n && (b[at - 1] == '\n' || b[at - 1] == '\r') { s.mode = mode }
+    }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+    s.at = at
+}
+
+priv fn Go.raw(mut s: Go, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let to = find_byte(b, n, from, '`')
+    s.mode = if to < n { 0 } else { GO_RAW }
+    s.at = std.num.min(to + 1, n)
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+}
+
+priv fn Go.comment(mut s: Go, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let start = s.at
+    s.at = comment_end(b, n, from)
+    pen.emit(b, if s.mode == GO_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+    if !comment_open(b, start, s.at, 2) { s.mode = 0 }
+}

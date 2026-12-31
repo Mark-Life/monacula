@@ -85,6 +85,12 @@ try {
     want('Shift and Delete copies', 'pasted', await c.run('navigator.clipboard.readText()'))
     await type('y'); want('Shift and Delete deletes', 'y', await all())
   }
+  await fresh(); await put('const a = "<b>&amp;" // 日本\n\tb'); await key('v', CTRL); await wait(50)
+  await key('a', CTRL); await put('old'); await key('c', CTRL | ALT | SHIFT); await wait(50)
+  want('Ctrl, Alt, Shift and C is a letter on some keyboards: no copy', 'old', await c.run('navigator.clipboard.readText()'))
+  await key('c', ALT | SHIFT); await wait(50)
+  want('Alt, Shift and C copies the text', 'const a = "<b>&amp;" // 日本\n\tb', await c.run('navigator.clipboard.readText()'))
+  want('and its colors', 'const a = "<b>&amp;" // 日本\n\tb|const ', await c.run(`navigator.clipboard.read().then(x => x[0].getType('text/html')).then(x => x.text()).then(x => { const d = new DOMParser().parseFromString(x, 'text/html'); return d.querySelector('pre').textContent + '|' + d.querySelector('pre span[style*=color]').textContent })`))
   await fresh(); await c.run(`navigator.clipboard.writeText('const wide = 1\\n'.repeat(140000))`); await key('v', CTRL); await wait(300)
   await key('a', CTRL); await key('c', CTRL); await wait(300)
   want('paste 2 MB', 2100000, await c.run('navigator.clipboard.readText().then(s => s.length)'))

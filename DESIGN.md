@@ -1,6 +1,6 @@
 # Monacula: design
 
-One text tree, Pierre's lexers (most translated, twelve languages by hand) and a custom-drawn view.
+One text tree, Pierre's lexers (most translated, sixteen languages by hand) and a custom-drawn view.
 The text is stored once. Whole, streamed and edited text get equal colors.
 How fast it is, and how that was measured: [docs/speed.md](docs/speed.md).
 
@@ -13,6 +13,8 @@ demo ──> view ──> code ──> text      (tree, pieces, undo)
  │        └──> ui            ▲
  └──> themes, zed-theme ─────┘       (add-ons: nothing in the core knows them)
 
+vscode-theme ──> zed-theme, colors   (add-on: VS Code theme files)
+
 languages ──> colors                 (add-on: the lexers of 152 rarer languages)
 
 diff ──> text                        (changes, rows, patches)
@@ -23,6 +25,8 @@ editor ──> find, view                (add-on: changes the text at all carets
 hints ──> view                       (add-on: a list for completion, a box for messages)
 
 lsp-run ──> lsp ──> text, notes      (add-on: the process ──> the protocol of language servers)
+
+rich-copy ──> rich ──> code          (add-ons: the clipboard ──> code as HTML and RTF)
 
 diff-view ──> diff, editor, find     (add-on: changes of many files; the core does not know it)
 ```
@@ -42,8 +46,11 @@ diff-view ──> diff, editor, find     (add-on: changes of many files; the cor
 | `hints` | `monacula.hints` | `text`, `notes`, `colors`, `view`, `ui` | own C code, a clock, `lsp`, being used by the core |
 | `lsp` | `monacula.lsp` | `std`, `text`, `notes` | caps, FFI, a clock, `ui`, being used by the core |
 | `lsp-run` | `monacula.lsp_run` | `std` with processes, threads, files and the environment, `lsp` | FFI, `ui`, being used by the core |
+| `rich` | `monacula.rich` | `std`, `text`, `colors`, `code` | caps, FFI, a clock, `ui`, being used by the core |
+| `rich-copy` | `monacula.rich_copy` | `rich`, own C code for the clipboard | `ui`, being used by the core |
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
+| `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
 | `demo` | `monacula.demo` | all, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by another package but `bench` |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
@@ -128,7 +135,7 @@ A line with rests needs no engine of its own: see "Long lines".
 
 **10. No lexer runs for ever.** Every loop counts its rounds. A line may take 262,144 rounds plus 32 for each byte. At the limit the lexer leaves, the whole line becomes plain, its state after is `START` and the engine starts anew.
 - In the translated lexers only a loop that could stand still checks the limit. `wat2blood.ts` finds these: all but those that move one variable a fixed step each round. After a call that can run out, the caller leaves too, so no code sees a half answer.
-- In the lexers written by hand each turn of the main loop is a round. It takes a token or leaves a bracket, a tag or a mode behind. The scans inside it only move forward in the line. Looks ahead for type arguments stop after 256 bytes. In CSS, SCSS and Less the look ahead for the end of a statement takes one more round for each byte: it can reach the end of the line. Natural CSS, 1 MB in one line, takes 1.1% of the limit.
+- In the lexers written by hand each turn of the main loop is a round. It takes a token or leaves a bracket, a tag or a mode behind. The scans inside it only move forward in the line. Looks ahead for type arguments stop after 256 bytes. In CSS, SCSS and Less the look ahead for the end of a statement takes one more round for each byte: it can reach the end of the line. In Markdown each stop of a search for the end of code or of a run of `*`, and in Go each comment in a look ahead, takes 3 rounds more and one for each 16 bytes, about what the translated lexers take. The searches for the end of a link or an address are free: each remembers what it did not find, so it never reads a part of the line more than a few times. Natural CSS, 1 MB in one line, takes 1.1% of the limit.
 - Natural text stays far below: at most 1.9% of the limit in our 21,042 test texts, 4.4% in large files joined to one line (HTML read as MDX).
 - Cost: lexing alone 1 to 4% (Markdown up to 11%). A whole file in `code` takes 2 to 7% longer than before this work. Taking the checks out did not win that back, so the cause of the rest is not known.
 - It also ends lines whose time grows with the square of their length. See "Long lines".
@@ -154,7 +161,7 @@ Generated lines: 33,387 in the core, 58,778 in the add-on. An app with both is t
 
 ## Lexers written by hand
 
-JSON (with JSONC), JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, shell, CSS, SCSS and Less. `Hand.of` picks them; all other languages use the translated ones.
+JSON (with JSONC), JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, Blood and the text of Markdown. `Hand.of` picks them; all other languages use the translated ones.
 
 ```
 Engine ──> hand.blood ──> json.blood     JSON family
@@ -166,20 +173,25 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     │       └ js_markup  JSX
                     ├───> python.blood   with python_text: strings, f-strings
                     ├───> shell.blood    with shell_text: words, quotes, here documents
-                    └───> css.blood      with css_scan: is this a selector or a property?
+                    ├───> css.blood      with css_scan: is this a selector or a property?
+                    ├───> rust.blood, go.blood, blood.blood    with brackets: comments, raw strings, parameters
+                    └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested. No difference to Pierre is known, so there is no list of exceptions.
+- They give the same tokens as the translated ones on every text tested, with one known exception, older than these lexers for Markdown, Rust, Go and Blood: in a script, a name that ends in half a letter (broken UTF-8) right before `</script>` takes that byte into the name. `check twin` meets this about once in a million texts.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts, styles and fences** are guests: `guest.blood`. A `<script>` or `<style>` in HTML, Vue or Svelte, and a fence in Markdown or MDX, is a text of its own for Pierre too: its state starts clean and is dropped at the end. So from the line after the opening one a lexer by hand takes the whole lines. The state of the host waits in the image beside that of the guest.
 - **Not guests,** so lexed as before: a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
-- **A guest can make the states of a host finer** in rare cases: 98 states in 1,130,411 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
-- **Markdown and HTML themselves are translated.** In our chat text about half of the time goes to the lexers of its fences.
+- **A guest can make the states of a host finer** in rare cases: 149 states in 2,471,969 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
+- **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed. MDX and HTML themselves are translated.
+- **A fence in a language that is translated** is lexed as one text with Markdown, as before.
+- **States of Markdown are empty** while nothing is open: only fences have an image. It is the one that `capture` would give, so both lexers can go on from it.
 - `Engine.new().translated()` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
 
 - **The call around each line counts too.** A line of code is about 50 bytes long, so 5 ns more a line is 4% of the time for TypeScript. So `put` copies short pieces itself (`copy_piece`), the state is compared 16 bytes at a time (`same_bytes`), and only the lexer in use is set back. Before this, PR 9 had made TypeScript 5% and JSON 10% slower: more lexers in the program, and the compiler no longer put the copy and the compare into the loop.
+- **Helpers of a hot loop stand at most two calls below it.** Blood 0.0.28 cuts a program into parts and hands LLVM only bodies that are a few calls away. A helper further down stays a call, also with `@inline(always)`, unless both land in the same part by luck. So each new lexer could slow down the others: Python and shell lost 2 to 4%, until `Pen.flush` built its token itself and `is_called` moved up. What is rare is `@inline(never)`, so that `close` and `keep_state` stay small. After a change compare all lexers with the build before, in turns: `check time FILE LANGUAGE`.
 
 ## Long lines
 
@@ -193,10 +205,10 @@ A line of 1 to 16 MB costs what is on screen, not its length. Three things do th
 
 **Rulers.** A tab makes the width of all text after it depend on its place. So a part holds two numbers: the columns before its first tab, and those after it. Parts end only between two characters as the reader sees them. Lines from 16 KB on get a ruler when they first come on screen: that costs one walk over the line. The pane must hear of each change (`Pane.moved`); if it missed one, it measures again. After many changes at once (`Code.edit_all`) it hears of each, and measures the line once, at the last one.
 
-**Rests.** Only the lexers written by hand can rest: JSON, JSONC, JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python. Shell, CSS, SCSS and Less cannot: they look back over more than a name, or ahead to the end of a statement. Why it is safe for the others:
+**Rests.** Only the lexers written by hand can rest: JSON, JSONC, JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, Rust, Blood. Shell, CSS, SCSS, Less, Go and Markdown cannot: they look back over more than a name, or ahead over comments or to the end of a statement or a line. Why it is safe for the others:
 
 1. All they know between two tokens is in the rest: the saved state, one token read ahead, and the pen.
-2. *Ahead.* An open search runs over blanks, letters, digits and `_ $ . : -` only. Any other byte stops it. Looks for type arguments end after 256 bytes. So a lexer that stopped at byte `p` has seen nothing behind the first stopping byte after `p + 256`, plus 16. A change behind that leaves the rest at `p` right.
+2. *Ahead.* An open search runs over blanks, letters, digits and `_ $ . : - #` only. Any other byte stops it. Looks for type arguments end after 256 bytes. So a lexer that stopped at byte `p` has seen nothing behind the first stopping byte after `p + 256`, plus 16. A change behind that leaves the rest at `p` right.
 3. *Back.* The same holds for searches to the left: none goes past the nearest stopping byte before the first byte not lexed yet. So a window that starts there is as good as the whole line.
 4. After a change the lexer goes on from the last right rest. At an old rest behind the change it compares: with an equal state, and a stopping byte since the change, all that follows is as before. It stops, and the old tokens stay.
 
@@ -218,7 +230,7 @@ Other rules:
 - A script in the line of its tag, and a fence of a translated language, cannot pause. One 1 MB script line took 5 to 9 ms: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
 - A character of more than 128 bytes, a letter under a heap of accents, is cut there.
-- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Less with many `;` in parentheses, Stylus after `{`, Hack with many `${`, and HTML, Vue, Svelte and others with many open `<?php`. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 8 ms. `check slope` looks for more: in 96,500 random parts none is left, 39 were given up, the slowest 128 KB take 19 ms. It also puts 1 MB of letters behind the part: the slowest takes 56 ms. Timings on a busy machine give false alarms: run it alone.
+- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Less with many `;` in parentheses, Stylus after `{`, Hack with many `${`, HTML, Vue, Svelte and others with many open `<?php`, and Markdown with many `*` and backticks where each backtick may pair anew. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 8 ms. `check slope` looks for more: in 19,300 random parts none is left, 13 were given up, the slowest 128 KB take 19 ms. It also puts 1 MB of letters behind the part: the slowest takes 60 ms. And no part takes a lexer written by hand over 3 times as long as the translated one. `check hard` asks the same for 14 parts that were once slow, up to 1 MB of each: there the gate fails. Timings on a busy machine give false alarms: run it alone.
 
 Times for 1 MB and 16 MB, also with tabs, accents and emoji: [docs/speed.md](docs/speed.md#very-long-lines).
 
@@ -356,7 +368,7 @@ Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens not
 
 ## Systems
 
-`text`, `colors`, `languages`, `code`, `diff`, `find`, `themes` and `zed-theme` hold no system code. `tools/layers.sh` runs them here and as WebAssembly without a single import, over whole, edited, undone and streamed text in all languages, a search, diffs and patches: both must give the same number. For Windows x86-64, Linux arm64 and macOS arm64 it stops at machine code: the linker needs files of those systems.
+`text`, `colors`, `languages`, `code`, `diff`, `find`, `themes`, `zed-theme` and `vscode-theme` hold no system code. `tools/layers.sh` runs them here and as WebAssembly without a single import, over whole, edited, undone and streamed text in all languages, a search, diffs and patches: both must give the same number. For Windows x86-64, Linux arm64 and macOS arm64 it stops at machine code: the linker needs files of those systems.
 
 - **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows, `view/acts.blood` has a table for them. The page takes that table too, `keys.ts` turns the keys of a Mac into it. So Option and an arrow must arrive as Ctrl and an arrow.
 - **Double click.** Windows tells of a mouse move after each press, so a word just selected must stay when the mouse has not moved: `view.Drag` does that.
@@ -652,6 +664,38 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 
 `look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
+## Copy with colors
+
+`ui` 0.0.28 writes only plain text, files and pictures to the clipboard, so this has own native code, in a package of its own.
+
+```
+Code, parts, theme ──> rich.each ──┬─> html ──┐
+                                   └─> rtf ───┴─> rich_copy.put ──> clipboard of macOS or Windows, all forms at once
+```
+
+- **Text stays text.** Only `&`, `<`, `>`, CR and zero need care in HTML, only `\`, `{`, `}` and what is not ASCII in RTF. The name of the font keeps letters, digits, blanks and `-`. A test reads random hostile texts back: equal letters, equal colors.
+- **What changes:** CR LF becomes one line break. A zero and broken bytes become U+FFFD. macOS reads no U+FFFD in RTF and shows `?`, and it drops some signs for the direction of text there (seen: U+202A, U+202E).
+- **Styles** sit only on the parts, never around all of them: a part inside could not take an underline of the whole away.
+- **Colors on macOS** need the second table of RTF, `expandedcolortbl`. With the first alone they come out brighter.
+- **macOS ends a `pre` with a line break** when it reads the HTML. The RTF has none.
+- **Many carets.** The plain text is letter by letter that of a plain copy. By it the editor knows its pieces when they come back.
+- **Too large:** a form over `most` is empty and not put. There is still the plain text.
+- **Colors are those of now.** Text that was never lexed is plain, so call `Code.work` with the lines first. The demo gives it 1 MB.
+- **Windows:** the owner is the active window of the thread, as with `ui`. `HTML Format` holds places in bytes, made in `windows_html`.
+- **Linux:** the program that owns the selection has to answer for it, and that is `ui`. It stays plain text.
+- **Web:** the page fills the `copy` event with both forms.
+- **Diff view:** `Sheet.code` gives the text of a side. The selection of a review is not public yet.
+
+All three forms, median of 400 runs, of 40 for the last line. TypeScript, colored before:
+
+| Copy | EPYC 9645 | Apple M4 |
+|---|---:|---:|
+| 50 lines, 1 KB | 0.04 ms | 0.07 ms |
+| 1,000 lines, 51 KB | 2.2 ms | 1.2 ms |
+| 10,826 lines, 529 KB | 19 ms | 12 ms |
+
+`.deps/times .deps/texts rich` prints them. Both packages make the demo 42 KB larger (6.12 to 6.16 MB, release, Linux on x86-64).
+
 ## For everyone
 
 ### Input methods
@@ -741,6 +785,7 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
 - **Contrast in the core themes,** checked by tests with the WCAG formula. All kinds, comments too: 4.5 or more on the ground, on the line of the caret and on added and removed lines. On a selection, a match or a bracket: 3 or more. Line numbers: 3.5 or more, which is lower on purpose. Themes of the add-on keep the colors of their authors, and some are lower: for these, `Theme.sharpen` (see "For everyone").
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 91 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
+- **`vscode-theme`** gives each kind up to three scopes that VS Code has for such text (`scopes.blood`), as long as they are there: many themes have rules such as `markup.inserted.diff`. The rule with the longest scope counts, of equal ones the last, for color and font apart. Rules for text inside other text (`source.js string`, `a - b`) are left out: a kind does not know what it is in. The color of the text is that of a rule for `source`, then `editor.foreground`; one from a rule without a scope only if both are missing. Colors of semantic tokens go on top if the theme turns them on, for names only. A theme that takes colors from another file is refused, and the error names that file.
 
 Zed's own fields that we have no place for are left out: more players, the look of the window, terminal colors.
 
@@ -795,7 +840,7 @@ Checks of the parts, from programs that are not in this repo:
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all 16 packages
+sh tools/test.sh    # blood test, all 17 packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -804,15 +849,16 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 485 pass on Linux, 31 Dec 2026 |
+| `tools/test.sh` | NNN pass on Linux, 31 Dec 2026. On the Mac 399 passed before notes, hints and language servers came in |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
 | The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. Stopped by hand, it came back with its marks. The second has no list |
 | Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
 | `lsp-run`, 6 s of lists for completion without end, 7.6 MB each, by a program that is not in this repo | 43 MB of memory at most, slowest turn 1.6 ms. With lists of 20,000 items 36 MB and 10.6 ms |
+| VS Code theme files, the same | 8 in each run of the tests: a theme, nothing or an error, never a trap |
 | Zed theme files cut, garbled and repeated at random | 20,000 pass, 8 in each run of the tests: themes or an error, never a trap |
-| `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, one given up (Hack). A trap, a slow one or more than 1 in 2,000 given up fails the gate |
+| `tools/gate.sh`, on Linux and on the Mac | 1,156 texts whole, streamed, edited and undone, and all colors against Pierre, also of 1,332 cut lines (rule 3): pass. 19,300 stress inputs: no trap, none over 2 s, none given up. A trap, a slow one or more than 1 in 2,000 given up fails the gate |
 | Patches in the gate, on Linux | 400 files of Pierre with random edits, some with CR LF, without a last line break, new, deleted or empty: `git apply` gives the right files, and we read git's own patch of them right |
 | Patches of real changes, by a program that is not in this repo | 2,496 changed files from Pierre's history and 1,974 from Blood's: `git apply` gives the right file for all |
 | Random tests of `diff` with 30 times the rounds, by hand | all pass: rebuilt texts, edits, streams, rows, marks, torn patches |
@@ -827,7 +873,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
-| `check twin`, lexers by hand against translated | The gate runs 85,000 random texts, 1,130,411 lines, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
+| 60 themes of the package @shikijs/themes 3.4.2, 22 kinds each, against a small matcher with the rules of VS Code, by a program that is not in this repo | 1,224 of 1,320 colors the same. In 27 a kind has the plain color of the text, but not in VS Code; in 69 it has another color |
+| `check twin`, lexers by hand against translated | The gate runs 200,000 random texts, 2,471,969 lines, half of them other ones for each commit, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
@@ -847,4 +894,4 @@ bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in
 
 1. A trap in a lexer stops the app; none is known (see "What cannot stop the app"). An isolated thread could catch it, at the cost of a copy. Wanted?
 2. Mapped files over 64 MB: later, as a second way to open a `Text`.
-3. Markdown, Rust, Go and Blood by hand: next? Is the list of the core right?
+3. HTML by hand: next? Is the list of the core right?

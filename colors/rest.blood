@@ -14,9 +14,9 @@ pub const STEP_OVER: u64 = 256
 /// Bytes read behind the one that stops.
 priv const SPARE: u64 = 16
 
-/// Every open search, forward and backward, runs over blanks and the letters of names only.
+/// Every open search, forward and backward, runs over blanks, the letters of names and the hashes of a raw string only.
 @inline
-priv fn stops(c: u8) -> bool { !(is_space(c) || starts_tag(c) || is_digit(c) || c == '.' || c == ':' || c == '-') }
+priv fn stops(c: u8) -> bool { !(is_space(c) || starts_tag(c) || is_digit(c) || c == '#' || c == '.' || c == ':' || c == '-') }
 
 /// A search that reaches `b` from either side ends in it.
 pub fn ends_search(b: [u8]) -> bool { std.slice.any(b) { c => stops(c) } }
@@ -30,8 +30,8 @@ pub fn is_out_of_sight(at: u64, edit: u64, b: [u8]) -> bool {
 /// The start of a line, if the language has a lexer that can rest.
 pub fn Engine.line_start(mut e: Engine, states: States, lang: Lang, before: StateId) -> Option<Rest> {
     let hand = Hand.of(lang)
-    // That of the shell looks back over more than a name, that of CSS ahead to the end of a statement.
-    if hand == .No || hand == .Shell || hand == .Css || e.only_translated { return .None }
+    // That of the shell looks back over more than a name, that of CSS ahead to the end of a statement, and that of Go over comments.
+    if hand == .No || hand == .Shell || hand == .Css || hand == .Go || hand == .Markdown || e.only_translated { return .None }
     e.open(states, lang, before, 0)
     .Some(Rest { own: e.own.clone() })
 }
@@ -41,6 +41,8 @@ pub fn Engine.line_start(mut e: Engine, states: States, lang: Lang, before: Stat
 priv fn Rest.shift(mut r: Rest, by: u64) {
     r.own.json.at += by
     r.own.python.at += by
+    r.own.rust.at += by
+    r.own.blood.at += by
     r.own.js.at += by
     r.own.js.source += by
     r.own.js.ahead.from += by
@@ -72,7 +74,7 @@ pub fn Rest.run(mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: 
     let ended = match r.own.run(b, stop, mut fuel, mut out) {
         .End => true
         .Pause => false
-        .Hole => return .Refused
+        .Hole | .Leave => return .Refused
     }
     if fuel == 0 { return .Refused }
     let at = r.own.at()

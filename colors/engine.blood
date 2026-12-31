@@ -39,7 +39,7 @@ pub struct Engine {
 
 /// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
 priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 4_096 }
-priv fn records_at(n: u64) -> u64 { (TEXT + n + 63) / 16 * 16 }
+fn records_at(n: u64) -> u64 { (TEXT + n + 63) / 16 * 16 }
 
 pub fn Engine.new() -> Engine {
     let m = Vec.filled<u8>(need(4096), 0)
@@ -112,7 +112,7 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
     e.ready(n)
     e.lang = lang
     e.before = before
-    e.guest.lang = PLAIN
+    e.guest.on = false
     e.own.hand = if e.only_translated { .No } else { Hand.of(lang) }
     let was = std.mem.replace(mut e.was, std.bytes.Bytes.new())
     states.read(before, mut was)
@@ -123,6 +123,7 @@ pub fn Engine.open(mut e: Engine, states: States, lang: Lang, before: StateId, n
 /// Loads the state before the line.
 priv fn Engine.enter(mut e: Engine, saved: [u8]) {
     let before = e.before
+    if e.own.hand == .Markdown && before != START && !is_blank(saved) { e.own.hand = .No }
     if e.own.hand != .No {
         e.own.load(e.lang, saved, before == START)
         return
@@ -138,8 +139,7 @@ pub fn Engine.next(mut e: Engine, n: u64) {
     if e.before != e.after { std.mem.swap(mut e.was, mut e.image) }
     e.before = e.after
     if e.own.hand != .No {
-        e.own.rest()
-        e.own.js.first = if e.guest.is_on() { e.guest.first } else { e.before == START }
+        e.own.rest(if e.guest.is_on() { e.guest.first } else { e.before == START })
     }
 }
 
@@ -200,11 +200,16 @@ pub fn Engine.run_as<L: Lexer>(mut e: Engine, bytes: u64, mut out: Vec<Token>) -
             if e.guest.is_on() {
                 if e.body_end() is .Some(at) {
                     if e.leave(at, mut out) { return true }
-                    left = true
+                    left = e.own.hand == .No
                 }
             }
         }
-        if !left { return e.run_hand(bytes, mut out) }
+        if !left {
+            let stop = e.run_hand(bytes, mut out)
+            if stop != .Leave { return stop == .End }
+            e.hand_over()
+            left = true
+        }
     }
     let resumed = e.g.liveSuspended != 0
     if !resumed && !left { e.begin() }
@@ -314,14 +319,18 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
         e.after = START
         return START
     }
+    if e.own.hand == .Markdown { return e.close_markdown(mut states) }
     if e.own.hand != .No { return e.close_hand(mut states) }
     if !e.begun { e.begin() }
     e.refuel()
     e.g.streaming = 0
     e.g.streamDepth = 0
     e.g.recCarryHl = std.u32.MAX
+    let markdown = e.lang.id == MARKDOWN && !e.only_translated
+    // Behind front matter this is left over, and nobody reads it any more.
+    if markdown && e.g.streamRegionKind == 0 { e.g.streamRegionStarted = 0 }
     e.capture()
-    e.invite()
+    if markdown && is_blank(e.image) { e.own.hand = .Markdown } else { e.invite() }
     e.keep_state(mut states)
 }
 

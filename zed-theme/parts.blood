@@ -1,0 +1,91 @@
+/// What readers of theme files share: also `monacula.vscode_theme` uses it.
+namespace monacula.zed_theme.parts
+
+/// The first value in the text. Fails if it is no JSON.
+pub fn whole(json: [u8]) -> std.json.Cursor fails { std.json.Bad } {
+    let all = std.json.Cursor.new(json)
+    let rest = all
+    rest.skip_value()?
+    if !rest.at_end() { let _ = rest.kind()? }
+    all
+}
+
+pub fn is(c: std.json.Cursor, kind: std.json.Kind) -> bool { (c.kind() catch { _ => return false }) == kind }
+
+pub fn member(c: std.json.Cursor, name: str) -> Option<std.json.Cursor> {
+    if is(c, .Object) { c.get_field(name) catch { _ => .None } } else { .None }
+}
+
+pub fn text(c: std.json.Cursor) -> Option<str> { .Some(c.as_str() catch { _ => return .None }) }
+
+@derive(Copy)
+pub struct Parts { pub style: std.json.Cursor, pub ground: monacula.colors.Rgb }
+
+/// The first of the names that has a color, laid over the ground.
+pub fn Parts.get(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
+    for name in names {
+        let .Some(c) = member(p.style, name) else { continue }
+        let .Some(s) = text(c) else { continue }
+        if monacula.zed_theme.color(s) is .Some(x) { return .Some(p.ground.mix(x.color, x.alpha)) }
+    }
+    .None
+}
+
+/// The same, but a color nobody could see counts as missing.
+pub fn Parts.seen(p: Parts, names: [str]) -> Option<monacula.colors.Rgb> {
+    let c = p.get(names) ?? p.ground
+    if c == p.ground { .None } else { .Some(c) }
+}
+
+/// `diff.plus` and the like: a kind in one color.
+pub fn one_ink(mut t: monacula.colors.Theme, kind: str, color: monacula.colors.Rgb) { let _ = t.paint(kind, monacula.colors.Ink { color }) }
+
+/// What the file says about one kind. `None`: nothing.
+@derive(Copy)
+pub struct Style { pub color: Option<monacula.zed_theme.Paint> = .None, pub italic: Option<bool> = .None, pub bold: Option<bool> = .None, pub underline: Option<bool> = .None }
+
+/// Where a kind looks when neither it nor a parent has a color.
+priv const COUSINS: [(str, str); 4] = [("variant", "enum"), ("enum", "type"), ("namespace", "type"), ("selector", "tag")]
+
+/// `said[i]` belongs to the kind with number `i`.
+pub fn inks(mut t: monacula.colors.Theme, said: Vec<Style>) {
+    for i in 0..said.len() {
+        let kind = monacula.colors.Kind.at(i)
+        if ink(said, kind.name(), t) is .Some(x) { t.set_ink(kind, x) }
+    }
+    // Text that is both takes the slant of the one and the weight of the other.
+    if monacula.colors.Kind.named("emphasis.strong.italic") is .Some(k) {
+        let both = t.ink(k)
+        both.italic = both.italic || t.ink(monacula.colors.Kind.named("emphasis") ?? k).italic
+        t.set_ink(k, both)
+    }
+}
+
+/// The nearest name in the file decides about bold and italic, the nearest one with a color that can be seen about that.
+priv fn ink(said: Vec<Style>, kind: str, t: monacula.colors.Theme) -> Option<monacula.colors.Ink> {
+    let font: Option<Style> = .None
+    let name = kind.clone()
+    loop {
+        if monacula.colors.Kind.named(name) is .Some(k) {
+            let x = said[k.number()]
+            if font is .None && (x.color is .Some(_) || x.italic is .Some(_) || x.bold is .Some(_) || x.underline is .Some(_)) { font = .Some(x) }
+            if x.color is .Some(p) {
+                let c = t.ground.mix(p.color, p.alpha)
+                if c != t.ground { return .Some(made(font ?? x, c)) }
+            }
+        }
+        let next = monacula.colors.parent_of(name)
+        if next is .None { next = cousin(name) }
+        let .Some(up) = next else { break }
+        name = up
+    }
+    let .Some(x) = font else { return .None }
+    .Some(made(x, t.text()))
+}
+
+priv fn made(font: Style, color: monacula.colors.Rgb) -> monacula.colors.Ink { monacula.colors.Ink { color, italic: font.italic ?? false, bold: font.bold ?? false, underline: font.underline ?? false } }
+
+priv fn cousin(name: str) -> Option<str> {
+    for x in COUSINS { if x.0 == name { return .Some(x.1.clone()) } }
+    .None
+}

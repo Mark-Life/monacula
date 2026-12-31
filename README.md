@@ -38,8 +38,11 @@ Input methods (Chinese, Japanese), dead keys and a tree for screen readers are t
 | `hints` | `monacula.hints` | Add-on: a list for completion and a box for messages |
 | `lsp` | `monacula.lsp` | Add-on: talks to language servers; bytes in, bytes out |
 | `lsp-run` | `monacula.lsp_run` | Add-on: runs a language server on a thread of its own |
+| `rich` | `monacula.rich` | Add-on: code with its colors as HTML and as RTF |
+| `rich-copy` | `monacula.rich_copy` | Add-on: puts that on the clipboard of macOS and Windows |
 | `themes` | `monacula.themes` | Add-on: 71 well-known themes, Dracula first |
 | `zed-theme` | `monacula.zed_theme` | Add-on: reads Zed theme files |
+| `vscode-theme` | `monacula.vscode_theme` | Add-on: reads VS Code theme files |
 | `demo` | `monacula.demo` | A file, a stream and an editor side by side |
 | `web` | `monacula.web` | The demo in a browser |
 | `bench` | `monacula.bench` | Times the demo in a real window. macOS only, not part of the library |
@@ -72,6 +75,7 @@ let _ = theme.paint("string", monacula.colors.Ink { color: .hex(0xf1fa8c), itali
 
 let theme = monacula.themes.dracula()                          // from the add-on
 let all = monacula.zed_theme.read(file)?                       // all themes of a Zed file
+let one = monacula.vscode_theme.read(file)?                    // the theme of a VS Code file, `None` if there is none in it
 
 let look = monacula.view.Look { size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block }
 look.face = ui.FACE_USER                                       // your fonts, as registered with the window
@@ -87,7 +91,7 @@ The other parts keep their colors when you change the ground. For a very differe
 
 Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
 
-Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). VS Code theme files cannot be read yet.
+Where each theme comes from, and which were left out: [themes/NOTICE.md](themes/NOTICE.md). A VS Code theme that takes colors from a second file (`include`) is refused: the error `Elsewhere` names that file.
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
@@ -151,6 +155,24 @@ e.options.close_quotes = false                                      // also clos
 | Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
 
 Without a key: `.TrimBlanks`, `.EndWithBreak`. Bind any command with `pane.keys`. 10,000 carets in 100,000 lines: a letter takes 0.6 ms on an M4, the slowest command 12 ms. Some window managers on Linux keep Alt and click for themselves. More: [DESIGN.md](DESIGN.md#editor).
+
+## Copy with colors
+
+![Code pasted into a page, from a dark and from a light theme](docs/rich.png)
+
+```blood
+let _ = code.work(mut engine, lines, 1_048_576)                                      // colors what nobody has seen yet
+let r = monacula.rich.of(code, parts, theme, monacula.rich.Options { face: "Menlo", size_pt: 13.0 })     // r.text, r.html, r.rtf
+if !monacula.rich_copy.put(r) { let _ = window.clipboard_write(r.text) }             // on Linux always the plain text
+```
+
+`parts` are ranges of the text, such as the selections of all carets. An app that knows no colors still gets the plain text. `ground: false` leaves out the ground of the theme. HTML or RTF over 4 MB (`most`) is left out. `monacula.rich.page` makes a file of it. For a diff: `review.sheet(i).code(.New)` is the text of one side.
+
+| System | Plain text | HTML | RTF |
+|---|---|---|---|
+| macOS, Windows | yes | yes | yes |
+| Web | yes | yes | no |
+| Linux | yes | no | no |
 
 ## Editing, for everyone
 
@@ -328,6 +350,8 @@ sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and mach
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 ```
 
+`sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
+
 The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
 The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) at a pinned commit, makes its cases from it and builds three checkers. All of it goes into `.deps/`, which git ignores.
@@ -352,6 +376,8 @@ On Linux and Windows press Ctrl where this text says Command, and Alt for Option
 
 In the window, Command and T gives the next theme, with Shift the one before. Command and plus or minus changes the size of the text, Command and L the line numbers, Command and K the caret, Command and R wraps long lines or not, Command and U draws lines in the indent. Command and `[` folds the block of the caret, Command and `]` folds all. The signs left of the text do the same.
 
+Command, Shift and C copies with colors; Command and C copies plain text, as always. In the browser it is Alt, Shift and C, on a Mac Control, Shift and C.
+
 Command and F searches in the pane: type, Enter for the next hit, with Shift the one before, Escape to end. Command and I: upper and lower case count. Command and B: whole words. Command and E: regular expression. Tab goes to the words that replace: Enter replaces a hit, Command and Enter all.
 
 On macOS the demo draws at most one new frame for each refresh of the screen: `demo/pace.blood`. Your app can copy it. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](DESIGN.md#in-a-real-window).
@@ -369,6 +395,12 @@ A file with a language server. The program and its arguments are one word for th
 ```
 
 Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats. The help for a call stays open while you type its arguments. Page Up and Page Down go through a long box, Escape closes it.
+
+A file as a page with its colors:
+
+```sh
+.deps/demo --theme light --html page.html docs/sample/queue.ts
+```
 
 An answer in Markdown that arrives bit by bit, with blocks of code:
 
@@ -471,6 +503,6 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 Own code: MIT, see [LICENSE](LICENSE).
 
 The lexers are a translation to Blood of [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
-Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS and Less are written by hand after the same sources.
+Those for JSON, TypeScript, JavaScript, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, Blood and the text of Markdown are written by hand after the same sources.
 The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
 Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
