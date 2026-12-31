@@ -1,0 +1,372 @@
+/// CSS, SCSS and Less, written by hand.
+/// Same tokens as `css.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+@derive(Copy, Eq)
+enum Sheet { Css, Scss, Less }
+
+/// Where a token stands: in a selector, behind the name of an at-rule, at the name of a property, in a value.
+@derive(Copy, Eq)
+enum Part { Selector, Prelude, Property, Value }
+
+struct Css {
+    sheet: Sheet = .Css
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    part: Part = .Selector
+    /// A statement starts here: what it is, the rest of the line tells.
+    fresh: bool = true
+    /// The name behind `@namespace` is still to come.
+    namespace_name: bool = false
+    /// In `[name=value]`: 0 outside, 1 at the name, 2 at the value.
+    attribute: u32 = 0
+    /// Open blocks.
+    depth: u32 = 0
+    /// Open braces of `#{` and `@{`, and the part around them.
+    braces: u32 = 0
+    outside: Part = .Selector
+    /// Odd: the name of a mixin or a function comes next. In a selector this counts parentheses.
+    names: u32 = 0
+    /// An open comment, or the quote of an open string.
+    comment: bool = false
+    quote: u8 = 0
+}
+
+priv const CSS_IMAGE: u32 = 0xf100_0006
+priv const CSS_BYTES: u64 = 28
+priv const PARTS: [Part; 4] = [Part.Selector, Part.Prelude, Part.Property, Part.Value]
+priv fn part_number(p: Part) -> u32 { match p { .Selector => 0, .Prelude => 1, .Property => 2, .Value => 3 } }
+
+fn Css.rest(mut s: Css) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Css.save(s: Css, mut image: std.bytes.Bytes) {
+    let bits = part_number(s.part) | (part_number(s.outside) << 2) | (s.attribute << 4)
+    let flags = bit(s.fresh, 0) | bit(s.namespace_name, 1) | bit(s.comment, 2)
+    image.push_u64_le(pair(CSS_IMAGE, bits | (flags.to_u32() << 8) | (s.quote.to_u32() << 16)))
+    image.push_u64_le(pair(s.depth, s.braces))
+    image.push_u64_le(pair(s.names, 0))
+    image.push_u32_le(0)
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Css.load(mut s: Css, sheet: Sheet, image: [u8]) {
+    s = Css { sheet }
+    if image.len != CSS_BYTES || std.bytes.load_u32_le(image, 0) != CSS_IMAGE { return }
+    let (bits, flags) = (image[4].to_u64(), image[5])
+    s.part = PARTS[bits & 3]
+    s.outside = PARTS[bits >> 2 & 3]
+    s.attribute = (bits >> 4 & 3).to_u32()
+    s.fresh = flags & 1 != 0
+    s.namespace_name = flags & 2 != 0
+    s.comment = flags & 4 != 0
+    s.quote = image[6]
+    s.depth = std.bytes.load_u32_le(image, 8)
+    s.braces = std.bytes.load_u32_le(image, 12)
+    s.names = std.bytes.load_u32_le(image, 16)
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+fn Css.run(mut s: Css, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut fuel, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Css.resume(mut s: Css, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.comment {
+        s.at = comment_end(b, n, 0)
+        pen.emit_some(b, monacula.colors.kind.COMMENT, 0, s.at, mut out)
+        if comment_open(b, 0, s.at, 2) { return }
+        s.comment = false
+    }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+    if s.quote != 0 { s.string(b, n, s.quote, s.at, mut pen, mut out) }
+}
+
+@inline(always)
+fn starts_css_name(c: u8) -> bool { is_letter(c) || c == '_' || c >= 128 }
+
+@inline(always)
+priv fn Css.sign(mut s: Css, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+/// A name behind the first `len` bytes.
+@inline(always)
+priv fn Css.name(mut s: Css, b: [u8], n: u64, len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = css_name_end(b, n, s.at + len)
+    pen.emit(b, kind, s.at, mut out)
+}
+
+/// The same, or one of `empty` if no name is there.
+@inline(always)
+priv fn Css.some_name(mut s: Css, b: [u8], n: u64, len: u64, kind: u8, empty: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at + len
+    s.at = css_name_end(b, n, from)
+    pen.emit(b, if s.at > from { kind } else { empty }, s.at, mut out)
+}
+
+@inline(always)
+priv fn Css.number(mut s: Css, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = css_number_end(b, n, s.at + 1)
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+@inline(always)
+priv fn Css.token(mut s: Css, b: [u8], n: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    if is_space(b[s.at]) {
+        s.at = space_end(b, n, s.at)
+        pen.to = s.at
+        if s.at >= n { return }
+    }
+    let from = s.at
+    let (c, c2) = (b[from], b[from + 1])
+    if c == '/' {
+        if c2 == '*' {
+            s.at = comment_end(b, n, from + 2)
+            s.comment = s.at == n && comment_open(b, from, n, 2)
+            return pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+        }
+        if c2 == '/' && s.sheet != .Css {
+            s.at = line_end(b, n, from + 2)
+            return pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+        }
+    }
+    if s.fresh {
+        s.fresh = false
+        s.attribute = 0
+        s.namespace_name = false
+        s.names = 0
+        if c == '@' && c2 != '{' { return s.at_rule(b, n, mut pen, mut out) }
+        s.part = if c == '&' || is_selector(b, n, from, s.depth > 0, s.sheet, mut fuel) { .Selector } else { .Property }
+    }
+    if s.sheet != .Css && s.dialect(b, n, c, c2, mut pen, mut out) { return }
+    match c {
+        '{' | '}' => {
+            s.fresh = true
+            s.depth = if c == '{' { s.depth + 1 } else { s.depth.saturating_sub(1) }
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ';' => {
+            s.fresh = s.part != .Selector || s.names == 0
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '"' | '\'' => {
+            s.at += 1
+            s.string(b, n, c, from, mut pen, mut out)
+            return s.case_mark(b, n, mut pen, mut out)
+        }
+        _ => {}
+    }
+    if s.part == .Selector { s.selector(b, n, c, c2, mut pen, mut out) } else { s.value(b, n, c, c2, mut pen, mut out) }
+}
+
+/// `i` or `s` behind the string in `[name="value" i]`.
+@inline(always)
+priv fn Css.case_mark(mut s: Css, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.attribute != 2 { return }
+    let at = s.at
+    while b[at] == ' ' || b[at] == '\t' { at += 1 }
+    if at + 1 >= n || ((b[at] | 32) != 'i' && (b[at] | 32) != 's') || b[at + 1] != ']' { return }
+    pen.to = at
+    s.at = at
+    s.sign(b, 1, monacula.colors.kind.KEYWORD, mut pen, mut out)
+}
+
+/// What only SCSS and Less have. True if it took a token.
+priv fn Css.dialect(mut s: Css, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let scss = s.sheet == .Scss
+    if s.braces != 0 && (c == '{' || c == '}') {
+        s.braces = if c == '{' { s.braces + 1 } else { s.braces - 1 }
+        s.sign(b, 1, if s.braces != 0 { monacula.colors.kind.PUNCTUATION_BRACKET } else { monacula.colors.kind.PUNCTUATION_SPECIAL }, mut pen, mut out)
+        if s.braces == 0 { s.part = s.outside }
+        return true
+    }
+    if c2 == '{' && c == if scss { '#' } else { '@' } {
+        s.sign(b, 2, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+        if s.braces == 0 { s.outside = s.part }
+        s.braces += 1
+        s.part = .Value
+        return true
+    }
+    let name = starts_css_name(c2)
+    if (scss && c == '$' && name) || (!scss && c == '@' && (name || c2 == '@')) {
+        s.name(b, n, if c2 == '@' { 2 } else { 1 }, monacula.colors.kind.VARIABLE, mut pen, mut out)
+        return true
+    }
+    if scss && c == '%' && name && (s.part == .Selector || s.part == .Prelude) {
+        s.name(b, n, 1, monacula.colors.kind.SELECTOR_CLASS, mut pen, mut out)
+        return true
+    }
+    false
+}
+
+priv fn Css.at_rule(mut s: Css, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at + 1
+    let to = css_name_end(b, n, from)
+    s.at = to
+    s.part = .Prelude
+    let name = b[from..to]
+    if s.sheet == .Less {
+        let at = to
+        while b[at] == ' ' || b[at] == '\t' { at += 1 }
+        if (b[at] == ':' && at < n) || (b[to] == '(' && b[to + 1] == ')' && to + 1 < n) {
+            s.part = .Property
+            return pen.emit(b, monacula.colors.kind.VARIABLE, to, mut out)
+        }
+    }
+    s.namespace_name = name.len == 9 && std.bytes.load_u64_le(name, 0) | 0x2020_2020_2020_2020 == 0x6361_7073_656d_616e && (name[8] | 32) == 'e'
+    if s.sheet == .Scss {
+        s.names = if name == b"include" || name == b"mixin" || name == b"function" { 1 } else { 0 }
+        if name == b"extend" || (name == b"at-root" && !(b[to] == ' ' && b[to + 1] == '(' && to + 1 < n)) { s.part = .Selector }
+    }
+    pen.emit(b, monacula.colors.kind.KEYWORD, to, mut out)
+}
+
+@inline(always)
+priv fn Css.selector(mut s: Css, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    if starts_css_name(c) {
+        let from = s.at
+        let to = css_name_end(b, n, from)
+        s.at = to
+        if s.sheet == .Less && b[from..to] == b"when" {
+            s.part = .Value
+            return pen.emit(b, monacula.colors.kind.KEYWORD_OPERATOR, to, mut out)
+        }
+        let plain = if b[to] == '|' && to < n { monacula.colors.kind.NAMESPACE } else { monacula.colors.kind.TAG }
+        return pen.emit(b, if s.attribute == 0 { plain } else if s.attribute == 1 { monacula.colors.kind.ATTRIBUTE } else { monacula.colors.kind.STRING }, to, mut out)
+    }
+    match c {
+        '.' => s.some_name(b, n, 1, monacula.colors.kind.SELECTOR_CLASS, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        '#' => s.some_name(b, n, 1, monacula.colors.kind.SELECTOR_ID, monacula.colors.kind.NONE, mut pen, mut out)
+        ':' => s.some_name(b, n, if c2 == ':' { 2 } else { 1 }, monacula.colors.kind.SELECTOR_PSEUDO, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '[' | ']' => {
+            s.attribute = if c == '[' { 1 } else { 0 }
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '(' | ')' => {
+            s.names = if c == '(' { s.names + 1 } else { s.names.saturating_sub(1) }
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '=' => {
+            if s.attribute != 0 { s.attribute = 2 }
+            s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        }
+        ',' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        '&' if s.sheet != .Css && (starts_css_name(c2) || c2 == '-') => s.name(b, n, 1, monacula.colors.kind.SELECTOR_CLASS, mut pen, mut out)
+        '$' | '&' | '*' | '+' | '-' | '>' | '^' | '|' | '~' => s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+}
+
+/// The name of a property, and all that is no selector.
+@inline(always)
+priv fn Css.value(mut s: Css, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let named = starts_css_name(c) || (c == '-' && (starts_css_name(c2) || c2 == '-'))
+    if s.part == .Property {
+        if named || c == '-' { return s.name(b, n, 0, if c == '-' && c2 == '-' { monacula.colors.kind.VARIABLE } else { monacula.colors.kind.PROPERTY }, mut pen, mut out) }
+        if c == ':' {
+            s.part = .Value
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        if s.sheet == .Less && (c == '.' || c == '#') && starts_css_name(c2) { return s.name(b, n, 1, if c == '.' { monacula.colors.kind.SELECTOR_CLASS } else { monacula.colors.kind.SELECTOR_ID }, mut pen, mut out) }
+    }
+    if named { return s.word(b, n, c, c2, mut pen, mut out) }
+    match c {
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => return s.number(b, n, mut pen, mut out)
+        '.' if is_digit(c2) => return s.number(b, n, mut pen, mut out)
+        '+' | '-' if is_digit(c2) || (c2 == '.' && is_digit(b[s.at + 2])) => return s.number(b, n, mut pen, mut out)
+        '#' => return s.name(b, n, 1, monacula.colors.kind.STRING_SPECIAL, mut pen, mut out)
+        '!' => return s.some_name(b, n, 1, monacula.colors.kind.KEYWORD, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        _ => {}
+    }
+    let kind = match c {
+        ',' | ':' => monacula.colors.kind.PUNCTUATION_DELIMITER
+        '(' | ')' | '[' | ']' => monacula.colors.kind.PUNCTUATION_BRACKET
+        '*' | '+' | '-' | '/' | '<' | '=' | '>' | '^' | '~' => monacula.colors.kind.OPERATOR
+        _ => monacula.colors.kind.NONE
+    }
+    s.sign(b, 1, kind, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Css.word(mut s: Css, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = css_name_end(b, n, from)
+    s.at = to
+    if c == '-' && c2 == '-' { return pen.emit(b, monacula.colors.kind.VARIABLE, to, mut out) }
+    let prelude = s.part == .Prelude
+    if prelude && is_query_word(b[from..to], s.sheet) { return pen.emit(b, monacula.colors.kind.KEYWORD_OPERATOR, to, mut out) }
+    if prelude && s.names & 1 != 0 {
+        s.names = 0
+        return pen.emit(b, monacula.colors.kind.FUNCTION, to, mut out)
+    }
+    if b[to] == '(' && to < n {
+        pen.emit(b, monacula.colors.kind.FUNCTION, to, mut out)
+        if to - from == 3 && std.bytes.load_u32_le(b, from) | 0x2020_2020 == 0x286c_7275 { s.url(b, n, mut pen, mut out) }
+        return
+    }
+    let kind = monacula.colors.kind.CONSTANT_BUILTIN
+    if prelude {
+        let at = to
+        while b[at] == ' ' || b[at] == '\t' { at += 1 }
+        if s.namespace_name {
+            s.namespace_name = false
+            kind = monacula.colors.kind.NAMESPACE
+        } else if b[at] == ':' && at < n { kind = monacula.colors.kind.PROPERTY }
+    }
+    pen.emit(b, kind, to, mut out)
+}
+
+/// An address without quotes behind `url(`.
+priv fn Css.url(mut s: Css, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+    let from = s.at
+    while b[from] == ' ' || b[from] == '\t' { from += 1 }
+    let c = b[from]
+    if from >= n || c == '\n' || c == '\r' || c == '"' || c == '\'' || c == ')' { return }
+    pen.to = from
+    let to = from
+    while to < n && !is_space(b[to]) && b[to] != '"' && b[to] != '\'' && b[to] != ')' { to += 1 }
+    s.at = to
+    pen.emit_some(b, monacula.colors.kind.CONSTANT_BUILTIN, from, to, mut out)
+}
+
+/// A string from `s.at` on; its token starts at `start`. It stays open behind `\` at the end of the line.
+priv fn Css.string(mut s: Css, b: [u8], n: u64, quote: u8, start: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, at) = (start, s.at)
+    while true {
+        at = find4(b, n, at, quote, '\\', '\n', '\r')
+        if at >= n || b[at] != '\\' { break }
+        pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+        let to = hex_end(b, n, at + 1, 6)
+        at = if to == at + 1 { past_break(b, n, at) } else { past_tail(b, to, n) }
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        from = at
+    }
+    s.quote = if at >= n { quote } else { 0 }
+    if at < n && b[at] == quote { at += 1 }
+    pen.emit_some(b, monacula.colors.kind.STRING, from, at, mut out)
+    s.at = at
+}

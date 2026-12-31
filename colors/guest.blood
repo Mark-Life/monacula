@@ -1,4 +1,4 @@
-/// A script inside HTML, Vue or Svelte, and the body of a fence in Markdown, with a lexer written by hand.
+/// A script or style inside HTML, Vue or Svelte, and the body of a fence in Markdown, with a lexer written by hand.
 /// Such a body is a text of its own for the translated lexers too: they start it clean and forget it at its end.
 /// So the guest takes whole lines, and the host waits in the state that it had after the opening line.
 namespace monacula.colors
@@ -9,9 +9,12 @@ priv const IN_HTML: u32 = number_of("html")
 priv const VUE: u32 = number_of("vue")
 priv const SVELTE: u32 = number_of("svelte")
 
-/// Kinds of `streamRegionKind`: a script that is JavaScript, and one that is TypeScript.
+/// Kinds of `streamRegionKind`.
 priv const SCRIPT_JS: u32 = 1
 priv const SCRIPT_TS: u32 = 17
+priv const STYLE_CSS: u32 = 2
+priv const STYLE_LESS: u32 = 14
+priv const STYLE_SCSS: u32 = 15
 
 priv const GUEST_IMAGE: u32 = 0xf200_0000
 priv const GUEST_HEAD: u64 = 24
@@ -21,10 +24,12 @@ struct Guest {
     lang: Lang = PLAIN
     /// Before the first line of the body.
     first: bool = false
-    /// The byte that a closing fence is made of, its least length and the indent of the fence. 0: a script.
+    /// The byte that a closing fence is made of, its least length and the indent of the fence. 0: a script or style.
     fence: u32 = 0
     len: u32 = 0
     indent: u32 = 0
+    /// This line began in a script or style that the host lexes itself: it does so to its end.
+    hosted: bool = false
     /// The state of the host.
     host: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -37,7 +42,7 @@ fn Guest.is_on(s: Guest) -> bool { s.lang != PLAIN }
 fn Engine.invite(mut e: Engine) {
     if e.only_translated { return }
     let id = e.lang.id
-    let lang = if id == MARKDOWN || id == MDX { e.fence_language() } else if id == IN_HTML || id == VUE || id == SVELTE { e.script_language() } else { return }
+    let lang = if id == MARKDOWN || id == MDX { e.fence_language() } else if id == IN_HTML || id == VUE || id == SVELTE { e.element_language() } else { return }
     e.own.hand = Hand.of(lang)
     if e.own.hand == .No { return }
     let script = id != MARKDOWN && id != MDX
@@ -48,7 +53,7 @@ fn Engine.invite(mut e: Engine) {
     e.guest.indent = if script { 0 } else { e.g.markdownStreamLang >> 16 }
     std.mem.swap(mut e.guest.host, mut e.image)
     e.own.load(e.guest.lang, [], e.guest.first)
-    e.own.js.newline_before = script
+    e.own.js.newline_before = e.guest.fence == 0
     e.guest_image()
 }
 
@@ -59,12 +64,25 @@ priv fn Engine.fence_language(e: Engine) -> Lang {
     Lang { id: word & 0x7fff }
 }
 
-/// An open script with nothing but blanks in it yet.
-priv fn Engine.script_language(e: Engine) -> Lang {
-    let kind = e.g.streamRegionKind
-    if kind != SCRIPT_JS && kind != SCRIPT_TS { return PLAIN }
-    if e.g.lto | e.g.prevLto | e.g.prevTok | e.g.tsxStreamMode != 0 { return PLAIN }
-    Lang { id: if kind == SCRIPT_TS { TYPESCRIPT } else { JAVASCRIPT } }
+/// A script or style that this line opened, with nothing but blanks in it yet.
+priv fn Engine.element_language(e: Engine) -> Lang {
+    if e.guest.hosted { return PLAIN }
+    let id = match e.g.streamRegionKind {
+        SCRIPT_JS => JAVASCRIPT
+        SCRIPT_TS => TYPESCRIPT
+        STYLE_CSS => CSS_LANG
+        STYLE_LESS => LESS
+        STYLE_SCSS => SCSS
+        _ => return PLAIN
+    }
+    let used = if id == JAVASCRIPT || id == TYPESCRIPT { e.g.lto | e.g.prevLto | e.g.prevTok | e.g.tsxStreamMode != 0 } else { e.g.streamMode != 0 || !e.is_new_sheet() }
+    if used { PLAIN } else { Lang { id } }
+}
+
+/// The variables of the translated CSS lexer, first in its memory: only the third one is set, a statement starts.
+priv fn Engine.is_new_sheet(e: Engine) -> bool {
+    for i in 0..9u64 { if std.bytes.load_u32_le(e.m, monacula.colors.gen.LOCALS + 4 * i) != (if i == 2 { 1 } else { 0 }) { return false } }
+    true
 }
 
 /// Head | state of the host | state of the guest.
@@ -129,7 +147,7 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
 /// Where the body ends in this line.
 fn Engine.body_end(e: Engine) -> Option<u64> {
     let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
-    if e.guest.fence == 0 { return script_end(b, e.size) }
+    if e.guest.fence == 0 { return element_end(b, e.size, e.own.hand == .Css) }
     let (at, ink) = (0u64, e.ink_end())
     while at < ink {
         let to = line_end(b, ink, at)
@@ -139,11 +157,14 @@ fn Engine.body_end(e: Engine) -> Option<u64> {
     .None
 }
 
-/// The place of `</script` and a byte that ends the name.
-priv fn script_end(b: [u8], n: u64) -> Option<u64> {
+/// The place of `</script` or `</style` and a byte that ends the name.
+priv fn element_end(b: [u8], n: u64, style: bool) -> Option<u64> {
+    let len: u64 = if style { 7 } else { 8 }
     let at = find_byte(b, n, 0, '<')
     while at < n {
-        if at + 8 <= n && (std.bytes.load_u64_le(b, at + 1) & 0x00ff_ffff_ffff_ffff) | 0x0020_2020_2020_2000 == 0x0074_7069_7263_732f && ends_tag_name(b, n, at + 8) { return .Some(at) }
+        let word = std.bytes.load_u64_le(b, at + 1)
+        let found = if style { (word & 0xffff_ffff_ffff) | 0x2020_2020_2000 == 0x656c_7974_732f } else { (word & 0xff_ffff_ffff_ffff) | 0x20_2020_2020_2000 == 0x74_7069_7263_732f }
+        if found && at + len <= n && ends_tag_name(b, n, at + len) { return .Some(at) }
         at = find_byte(b, n, at + 1, '<')
     }
     .None
