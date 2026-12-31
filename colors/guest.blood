@@ -142,10 +142,9 @@ fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
     true
 }
 
-/// The body ends in this line: the guest lexes what is in front of the end and the host the rest. True when the line is given up.
-fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
+/// The body ends in this line: the guest has done what is in front of the end, the host takes the rest.
+fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) {
     if at > 0 {
-        if e.run_part(at, mut out) { return true }
         e.done = at
         e.last = out[out.len() - 1].kind()
         e.fresh = false
@@ -153,7 +152,7 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
     if e.lang.id == MARKDOWN && is_only_fence(e.guest.host) {
         let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
         e.leave_fence(at, fence_ends(b, line_end(b, e.ink_end(), at), at, e.guest) == .Closed, mut out)
-        return false
+        return
     }
     e.guest.on = false
     e.own.hand = .No
@@ -162,11 +161,13 @@ fn Engine.leave(mut e: Engine, at: u64, mut out: Vec<Token>) -> bool {
     e.guest.host = move host
     e.begin()
     e.g.ptr += at.to_u32()
-    false
 }
 
 /// Runs the lexer in use as if the line ended at `to`. True when the line is given up.
-priv fn Engine.run_part(mut e: Engine, to: u64, mut out: Vec<Token>) -> bool {
+/// `run_as` calls it itself: with one more function in between, Blood 0.0.28 put all lexers in one LLVM file and inlined
+/// less in each of them, 5 to 14% slower.
+fn Engine.run_part(mut e: Engine, to: u64, mut out: Vec<Token>) -> bool {
+    if to == 0 { return false }
     let (size, ink) = (e.size, e.own.pen.ink)
     let behind = std.simd.u8x32.load(e.m, TEXT + to)
     let rest = std.bytes.load_u32_le(e.m, TEXT + to) & ((1 << (8 * cut_letter(e.m.view_of()[TEXT..TEXT + to]))) - 1)
@@ -215,18 +216,15 @@ fn Engine.fill_body(mut e: Engine, mut out: Vec<Token>) {
     }
 }
 
-/// The element ends in this line, in front of the fence that it is in.
-fn Engine.end_element(mut e: Engine, mut out: Vec<Token>) -> bool {
-    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+/// Where the element that the line begins in ends, in front of the fence that it is in.
+fn Engine.element_end(e: Engine) -> Option<u64> {
+    if !e.guest.element { return .None }
     let n = if e.guest.fence == 0 { e.size } else { e.fence_end() ?? e.size }
-    let .Some(at) = element_end(b, n, 0, e.own.hand != .Script) else { return false }
-    if at > 0 && e.run_part(at, mut out) { return true }
-    e.leave_element(at)
-    false
+    element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, 0, e.own.hand != .Script)
 }
 
 /// HTML goes on at `at`.
-priv fn Engine.leave_element(mut e: Engine, at: u64) {
+fn Engine.leave_element(mut e: Engine, at: u64) {
     e.guest.element = false
     e.guest.on = e.guest.fence != 0
     e.guest.lang = Lang { id: IN_HTML }
