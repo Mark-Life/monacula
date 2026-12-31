@@ -310,7 +310,9 @@ pub fn Client.hear(mut c: Client, move m: Message) {
             if Kind.of(id) == .Stop { c.out.notify("exit", json("null")); return }
             // More letters behind the caret leave the list of words right. All else is about a text that is gone.
             let fits = Kind.of(id) is .Run | .Rest || !(a.late || (a.typed && !(what is .Items { .. })))
-            c.news.push(if fits { .Answer { ticket: id, doc: a.doc, at: a.at, what } } else { .Failed { ticket: id, why: .Changed } })
+            // The answer to `Format` does not name the file.
+            let home = if c.index(a.doc) is .Some(i) { c.docs[i].uri.clone() } else { "" }
+            c.news.push(if fits { .Answer { ticket: id, doc: a.doc, at: a.at, what: what.in_file(home) } } else { .Failed { ticket: id, why: .Changed } })
         }
         .Question { id, what } => match what {
             .Settings(n) => c.out.reply(id, "[${std.text.repeat("null,", std.num.min(n, 100).saturating_sub(1))}${if n > 0 { "null" } else { "" }}]")
@@ -322,6 +324,13 @@ pub fn Client.hear(mut c: Client, move m: Message) {
         .Said { level, text, log } => c.news.push(.Said { level, text, log })
         .Other | .Junk => ()
     }
+}
+
+priv fn Answer.in_file(move a: Answer, uri: str) -> Answer {
+    let .Edits(files) = a else { return a }
+    let all = files.clone()
+    for f in mut all { if f.uri.is_empty() { f.uri = uri.clone() } }
+    .Edits(all)
 }
 
 priv fn Client.answers(c: Client, k: Kind) -> bool { std.slice.any(c.asked.view_of(), { a => Kind.of(a.id) == k }) }

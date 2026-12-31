@@ -5,13 +5,17 @@ namespace monacula.lsp_run
 @derive(Eq)
 pub struct Spec { pub program: str, pub args: Vec<str> = [], pub folder: str = "" }
 
-/// Full paths outside of the project.
-priv fn trusted(dirs: str, folder: str) -> Vec<str> {
+/// Folders of a `PATH` outside of the project, also behind a link.
+priv fn trusted(dirs: str, folder: str) -> Vec<str> needs { std.sys.Fs } {
     let f = std.path.host_flavor()
+    let home = real(folder)
     let out: Vec<str> = []
-    for d in std.path.split_paths_in(f, dirs) { if std.path.is_abs_in(f, d) && (folder.is_empty() || !std.path.is_under_in(f, std.path.normalize_in(f, d), std.path.normalize_in(f, folder))) { out.push(d.clone()) } }
+    for d in std.path.split_paths_in(f, dirs) { if std.path.is_abs_in(f, d) && (folder.is_empty() || !std.path.is_under_in(f, real(d), home)) { out.push(d.clone()) } }
     out
 }
+
+/// One that is not there has no links.
+priv fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => std.path.normalize_in(std.path.host_flavor(), path) } }
 
 /// The program with its full path. Never one from the project, and never one whose place depends on the folder the app runs in.
 fn Spec.found(s: Spec) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -27,7 +31,7 @@ fn Spec.found(s: Spec) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// The environment of the app, with a `PATH` that leaves the project out: a server is often a script that looks for its own runner.
-fn Spec.env(s: Spec) -> Vec<str> needs { std.sys.Env } {
+fn Spec.env(s: Spec) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
     let sep = if std.path.host_flavor() == .Windows { ";" } else { ":" }
     for v in std.sys.Env.vars() { out.push(if std.text.eq_ignore_ascii_case(v.0, "PATH") { "${v.0}=${std.text.join(trusted(v.1, s.folder), sep)}" } else { "${v.0}=${v.1}" }) }

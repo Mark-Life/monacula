@@ -1,0 +1,335 @@
+/// One file with a language server: problems, a list for completion, words about what is under the pointer.
+/// Ctrl and Space: the list. Command and I: what is at the caret. F8: next problem. F12: definition, with Shift all places of a name. Command, Shift and F: format.
+namespace monacula.demo
+
+pub enum ToolsMsg { Window(ui.WindowInfo), At(monacula.view.Event), List(monacula.hints.Event), Said(monacula.hints.Event), Tick }
+
+/// What was asked last of each kind: an older answer is not for us.
+@derive(Copy)
+struct Tickets { items: u64 = 0, rest: u64 = 0, about: u64 = 0, go: u64 = 0, all: u64 = 0, call: u64 = 0, format: u64 = 0 }
+
+pub struct Tools {
+    pub engine: monacula.languages.Engine
+    pub theme: monacula.colors.Theme
+    pub look: monacula.view.Look = monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true }
+    pub size: ui.Size = ui.Size { w: 900.0, h: 640.0 }
+    pub title: str
+    pub code: monacula.code.Code
+    pub pane: monacula.view.Pane = monacula.view.Pane.new()
+    pub editor: monacula.editor.Editor = monacula.editor.Editor.new()
+    pub client: monacula.lsp.Client
+    doc: u64
+    units: monacula.lsp.Units = .Utf16
+    tickets: Tickets = Tickets {}
+    /// The list, empty when there is none, what it is made of, the byte that was asked about, and where the word before it starts.
+    pub list: monacula.hints.List = monacula.hints.List.of([])
+    items: Vec<monacula.lsp.Item> = []
+    asked: u64 = 0
+    word: u64 = 0
+    /// The server left some out: ask again with more letters.
+    partial: bool = false
+    stops: monacula.hints.Stops = monacula.hints.Stops.of([])
+    /// The box with words, the byte it belongs to and its first row.
+    pub said: Vec<monacula.hints.Said> = []
+    said_at: u64 = 0
+    said_top: f32 = 0.0
+    over: Option<u64> = .None
+    over_since: u64 = 0
+    pub status: str = "starting"
+    counts: str = ""
+    pub needs_host: Vec<Need> = []
+    /// For a screen reader.
+    words: Vec<str> = []
+    active: u64 = 0
+    ticking: bool = false
+    pub wants: Wants = Wants {}
+}
+
+pub fn Tools.open(path: str, file: Vec<u8>, theme: monacula.colors.Theme, pid: Option<u32>, now: u64) -> Tools {
+    let folder = std.path.parent(path) ?? ""
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { root: monacula.lsp.uri_of(folder), pid }, now)
+    let doc = c.open(monacula.lsp.uri_of(path), lsp_lang(path))
+    let s = Tools { engine: monacula.languages.Engine.new(), theme: theme.clone(), title: std.path.file_name(path) ?? path.clone(), code: monacula.code.Code.of(lang_of(path), file.clone()), client: move c, doc }
+    s.pane.hovers = true
+    s.pane.focused = true
+    s.active = now
+    s.lay_out()
+    s
+}
+
+/// Names of the protocol differ from ours for a few languages.
+priv fn lsp_lang(path: str) -> str {
+    for x in [(".tsx", "typescriptreact"), (".jsx", "javascriptreact"), (".sh", "shellscript"), (".ts", "typescript"), (".js", "javascript")] { if path.ends_with(x.0) { return x.1.clone() } }
+    lang_of(path).name().clone()
+}
+
+/// Many calls here lend two fields of the state at once.
+fn Tools.close_list(mut s: Tools) { s.list = monacula.hints.List.of([]) }
+fn Tools.pane_does(mut s: Tools, e: monacula.view.Event) { let look = s.look; s.pane.apply(s.code, look, e) }
+fn Tools.lay_out(mut s: Tools) { let size = ui.Size { w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }; s.pane_does(.Size(size)) }
+fn Tools.color(mut s: Tools) -> bool { let look = s.look; s.pane.work(mut s.code, look, mut s.engine, STEP) }
+fn Tools.restyle(mut s: Tools, now: monacula.view.Look) { let was = s.look; s.look = now; s.pane.restyle(s.code, was, now) }
+
+/// What the editor has done goes to the server too.
+fn Tools.told(mut s: Tools, r: monacula.editor.Reply, now: u64) {
+    if r.changes.len() > 0 {
+        let doc = s.doc
+        s.client.changed_all(doc, r.changes, now)
+        for x in r.changes { s.stops.moved(x) }
+        s.said = []
+        s.active = now
+    }
+    match r.need { .Nothing => (), .Copy(t) => s.needs_host.push(.Copy(t.clone())), .Paste => s.needs_host.push(.Paste) }
+}
+
+fn Tools.pasted(mut s: Tools, text: str, now: u64) { let look = s.look; let r = s.editor.paste(mut s.code, mut s.pane, look, text); s.told(r, now) }
+
+fn Tools.ask(mut s: Tools, what: monacula.lsp.Ask, now: u64) -> u64 { let doc = s.doc; s.client.ask(doc, s.code.text(), what, now) ?? 0 }
+
+pub fn Tools.complete(mut s: Tools, sign: str, now: u64) {
+    let at = s.pane.caret()
+    s.asked = at
+    s.word = monacula.lsp.word_start(s.code.text(), at)
+    s.tickets.items = s.ask(.Items { at, sign: sign.clone() }, now)
+}
+
+/// The notes at a byte, and what the server says about it.
+pub fn Tools.about(mut s: Tools, at: u64, now: u64) {
+    s.said_at = at
+    s.said_top = 0.0
+    s.said = notes_at(s.code.notes(), at)
+    s.tickets.about = s.ask(.Hover { at }, now)
+}
+
+priv fn notes_at(n: monacula.notes.Notes, at: u64) -> Vec<monacula.hints.Said> {
+    let out: Vec<monacula.hints.Said> = []
+    n.each(monacula.text.Range { from: at, to: at + 1 }) { x =>
+        let code = n.code(x)
+        out.push(monacula.hints.Said { text: "${n.message(x)}${if code.is_empty() { "" } else { " ($code)" }}", level: .Some(x.level) })
+        out.len() < 8
+    }
+    out
+}
+
+pub fn Tools.event(mut s: Tools, e: monacula.view.Event, now: u64) {
+    if !s.list.is_empty() && e is .Key { key, mods } { if s.list_key(key, mods, now) { return } }
+    if e is .Key { key, mods } { if s.stop_key(key, mods) || s.tool_key(key, mods, now) { return } }
+    if e is .Hover(_) { s.pane_does(e); s.point(now); return }
+    if !(e is .Focus(_) | .Up | .Drag { .. }) { s.said = [] }
+    let look = s.look
+    let r = s.editor.on(mut s.code, mut s.pane, look, e, now)
+    s.told(r, now)
+    if e is .Key { key: .F { n: 8 }, .. } { let at = s.pane.caret(); s.about(at, now) }
+    if e is .Type(t) { s.typed(t, now) } else if e is .Key { key: .Backspace, .. } { s.keep_list(now) } else if !(e is .Focus(_) | .Up | .Scroll { .. }) { s.close_list() }
+}
+
+/// The pointer is over another character.
+priv fn Tools.point(mut s: Tools, now: u64) {
+    let at = s.pane.pointed(s.code, s.look)
+    if at == s.over { return }
+    s.over = at
+    s.over_since = now
+    s.said = []
+}
+
+priv fn holds(signs: str, t: str) -> bool { !t.is_empty() && signs.contains(t) }
+
+priv fn Tools.typed(mut s: Tools, t: str, now: u64) {
+    if holds(s.client.can().signature_signs, t) { let at = s.pane.caret(); s.tickets.call = s.ask(.Signatures { at, sign: t.clone() }, now) }
+    if holds(s.client.can().complete_signs, t) { s.close_list(); s.complete(t, now); return }
+    if s.list.is_empty() || s.partial { if is_name(t) { s.complete("", now) } }
+    s.keep_list(now)
+}
+
+priv fn is_name(t: str) -> bool { t.len() > 0 && (std.text.is_ascii_alnum(t.byte(0)) || t.byte(0) is '_' | '$' || t.byte(0) >= 0x80u8) }
+
+/// The list follows the letters, and goes away when the caret leaves the word.
+priv fn Tools.keep_list(mut s: Tools, now: u64) {
+    if s.list.is_empty() { return }
+    let at = s.pane.caret()
+    if at < s.word || monacula.lsp.word_start(s.code.text(), at) != s.word { s.close_list(); return }
+    let b: Vec<u8> = []
+    s.code.text().read(monacula.text.Range { from: s.word, to: at }, mut b)
+    let old = s.list.chosen()
+    s.list.filter(std.text.from_utf8_lossy(b))
+    if !s.list.is_empty() && s.list.chosen() != old { s.chose(now) }
+}
+
+/// Another row is chosen: the server may know more about it.
+priv fn Tools.chose(mut s: Tools, now: u64) {
+    if s.wants.read_aloud { s.words.push(s.list.spoken()) }
+    let .Some(i) = s.list.chosen() else { return }
+    let raw = s.items[i].raw.clone()
+    if !raw.is_empty() { s.tickets.rest = s.ask(.Rest { raw }, now) }
+}
+
+priv fn Tools.list_key(mut s: Tools, key: ui.KeyIn, mods: ui.Mods, now: u64) -> bool {
+    let act = s.pane.act(key, mods).0
+    match s.list.press(act) {
+        .Pass => return false
+        .Moved => s.chose(now)
+        .Close => s.close_list()
+        .Take => s.take(now)
+    }
+    true
+}
+
+/// Tab goes through the places of a snippet.
+priv fn Tools.stop_key(mut s: Tools, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if s.stops.is_over() || !(key is .Tab | .Escape) { return false }
+    if key is .Escape { s.stops = monacula.hints.Stops.of([]); return true }
+    if s.stops.step(mods.shift) { s.to_stop() }
+    true
+}
+
+priv fn Tools.to_stop(mut s: Tools) { let look = s.look; if s.stops.here() is .Some(r) { s.pane.show_range(s.code, look, r) } }
+
+priv fn Tools.tool_key(mut s: Tools, key: ui.KeyIn, mods: ui.Mods, now: u64) -> bool {
+    let at = s.pane.caret()
+    match key {
+        .Space if mods.ctrl || mods.cmd => s.complete("", now)
+        .Char { ch: 'i' } if chord(mods) => s.about(at, now)
+        .Char { ch: 'f' } if chord(mods) && mods.shift => s.tickets.format = s.ask(.Format { tab: 4, blanks: true }, now)
+        .F { n: 12 } => if mods.shift { s.tickets.all = s.ask(.References { at }, now) } else { s.tickets.go = s.ask(.Definition { at }, now) }
+        .Escape if s.said.len() > 0 => s.said = []
+        _ => return false
+    }
+    true
+}
+
+/// Puts the chosen item in, with the changes at other places that belong to it, as one step of undo.
+fn Tools.take(mut s: Tools, now: u64) {
+    let .Some(i) = s.list.chosen() else { return }
+    s.close_list()
+    let x = s.items[i].clone()
+    let (t, caret) = (s.code.text(), s.pane.caret())
+    let at = x.range(s.units, t, s.asked, caret)
+    let start = t.line(t.line_of(at.from))
+    let lead: Vec<u8> = []
+    t.read(monacula.text.Range { from: start.from, to: std.num.min(monacula.view.home(t, start.from), at.from) }, mut lead)
+    let new = if x.snippet { monacula.lsp.Snippet.read(x.text, std.text.from_utf8_lossy(lead)) } else { monacula.lsp.Snippet { text: x.text.clone() } }
+    // What lies behind the letters that were typed since has moved.
+    let more = x.more.clone()
+    more.retain() { m => s.units.range(t, m.at).to <= std.num.min(at.from, s.asked) }
+    let (cuts, bytes) = monacula.lsp.cuts_of(s.units, t, more) ?? ([], [])
+    let first = at.from
+    for c in cuts { first = first + (c.to - c.from) - (c.at.to - c.at.from) }
+    let from = bytes.len()
+    bytes.push_str(new.text)
+    cuts.push(monacula.text.Cut { at, from, to: bytes.len() })
+    s.swap(move cuts, move bytes, now)
+    if x.snippet {
+        let stops: Vec<monacula.text.Range> = []
+        for r in new.stops { stops.push(monacula.text.Range { from: first + r.from, to: first + r.to }) }
+        s.stops = monacula.hints.Stops.of(move stops)
+        s.to_stop()
+    } else { let end = first + new.text.len(); s.pane.go(end, end) }
+}
+
+priv fn Tools.swap(mut s: Tools, move cuts: Vec<monacula.text.Cut>, move bytes: Vec<u8>, now: u64) {
+    let look = s.look
+    let r = s.editor.replace(mut s.code, mut s.pane, look, move cuts, move bytes)
+    s.told(r, now)
+}
+
+/// Once a turn, after the server had its own. True when something new is to be drawn.
+fn Tools.heed_server(mut s: Tools, now: u64) -> bool {
+    let doc = s.doc
+    s.client.sync(doc, s.code.text(), now)
+    if s.over is .Some(at) && s.over_since > 0 && now > s.over_since + 300_000_000 { s.over_since = 0; s.about(at, now); return true }
+    let news = s.client.take_news()
+    if news.is_empty() { return false }
+    s.active = now
+    for n in news { s.hear(n, now) }
+    true
+}
+
+priv fn Tools.hear(mut s: Tools, n: monacula.lsp.News, now: u64) {
+    match n {
+        .Ready => { s.status = if s.client.can().name.is_empty() { "ready" } else { s.client.can().name.clone() }; s.units = s.client.can().units }
+        .Notes { notes, .. } => {
+            s.code.set_notes("server", monacula.notes.Style {}, notes.clone())
+            s.counts = ", ${s.code.notes().count(.Error)} errors, ${s.code.notes().count(.Warning)} warnings"
+        }
+        .Answer { ticket, what, .. } => s.answer(ticket, what, now)
+        .Failed { why: .No(why), .. } => s.status = "the server says: ${why.clone()}"
+        .Apply { id, .. } => s.client.applied(id, false)
+        .Said { log: false, text, .. } => s.status = text.clone()
+        .Unfit { .. } => s.status = "the server cannot read this text"
+        _ => ()
+    }
+}
+
+priv fn Tools.answer(mut s: Tools, ticket: u64, what: monacula.lsp.Answer, now: u64) {
+    let doc = s.doc
+    match what {
+        .Items { list, partial } if ticket == s.tickets.items => {
+            let all: Vec<monacula.hints.Choice> = []
+            for x in list { all.push(monacula.hints.Choice { label: x.label.clone(), about: about(x.kind), detail: x.detail.clone(), find: x.filter.clone(), order: x.sort.clone(), old: x.old }) }
+            s.items = list.clone()
+            s.partial = partial
+            s.list = monacula.hints.List.of(move all)
+            s.keep_list(now)
+            s.chose(now)
+        }
+        .Rest(x) if ticket == s.tickets.rest => if s.list.chosen() is .Some(i) { s.items[i].more = x.more.clone(); if x.detail.len() > 0 { s.list.tell(i, x.detail) } }
+        .Hover { text, .. } if ticket == s.tickets.about => {
+            for x in monacula.hints.from_markdown(text) { s.said.push(monacula.hints.Said { text: x.text.clone(), code: x.code }) }
+            if s.wants.read_aloud { s.words.push(monacula.hints.spoken(s.said)) }
+        }
+        .Signatures { list, one, param } if ticket == s.tickets.call && s.list.is_empty() && one < list.len() => {
+            let at = if param < list[one].params.len() { "  :  ${list[one].label[list[one].params[param].from..list[one].params[param].to]}" } else { "" }
+            s.said = [monacula.hints.Said { text: "${list[one].label}$at", code: true }]
+            s.said_at = s.pane.caret()
+        }
+        .Places(list) if ticket == s.tickets.go => for x in list {
+            if s.client.doc_of(x.uri) == .Some(doc) { let (r, look) = (s.units.range(s.code.text(), x.at), s.look); s.pane.show_range(s.code, look, monacula.text.Range { from: r.from, to: r.from }); break }
+            s.status = "defined in ${monacula.lsp.path_of(x.uri) ?? x.uri}"
+        }
+        .Places(list) if ticket == s.tickets.all => {
+            let text = "${list.len()} places"
+            for x in list { text.push("\n${std.path.file_name(monacula.lsp.path_of(x.uri) ?? "") ?? x.uri}:${x.at.from.line + 1}") }
+            s.said = [monacula.hints.Said { text }]
+            s.said_at = s.pane.caret()
+        }
+        .Edits(files) if ticket == s.tickets.format => for f in files {
+            if s.client.doc_of(f.uri) != .Some(doc) || !s.client.fits(doc, f.version) { continue }
+            if monacula.lsp.cuts_of(s.units, s.code.text(), f.swaps) is .Some(x) { s.swap(x.0.clone(), x.1.clone(), now) }
+        }
+        _ => ()
+    }
+}
+
+priv const KIND_WORDS: [str; 26] = ["", "text", "method", "function", "new", "field", "variable", "class", "interface", "module", "property", "unit", "value", "enum", "keyword", "snippet", "color", "file", "reference", "folder", "case", "constant", "struct", "event", "operator", "type"]
+priv fn about(kind: u8) -> str { if kind.to_u64() < KIND_WORDS.len { KIND_WORDS[kind.to_u64()].clone() } else { "" } }
+
+pub fn on_tools(mut s: Tools, move m: ToolsMsg, mut cmds: ui.Cmds<ToolsMsg>) {
+    let now = std.perf.now_ns()
+    match move m {
+        .Window(w) => { s.size = ui.Size { w: w.w, h: w.h }; s.lay_out() }
+        .At(e) => s.event(e, now)
+        .List(.Pick(i)) => { s.list.go(i); s.take(now) }
+        .List(.Scroll(rows)) => s.list.scroll(rows)
+        .Said(.Scroll(rows)) => s.said_top = std.num.clamp(s.said_top + rows, 0.0, 400.0)
+        .Said(.Pick(_)) => ()
+        .Tick => s.ticking = false
+    }
+    let done = s.color()
+    if s.ticking { return }
+    s.ticking = true
+    // The server is looked at in the loop of the window: often while something happens, else seldom.
+    let rest = if !done { 1 } else if s.client.is_busy() || s.over_since > 0 { 16 } else if now < s.active + 5_000_000_000 { 50 } else { 250 }
+    cmds.after(std.time.millis(rest), .Tick)
+}
+
+pub fn draw_tools(s: Tools, mut v: ui.View<ToolsMsg>) {
+    let room = ui.Size { w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        title_bar(mut v, s.theme, true, "${s.title} : ${s.status}${s.counts}")
+        v.stack("over", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+            monacula.view.edit(mut v, "pane", s.code, s.pane, s.look, s.theme) { move e => .At(move e) }
+            if s.said.len() > 0 { monacula.hints.message(mut v, "said", s.said, monacula.view.whole(s.said_top.to_f64()), s.look, s.theme, s.pane.rect_of(s.code, s.look, s.said_at), room) { move e => .Said(move e) } }
+            if !s.list.is_empty() { monacula.hints.list(mut v, "list", s.list, s.look, s.theme, s.pane.rect_of(s.code, s.look, s.word), room) { move e => .List(move e) } }
+        }
+    }
+}

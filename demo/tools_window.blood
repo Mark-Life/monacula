@@ -1,0 +1,125 @@
+/// The window of the file with a server, and its picture. The server stays beside the loop: it must be closed.
+namespace monacula.demo
+
+/// `line`: the program and its arguments, as the user typed them. Nothing in the folder of the file can change what runs.
+priv fn server_of(line: str, path: str) -> monacula.lsp_run.Server {
+    let words: Vec<str> = []
+    for w in std.text.split(line, " ") { if !w.is_empty() { words.push(w.clone()) } }
+    let program = if words.is_empty() { "" } else { words[0].clone() }
+    monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program, args: words.slice(std.num.min(1, words.len()), words.len()), folder: std.path.parent(path) ?? "" }, monacula.lsp_run.Options {}, std.perf.now_ns())
+}
+
+/// One turn for the server. True when something new is to be drawn.
+fn Tools.listen(mut s: Tools, mut server: monacula.lsp_run.Server, now: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let ended = false
+    if server.turn(mut s.client, now) is .Ended { why, again, .. } { s.status = "$why${if again { ", it starts again" } else { "" }}"; ended = true }
+    s.heed_server(now) || ended
+}
+
+fn Tools.measure(mut s: Tools, sh: ui.Window) needs { ui.WindowHost } { let look = with_faces(s.look, sh); s.restyle(look) }
+
+fn Tools.tell(mut s: Tools, mut sh: ui.Window) needs { ui.WindowHost } {
+    let (look, w, h) = (s.look, s.size.w, s.size.h)
+    s.pane.tell_host(s.code, look, ui.Rect { x: 0.0, y: HEAD, w, h: h - HEAD }, mut sh)
+    announce(sh, s.pane.take_words())
+    for x in std.mem.take(mut s.words) { announce(sh, x) }
+}
+
+fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { ui.WindowHost, Screen, User, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let server = server_of(line, path)
+    let r = ui.app.Runner.open<u64, ToolsMsg>()
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    for f in faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let ready = false
+    let pace = Pace.new(plain)
+    while pace.next(mut r, WINDOW, mut s, { s, mut sh =>
+        sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
+        sh.on_change() { w => .Window(w) }
+    }, { _, s, mut v => draw_tools(s, mut v) }, { mut s, move m, mut c => on_tools(mut s, move m, mut c) }) {
+        if !ready {
+            ready = true
+            let _ = r.with_window(WINDOW) { mut sh => s.measure(sh) }
+            r.send(mut s, WINDOW, .Tick, { mut s, move m, mut c =>
+                c.focus(monacula.view.focus_id(ui.key("root").child("over").child("pane")))
+                on_tools(mut s, move m, mut c)
+            })
+            r.invalidate(WINDOW)
+        }
+        let now = Wants.now()
+        if now != s.wants { s.wants = now; s.pane.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
+        if s.listen(mut server, std.perf.now_ns()) { r.invalidate(WINDOW) }
+        let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
+        for need in std.mem.take(mut s.needs_host) {
+            match need {
+                .Copy(text) => { let _ = r.with_window(WINDOW) { mut sh => { let _ = sh.clipboard_write(text) } } }
+                .Measure => ()
+                .Paste => {
+                    let got: Option<str> = .None
+                    let _ = r.with_window(WINDOW) { mut sh => got = sh.clipboard_read() }
+                    if move got is .Some(text) { s.pasted(text, std.perf.now_ns()); r.invalidate(WINDOW) }
+                }
+            }
+        }
+    }
+    finish(mut s, move server)
+    if ready { 0 } else { 2 }
+}
+
+/// Two seconds for the server to end by itself.
+priv fn finish(mut s: Tools, move server: monacula.lsp_run.Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let x = move server
+    let end = std.perf.now_ns() + 2_000_000_000
+    s.client.stop(std.perf.now_ns())
+    wait(end) { let _ = x.turn(mut s.client, std.perf.now_ns()); s.client.is_over() }
+    let _ = x.turn(mut s.client, std.perf.now_ns())
+    x.close()
+}
+
+/// Looks each two milliseconds until `done`. False: it took until `end`.
+priv fn wait(end: u64, done: || -> bool) -> bool {
+    let pause = std.sync.WaitFlag.new()
+    let ok = done()
+    while !ok && std.perf.now_ns() < end { let _ = pause.wait_timeout(2_000_000); ok = done() }
+    std.sync.WaitFlag.close(move pause)
+    ok
+}
+
+/// Opens the file, waits for its problems, types `letters` behind the last line that has text, waits for the list, looks at the first problem, and saves the frame. Says what came.
+fn tools_shot(mut s: Tools, line: str, path: str, letters: str, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+    let server = server_of(line, path)
+    let window = stage(s.size.w, s.size.h)
+    s.measure(window)
+    let start = std.perf.now_ns()
+    let far = start + 40_000_000_000
+    let some = wait(far) { let _ = s.listen(mut server, std.perf.now_ns()); !s.code.notes().is_empty() }
+    std.sys.Stdio.eprintln("${s.status}${s.counts}: $some after ${(std.perf.now_ns() - start) / 1_000_000} ms")
+    let end = s.code.text().len()
+    s.pane.go(end, end)
+    s.pane_does(.Do { act: .Left, extend: false })
+    for i in 0..letters.len() { let now = std.perf.now_ns(); s.event(.Type(letters[i..i + 1].clone()), now); let _ = s.listen(mut server, now) }
+    start = std.perf.now_ns()
+    let listed = s.client.can().complete && wait(far) { let _ = s.listen(mut server, std.perf.now_ns()); !s.list.is_empty() }
+    std.sys.Stdio.eprintln("${s.list.spoken()}: $listed after ${(std.perf.now_ns() - start) / 1_000_000} ms")
+    // The words about the first problem, as if the pointer were there.
+    if s.code.notes().around(end, false, .Info) is .Some(x) {
+        start = std.perf.now_ns()
+        s.about(x.at.from, start)
+        let first = s.said.len()
+        let told = wait(std.num.min(far, start + 5_000_000_000)) { let _ = s.listen(mut server, std.perf.now_ns()); s.said.len() > first }
+        std.sys.Stdio.eprintln("${monacula.hints.spoken(s.said)}: $told after ${(std.perf.now_ns() - start) / 1_000_000} ms")
+    }
+    while !s.color() {}
+    let scene = ui.Scene.open<ToolsMsg>(256, s.size.w, s.size.h)
+    for _ in 0..6u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, { s, mut v => draw_tools(s, mut v) })
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    let ok = window.screenshot(png)
+    window.close()
+    finish(mut s, move server)
+    std.sys.Stdio.eprintln("saved $ok")
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,99 @@
+/// The file with a server, without a server: its messages are written here. Its real ways are in `monacula.lsp_run`.
+namespace monacula.demo.tools_tests
+
+const NOW: u64 = 1_000_000_000
+
+fn say(mut s: monacula.demo.Tools, body: str) {
+    s.client.hear(monacula.lsp.read(std.bytes.of_str(body)))
+    let _ = s.heed_server(NOW)
+}
+
+fn text(s: monacula.demo.Tools) -> str {
+    let b: Vec<u8> = []
+    let t = s.code.text()
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    std.text.from_utf8_lossy(b)
+}
+
+const START: str = "{\"id\":16,\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"fake\"}}}"
+
+fn open(file: str) -> monacula.demo.Tools {
+    let s = monacula.demo.Tools.open("/p/a.ts", std.bytes.of_str(file), monacula.colors.Theme.dark(), .None, 0)
+    say(mut s, START)
+    s.pane.go(file.len(), file.len())
+    s
+}
+
+fn key(mut s: monacula.demo.Tools, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { s.event(.Key { key, mods }, NOW) }
+
+/// A place in a line, as JSON.
+fn span(line: u64, from: u64, to: u64) -> str { "\"range\":{\"start\":{\"line\":$line,\"character\":$from},\"end\":{\"line\":$line,\"character\":$to}}" }
+
+test "a list follows the letters, Enter puts the item and its import in, one undo takes both back" {
+    let s = open("let x = 1\nfo")
+    s.event(.Type("r"), NOW)
+    let ticket = s.tickets.items
+    assert ticket > 0 && s.list.is_empty()
+    s.event(.Type("m"), NOW)
+    assert s.tickets.items != ticket
+    say(mut s, "{\"id\":$ticket,\"result\":[{\"label\":\"wrong\"}]}")
+    assert s.list.is_empty()
+    let snippet = "format($${1:it})$$0"
+    let first = "{\"label\":\"format\",\"kind\":3,\"insertText\":\"$snippet\",\"insertTextFormat\":2,\"additionalTextEdits\":[{${span(0, 0, 0)},\"newText\":\"import f\\n\"}]}"
+    say(mut s, "{\"id\":${s.tickets.items},\"result\":[$first,{\"label\":\"former\"},{\"label\":\"other\"}]}")
+    assert s.list.len() == 2
+    s.event(.Type("a"), NOW)
+    assert s.list.len() == 1
+    key(mut s, .Enter)
+    assert text(s) == "import f\nlet x = 1\nformat(it)" && s.list.is_empty()
+    assert s.pane.select == monacula.text.Range { from: 26, to: 28 }
+    s.event(.Type("abc"), NOW)
+    key(mut s, .Tab)
+    assert text(s) == "import f\nlet x = 1\nformat(abc)" && s.pane.caret() == 30
+    key(mut s, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    key(mut s, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert text(s) == "let x = 1\nforma"
+}
+
+test "Escape and a move away close the list" {
+    let s = open("ab")
+    key(mut s, .Space, ui.Mods { ctrl: true })
+    say(mut s, "{\"id\":${s.tickets.items},\"result\":[{\"label\":\"abc\"}]}")
+    assert s.list.len() == 1
+    key(mut s, .Escape)
+    assert s.list.is_empty()
+    key(mut s, .Space, ui.Mods { ctrl: true })
+    say(mut s, "{\"id\":${s.tickets.items},\"result\":[{\"label\":\"abc\"}]}")
+    key(mut s, .Home)
+    assert s.list.is_empty()
+}
+
+test "problems move with the text, F8 shows one, words for an old text are not shown" {
+    let s = open("one two\n")
+    say(mut s, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\",\"diagnostics\":[{${span(0, 4, 7)},\"severity\":1,\"message\":\"no two\"}]}}")
+    assert s.code.notes().count(.Error) == 1
+    s.pane.go(0, 0)
+    s.event(.Type("x"), NOW)
+    key(mut s, .F { n: 8 })
+    assert s.pane.caret() == 5 && s.said.len() == 1 && s.said[0].text == "no two"
+    say(mut s, "{\"id\":${s.tickets.about},\"result\":{\"contents\":\"about two\"}}")
+    assert s.said.len() == 2 && s.said[1].text == "about two"
+    key(mut s, .Char { ch: 'i' }, ui.Mods { cmd: true })
+    let ticket = s.tickets.about
+    s.pane.go(0, 0)
+    s.event(.Type("y"), NOW)
+    say(mut s, "{\"id\":$ticket,\"result\":{\"contents\":\"late\"}}")
+    assert s.said.is_empty()
+}
+
+test "formatting is one step of undo, a definition is found" {
+    let s = open("a=1\nb=a\n")
+    key(mut s, .Char { ch: 'f' }, ui.Mods { cmd: true, shift: true })
+    say(mut s, "{\"id\":${s.tickets.format},\"result\":[{${span(0, 1, 2)},\"newText\":\" = \"},{${span(1, 1, 2)},\"newText\":\" = \"}]}")
+    assert text(s) == "a = 1\nb = a\n"
+    key(mut s, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert text(s) == "a=1\nb=a\n"
+    key(mut s, .F { n: 12 })
+    say(mut s, "{\"id\":${s.tickets.go},\"result\":{\"uri\":\"file:///p/a.ts\",${span(0, 0, 1)}}}")
+    assert s.pane.caret() == 0
+}
