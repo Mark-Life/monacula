@@ -5,8 +5,6 @@ namespace monacula.colors
 
 /// The text always starts here: saved states hold addresses of the line, so the address must not move.
 const TEXT: u64 = monacula.colors.gen.INPUT + 17_424
-/// Largest state image: 312 bytes, five stacks, checkpoints.
-const IMAGE: u64 = 12_288
 const GAP: u16 = 0xffff
 /// A longer line stays plain: the lexers need 7 to 9 bytes of memory for each byte of a line, here about 150 MB.
 pub const WIDEST: u64 = 16_777_216
@@ -42,7 +40,7 @@ pub struct Engine {
 }
 
 /// A record is 6 bytes and holds at least one byte of text, so 6 bytes per byte of text are always enough.
-priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 64 + 2 * IMAGE }
+priv fn need(n: u64) -> u64 { records_at(n) + 6 * n + 4_096 }
 priv fn records_at(n: u64) -> u64 { (TEXT + n + 63) / 16 * 16 }
 
 pub fn Engine.new() -> Engine {
@@ -131,13 +129,7 @@ priv fn Engine.enter(mut e: Engine, saved: [u8]) {
         return
     }
     e.g.lvLang = e.lang.id
-    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else {
-        let at = records_at(e.size)
-        let image = translated(saved)
-        std.slice.fill(mut e.m.slice_mut(at, at + IMAGE), 0)
-        let _ = std.slice.copy_from(mut e.m.slice_mut(at, at + image.len), image)
-        monacula.colors.gen.lvRestoreBlob(mut e.m, mut e.g, at.to_u32(), image.len.to_u32())
-    }
+    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else { e.restore(saved) }
 }
 
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
@@ -315,16 +307,7 @@ pub fn Engine.close(mut e: Engine, mut states: States) -> StateId {
     e.g.streaming = 0
     e.g.streamDepth = 0
     e.g.recCarryHl = std.u32.MAX
-    let at = records_at(e.size)
-    let n = monacula.colors.gen.lvCaptureBlob(mut e.m, mut e.g, at.to_u32())
-    n = monacula.colors.gen.lvTrimBlob(mut e.m, mut e.g, at.to_u32(), n)
-    if e.g.fuel == 0 {
-        e.forget()
-        e.after = START
-        return START
-    }
-    e.image.clear()
-    e.image.push_bytes(e.m.view_of()[at..at + n.to_u64()])
+    e.capture()
     e.keep_state(mut states)
 }
 
