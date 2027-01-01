@@ -1,5 +1,5 @@
 /// Random work with texts and files, against a simple model: type, cut, paste, undo, save, close, open, files changed by others, quit, and a kill at any moment.
-/// More of it: `blood test app -k "random work" --fuzz 60s --release`
+/// More of it: `blood test app -k "random work" --seeds 1000:200`
 namespace monacula.app
 
 /// As soon as the file `end()` is there, this process writes nothing more, so the disk sees `kill -9`. The last write can be a half one.
@@ -90,6 +90,8 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
         let saved = there == w.places[p].may[w.places[p].may.len() - 1]
         if saved && w.places[p].unseen && w.places[p].may[0] != there { w.blame("$path of another program was lost") }
         w.places[p].may = [there.clone()]
+        // Its drafts are for the time before this save, and others may write over the file now.
+        if saved { for d in w.s.docs { if d.path == path && w.knows(d.id) is .Some(k) { w.known[k].safe = [] } } }
         w.say("   done: $path: $there ${std.text.join(w.s.docs.map({ d => "${d.note}, ${said(d)}" }), ";")}")
     }
     std.mem.take(mut w.s.todo).drain_with() { move t => match t {
@@ -119,6 +121,7 @@ priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.
     w.calm(mut x)
     for p in w.places { if !p.may.contains(file_of(p.path)) { w.blame("${p.path} holds what nobody saved: ${file_of(p.path)}") } }
     for p in mut w.places { narrow(mut p) }
+    for d in w.s.docs { if !d.loading && w.spot(d.path) is .Some(p) && w.places[p].unseen { w.blame("nobody said that ${d.path} has other words") } }
     for d in w.s.docs { if !d.changed && !d.path.is_empty() && !d.loading && file_of(d.path) != text_of(d) { w.blame("${d.path} is not the text that seems to be saved") } }
 }
 
@@ -300,6 +303,9 @@ test "random work on texts and files loses nothing" (seed: u64) {
     provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
         let t = std.r#test.TempDir.with_prefix("app")?
         defer t.close()?
+        // One that was stopped can have left it, and another process gets the same number.
+        lose_file(end())
+        defer lose_file(end())
         provide { Mortal } {
             let told = session(seed, std.sys.Fs.resolve(t.path())?, end())
             if !told.is_empty() { std.sys.Stdio.write_out("seed $seed: $told\n")? }
