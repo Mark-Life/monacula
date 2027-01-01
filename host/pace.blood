@@ -56,8 +56,8 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
 pub struct Pace {
     priv off: bool
     priv sent: u64 = 0
-    /// The CPU time when the input was read.
-    priv read: u64 = 0
+    /// The CPU time when the input was read. None before the first look: what the program did to start is no frame.
+    priv read: Option<u64> = .None
     priv guess: Guess = Guess {}
     /// Until then it does not wait: the window changed size a moment ago. `ui` hands such a frame over together with the window, at another time.
     priv resizing: u64 = 0
@@ -98,14 +98,21 @@ fn Guess.learn(mut g: Guess, took: u64) {
 /// What the next one will hardly exceed, as for the timers of TCP.
 fn Guess.most(g: Guess) -> u64 { g.middle + 3 * g.stray }
 
-/// A frame that took `work` was sent at `now`, and the refresh `taken` takes it. When should the next one start, to be sent in time for the refresh after that?
-fn next_start(now: u64, work: u64, taken: u64, every: u64) -> u64 {
-    if work > every * 9 / 10 { return now }
-    std.num.max(now, taken + every - ahead(every) - work)
+/// A frame was sent at `now`, and the refresh `taken` takes it. When should the next one start, to be sent in time for the refresh after that?
+/// At once when many take a whole refresh. Else not before `taken`: it would take the place of the one that waits, and that was work for nothing.
+fn next_start(now: u64, g: Guess, taken: u64, every: u64) -> u64 {
+    if g.middle + g.stray > every * 9 / 10 { return now }
+    std.num.max(now, taken + every.saturating_sub(ahead(every) + g.most()))
 }
 
 /// The window changed size: the next three refreshes are not waited for.
 fn Pace.resized(mut p: Pace) needs { Screen } { p.resizing = Screen.now() + 3 * Screen.every() }
+
+/// Fetches the input. The time of a frame counts from before that: macOS looks through the menus for each key with Command.
+fn Pace.look<T>(mut p: Pace, fetch: || -> T) -> T needs { Screen } {
+    p.read = .Some(Screen.work())
+    fetch()
+}
 
 fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
     let sent = Screen.sent(window)
@@ -113,9 +120,10 @@ fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
     p.sent = sent
     let (now, every) = (Screen.now(), Screen.every())
     if now < p.resizing { return }
-    p.guess.learn(Screen.work() - p.read)
+    let .Some(read) = p.read else { return }
+    p.guess.learn(Screen.work() - read)
     let taken = Screen.after(now)
-    if taken != 0 { Screen.sleep(next_start(now, p.guess.most(), taken, every)) }
+    if taken != 0 { Screen.sleep(next_start(now, p.guess, taken, every)) }
 }
 
 /// `ui` 0.0.28 looks for input each 16 ms when there is more than one window, or none. This waits first, until there is some.
@@ -143,8 +151,8 @@ fn Pace.idle<Id: std.Copy + std.Eq, Msg>(mut p: Pace, mut r: ui.app.Runner<Id, M
     if Screen.idle(ms, count) == .Something { p.false_calls += 2 }
 }
 
-/// `ui` 0.0.28 shows a frame by itself when the graphics card is done with it. That has to be about 7 ms before a refresh, and a frame that came too late holds up all that follow.
-/// With this field it shows the frame together with the window, as it does next to a native view: then it is enough to send it before the refresh, and a newer frame takes the place of one that waits.
+/// `ui` 0.0.28 shows a frame by itself when the graphics card is done with it. The card has to be done before the refresh, and a frame that came too late holds up all that follow.
+/// With this field it shows the frame together with the window, as it does next to a native view: then it is enough to send it before the refresh while the card still draws, and a newer frame takes the place of one that waits.
 /// `ui` clears the field with each frame, so it is set in each turn. Not on macOS it changes nothing.
 fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) {
     for i in 0..r.open_count() {
@@ -217,8 +225,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 r.reconcile_wakes()
                 p.idle(mut r)
                 r.begin_post_route()
-                p.read = Screen.work()
-                pump = r.poll_and_begin_route()
+                pump = p.look({ => r.poll_and_begin_route() })
             }
             .Draw { slot } => {
                 p.busy = true

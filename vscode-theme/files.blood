@@ -19,11 +19,31 @@ fn joined(own: std.json.Cursor, base: std.json.Cursor) -> Vec<u8> {
     for c in [own, base] {
         if monacula.zed_theme.parts.member(c, "semanticHighlighting") is .Some(on) { if on.as_bool() catch { _ => false } { put(mut out, "semanticHighlighting", b"true") } }
     }
-    put(mut out, "colors", both(monacula.zed_theme.parts.member(own, "colors"), monacula.zed_theme.parts.member(base, "colors"), .Object))
+    put(mut out, "colors", colors([own, base]))
     put(mut out, "tokenColors", both(rules(base), rules(own), .Array))
     put(mut out, "semanticTokenColors", both(monacula.zed_theme.parts.member(base, "semanticTokenColors"), monacula.zed_theme.parts.member(own, "semanticTokenColors"), .Object))
     out.push_bytes(b"\"end\":0}")
     out
+}
+
+/// The colors of all. One that is no text says nothing, as in VS Code, so it does not hide the same one of a later file.
+priv fn colors(files: [std.json.Cursor]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for file in files {
+        let .Some(c) = monacula.zed_theme.parts.member(file, "colors") else { continue }
+        if !monacula.zed_theme.parts.is(c, .Object) { continue }
+        loop {
+            let .Some(f) = (c.next_field() catch { _ => .None }) else { break }
+            let .Some(color) = monacula.zed_theme.parts.text(f.value) else { continue }
+            out.push_byte(if out.is_empty() { '{' } else { ',' })
+            std.json.push_str(mut out, f.key_str() catch { _ => "" })
+            out.push_byte(':')
+            std.json.push_str(mut out, color)
+        }
+    }
+    if out.is_empty() { out.push_byte('{') }
+    out.push_byte('}')
+    std.bytes.Bytes.into_vec(move out)
 }
 
 /// Older files call the rules `settings`.
