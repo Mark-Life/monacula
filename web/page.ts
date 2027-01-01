@@ -95,6 +95,8 @@ function run(ink: CanvasRenderingContext2D) {
     telling = 0
     if (!now || field.composing()) return
     const from = performance.now()
+    // The browser may have moved the caret, and its event is still to come.
+    field.follow()
     field.put(now.field())
     choice.look()
     const last = log.frames.at(-1)

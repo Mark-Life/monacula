@@ -520,7 +520,7 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 | First view | Before | Now |
 |---|---:|---:|
 | Program | 4,427,747 bytes, with gzip 1,619,452 | 3,405,837 bytes, with gzip 1,260,092 |
-| `page.js` | 11,998 bytes, with gzip 5,401 | 20,933 bytes, with gzip 9,365 |
+| `page.js` | 11,998 bytes, with gzip 5,401 | 20,961 bytes, with gzip 9,381 |
 
 M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.
 

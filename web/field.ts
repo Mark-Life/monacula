@@ -48,11 +48,12 @@ export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { write,
   typed.addEventListener('compositionend', () => { composing = false; draft.hidden = true; draft.textContent = ''; take() })
   typed.addEventListener('input', () => { if (composing) draft.textContent = news().text; else take() })
   // A phone moves the caret with its space bar, a screen reader with its own keys.
-  document.addEventListener('selectionchange', () => {
+  const follow = () => {
     const { selectionStart: from, selectionEnd: to } = typed
     if (composing || document.activeElement !== typed || typed.value !== known.value || (from === known.from && to === known.to)) return
     const back = typed.selectionDirection === 'backward', ends = [from - known.from, to - known.from]
     if (select(ends[back ? 1 : 0], ends[back ? 0 : 1])) known = { ...known, from, to }
-  })
-  return { put, composing: () => composing }
+  }
+  document.addEventListener('selectionchange', follow)
+  return { put, follow, composing: () => composing }
 }

@@ -26,6 +26,10 @@ export async function written(h: Hands) {
   await fresh(); await type('one two'); await wait(50)
   await run(`${FIELD}.setSelectionRange(4, 7, 'backward')`); await wait(50); want('a selection in the field is one in the text', 'two', await copied())
   await key('ArrowRight', SHIFT); want('and it knows its moving end', 'wo', await copied())
+  await fresh(); await type('alpha'); await wait(50)
+  // Control and C writes the field again at once, before the browser tells of the selection.
+  await run(`(() => { ${FIELD}.setSelectionRange(0, 5); ${FIELD}.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true })); document.execCommand('delete') })()`)
+  await wait(50); want('a selection that the page has not heard of yet', '', await run(`${FIELD}.value`))
   await fresh(); await type('a b'); await key('f', ALT); await type('bb'); await edit(h, 0, 1); await key('Escape'); await type('!')
   await same('a letter of the search goes without a key', 'a !')
 }
