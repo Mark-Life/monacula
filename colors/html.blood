@@ -74,6 +74,8 @@ struct Html {
     apart: bool = false
     /// PHP: this is a page, no bare code.
     decided: bool = false
+    /// PHP: the code in front ended behind `(` or `,`, and the next goes on there, see `Php.argument`.
+    argument: bool = false
 }
 
 fn Html.rest(mut s: Html) {
@@ -86,7 +88,7 @@ fn Html.rest(mut s: Html) {
 
 /// Text that goes on at `at` in the line at hand.
 fn Html.go_on(mut s: Html, at: u64) {
-    if s.dialect == IN_PHP { s = Html { at, dialect: IN_PHP, decided: true } } else { s = Html { at, begun: true, unclosed: s.unclosed, cuts: s.cuts, braces: s.braces, dialect: s.dialect } }
+    if s.dialect == IN_PHP { s = Html { at, dialect: IN_PHP, decided: true, argument: s.argument } } else { s = Html { at, begun: true, unclosed: s.unclosed, cuts: s.cuts, braces: s.braces, dialect: s.dialect } }
 }
 
 fn Html.is_blank(s: Html) -> bool { s.mode == IN_TEXT && !s.decided }
@@ -96,7 +98,7 @@ fn Html.save(s: Html, mut image: std.bytes.Bytes) { image.push_u64_le(pair(HTML_
 /// The state between two lines in one word.
 fn Html.bits(s: Html) -> u32 {
     let flags = if s.mode == IN_START_TAG { bit(s.value, 0) | bit(s.named, 1) | bit(s.directive, 2) | bit(s.apart, 3) } else { 0 }
-    s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | ((flags | s.dialect << 4 | bit(s.decided, 7)).to_u32() << 24)
+    s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | ((flags | bit(s.argument, 1) | s.dialect << 4 | bit(s.decided, 7)).to_u32() << 24)
 }
 
 /// An image of another lexer gives the state of a new text.
@@ -109,9 +111,10 @@ fn Html.load(mut s: Html, dialect: u8, image: [u8]) {
 @overflow(wrap)
 fn Html.set_bits(mut s: Html, bits: u32) {
     let flags = (bits >> 24).to_u8()
+    let page = flags >> 4 & 7 == IN_PHP
     s = Html {
         mode: (bits & 255).to_u8(), body: (bits >> 8 & 255).to_u8(), quote: (bits >> 16 & 255).to_u8(), dialect: flags >> 4 & 7, decided: flags & 128 != 0
-        value: flags & 1 != 0, named: flags & 2 != 0, directive: flags & 4 != 0, apart: flags & 8 != 0
+        value: flags & 1 != 0, named: !page && flags & 2 != 0, argument: page && flags & 2 != 0, directive: flags & 4 != 0, apart: flags & 8 != 0
     }
 }
 
@@ -152,6 +155,7 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
     }
     if stop == .End && s.dialect == IN_PHP && n < b.len - AFTER {
         s.hole = ENDS_PAGE
+        if s.mode == IN_BODY && (s.resumed || s.body == BODY_SCRIPT || s.body == BODY_TYPESCRIPT) { s.argument = false }
         stop = .Hole
     }
     pen.flush(b, mut out)
