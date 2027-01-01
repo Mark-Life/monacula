@@ -386,16 +386,20 @@ ui event ──> Event ──┬─> Pane.finish  text of an input method that t
 ### Rows
 
 ```
-line ──> cuts: where its rows start ──> how many rows ──┐
-folds: lines that are hidden ───────────────────────────┴──> tree of runs: lines, rows ──> row of a line, line of a row
+line ──> cuts: where its rows start ──> how high it is ──┐
+folds: lines that are hidden: 0 points ──────────────────┴──> tree of runs: lines, points ──> line at a point, points above a line
 ```
 
-`Look.wrap` cuts lines at the width of the view. Without wrap and folds there is no tree: each line is one row.
+`Look.wrap` cuts lines at the width of the view. Without wrap and folds there is no tree: each line is one row, and all rows are equally high.
 
 - **Where a row ends** (`cuts.blood`): after a blank or before a Chinese or Japanese letter, else beside a sign, else anywhere between two characters. Rows after the first stand two cells right of the indent of their line, at most at half the width. One cell on the right stays free: for a blank, the second half of a wide letter, or the caret.
 - **A line of 16 KB or more** is cut at fixed columns, not at words. Then its ruler gives any row of it at once, and a key moves no list of rows.
-- **The tree** has one item for each run of lines with equal numbers of rows. So the n-th row and the row of a line take log time, also with a million lines.
-- **Another width** makes all lines a guess of one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
+- **The tree** (`text.tree.Runs`) has one item for each run of lines of equal height. So a point and a line find each other in log time, also with a million lines. The diff view keeps its rows in the same kind of tree.
+- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. One use is left: with `Pane.hovers` the pointer is told once for each cell of the plain height (`cell_of`). In the product all have the one of `Look`; tests also take a height from the length of the line. Points are whole 64-bit numbers, so no place in a huge file is rounded.
+- **Another width** makes the height of all lines a guess: one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
+- **Another line height** with the same width keeps the rows of all lines and changes the points in the tree: 1.6 ms for a million wrapped lines on the M4.
+- **A look that the pane was not told of.** An app calls `Pane.restyle`. If it does not, the next frame draws each line as one row, folded ones too; the next event puts all right, with the same place at the top.
+- **A change that cannot be true**, such as more new lines than the text has, counts as a missed one: folds open and the lines are measured anew.
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. A frame of three panes with 108,251 lines each then costs as much as without wrap.
 - The caret has one place at a border of two rows: the start of the lower one. In a long line a tab can be wider than a row: Up goes past the rows that have no character. A click behind the end of a row takes the last place before it, a drag the end.
@@ -720,7 +724,7 @@ event ──> Review.on ──> Editor + Pane of the file ──> changes ──
 
 ### Heights: wrap and blocks
 
-Without wrap and blocks all rows have one height and `Heights` is empty. Else each file has one more tree: runs of rows of the same height, with rows, points and rows not measured yet as sums. So a row and a point find each other in log time.
+Without wrap and blocks all rows have one height and `Heights` is empty. Else each file has one more tree of runs, as for the rows of `view`.
 
 - A pair is as high as its taller side. Both halves are cut at the same width, that of the narrower one.
 - A row that is not measured counts as one line. What is on screen, and a screen above and below, is measured before it is drawn; the rest in `work`, in steps. The byte at the top edge stays where it is meanwhile, also when the layout, the width or the font changes.
@@ -729,7 +733,7 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 
 ### Find in a diff
 
-`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more tree of runs (`Runs`, the same as for heights), so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
+`look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more `Runs`, so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
 ## Copy with colors
 
@@ -1035,6 +1039,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random` with the editor: many carets, each key and command, undo and redo among changes of others, pastes, replacements, folds in the way, against a list of bytes and one caret at a time | 9,387 sessions, 591,220 steps in 90 s on Linux: nothing wrong. Four mistakes put in on purpose were found: an undo that ignores changes of others, a wrong place for "in a comment", folds that follow an undo of many steps in the wrong order, and another main caret after "delete lines". Before that it found two real ones, now fixed: two deletions side by side came back with their letters mixed, and a new width after very many changes scrolled away |
 | `tools/random` with edits inside a diff, accept, reject, undo, changes of others, wrap, find and blocks, against a list of all texts so far, lines counted one by one and a plain search | 25,801 sessions of this kind alone and, just before the last fix of the test itself, 35,191 of all kinds, each 100 s on five cores on Linux; 3,987 and 3,120 in 30 s each on the Mac: nothing wrong. It found many mistakes on the way, now fixed: most with drafts of an input method, with heights when lines wrap, and with a CR at the end of a text |
 | `tools/random mixed SECONDS`: wrap, edits, layouts, folds, blocks and undo close together, a third of the texts near 1,000 lines | On the EPYC, 31 Dec 2026: 18,643 sessions, 1,300,188 steps in 420 s, and 21,915 with edits in a diff alone in 420 s: nothing wrong. After the review 12,490 in 240 s and 6,963 with edits in a diff in 120 s, and with the final test 20,012 in two runs of 180 s: nothing wrong. Before that it found, or led to, five mistakes, now fixed: lines cut for the old width when very many changes bring one more digit of the line numbers; a line of a diff that kept the height of a block after an undo; the caret of a diff after another width; keys in a wrapped line that was not measured yet; an old width kept while wrap was off. One seed (`mixed one 5012808`) shows a known limit: 22,339 carets in wrapped lines of up to 31 kB take 9 s for a key. In a text a step gets more than 2 s only with carets in wrapped lines over 8 KB; in a diff each caret still gives 0.2 ms more. Three faults of the test itself are fixed: a text that commands had grown to 252 MB took it 4 s (`mixed one 771002492`), so one over 32 MB is replaced now; 29 MB of cut text put in at 200 carets made 5.8 GB (`mixed one 926002056`), so such a step is left out; and it looked for a caret in an Arabic word at the wrong end (`mixed one 20003632`) |
+| `tools/random` with lines of uneven heights (7 to 46 points, by their length) in one text of three: scroll, keys, clicks, wrap, folds and edits, against heights added up line by line | On the EPYC, 1 Jan 2027: 18,082 sessions, 1,188,102 steps in 300 s: nothing wrong. After the review, also with looks that the pane is not told of: 63,583 sessions of all kinds, 4,194,827 steps in five runs of 200 s: nothing wrong. It had found an edit before the pane knew of the new height (new here), and on the way two faults older than this change: two carets on one place after a missed change, and an old place at the top edge taken for the one of now |
+| Frames of `view` with heights counted in rows and in points, the same sessions in both, 1 Jan 2027. Each step is drawn when all rows are counted; a check sum of each rectangle, run of text and color | Tab 4 and always 11 points of free space: 10,000 sessions, 694,933 steps, 3 differ. In two the old one moves the top by a row or a line when the font changes, in the third it takes an old place at the top edge. With free space that comes and goes: 17 of 3,000 differ, all in one way: at the top of the text the old one hides free space that is new, now it is shown |
+| 22 places in the row heights broken on purpose, by a script that is not in this repo | 12 fail a test, 6 are found by `tools/random`, two got a test. Two are not seen: a draft in the line at the top edge, and how far above a shown match stands when its row has another height |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test. After the next review 14, by a script that is not in this repo: 13 fail a test, one was code without use, now gone |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |

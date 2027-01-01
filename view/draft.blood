@@ -64,15 +64,15 @@ fn Pane.caret_at(p: Pane, c: monacula.code.Code, look: Look) -> At {
         let s = seek(d.text, l, look.stop(), d.caret, std.u64.MAX)
         let cuts = d.cuts(look, p.rows.wrap)
         let x = cuts.piece(d.text, 0, l, [], look, cuts.holds(s))
-        return At { row: p.rows.above(t, p.rows.shown_for(t, d.line)) + x.k, line: d.line, column: x.hang + on_screen(turns_in(d.text, l, look, x.from, x.to), s.column).saturating_sub(x.base) }
+        return At { row: p.rows.row(t, look, p.rows.shown_for(t, look, d.line), x.k), column: x.hang + on_screen(turns_in(d.text, l, look, x.from, x.to), s.column).saturating_sub(x.base) }
     }
     let .Some(d) = p.draft else {
         let (at, x) = p.spot_in(c, look, p.here(t))
-        let turns = turns_in(t, t.line(at.line), look, x.from, x.to)
-        return if turns.is_empty() { at } else { At { row: at.row, line: at.line, column: x.hang + on_screen(turns, at.column + x.base - x.hang).saturating_sub(x.base) } }
+        let turns = turns_in(t, t.line(at.row.line), look, x.from, x.to)
+        return if turns.is_empty() { at } else { At { row: at.row, column: x.hang + on_screen(turns, at.column + x.base - x.hang).saturating_sub(x.base) } }
     }
     let at = p.spot(c, look, d.place(t).from)
-    At { row: at.row, line: at.line, column: at.column + width(d.text[0..d.caret]) }
+    At { row: at.row, column: at.column + width(d.text[0..d.caret]) }
 }
 
 /// The byte of the document where the caret or the draft is.
@@ -107,11 +107,10 @@ fn Pane.compose_rows(mut p: Pane, t: monacula.text.Text, look: Look) {
 
 /// What is on screen stays there.
 priv fn Pane.set_rows(mut p: Pane, t: monacula.text.Text, look: Look, line: u64, rows: u64) {
-    let was = p.rows.of_line(t, line)
-    if p.rows.wrap.cols == 0 || p.rows.is_plain(t) || was == 0 || was == rows { return }
-    let first = p.rows.at(t, whole((p.top - look.above()) / look.row().to_f64())).line
-    let _ = p.rows.put(line, line + 1, [run_of(1, rows)])
-    if line < first { p.top += (rows.to_f64() - was.to_f64()) * look.row().to_f64() }
+    if p.rows.wrap.cols == 0 || p.rows.is_plain(t, look) || p.rows.of_line(t, look, line) == 0 { return }
+    let (first, was) = (p.first(t, look).line, p.rows.runs.sum().to_f64())
+    p.rows.runs.fill(line, line + 1, 1, rows * p.rows.high(t, look, line))
+    if line < first { p.push(p.rows.runs.sum().to_f64() - was) }
 }
 
 /// Call first for each event of an editor. A click, a key or the loss of the focus takes a draft as it is:
@@ -139,11 +138,10 @@ pub fn Pane.rect_of(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> ui.R
 
 priv fn Pane.rect_at(p: Pane, c: monacula.code.Code, look: Look, at: At) -> ui.Rect {
     let x = p.gutter(c, look).to_f64() + at.column.to_f64() * look.wide().to_f64() - p.scroll(false)
-    let y = at.row.to_f64() * look.row().to_f64() + look.above() - p.scroll(true)
     ui.Rect {
         x: std.num.clamp(x, 0.0, std.num.max(p.size.w - 1.0, 0.0).to_f64()).to_f32()
-        y: std.num.clamp(y, 0.0, std.num.max(p.size.h - look.row(), 0.0).to_f64()).to_f32()
-        w: 1.0, h: look.row()
+        y: std.num.clamp(p.y_of(look, at.row), 0.0, std.num.max(p.size.h - at.row.high.to_f32(), 0.0).to_f64()).to_f32()
+        w: 1.0, h: at.row.high.to_f32()
     }
 }
 
