@@ -358,7 +358,10 @@ Size and order of the steps do not move the edge. Only with 48 to 64 MB can they
 
 What is left:
 
-- **Out of memory** ends the app: Blood gives no way to catch it. A text needs its own size, colors about as much again, a 16 MB line 150 MB of engine memory while it is lexed.
+- **Out of memory** ends the app: Blood gives no way to catch it. What is done, and what is not:
+  - A file over 16 MB is read only if three times its size is free: `Wish.free`. The app asks the system for the number. 296 MB of TypeScript take 2.8 times their size in memory with their colors and the copy for a save, 71 MB of minified JavaScript the same.
+  - Undo and states stop at 64 MB each for a text, and a line over 16 MB has no colors. A line of 16 MB takes 150 MB more while it is lexed.
+  - Not counted: many files opened at the same moment, each asks alone; a limit that a container sets; text that is pasted or typed; a file of very short lines. 60 MB of line breaks alone take 666 MB.
 - **A mistake in a translated lexer** that reads outside its memory. None is known: see "Tests". There is no proof.
 - **Calls from package to package,** such as `Rest.run`, trust their caller. An app does not need them.
 

@@ -16,8 +16,13 @@ uint32_t rights_write(const uint8_t *path, size_t len) {
 }
 static DWORD WINAPI end(void *ms) { Sleep((DWORD)(uintptr_t)ms); ExitProcess(0); }
 void rights_leave(uint64_t ms) { HANDLE t = CreateThread(NULL, 0, end, (void *)(uintptr_t)ms, 0, NULL); if (t) CloseHandle(t); }
+uint64_t rights_memory(void) {
+    MEMORYSTATUSEX m = { .dwLength = sizeof m };
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPageFile : 0;
+}
 #else
 #include <pthread.h>
+#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,4 +36,26 @@ void rights_leave(uint64_t ms) {
     pthread_t t;
     if (!pthread_create(&t, NULL, end, (void *)(uintptr_t)ms)) pthread_detach(t);
 }
+
+// 0: not known.
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+uint64_t rights_memory(void) {
+    uint64_t all = 0;
+    int percent = 0;
+    size_t a = sizeof all, b = sizeof percent;
+    if (sysctlbyname("hw.memsize", &all, &a, NULL, 0) || sysctlbyname("kern.memorystatus_level", &percent, &b, NULL, 0) || percent < 0) return 0;
+    return all / 100 * (uint64_t)percent;
+}
+#else
+uint64_t rights_memory(void) {
+    FILE *f = fopen("/proc/meminfo", "re");
+    if (!f) return 0;
+    char line[128];
+    unsigned long long n, sum = 0;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "MemAvailable: %llu", &n) == 1 || sscanf(line, "SwapFree: %llu", &n) == 1) sum += n;
+    fclose(f);
+    return sum * 1024;
+}
+#endif
 #endif

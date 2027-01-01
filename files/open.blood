@@ -25,13 +25,24 @@ pub struct Opened { pub text: Vec<u8>, pub form: Form, pub was: Was }
 pub struct Wish {
     /// What the user picked. None: find out.
     pub encoding: Option<Encoding> = .None
-    /// 1 GB. A file needs its size in memory once, and as much again while it is saved.
+    /// 1 GB.
     pub most: u64 = 1_073_741_824
+    /// Memory that is free, if the app knows it. A file that takes more is not read: to run out of memory ends the app.
+    pub free: u64 = std.u64.MAX
 }
+
+/// The text, its colors and a copy while it is saved.
+const COPIES: u64 = 3
+/// Smaller files are always read.
+const SMALL: u64 = 16_777_216
 
 /// Waits for nothing but the disk: a pipe or a device is refused, not read.
 pub fn open(path: str, wish: Wish) -> Result<Opened, Trouble> needs { std.sys.Fs, std.sys.Clock } {
-    let (bytes, was) = match move fetch(path, wish.most) { .Ok(x) => move x, .Err(t) => return .Err(move t) }
+    let room = std.num.max(SMALL, wish.free / COPIES)
+    let (bytes, was) = match move fetch(path, std.num.min(wish.most, room)) {
+        .Ok(x) => move x
+        .Err(t) => return .Err(if t is .TooBig { size, .. } { if size > wish.most { .TooBig { size, most: wish.most } } else { .NoMemory { size, free: wish.free } } } else { move t })
+    }
     let (text, form) = read(move bytes, wish.encoding)
     .Ok(Opened { text: move text, form, was: move was })
 }
