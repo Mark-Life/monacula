@@ -150,7 +150,8 @@ static void block(const char *mode, double amount, CADisplayLink *link) {
     bool on_text = !strcmp(mode, "single") || !strcmp(mode, "repeat") || !strcmp(mode, "fast") || !strcmp(mode, "stream");
     printf("B\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\t%d\n", mode, begin, end, t0, tick_at, tick_len, c1 - c0, front);
     for (int i = p0; i < posts; i++) printf("P\t%.6f\t%.3f\n", posted[i], want[i]);
-    for (int i = f0; i < frame_count; i++) printf("F\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\n", frames[i].at, frames[i].cpu, frames[i].waited, frames[i].shown, on_text ? (double)frames[i].seen.len : frames[i].seen.top);
+    for (int i = f0; i < frame_count; i++) printf("F\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n", frames[i].at, frames[i].cpu, frames[i].waited, frames[i].shown, on_text ? (double)frames[i].seen.len : frames[i].seen.top,
+        frames[i].heard, frames[i].drawn, frames[i].sent, frames[i].gpu_from, frames[i].gpu_to);
 }
 
 static int bad;
@@ -324,6 +325,9 @@ void *drive(void *unused) {
         __block CADisplayLink *link;
         on_main(^{
             for (NSWindow *w in NSApp.windows) if (w.isVisible) win = w;
+            if (NSApp.keyWindow) win = NSApp.keyWindow;
+            double w, h;
+            if (sscanf(getenv("SIZE") ?: "", "%lfx%lf", &w, &h) == 2) [win setContentSize:NSMakeSize(w, h)];
             win.level = NSFloatingWindowLevel; [win orderFrontRegardless];
             if (getenv("PROBE_ACTIVE")) { [NSApp activateIgnoringOtherApps:YES]; [win makeKeyAndOrderFront:nil]; }
             [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillStartLiveResizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; live = true; }];
@@ -331,7 +335,7 @@ void *drive(void *unused) {
             [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         });
         nap(1.0);
-        char *plan = strdup(NSProcessInfo.processInfo.arguments[1].UTF8String), *one;
+        char *plan = strdup(getenv("PLAN") ?: NSProcessInfo.processInfo.arguments[1].UTF8String), *one;
         if (!strcmp(plan, "check")) { if (getenv("VIEW")) check_changes(); else check(); }
         else if (!strcmp(plan, "people")) check_people();
         else if (!strncmp(plan, "shot ", 5)) shot(plan + 5);

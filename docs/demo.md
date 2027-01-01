@@ -19,7 +19,7 @@ Command and F searches in the pane: type, Enter for the next hit, with Shift the
 On macOS the demo draws at most one new frame for each refresh of the screen: `monacula.host.Pace`. Your app can use it too. `--plain`, as the first word, turns it off. What it gains, and where it does not: [DESIGN.md](../DESIGN.md#in-a-real-window).
 
 ```sh
-.deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a Zed theme file
+.deps/demo --theme dracula docs/sample/queue.ts          # dark, light, an id from themes/data.blood, or a theme file of Zed or VS Code
 .deps/demo --theme dracula+compiler docs/sample/note.blood   # and a style for Blood: website, vs-code, compiler, app-theme
 .deps/demo --theme blood docs/sample/note.blood              # the website with its ground; blood-light
 .deps/demo --themes themes.png docs/sample/weather.ts dark light dracula tokyo-night rose-pine-dawn zed-theme/samples/one.json
