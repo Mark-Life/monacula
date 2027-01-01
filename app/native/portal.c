@@ -207,6 +207,37 @@ static uint64_t start(int save, const uint8_t *folder, size_t n, const uint8_t *
     return NONE;
 }
 
+static void *show(void *address) {
+    Bus *bus = bus_get_private(0, NULL);
+    if (bus) {
+        connection_set_exit_on_disconnect(bus, 0);
+        const char *parent = "", *uri = address;
+        Message *m = message_new_method_call("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.OpenURI", "OpenURI");
+        Iter all, options;
+        message_iter_init_append(m, &all);
+        message_iter_append_basic(&all, 's', &parent);
+        message_iter_append_basic(&all, 's', &uri);
+        message_iter_open_container(&all, 'a', "{sv}", &options);
+        message_iter_close_container(&all, &options);
+        Message *reply = connection_send_with_reply_and_block(bus, m, 10000, NULL);
+        message_unref(m);
+        if (reply) message_unref(reply);
+        connection_close(bus);
+        connection_unref(bus);
+    }
+    free(address);
+    return NULL;
+}
+
+// The browser or the mail program of the desktop. 0: there is no desktop to ask. What it says later nobody hears.
+uint64_t menu_site(const uint8_t *url, size_t n) {
+    char *address = getenv("DBUS_SESSION_BUS_ADDRESS") || getenv("XDG_RUNTIME_DIR") ? calloc(1, n + 1) : NULL;
+    pthread_t t;
+    if (!address || !load() || pthread_create(&t, NULL, show, memcpy(address, url, n))) { free(address); return 0; }
+    pthread_detach(t);
+    return 1;
+}
+
 // The biggest number: the answer comes later, from `panels_next`.
 uint64_t panels_open(uint64_t host, const uint8_t *folder, size_t n, uint8_t *into, size_t room) { (void)host, (void)into, (void)room; return start(0, folder, n, (const uint8_t *)"", 0); }
 uint64_t panels_save(uint64_t host, const uint8_t *folder, size_t n, const uint8_t *name, size_t m, uint8_t *into, size_t room) { (void)host, (void)into, (void)room; return start(1, folder, n, name, m); }

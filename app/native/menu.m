@@ -197,6 +197,10 @@ uint64_t menu_next(void) {
     return n;
 }
 
-void menu_site(const uint8_t *url, size_t n) {
-    @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding]]]; }
+uint64_t menu_site(const uint8_t *url, size_t n) {
+    @autoreleasepool {
+        NSString *words = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
+        NSURL *to = words ? [NSURL URLWithString:words] : nil;
+        return to && [NSWorkspace.sharedWorkspace openURL:to];
+    }
 }

@@ -1,0 +1,97 @@
+/// Hidden signs under keys that delete, a held mouse, and a caret that leaves a line.
+namespace monacula.markdown
+
+/// After one key: the text with its caret. One undo brings all back.
+fn erased(s: str, act: monacula.view.Act) -> str needs { Letters } {
+    let d = marked(s)
+    let was = d.show()
+    d.act(act)
+    let now = d.show()
+    d.act(.Undo)
+    assert d.show() == was
+    now
+}
+
+test "a key that deletes a word takes both hidden signs of a part, or none" {
+    provide { Letters.Fake } {
+        for (s, want) in [
+            ("foo **bar** |baz", "foo |baz"), ("foo `bar` |baz", "foo |baz"), ("foo [bar](http://x.y/z) |baz", "foo |baz"), ("foo ***bar*** |baz", "foo |baz"), ("foo [**bar**](x) |baz", "foo |baz"), ("foo _bar_ |baz", "foo |baz")
+            ("foo **bar qux** |baz", "foo **bar qux**|baz"), ("foo [bar qux](x) |baz", "foo [bar qux](x)|baz"), ("foo **bar**, |baz", "foo **bar**|baz"), ("**a *b*** |c", "**a *b***|c")
+            ("foo\\_bar |baz", "foo|baz"), ("foo **bar**| baz", "foo **bar| baz"), ("**foo bar| baz**", "**foo | baz**"), ("one\n**two\nthree four** |x", "one\n**two\nthree four**|x"), ("~~~\n**bar** |baz\n~~~", "~~~\n**bar|baz\n~~~")
+            ("**foo** a¦b **bar** |baz", "**foo** |b |baz")
+        ] { assert erased(s, .DeleteWordLeft) == want }
+        for (s, want) in [
+            ("foo| **bar** baz", "foo| baz"), ("foo| [bar](http://x.y/z) baz", "foo| baz"), ("foo| ***bar*** baz", "foo| baz"), ("foo| **bar qux** baz", "foo|**bar qux** baz"), ("foo |**bar** baz", "foo |bar** baz"), ("foo| \\*bar", "foo|bar")
+        ] { assert erased(s, .DeleteWordRight) == want }
+        assert erased("foo **bar qux** |baz", .DeleteToLineStart) == "|baz"
+        assert erased("**foo\nbar** qux| baz", .DeleteToLineStart) == "**foo\nbar**| baz"
+        assert erased("foo| **bar\nqux** baz", .DeleteToLineEnd) == "foo|**bar\nqux** baz"
+        assert erased("foo| **bar** baz", .Kill) == "foo|"
+        // What was taken comes back, and one that reads only may not do it.
+        let d = marked("foo| a **bar\nqux** baz")
+        d.act(.Kill)
+        d.act(.Yank)
+        assert d.show() == "foo a |**bar\nqux** baz"
+        d.e.read_only = true
+        d.act(.DeleteWordLeft)
+        assert d.show() == "foo a |**bar\nqux** baz"
+    }
+}
+
+/// A double click at one letter, and a drag to another one.
+fn Desk.pulls(mut d: Desk, from: u64, to: u64) -> str needs { Letters } {
+    let y = d.pane.rect_of(d.c, d.look, 0).y + 5.0
+    let x = d.x(from) + 2.0
+    let _ = d.does(.Down { x, y, clicks: 1u32, extend: false })
+    let _ = d.does(.Up)
+    let _ = d.does(.Down { x, y, clicks: 2u32, extend: false })
+    // The signs that came with the first click have moved the letters.
+    let _ = d.does(.Drag { x: d.x(to) + 2.0, y })
+    let _ = d.does(.Up)
+    d.show()
+}
+
+test "a selection by words takes both signs of a part or none" {
+    provide { Letters.Fake } {
+        for (s, from, to, want) in [
+            ("|foo **bar** baz", 1u64, 8u64, "|foo **bar**| baz"), ("|foo **bar** baz", 7, 1, "|foo **bar**| baz"), ("|foo **bar** baz", 13, 7, "foo |**bar** baz|"), ("|foo **bar** baz", 7, 13, "foo |**bar** baz|")
+            ("|foo [bar](http://a.b) baz", 1, 7, "|foo [bar](http://a.b)| baz"), ("|foo [**bar**](b) baz", 1, 9, "|foo [**bar**](b)| baz"), ("|foo ***bar*** baz", 1, 9, "|foo ***bar***| baz"), ("|foo **bar** baz", 7, 8, "foo **|bar|** baz")
+        ] { let d = marked(s); assert d.pulls(from, to) == want }
+    }
+}
+
+test "a double click means the word under it, whatever was clicked before" {
+    provide { Letters.Fake } {
+        let d = marked("first words here|\n\n[link](a.md)")
+        let (y, last) = (d.pane.rect_of(d.c, d.look, 0).y + 5.0, d.pane.rect_of(d.c, d.look, 20))
+        let _ = d.does(.Down { x: d.x(8), y, clicks: 1u32, extend: false })
+        let _ = d.does(.Up)
+        let _ = d.does(.Visit { x: last.x + 1.0, y: last.y + 5.0 })
+        assert d.page.take_open() == .Some("a.md")
+        let _ = d.does(.Down { x: last.x + 1.0, y: last.y + 5.0, clicks: 2u32, extend: false })
+        let _ = d.does(.Up)
+        assert d.show() == "first words here\n\n[|link|](a.md)"
+    }
+}
+
+test "the line that was clicked stays when the line above it loses its signs" {
+    provide { Letters.Fake } {
+        let (more, url) = ("text\n\n", "https://github.com/some-owner/some-repo/blob/main/docs/guide.md")
+        let (top, s) = ("", "")
+        for _ in 0..30u64 { top.push(more) }
+        s.push("${top}Some words come first here and then follows [the link]($url) and a few more words of text.\n\nThe next paragraph.\n\n$top")
+        for w in [600.0f32, 960.0, 1400.0] {
+            let d = desk(s, w)
+            let (link, next) = (top.len() + 50, std.bytes.find(std.bytes.of_str(s), 0, s.len(), b"The next") + 3)
+            d.pane.go(link, link)
+            d.pane.show_range(d.c, d.look, monacula.text.Range { from: link, to: link })
+            d.settle()
+            let high = d.pane.height(d.c, d.look)
+            let r = d.pane.rect_of(d.c, d.look, next)
+            let _ = d.does(.Down { x: r.x, y: r.y + 5.0, clicks: 1u32, extend: false })
+            assert d.pane.rect_of(d.c, d.look, next).y == r.y
+            let _ = d.does(.Up)
+            assert d.pane.caret() == next && d.pane.height(d.c, d.look) < high && d.pane.rect_of(d.c, d.look, next).y == r.y
+        }
+    }
+}
