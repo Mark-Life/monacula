@@ -1,4 +1,4 @@
-/// Random work with texts, tabs and files, against a simple model: type, cut, paste, undo, save, close, open, go from tab to tab, files changed by others, quit, and a kill at any moment.
+/// Random work with texts, tabs, files and pages of Markdown, against a simple model: type, cut, paste, undo, save, close, open, go from tab to tab, files changed by others, quit, and a kill at any moment.
 /// More of it: `blood test app -k "random work" --seeds 1000:200`
 namespace monacula.app
 
@@ -201,7 +201,7 @@ priv fn World.type_in(mut w: World, i: u64, mut r: std.rand.Rng) {
     w.watch(.Some(doc))
 }
 
-priv fn random_path(w: World, mut r: std.rand.Rng) -> str { "${w.dir}/f${r.below(4)}.txt" }
+priv fn random_path(w: World, mut r: std.rand.Rng) -> str { let n = r.below(4); "${w.dir}/f$n.${if n < 2 { "md" } else { "txt" }}" }
 
 priv fn World.select(mut w: World, i: u64, mut r: std.rand.Rng) {
     let text = text_of(w.s.docs[i])
@@ -247,12 +247,20 @@ priv fn World.meddle(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
     w.places[p].unseen = text != GONE
 }
 
+/// The frame after a step: pages turn and are laid out, and no caret moves by that.
+priv fn World.frame(mut w: World) needs { monacula.markdown.Letters } {
+    let before = w.s.docs.map({ d => d.pane.select })
+    lay_all(mut w.s)
+    for i in 0..before.len() { if w.s.docs[i].pane.select != before[i] { w.blame("a frame moved the caret of ${w.s.docs[i].id}") } }
+    for x in w.s.wins { if w.s.place(x.shown) is .Some(i) && (w.s.docs[i].is_page() != (w.s.docs[i].as_page && w.s.docs[i].is_markdown()) || !w.s.docs[i].unlaid.is_empty()) { w.blame("${w.s.docs[i].id} is no page, or does not know its text") } }
+}
+
 priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
     if w.s.docs.is_empty() { let _ = w.s.put(Doc.blank()); w.watch(.None) }
     let id = w.s.wins[r.below(w.s.wins.len())].id
     let i = w.s.seen_in(id) ?? 0
     if w.reply(i, mut r) { return }
-    match r.below(25) {
+    match r.below(28) {
         0 | 1 => w.meddle(mut r)
         2 | 3 | 4 => { w.say("$id: save"); does(mut w.s, .Act(id, .Save)) }
         5 => { w.say("$id: save as"); does(mut w.s, .Act(id, .SaveAs)) }
@@ -261,6 +269,7 @@ priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
         8 | 9 => if w.s.docs.len() < 5 { let p = random_path(w, mut r); w.say("open $p"); w.s.ask_open(p) }
         10 | 11 | 12 => w.select(i, mut r)
         13 | 14 | 15 => w.move_tabs(id, mut r)
+        17 | 18 | 19 => { w.say("$id: page or source"); does(mut w.s, .Act(id, .Page)) }
         16 => { w.say("$id: close window"); does(mut w.s, .Act(id, .CloseWindow)) }
         _ => w.type_in(i, mut r)
     }
@@ -287,8 +296,10 @@ priv fn World.sorted(mut w: World, rows: Vec<Row>) {
             // Two texts can have one path: the draft counts first.
             let there = w.s.docs.filter({ d => of_draft(k, d) })
             if there.is_empty() { there = w.s.docs.filter({ d => !k.path.is_empty() && k.path == d.path }) }
-            // Two texts saved under one name are one tab after it.
-            if there.len() > 0 { if !want.contains(there[0].id) { want.push(there[0].id) } } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
+            // Two texts saved under one name are one tab after it, in the place of either.
+            let twins: u64 = 0
+            for o in rows { for t in o.tabs { if !k.path.is_empty() && t.path == k.path { twins += 1 } } }
+            if there.len() > 0 { if twins < 2 && !want.contains(there[0].id) { want.push(there[0].id) } } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
         }
         if want.is_empty() { continue }
         let have = w.s.wins[w.s.home_of(want[0]) ?? 0].tabs.filter({ t => want.contains(t) })
@@ -338,7 +349,7 @@ priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) 
 /// After a kill in the middle of a save it is one of both.
 priv fn narrow(mut p: Place) needs { std.sys.Fs } { let now = file_of(p.path); if p.may.contains(now) { p.may = [now] } }
 
-priv fn session(seed: u64, dir: str, end: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+priv fn session(seed: u64, dir: str, end: str) -> str needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
     let r = std.rand.seeded(seed)
     let w = World { s: State.new(monacula.colors.Theme.dark()), dir: dir.clone(), open: if seed % 4 == 0 { "window" } else { "tab" } }
     let x = w.begin([])
@@ -346,6 +357,8 @@ priv fn session(seed: u64, dir: str, end: str) -> str needs { std.sys.Threads, s
         if !w.bad.is_empty() { break }
         w.step(mut r)
         w.watch(.None)
+        // More than one message can come before a frame.
+        if r.below(4) > 0 { w.frame() }
         if r.below(3) == 0 { w.pass(mut x, mut r) }
         if r.below(25) == 0 { w.say("rest"); w.rest(mut x) }
         if r.below(30) == 0 { x = w.again(move x, mut r, end) }
@@ -357,7 +370,7 @@ priv fn session(seed: u64, dir: str, end: str) -> str needs { std.sys.Threads, s
 
 @target(os: "linux")
 test "random work on texts and files loses nothing" (seed: u64) {
-    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
         let t = std.r#test.TempDir.with_prefix("app")?
         defer t.close()?
         // One that was stopped can have left it, and another process gets the same number.

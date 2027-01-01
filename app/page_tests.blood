@@ -1,0 +1,141 @@
+/// Markdown files as pages: turning there and back, what a page promises about files, and links.
+namespace monacula.app
+
+const NOTES: str = "# Notes\n\nSome **bold** words and [a link](other.md).\n\n- [ ] one\n- [x] two\n"
+
+fn md(text: str) -> State needs { monacula.markdown.Letters } { let s = with([("/n/a.md", text.clone())]); lay_all(mut s); s }
+
+fn named(path: str, text: str) -> Doc { Doc { id: 0, path: path.clone(), code: monacula.code.Code.of(lang_of(path), std.bytes.of_str(text)) } }
+
+fn step_laid(mut s: State, move m: Msg) needs { monacula.markdown.Letters } { does(mut s, move m); lay_all(mut s) }
+
+fn chord(mut s: State, ch: u32) needs { monacula.markdown.Letters } { step_laid(mut s, .At(FIRST, .Key { key: .Char { ch }, mods: CMD })) }
+
+fn go(mut d: Doc, from: u64, to: u64) { d.pane.go(from, to) }
+
+fn caret_to(mut s: State, from: u64, to: u64) needs { monacula.markdown.Letters } { go(mut s.docs[0], from, to); lay_all(mut s) }
+
+test "Command and E: the page and back, with carets and undo, and new files open the same way" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = md(NOTES)
+        assert !s.docs[0].is_page() && s.can(.Page) && !s.is_on(.Page) && !s.page_fonts
+        caret_to(mut s, 12, 16)
+        chord(mut s, 'e')
+        assert s.docs[0].is_page() && s.is_on(.Page) && !s.can(.Wrap) && s.docs[0].pane.select == (monacula.text.Range { from: 12, to: 16 })
+        assert s.settings.markdown == "page" && s.sets.len() == 1
+        kind(mut s, FIRST, "x")
+        lay_all(mut s)
+        assert s.docs[0].changed && text_of(s.docs[0]) == NOTES.replace("Some **bold", "Somxbold")
+        let _ = s.put(named("/n/b.md", "b"))
+        lay_all(mut s)
+        assert s.docs[1].is_page()
+        let _ = s.put(named("/n/b.txt", "b"))
+        lay_all(mut s)
+        assert !s.docs[2].is_page() && !s.can(.Page)
+        chord(mut s, 'e')
+        assert !s.docs[0].is_page() && s.docs[1].is_page()
+        chord(mut s, 'z')
+        assert text_of(s.docs[0]) == NOTES && !s.docs[0].changed
+    }
+}
+
+test "the same line stays at the top" {
+    provide { monacula.markdown.Letters.Fake } {
+        let all = ""
+        for n in 0..400u64 { all.push("Line $n with **bold** words\n\n") }
+        let s = md(all)
+        let (look, at) = (s.look, s.docs[0].code.text().line(300).from)
+        show_at(mut s.docs[0], look, at)
+        does(mut s, .Act(FIRST, .Page))
+        let before = top_of(s)
+        lay_all(mut s)
+        assert before > 100 && s.docs[0].is_page() && top_of(s) == before
+        step_laid(mut s, .Act(FIRST, .Page))
+        assert !s.docs[0].is_page() && top_of(s) == before
+    }
+}
+
+fn show_at(mut d: Doc, look: monacula.view.Look, at: u64) { d.pane.show_range(d.code, look, monacula.text.Range { from: at, to: at }) }
+
+fn top_of(s: State) -> u64 { let d = s.docs[0]; let r = d.pane.seen_bytes(d.code, s.look_at(0)); d.code.text().line_of(r[0].from) }
+
+test "on a page: bold, find, and the size of the text" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = md(NOTES)
+        chord(mut s, 'e')
+        caret_to(mut s, 10, 10)
+        chord(mut s, 'b')
+        assert text_of(s.docs[0]) == NOTES.replace("Some", "**Some**")
+        chord(mut s, 'z')
+        assert text_of(s.docs[0]) == NOTES
+        let high = s.look_at(0).high()
+        step_laid(mut s, .Act(FIRST, .Bigger))
+        assert s.look_at(0).high() > high
+        step_laid(mut s, .Act(FIRST, .Find))
+        fill(mut s, FIRST, "words")
+        lay_all(mut s)
+        assert s.color(1_000_000_000) && s.docs[0].found() == "1 of 1"
+        step_laid(mut s, .Act(FIRST, .EndFind))
+        assert s.docs[0].is_page() && s.docs[0].aimed == .Text
+    }
+}
+
+test "on a page: another program changes the file" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let path = "${std.sys.Fs.resolve(t.path())?}/a.md"
+        put_file(path, NOTES)
+        let (s, x) = start([path.clone()], "${t.path()}/drafts")
+        step_laid(mut s, .Act(FIRST, .Page))
+        put_file(path, "# New\n\nwords\n")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => text_of(s.docs[0]) == "# New\n\nwords\n" })
+        lay_all(mut s)
+        assert s.docs[0].is_page() && s.docs[0].unlaid.is_empty()
+        kind(mut s, FIRST, "x")
+        lay_all(mut s)
+        put_file(path, "# Old\n")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Changed(_) })
+        step_laid(mut s, .Act(FIRST, .Compare))
+        assert s.docs[0].compare.len() == 1 && !s.can(.Page)
+        step_laid(mut s, .Act(FIRST, .LoadTheirs))
+        assert text_of(s.docs[0]) == "# Old\n" && s.docs[0].is_page() && s.docs[0].compare.is_empty()
+        s.shut(move x)
+    }
+}
+
+test "bold in the source of Markdown, and nothing in other files" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = with([("/a.md", "a word"), ("/a.txt", "a word")])
+        for i in 0..2u64 {
+            go(mut s.docs[i], 2, 6)
+            does(mut s, .At(s.wins[i].id, .Key { key: .Char { ch: 'b' }, mods: CMD }))
+        }
+        assert text_of(s.docs[0]) == "a **word**" && text_of(s.docs[1]) == "a word"
+    }
+}
+
+test "where a link may go" {
+    for (s, want) in [
+        ("https://a.b/c?d#e", Way.System("https://a.b/c?d#e")), ("HTTP://a.b/ä\"", .System("HTTP://a.b/%C3%A4%22")), ("mailto:a@b.c", .System("mailto:a@b.c"))
+        ("#Some-Part", .Heading("some-part")), ("b%20c.md#x", .File("b c.md")), ("../d/e.md?x", .File("../d/e.md")), ("50%.md", .File("50%.md"))
+        ("file:///etc/passwd", .Nowhere), ("javascript:alert(1)", .Nowhere), ("vscode://x", .Nowhere), ("/etc/passwd", .Nowhere), ("//host/share", .Nowhere), ("\\\\host\\share", .Nowhere), ("C:\\a.exe", .Nowhere), ("%2Fetc/passwd", .Nowhere), ("a%00b", .Nowhere), ("https://a\nb", .Nowhere), ("", .Nowhere)
+    ] { assert way_of(s) == want }
+}
+
+test "a link opens through the app: the system, a tab, a heading" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = md("[a](https://a.b) [b](c/d.md) [c](#there) [d](file:///x)\n\n# Here\n\n# There\n")
+        chord(mut s, 'e')
+        let enter = monacula.view.Event.Key { key: .Enter, mods: CMD }
+        for at in [1u64, 18, 30, 43] { caret_to(mut s, at, at); step_laid(mut s, .At(FIRST, enter.clone())) }
+        assert s.todo.len() == 1 && s.todo[0] is .Visit("https://a.b")
+        assert s.asks.any({ a => a is .Open { path, .. } && path == "/n/c/d.md" })
+        assert s.docs[0].note.contains("does not open this link") && s.docs[0].pane.caret() == 43
+        caret_to(mut s, 30, 30)
+        step_laid(mut s, .At(FIRST, enter.clone()))
+        assert s.docs[0].code.text().line_of(s.docs[0].pane.caret()) == 4
+    }
+}
