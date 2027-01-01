@@ -37,6 +37,14 @@ function run(ink: CanvasRenderingContext2D) {
   const timed = <T>(f: () => T): T => { const from = performance.now(); try { return f() } finally { log.work += performance.now() - from } }
 
   const point = (x: number) => Math.round(x * 16)
+  /** In a frame, the wheel and a finger move the page around it, until somebody presses into the demo and for as long as they stay. */
+  const framed = self !== top
+  let scrolls = true
+  const own = (yes: boolean) => { scrolls = yes || !framed; canvas.style.touchAction = scrolls ? '' : 'auto' }
+  own(false)
+  document.documentElement.addEventListener('mouseleave', () => own(false))
+  addEventListener('blur', () => own(false))
+
   function step(kind: number = EV.tick, mods = 0, a = 0, b = 0) {
     const p = now
     if (!p) return
@@ -158,7 +166,7 @@ function run(ink: CanvasRenderingContext2D) {
   typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
   typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
-  const press = (x: number, y: number, mods = 0) => { leaving = false; typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
+  const press = (x: number, y: number, mods = 0) => { leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
   const mouse = (ev: PointerEvent) => ev.pointerType !== 'touch'
   canvas.addEventListener('pointerdown', ev => {
     if (!mouse(ev) || ev.button !== 0) return
@@ -172,12 +180,13 @@ function run(ink: CanvasRenderingContext2D) {
   canvas.addEventListener('pointerup', ev => { if (mouse(ev)) act(EV.up, 0, point(ev.offsetX), point(ev.offsetY)) })
   canvas.addEventListener('pointercancel', ev => { if (mouse(ev)) act(EV.blur) })
   const scroll = (x: number, y: number, dx: number, dy: number) => {
+    if (!scrolls) return
     moved = [point(x), point(y)]
     wheel = [wheel[0] + point(dx), wheel[1] + point(dy)]
     draw()
   }
   canvas.addEventListener('wheel', ev => {
-    if (ev.ctrlKey) return
+    if (ev.ctrlKey || !scrolls) return
     ev.preventDefault()
     const unit = ev.deltaMode === 1 ? 18 : ev.deltaMode === 2 ? height : 1
     scroll(ev.offsetX, ev.offsetY, -ev.deltaX * unit, -ev.deltaY * unit)
