@@ -8,7 +8,7 @@ on:
   push:
     branches: ['**']
     tags: ['app-v*']
-    paths: [.github/workflows/app.yml, 'app/**', 'files/**', '!**/*_tests.blood', '!**.md', tools/wgpu.sh, tools/screen.sh]
+    paths: [.github/workflows/app.yml, 'app/**', 'files/**', '!**/*_tests.blood', '!**.md', tools/wgpu.sh, tools/screen.sh, tools/app-release.ts]
 
 permissions:
   contents: read
@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Only a tag makes files for everybody: with a key for updates, or not at all. See app/built.sh.
+  MONACULA_KIND: ${{ startsWith(github.ref, 'refs/tags/app-v') && 'release' || '' }}
   FROM: https://github.com/anomalyco/blood/releases/download/v0.0.28
 
 jobs:
@@ -41,6 +43,10 @@ jobs:
           cygpath -w "$(dirname "$(find "$PWD/blood" -name blood.exe | head -1)")" >>"$GITHUB_PATH"
       - name: Monacula-windows-x64.zip
         run: bash app/windows/package.sh
+      - name: Installed, removed, the drafts stay
+        if: always()
+        shell: pwsh
+        run: '& ./app/windows/setup.ps1 .deps/app/Monacula-Setup.exe'
       - name: As a person unpacks it
         run: mkdir -p "try/a folder" && 7z x -y -bso0 "-otry/a folder" .deps/app/Monacula-windows-x64.zip
       - name: It saves what is typed, and loses nothing
@@ -54,12 +60,24 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: file-windows
-          path: .deps/app/Monacula-windows-x64.zip
+          path: |
+            .deps/app/Monacula-windows-x64.zip
+            .deps/app/Monacula-Setup.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: pictures-windows
           path: try/a folder/*.png
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: always()
+      - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
+        if: always()
+        run: bash app/update.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: update-windows
+          path: .deps/update/*.png
 
   linux:
     runs-on: ubuntu-24.04
@@ -108,6 +126,16 @@ jobs:
           path: |
             try/*.png
             .deps/app/*.png
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: always()
+      - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
+        if: always()
+        run: bash app/update.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: update-linux
+          path: .deps/update/*.png
 
   macos:
     runs-on: macos-15
@@ -142,6 +170,16 @@ jobs:
         with:
           name: pictures-macos
           path: try/a folder/*.png
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: always()
+      - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
+        if: always()
+        run: bash app/update.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: update-macos
+          path: .deps/update/*.png
 
   downloads:
     needs: [windows, linux, macos]
@@ -152,6 +190,13 @@ jobs:
           pattern: file-*
           merge-multiple: true
       - run: sha256sum Monacula-* | tee SHA256SUMS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: source
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: The list for updates, signed with a key that is thrown away
+        run: bun source/tools/app-release.ts dry .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: downloads

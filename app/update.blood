@@ -1,4 +1,4 @@
-/// A new version of the app, as the user sees it: a line above the text that takes no key, with "Update" and "Later". Nothing is installed before a click on "Update".
+/// A new version of the app, as the user sees it: a line above the text that takes no key, with "Update" and "Later". Whoever has asked for it gets a box, which takes the keys. Nothing is installed before "Update".
 ///
 ///   Quiet ──> Looking ──> Offered ──"Update"──> Fetching ──> Ready ──> Going: all texts into drafts, swap, end
 ///                            └─"Later": this version is not offered again, unless the user asks
@@ -18,11 +18,14 @@ struct Update {
     here: str = ""
     /// The next work for the thread.
     wish: Option<Wish> = .None
-    /// Since the click on "Update" the user has gone on with something else.
+    /// The user has asked for the last step, and since then `touched` the keys or the mouse.
+    asked: bool = false
     touched: bool = false
     /// The first picture. 0: not yet. And whether the version of before knows of it.
     since: u64 = 0
     told: bool = false
+    /// The first start of a new version. It has all tabs of before, also when a file from the terminal starts it.
+    tried: bool = false
 }
 
 struct Running { home: Option<Home>, me: Mine, key: str, feed: str, tools: str, commit: str }
@@ -48,6 +51,8 @@ fn Running.here() -> Option<Running> needs { Build, Dress, std.sys.Env } {
 /// The user asks for it.
 fn State.ask_for_update(mut s: State) {
     if s.update.app is .None { s.tell_user(notice("This build of $NAME has no key for updates, so it looks for none. The newest version: $SITE/releases")); return }
+    s.update.asked = true
+    s.update.touched = false
     match s.update.stage {
         .Quiet | .Looking => { s.update.stage = .Looking; s.update.due = 0; s.update.wish = .Some(.Look { says: true, looks: true }); s.say_in_front("Looking for a new version") }
         .Offered => s.offer()
@@ -62,6 +67,7 @@ priv fn State.say_in_front(mut s: State, words: str) { if s.at_front() is .Some(
 fn State.follows_trip(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, Rights } {
     if s.update.due > 0 && now >= s.update.due && !s.setting {
         s.update.due = 0
+        s.update.asked = false
         s.update.wish = .Some(.Look { says: false, looks: s.settings.updates })
     }
     if x.trip is .Some(t) {
@@ -107,6 +113,12 @@ fn State.hear_trip(mut s: State, move n: News) {
 
 priv fn State.mine(s: State) -> str { match s.update.app { .Some(x) => "$NAME ${x.me.version}", .None => NAME.clone() } }
 
+/// With the keys only for somebody who waits for it: a key for the text must not answer it.
+priv fn State.put_question(mut s: State, move b: Box) {
+    let calm = s.update.asked && !s.update.touched
+    if s.at_front() is .Some(i) && calm && s.docs[i].box.is_empty() { s.docs[i].box = [move b]; aim(mut s.docs[i], .Box) } else { s.tell_user(move b) }
+}
+
 /// The question. It stays until it is answered.
 priv fn State.offer(mut s: State) {
     let .Some((r, _)) = s.update.found else { return }
@@ -116,12 +128,12 @@ priv fn State.offer(mut s: State) {
     let (words, does) = if !s.update.here.is_empty() { ("$what ${s.update.here}", Pick { label: "Get it", does: .GetIt }) }
         else if me.me.own { ("$what You have a build of your own (${me.commit}). Replace it?", Pick { label: "Replace it", does: .Renew }) }
         else { (what, Pick { label: "Update", does: .Renew }) }
-    s.tell_user(Box { title: words, picks: [does, Pick { label: "Later", does: .Later }, Pick { label: "What is new", does: .WhatIsNew }] })
+    s.put_question(Box { title: words, picks: [does, Pick { label: "Later", does: .Later }, Pick { label: "What is new", does: .WhatIsNew }] })
 }
 
 priv fn State.ask_to_go(mut s: State) {
     let .Some((r, _)) = s.update.found else { return }
-    s.tell_user(Box { title: "$NAME ${r.version} is ready. It starts with all your tabs and texts.", picks: [Pick { label: "Start it now", does: .Renew }, Pick { label: "Not now", does: .Later }] })
+    s.put_question(Box { title: "$NAME ${r.version} is ready. It starts with all your tabs and texts.", picks: [Pick { label: "Start it now", does: .Renew }, Pick { label: "Not now", does: .Later }] })
 }
 
 /// An answer to one of the two questions.
@@ -135,6 +147,7 @@ fn State.on_update(mut s: State, x: Does) {
         _ if s.update.stage == .Ready => s.go_to_new()
         _ if s.update.stage == .Offered => {
             s.update.stage = .Fetching
+            s.update.asked = true
             s.update.touched = false
             s.update.wish = .Some(.Fetch { release: release.clone(), parcel })
             s.say_in_front("Fetching $NAME ${release.version}")
@@ -172,7 +185,7 @@ fn State.swaps(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.
 }
 
 /// Once a turn, behind the first picture: tells the version of before that this one runs, as soon as all drafts are here too, or some seconds later.
-fn State.stands(mut s: State, now: u64) needs { std.sys.Fs } {
+fn State.stands(mut s: State, now: u64) needs { std.sys.Fs, Slots } {
     let .Some(me) = s.update.app else { return }
     if s.update.since == 0 { s.update.since = now; s.update.due = now + LOOK_AFTER }
     if s.update.told || !(s.past.whole || now > s.update.since + LATEST) { return }

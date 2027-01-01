@@ -333,6 +333,17 @@ Bytes that the packages count, with colors:
 - In a large file nearly all of it is tokens: 4 bytes each, about 8 a line. The text itself comes on top, once.
 - One engine takes 137,136 bytes. All blocks share it.
 
+## How the app replaces itself
+
+What the user sees, and what can go wrong: [docs/updates.md](docs/updates.md). Why it is so:
+
+- **One list, signed as a whole** with Ed25519 under a key of its own purpose. So neither the server of the list nor that of the files has to be trusted, and no part of it can come from another release.
+- **`curl` of the system fetches, `tar` or `ditto` unpacks.** Blood 0.0.28 has HTTPS of its own, and its guide says not to rely on it yet. The same guide says it of `std.crypto`, which checks our signature: a fault there alone is not enough for an attacker, who also has to break HTTPS. They run on a thread of their own, so no frame waits.
+- **The swap is one step of the disk:** two folders change names (`renameat2`, `renamex_np`), or a junction of Windows turns. There is no moment without a whole app.
+- **The old version watches the new one.** It starts it and waits for its word; only a program that still runs can bring itself back. If the watcher dies too, a file beside the app tells the next start.
+- **The word is the first picture, with all drafts read.** A start of the process alone would say nothing about the graphics card.
+- **Nothing of it costs the start:** the app reads only its own memory and looks for one file that is mostly not there. All else comes 3 s after the first picture.
+
 ## What cannot stop the app
 
 A trap ends the whole app, so nothing that comes from outside may cause one. "Any" means tests do it: `*/wrong_tests.blood` and `tools/random`.

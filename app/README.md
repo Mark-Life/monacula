@@ -24,12 +24,13 @@ There is no release yet. [Each run of this job](https://github.com/Mark-Life/mon
 | | First start |
 |---|---|
 | **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, open it. macOS refuses. Then System Settings, Privacy & Security, at the bottom **Open Anyway**, and your password. Once for each version. Control and click does not help any more. Without a browser there may be no question: `gh run download -n downloads -R Mark-Life/monacula` (we have not tried it) |
-| **Windows** 10 or 11. `Monacula-windows-x64.zip` | "Windows protected your PC": **More info**, **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
+| **Windows** 10 or 11. `Monacula-Setup.exe` puts it in the Start menu, for you alone, and it can update itself. `Monacula-windows-x64.zip`: a folder, nothing is installed | "Windows protected your PC": **More info**, **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
 | **Linux**, x86-64, Debian 13, Ubuntu 24.04 or newer. `Monacula-linux-x64.tar.gz` | Nothing asks. `tar xzf`, then `./monacula` in the folder. If a library or the Vulkan driver is missing, it says which, and how to install it |
 
 Windows and Linux need a processor with AVX2, from about 2013 on. An older one gets a message.
 
-- **Quit asks nothing.** Tabs and unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing. Started with a file, only the unsaved ones come back beside it. Files that cannot be read then, for their disk is away, stay in the list until you say "Forget them".
+- **New versions.** Some seconds after the start the app looks for one and asks: **Update** or **Later**. Nothing is installed unasked, and the request has nothing of you in it. [How it works, and the way back](../docs/updates.md).
+- **Quit asks nothing.** Tabs and unsaved texts come back at the next start, with caret and page, also after a crash: then at most the last 5 seconds are missing, and the places. Started with a file, only the unsaved ones come back beside it. Files that cannot be read then, for their disk is away, stay in the list until you say "Forget them".
 - **Tabs.** With one file there is no row of tabs. A dot means not saved, "!" that it waits for an answer. Two files with one name show their folders. Pull a tab to move it; the middle button closes it. To close a window asks once for all its texts.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
 - **Cut deletes only what the clipboard has taken.** On Linux it takes 4 MB at most. Otherwise [the text stays and the status bar says so](../docs/app-cut.png).
@@ -93,6 +94,7 @@ One JSON file, opened in the app. It counts when you save it. If something in it
 | `markdown` | `"source"` | how Markdown files open: also `"page"`. Command and E changes it |
 | `page_width` | `70` | a row of the page ends after about so many letters, 20 to 400; 0: the whole window |
 | `page_font` | `""` | a font of this computer for the page; empty: Verdana, on Linux DejaVu Sans |
+| `updates` | `true` | look for a new version after each start. `false`: only when you ask, in the menu |
 
 Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
 
@@ -131,13 +133,13 @@ The app stays when its last window closes, so the next file is there sooner. Com
 
 ## Linux and Windows
 
-The folder can lie anywhere, and nothing is installed. The app ends with its last window.
+The folder of the archive can lie anywhere, and nothing is installed. The app ends with its last window.
 
 ![The app on Windows, with the dialog to open a file](../docs/app-windows.png)
 
 **Open With.** `monacula --register`, or "Add to Open With" in the list of commands, puts it there for you alone. `--unregister` takes it out. No default changes. On Linux it is an entry among your apps without kinds of files, because a desktop could take the app as the default for a kind that has no other: you find it behind "Other application".
 
-**From the terminal.** On Windows the command is `bin\monacula.exe`, on Linux `monacula` in the folder. A link to it in a folder of your `PATH` works too.
+**From the terminal.** On Windows the command is `bin\monacula.exe`, after the installer `%LOCALAPPDATA%\Programs\Monacula\current\bin\monacula.exe`, on Linux `monacula` in the folder. A link to it in a folder of your `PATH` works too.
 
 ```sh
 git config --global core.editor "monacula --wait"
@@ -157,12 +159,14 @@ sudo sh tools/wgpu.sh --static && sh app/linux/package.sh    # Linux
 bash app/windows/package.sh                                  # Windows
 ```
 
-`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it.
+`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it: [docs/release.md](../docs/release.md#the-app).
 
 | Check | |
 |---|---|
 | `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
 | `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With" |
+| `bash app/update.sh` | builds 9.0.1 and 9.0.2, and updates one to the other over a server on this computer; then a 9.0.3 that does not start, and the way back |
+| `pwsh app/windows/setup.ps1 SETUP` | installs, installs again while it runs, removes |
 | `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
 
 ## How long the start takes
@@ -177,6 +181,6 @@ Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).
 
 ## The name and the icon
 
-`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build.
+`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build. [NEWS.md](NEWS.md) says what is new in each version.
 
 The icon is drawn by `bun app/icon/draw.ts`.

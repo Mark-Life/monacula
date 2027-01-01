@@ -1,0 +1,64 @@
+// Keys, windows and processes of each system, for app/update.ts. The keys go to the window in front.
+import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
+
+const run = (program: string, ...args: string[]) => spawnSync(program, args, { encoding: 'utf8' })
+const nap = (ms: number) => Bun.sleep(ms)
+
+type Hands = {
+  type: (words: string) => void
+  // As `mod+shift+p`, `enter`, `end`.
+  press: (keys: string) => void
+  front: (app: string) => void
+  // The numbers of the processes whose program lies in this folder.
+  processes: (app: string) => number[]
+  picture: (file: string) => void
+}
+
+const split = (keys: string) => { const all = keys.split('+'); return { key: all.at(-1) ?? '', mods: all.slice(0, -1) } }
+
+const linux: Hands = {
+  type: (words) => run('xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', words),
+  press: (keys) => { const { key, mods } = split(keys); run('xdotool', 'key', '--clearmodifiers', [...mods.map((m) => (m === 'mod' ? 'ctrl' : m)), { enter: 'Return', end: 'End' }[key] ?? key].join('+')) },
+  front: (app) => {
+    const ids = processes(app).flatMap((p) => run('xdotool', 'search', '--onlyvisible', '--pid', String(p)).stdout.trim().split('\n'))
+    const named = ids.filter((id) => id && run('xdotool', 'getwindowname', id).stdout.trim())
+    if (named[0]) run('xdotool', 'windowactivate', '--sync', named[0])
+  },
+  processes: (app) => run('pgrep', '-f', `^${app}/lib/`).stdout.trim().split('\n').filter(Boolean).map(Number),
+  picture: (file) => run('ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-video_size', '1440x900', '-i', process.env.DISPLAY ?? '', '-frames:v', '1', file),
+}
+
+const events = (words: string) => run('osascript', '-e', `tell application "System Events" to ${words}`)
+const macos: Hands = {
+  type: (words) => events(`keystroke "${words}"`),
+  press: (keys) => {
+    const { key, mods } = split(keys)
+    const held = mods.length ? ` using {${mods.map((m) => `${m === 'mod' ? 'command' : m} down`).join(', ')}}` : ''
+    const code = { enter: 36, end: 124 }[key]
+    events(code ? `key code ${code}${key === 'end' ? ' using {command down}' : held}` : `keystroke "${key}"${held}`)
+  },
+  front: (app) => { const p = processes(app)[0]; if (p) events(`set frontmost of (first process whose unix id is ${p}) to true`) },
+  processes: (app) => run('pgrep', '-f', `^${app}/Contents/MacOS/`).stdout.trim().split('\n').filter(Boolean).map(Number),
+  picture: (file) => run('screencapture', '-x', file),
+}
+
+const shell = (words: string) => run('powershell', '-NoProfile', '-Command', words)
+const send = (keys: string) => shell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('${keys.replaceAll("'", "''")}')`)
+const windows: Hands = {
+  type: (words) => send(words.replace(/[+^%~(){}[\]]/g, '{$&}')),
+  press: (keys) => { const { key, mods } = split(keys); send(mods.map((m) => ({ mod: '^', shift: '+', alt: '%' })[m] ?? '').join('') + ({ enter: '{ENTER}', end: '{END}' }[key] ?? key)) },
+  front: (app) => { const p = processes(app)[0]; if (p) shell(`Add-Type '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' -Name Top -Namespace Win; [void][Win.Top]::SetForegroundWindow((Get-Process -Id ${p}).MainWindowHandle)`) },
+  processes: (app) => shell(`Get-Process Monacula -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '${join(app, '..')}\\*' } | ForEach-Object { $_.Id }`).stdout.trim().split(/\s+/).filter(Boolean).map(Number),
+  picture: (file) => shell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $s = [Windows.Forms.SystemInformation]::VirtualScreen; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen($s.X, $s.Y, 0, 0, $b.Size); $b.Save('${file}')`),
+}
+
+const hands = process.platform === 'darwin' ? macos : process.platform === 'win32' ? windows : linux
+function processes(app: string) { return hands.processes(app) }
+
+export const type = async (words: string) => { hands.type(words); await nap(150) }
+export const press = async (keys: string) => { hands.press(keys); await nap(200) }
+export const front = async (app: string) => { hands.front(app); await nap(500) }
+export const isRunning = (app: string) => processes(app).length > 0
+export const picture = (file: string) => { hands.picture(file) }
+export const kill = (app: string) => { for (const p of processes(app)) { try { process.kill(p, 'SIGKILL') } catch { /* it has ended */ } } }

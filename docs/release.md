@@ -35,15 +35,53 @@ The README itself keeps `branch: "main"`: its program and its packages are then 
 
 ## The app
 
-[app.yml](../.github/workflows/app.yml) builds the files for macOS, Windows and Linux, unpacks each one, types, saves and compares the bytes. By hand under Actions, or by a push that changes how they are made: then the files stay with the run as "downloads", for 90 days.
+[app.yml](../.github/workflows/app.yml) builds the files for macOS, Windows and Linux, unpacks each one, types, saves, compares the bytes, and updates one version to the next. By hand under Actions, or by a push that changes how they are made: then the files stay with the run as "downloads", for 90 days. Nothing of this section has been done for real yet. What an installed app does with it: [updates.md](updates.md).
 
-The version is in `app/name.blood` and `app/package.blood`. For a release only the owner pushes a tag of its own:
+### Once: the key
+
+Installed apps take new versions of one key only. You make it, on your own computer, and it never leaves that computer but for your password manager.
 
 ```sh
+bun tools/app-release.ts key      # writes the key into ~/.config/monacula-release, and its public half into app/name.blood
+```
+
+1. Put `~/.config/monacula-release/key.pem` into your password manager. **Without it no installed app takes a new version ever again.** Whoever else has it can put any program on the computers of all users.
+2. Commit `app/name.blood` by a pull request. Until then the key there is empty: such an app looks for nothing, and `app/built.sh` refuses to build a release.
+
+### Each time
+
+```sh
+bun tools/app-release.ts version 0.1.0          # for the first one all is there already
+$EDITOR app/NEWS.md                             # what is new; its first line stands in the question of the app
+```
+
+Commit both to `main` by a pull request, and wait until App is green. Then:
+
+```sh
+git switch main && git pull
 git tag -a app-v0.1.0 -m "Monacula, the app, 0.1.0" && git push origin app-v0.1.0
 ```
 
-The job then makes a **draft** with the three files and `SHA256SUMS`. Nobody else sees it until the owner publishes it. This last part has not run yet. The files are not signed.
+The job makes a **draft** with the four files and `SHA256SUMS`. Nobody else sees it. Take them, and sign the list on your computer:
+
+```sh
+gh release download app-v0.1.0 --dir files
+bun tools/app-release.ts make files             # checks the sums, the key and the commit in each program; writes notes.md and latest.json
+```
+
+Now start the app out of `files` on a Mac and on Windows, by hand. Then, in this order:
+
+```sh
+gh release edit app-v0.1.0 --notes-file files/notes.md --draft=false
+```
+
+Open one of the addresses in `latest.json`: the file has to come. Last of all put `latest.json` at `https://monacula.mark-life.com/releases/latest.json`. That is the moment in which all apps see it.
+
+`bun tools/app-release.ts dry FOLDER` does all of it with the "downloads" of any run and a key that it throws away. Each run of app.yml does so too.
+
+### If a release is bad
+
+Put the `latest.json` of before back: no more apps take it. Those that did already need a **newer** number: an app never goes to an older one by itself. Never change the files of a release that is out: their sums are signed.
 
 ## For those who use it
 

@@ -11,6 +11,8 @@
 #include <wchar.h>
 
 enum { SLOT_ROOM = 1024 };
+// What the list of apps of Windows knows of it, for this user.
+#define SLOT_ENTRY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Monacula"
 
 // As the Windows Driver Kit has it in ntifs.h.
 typedef struct {
