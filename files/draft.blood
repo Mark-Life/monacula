@@ -20,7 +20,7 @@ pub struct Header { pub path: Option<str> = .None, pub form: Form = Form {}, pub
 enum Piece { Whole { header: Header, text: Vec<u8> }, Span { base: u64, from: u64, to: u64, bytes: Vec<u8> } }
 
 linear struct Draft {
-    fd: std.os.Fd
+    hold: Hold
     path: str
     key: str
     gen: u64
@@ -35,66 +35,61 @@ linear struct Draft {
 
 fn name_of_draft(dir: str, key: str, gen: u64) -> str { std.path.join_in(std.path.host_flavor(), dir, "$key-$gen$DRAFT") }
 
-fn Draft.start(dir: str, key: str, gen: u64, header: Header, text: [u8]) -> Result<Draft, Trouble> needs { std.sys.Fs } {
-    if folder(dir) is .Err(t) { return .Err(t.clone()) }
+fn Draft.start(dir: str, key: str, gen: u64, header: Header, text: [u8]) -> Result<Draft, Trouble> needs { Drawer } {
+    if Drawer.ready(dir) is .Err(t) { return .Err(t.clone()) }
     for n in gen..gen + 100 {
         let path = name_of_draft(dir, key, n)
-        match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) {
-            .Ok(fd) => {
-                // Without a lock the next start could not know that it is free.
-                if !has_locks(fd) {
-                    std.sys.Fs.close_quiet(move fd)
-                    let _ = try std.sys.Fs.remove(path)
-                    return .Err(.Disk { code: std.os.ENOTSUP })
-                }
-                if !holds(fd, path) { std.sys.Fs.close_quiet(move fd); continue }
-                let d = Draft { fd: move fd, path, key: key.clone(), gen: n, count: 0, size: 0, whole: text.len }
+        match move Drawer.make(path) {
+            .Ok(hold) => {
+                let d = Draft { hold: move hold, path, key: key.clone(), gen: n, count: 0, size: 0, whole: text.len }
                 let ok = try d.begin(dir, header, text)
                 if ok is .Err(e) { d.drop(); return .Err(Trouble.of(e)) }
                 return .Ok(move d)
             }
-            .Err(e) => if e.kind != .Exists { return .Err(Trouble.of(e)) }
+            .Err(t) => if t != .Exists { return .Err(move t) }
         }
     }
     .Err(.Exists)
 }
 
-fn Draft.begin(mut d: Draft, dir: str, header: Header, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_all(d.fd, std.bytes.of_str(MARK))?
+fn Draft.begin(mut d: Draft, dir: str, header: Header, text: [u8]) needs { Drawer } fails { std.sys.IoError } {
+    Drawer.add(d.hold, std.bytes.of_str(MARK))?
     d.put(HEADER, header.bytes(), [])?
     d.put(WHOLE, [], text)?
-    std.sys.Fs.sync(d.fd, .Stable)?
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    Drawer.settle(d.hold, .Some(dir.clone()))?
 }
 
-fn Draft.put(mut d: Draft, kind: u8, a: [u8], b: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    d.size += record(d.fd, d.count, kind, a, b)?
+fn Draft.put(mut d: Draft, kind: u8, a: [u8], b: [u8]) needs { Drawer } fails { std.sys.IoError } {
+    let head = head_of(d.count, kind, a, b)
+    Drawer.add(d.hold, head)?
+    if b.len > 0 { Drawer.add(d.hold, b)? }
+    d.size += head.len() + b.len
     d.count += 1
 }
 
 /// After a failure the end may be half a record, so nothing may follow: only a new draft helps.
-fn Draft.add(mut d: Draft, from: u64, to: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn Draft.add(mut d: Draft, from: u64, to: u64, bytes: [u8]) needs { Drawer } fails { std.sys.IoError } {
     if d.hurt { fail std.sys.io(.Other { code: std.os.EIO }, d.path) }
     d.hurt = true
     let at = std.bytes.Bytes.with_capacity(16)
     at.push_u64_le(from)
     at.push_u64_le(to)
     d.put(SPAN, at.view_of(), bytes)?
-    std.sys.Fs.sync(d.fd, .Stable)?
+    Drawer.settle(d.hold, .None)?
     d.hurt = false
 }
 
 /// Time for a new one with the whole text.
 fn Draft.is_long(d: Draft) -> bool { d.size > d.whole * 2 + 1_048_576 }
 
-fn Draft.close(move d: Draft) needs { std.sys.Fs } {
-    let Draft { fd, .. } = move d
-    std.sys.Fs.close_quiet(move fd)
+fn Draft.close(move d: Draft) needs { Drawer } {
+    let Draft { hold, .. } = move d
+    Drawer.close(move hold)
 }
 
-fn Draft.drop(move d: Draft) needs { std.sys.Fs } {
-    let Draft { fd, path, .. } = move d
-    drop_file(Fresh { fd: move fd, path })
+fn Draft.drop(move d: Draft) needs { Drawer } {
+    let Draft { hold, path, .. } = move d
+    Drawer.drop(move hold, path)
 }
 
 /// Their places are their numbers in the file: add new ones at the end.

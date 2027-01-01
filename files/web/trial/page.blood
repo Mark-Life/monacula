@@ -1,0 +1,112 @@
+/// The side of the page, as small as it can be: texts with their guards, and a keeper by post. All time comes from the page.
+namespace monacula.files.web.trial
+
+pub shareable extern service Page {
+    /// A letter for the worker.
+    fn post(head: [u8], body: [u8]) = "page_post";
+    fn random(mut out: [u8]) = "page_random";
+    /// What a call gives back in words.
+    fn say(words: [u8]) = "page_say";
+}
+
+layer Dice: std.sys.Random needs { Page } { fn bytes(n: u64) -> Vec<u8> { let b = Vec.filled<u8>(n, 0); Page.random(mut b); b } }
+
+struct Doc { text: monacula.text.Text, guard: monacula.files.Guard, unkept: str = "" }
+
+linear struct Trial { keeper: monacula.files.Keeper, docs: Vec<Doc>, elsewhere: u64 = 0, ready: bool = false }
+
+priv fn with(handle: u64, f: |mut Trial| -> ()) {
+    let .Some(t) = std.hot.try_box_take<Trial>(handle) else { return }
+    f(mut t)
+    std.hot.box_put<Trial>(handle, move t)
+}
+
+priv fn Trial.learn(mut t: Trial, now: u64) {
+    for n in t.keeper.news() {
+        match n {
+            .Found(f) => { let text = monacula.text.Text.of(f.text.clone()); let guard = t.keeper.guard_of(f, text); t.docs.push(Doc { text: move text, guard: move guard }) }
+            .Ready => t.ready = true
+            .Elsewhere { count } => t.elsewhere = count
+            .Kept { key, .. } | .NotKept { key, .. } | .Lost { key } => for i in 0..t.docs.len() {
+                if t.docs[i].guard.key != key { continue }
+                t.docs[i].guard.heard(n, now)
+                t.docs[i].unkept = if n is .NotKept { trouble, .. } { trouble.in_browser() } else { "" }
+            }
+            _ => ()
+        }
+    }
+}
+
+@export("page_open")
+pub fn page_open() -> u64 { match move std.hot.try_box_new<Trial>(Trial { keeper: monacula.files.Keeper.by_post(monacula.files.Pace {}), docs: [] }) { .Ok(n) => n, .Err(t) => { let Trial { keeper, .. } = move t; let _ = keeper.finish(); 0 } } }
+
+/// A new, empty text. Its number is the count of those before.
+@export("page_new")
+pub fn page_new(handle: u64) needs { Page } {
+    provide { Dice, std.sys.MemFs, std.sys.Clock.Fixed } {
+        with(handle) { mut t =>
+            let text = monacula.text.Text.new()
+            let guard = t.keeper.guard(monacula.files.Header {}, text)
+            t.docs.push(Doc { text: move text, guard: move guard })
+        }
+    }
+}
+
+@export("page_edit")
+pub fn page_edit(handle: u64, doc: u32, from: u32, to: u32, bytes: [u8], now: u64) {
+    with(handle) { mut t =>
+        let i = doc.to_u64()
+        let e = t.docs[i].text.edit(monacula.text.Range { from: from.to_u64(), to: to.to_u64() }, bytes)
+        t.docs[i].guard.changed(e.change, now)
+    }
+}
+
+priv fn keep(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool) { k.keep(mut d.guard, d.text, now, all) }
+
+/// Sends what it is time for. `all`: whatever the time is.
+@export("page_keep")
+pub fn page_keep(handle: u64, now: u64, all: u32) needs { Page } {
+    with(handle) { mut t =>
+        for i in 0..t.docs.len() { keep(mut t.docs[i], t.keeper, now, all == 1) }
+        loop { let .Some(l) = t.keeper.letter() else { break }; Page.post(l.head, l.body) }
+        t.learn(now)
+    }
+}
+
+/// When it wants to be asked again. 0: not before the next change.
+@export("page_due")
+pub fn page_due(handle: u64) -> u64 {
+    let at: u64 = 0
+    with(handle) { mut t => for d in t.docs { if d.guard.due() is .Some(x) { at = if at == 0 { x } else { std.num.min(at, x) } } } }
+    at
+}
+
+@export("page_heard")
+pub fn page_heard(handle: u64, head: [u8], body: [u8], now: u64) { with(handle) { mut t => let _ = t.keeper.heard(head, body); t.learn(now) } }
+
+/// The worker is gone.
+@export("page_unheard")
+pub fn page_unheard(handle: u64, now: u64) { with(handle) { mut t => t.keeper.unheard(); t.learn(now) } }
+
+/// The user throws a text away.
+@export("page_drop")
+pub fn page_drop(handle: u64, doc: u32) { with(handle) { mut t => if (try t.docs.remove(doc.to_u64())) is .Ok(d) { let Doc { guard, .. } = move d; t.keeper.drop(move guard) } } }
+
+/// A line for each: how many texts, are all drafts of before there, is something typed not kept yet, how many are open in other tabs, and why nothing is kept.
+@export("page_state")
+pub fn page_state(handle: u64) needs { Page } {
+    with(handle) { mut t =>
+        let why = ""
+        for d in t.docs { if why.is_empty() { why = d.unkept.clone() } }
+        Page.say(std.bytes.of_str("${t.docs.len()}\n${t.ready}\n${t.docs.any({ d => d.guard.is_open() })}\n${t.elsewhere}\n$why"))
+    }
+}
+
+@export("page_text")
+pub fn page_text(handle: u64, doc: u32) needs { Page } {
+    with(handle) { mut t =>
+        let b: Vec<u8> = []
+        t.docs[doc.to_u64()].text.read(monacula.text.Range { from: 0, to: t.docs[doc.to_u64()].text.len() }, mut b)
+        Page.say(b)
+    }
+}

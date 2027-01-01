@@ -1,0 +1,47 @@
+/// A `Keeper` without threads: what it has to tell goes out as letters, and what it hears comes in as letters. See `post.blood`.
+namespace monacula.files
+
+/// What a keeper by post remembers. `sent`: letters without an answer, by the keys of their drafts.
+/// `known`: the drafts that the app has. `dropped`: those that it has dropped.
+struct Bag { sent: Vec<str> = [], known: Set<str> = Set.new(), dropped: Set<str> = Set.new() }
+
+/// For a program that may not wait and has no threads, as a page in a browser. Each turn send what `letter` gives to a `Desk`, and give its
+/// answers to `heard`. Files are not saved this way yet: the answer is `NotSaved` with `Denied`, and the text stays in its draft.
+pub fn Keeper.by_post(pace: Pace) -> Keeper {
+    let (job_line, save_line) = (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Save>())
+    let (jobs, saves) = (job_line.sink(), save_line.sink())
+    Keeper { pace, jobs: move jobs, saves: move saves, news: std.sync.Shared.new_mutex<Vec<News>>([]), ends: .Post { jobs: move job_line, saves: move save_line }, bag: Bag {} }
+}
+
+/// The next one to send. None: there is none, or this keeper has threads.
+pub fn Keeper.letter(mut k: Keeper) -> Option<Letter> {
+    let .Post { jobs, saves } = k.ends else { return .None }
+    while saves.try_recv() is .Ok(s) { tell(k.news, .NotSaved { key: s.key.clone(), trouble: .Denied }) }
+    let .Ok(j) = jobs.try_recv() else { return .None }
+    match j {
+        .Keep { key, .. } => { k.bag.sent.push(key.clone()); let _ = k.bag.known.insert(key.clone()) }
+        .Drop { key, .. } => { let _ = k.bag.dropped.insert(key.clone()) }
+    }
+    .Some(j.letter())
+}
+
+/// An answer: `Keeper.news` gives it to the app. False: it is no letter of ours.
+pub fn Keeper.heard(mut k: Keeper, head: [u8], body: [u8]) -> bool {
+    let .Some(n) = News.of(head, body) else { return false }
+    match n {
+        .Kept { key, .. } | .NotKept { key, .. } => for i in 0..k.bag.sent.len() { if k.bag.sent[i] == key { let _ = try k.bag.sent.remove(i); break } }
+        // After another start of the other side the drafts of this app turn up again.
+        .Found(f) => {
+            if k.bag.dropped.contains(f.key) { let _ = k.jobs.send(.Drop { key: f.key.clone(), rev: std.u64.MAX }) }
+            if !k.bag.known.insert(f.key.clone()) { return true }
+        }
+        _ => ()
+    }
+    tell(k.news, n)
+    true
+}
+
+/// The other side is gone: nothing that is under way will be answered.
+pub fn Keeper.unheard(mut k: Keeper) {
+    for key in std.mem.take(mut k.bag.sent) { tell(k.news, .NotKept { key: key.clone(), trouble: .Disk { code: 0 } }) }
+}

@@ -70,6 +70,7 @@ chat ──> window, diff-view, rich, markdown     (add-on: answers of a model a
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
+| `files/web` | `monacula.files.web` | `files`; TypeScript in the worker and the page | `ui`, being a member of the workspace, or used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `bench/compare/own`, `tools/random` | `monacula.bench`, `.bench.times`, `.compare`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -1006,10 +1007,33 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 - Paths are kept whole, so a draft finds its file from any folder.
 - A lock on the draft says that its process lives. So a second Monacula leaves it alone, and a kill sets it free.
 - A draft goes only after a save that the disk has confirmed, or by `drop`. If it has later text than the save, it stays.
+- When a draft cannot be kept, the next try copies the whole text again. So each one waits twice as long as the one before, 32 s at most. A change is tried after the usual time.
 - A draft cut off in the middle gives all up to its last whole change. One that cannot be read, or that a newer Monacula has written in a way we do not know, stays there, and the app is told.
 - The folder is open only to its user. The drafts are not encrypted.
 
-**What is left**
+### Drafts in a browser
+
+A page may not wait for a disk, and has no threads that share memory. So the cut is where the threads of the desktop have theirs: `Job` goes to the one that keeps drafts, `News` comes back. In a browser both go as bytes (`post.blood`) between the page and a worker, each with its own program.
+
+```
+desktop   Guard ─> Keeper.start   ── Job, News in memory ──> thread: Shelf ─> Drawer.Disk ─> files
+browser   Guard ─> Keeper.by_post ── Job, News as bytes  ──> worker: Shelf ─> Pages       ─> private store of the site
+```
+
+- **The rules are written once.** When to write is in `Guard`, which draft counts and when one goes is in `Shelf`, the records are in `draft.blood`. `Drawer` is the little that `Shelf` asks of a place: names, make, take, read, add, flush, drop.
+- **The worker opens first, then calls.** In the private store a file is opened with a wait, but read and written without one. So `worker.ts` asks the program which file the next job makes (`Desk.wants`), opens it, and the program runs without a break.
+- **The lock** is the open file itself: a browser gives it to one holder, and a kill frees it. A tab that goes away holds it a moment longer, so the next one tries for 1.5 s before it says "in another tab". Letters do not wait for that.
+- **A draft that goes is emptied first.** In a browser a file has to be closed before its name can go, and in between another tab can open it. So that tab finds no text, and nobody gets a text that has an owner.
+- **Each time a tab is shown,** it looks for drafts that have become free, and counts those in other tabs.
+- **A deleted file takes writes without an error,** at least in Chromium. So after each write, and each 10 s, the worker looks if the name is still there. If not: `News.Lost`, and the guard writes the whole text again. Chromium never comes back from closing such a file, so before each close the worker looks too.
+- **A worker that dies, or gives no answer for 10 s,** is started again. The time doubles with each one that was silent, for a disk can just be slow. What was under way is `NotKept`. The drafts that the app has already are not told twice.
+- **A page that goes away** writes at once when it is hidden, and lets go of its drafts when it is left. Coming back to it loads it anew, for another tab may have its drafts by then.
+- All time comes from the page: `std.perf.now_ns` is 0 as WebAssembly.
+- **Files are not saved yet:** `Keeper.save` answers `NotSaved` there, and the text stays in its draft.
+
+What a user can count on: [docs/browser.md](docs/browser.md).
+
+### What is left
 
 - **Programs that take no lock,** which is most of them. Beside the file: a change between the last look and the rename is lost. That is the time of two calls to the system. In place: a change while we write and flush the file is lost or mixed with ours.
 - **A disk that hangs.** No news comes from a save on it, and later saves of the same file wait. `finish` waits for it, and `Ready` at the start can come late or never. If the folder of the drafts is on it, no draft is written: `Guard.is_open` stays true, and `Guard.waited` tells for how long.
@@ -1284,6 +1308,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `files`: a program that saves, killed at a random moment, 1,000 times each way on the EPYC, 100 on the M4 | Beside: no file broken. In place: 160 and 17 files broken right after the kill, all whole again at the next start |
 | `files`: two processes that save one file at the same time, in place and beside: 200 pairs each way on the EPYC, 60 on the M4; and 2,000 and 600 lines added each way, each after a look | no file mixed, no line lost. Without the lock: 10 of 40 files mixed in place, 193 of 400 lines lost in place, 10 beside |
 | `files`: a program that types, killed at a random moment, 200 times on the EPYC, 40 on the M4 | The oldest lost change was at most 4.0 s old, in the middle 0.9 s; M4 3.8 s and 0.7 s |
+| `files`: the same random typing with a cut of the power for both places of drafts, the disk and a model of the browser's store | in each run of the tests: the kept text comes back |
+| `files/web/check.ts`: two tabs in each order, closed, frozen, left and crashed tabs, a dead and a hanging worker, cut drafts, deleted, full and refused stores, a private window, and a browser killed while typing | EPYC, 2 Jan 2027: all right in Chromium 161 (61 steps), Firefox 162 and WebKit 27.2 (57 each), with a disk that was really full. 15 kills each: the oldest lost change was at most 3.9 s old. WebKit, 144 kills, three at a time on a busy machine: 4.8 s |
 | `files`: 300 saves each way on a disk of 1.6 MB, Linux | 5 and 54 had no room: the old file was whole each time |
 | `files`: 17 steps taken out one by one, such as a flush or the lock, by hand | 16 fail a test. The other is a flush in the middle of a save in place: a disk may say only then that it is full |
 | VS Code theme files, the same | 8 in each run of the tests: a theme, nothing or an error, never a trap |

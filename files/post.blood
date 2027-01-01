@@ -1,0 +1,131 @@
+/// The drafts behind a wall: in a browser the page may not wait for a disk, so a worker keeps them, and both have a program of
+/// their own. What goes between them is what goes between the threads of an app, `Job` and `News`, as bytes.
+namespace monacula.files
+
+/// `body` is the text, for it can be large, `head` all else. Both sides are of one build, so nothing here has a number of its version.
+@derive(Eq)
+pub struct Letter { pub head: Vec<u8>, pub body: Vec<u8> }
+
+fn Job.letter(move j: Job) -> Letter {
+    let b = std.bytes.Bytes.new()
+    match move j {
+        .Keep { key, rev, piece: .Whole { header, text } } => { b.push_byte(0); put_str(mut b, key); b.push_u64_le(rev); b.push_bytes(header.bytes()); Letter { head: b.into_vec(), body: move text } }
+        .Keep { key, rev, piece: .Span { base, from, to, bytes } } => {
+            b.push_byte(1)
+            put_str(mut b, key)
+            for n in [rev, base, from, to] { b.push_u64_le(n) }
+            Letter { head: b.into_vec(), body: move bytes }
+        }
+        .Drop { key, rev } => { b.push_byte(2); put_str(mut b, key); b.push_u64_le(rev); Letter { head: b.into_vec(), body: [] } }
+    }
+}
+
+fn Job.of(head: [u8], body: [u8]) -> Option<Job> {
+    let r = std.bytes.Reader.new(head)
+    let (kind, key, rev) = (r.u8()?, get_str(mut r)?, r.u64_le()?)
+    match kind {
+        0 => .Some(.Keep { key, rev, piece: .Whole { header: Header.of(r.take(r.remaining())?)?, text: body.to_vec() } })
+        1 => .Some(.Keep { key, rev, piece: .Span { base: r.u64_le()?, from: r.u64_le()?, to: r.u64_le()?, bytes: body.to_vec() } })
+        2 => .Some(.Drop { key, rev })
+        _ => .None
+    }
+}
+
+/// Their places are their numbers in a letter. All others go as `Disk`.
+const TROUBLES: [Trouble; 6] = [.Missing, .Denied, .Full, .Exists, .BadName, .Open]
+
+/// None: news of files, which no letter brings yet.
+fn News.letter(move n: News) -> Option<Letter> {
+    let b = std.bytes.Bytes.new()
+    match move n {
+        .Found(f) => {
+            b.push_byte(0)
+            put_str(mut b, f.key)
+            b.push_u64_le(std.num.max(f.written, 0).to_u64())
+            b.push_byte(if f.hurt { 1 } else { 0 })
+            b.push_bytes(f.header.bytes())
+            return .Some(Letter { head: b.into_vec(), body: f.text })
+        }
+        .Broken { path } => { b.push_byte(1); put_str(mut b, path) }
+        .Ready => b.push_byte(2)
+        .Kept { key, rev, long } => { b.push_byte(3); put_str(mut b, key); b.push_u64_le(rev); b.push_byte(if long { 1 } else { 0 }) }
+        .NotKept { key, trouble } => {
+            b.push_byte(4)
+            put_str(mut b, key)
+            let (at, code) = (TROUBLES.len, match trouble { .Disk { code } => code, _ => 0 })
+            for i in 0..TROUBLES.len { if TROUBLES[i] == trouble { at = i } }
+            b.push_byte(at.to_u8())
+            b.push_u32_le(std.num.max(code, 0).to_u32())
+        }
+        .Lost { key } => { b.push_byte(5); put_str(mut b, key) }
+        .Elsewhere { count } => { b.push_byte(6); b.push_u64_le(count) }
+        .Mended(_) | .Saved { .. } | .NotSaved { .. } => return .None
+    }
+    .Some(Letter { head: b.into_vec(), body: [] })
+}
+
+fn News.of(head: [u8], body: [u8]) -> Option<News> {
+    let r = std.bytes.Reader.new(head)
+    match r.u8()? {
+        0 => {
+            let (key, written, hurt) = (get_str(mut r)?, r.u64_le()?.to_i64(), r.u8()? == 1)
+            .Some(.Found(Found { key, written, hurt, header: Header.of(r.take(r.remaining())?)?, text: body.to_vec() }))
+        }
+        1 => .Some(.Broken { path: get_str(mut r)? })
+        2 => .Some(.Ready)
+        3 => .Some(.Kept { key: get_str(mut r)?, rev: r.u64_le()?, long: r.u8()? == 1 })
+        4 => {
+            let (key, at, code) = (get_str(mut r)?, r.u8()?.to_u64(), r.u32_le()?.to_i32())
+            .Some(.NotKept { key, trouble: if at < TROUBLES.len { TROUBLES[at].clone() } else { .Disk { code } } })
+        }
+        5 => .Some(.Lost { key: get_str(mut r)? })
+        6 => .Some(.Elsewhere { count: r.u64_le()? })
+        _ => .None
+    }
+}
+
+/// The side with the drafts. Its `Drawer` may not wait either: what has to be opened first, `wants` says.
+pub linear struct Desk { shelf: Shelf }
+
+/// `dir`: in front of the name of each draft. Opens nothing.
+pub fn Desk.new(dir: str) -> Desk { Desk { shelf: Shelf.new(dir) } }
+
+/// Lets go of all drafts. They stay.
+pub fn Desk.close(move d: Desk) needs { Drawer } {
+    let Desk { shelf } = move d
+    shelf.close()
+}
+
+/// The drafts that nobody holds, and `Ready`. May be asked again: then only what has become free since.
+pub fn Desk.find(mut d: Desk) -> Vec<Letter> needs { Drawer } {
+    let out: Vec<Letter> = []
+    for n in d.shelf.recover() {
+        if n is .Found(f) && f.header.path is .None && f.text.is_empty() { d.shelf.drop(f.key); continue }
+        if n.clone().letter() is .Some(l) { out.push(move l) }
+    }
+    if News.Ready.letter() is .Some(l) { out.push(move l) }
+    out
+}
+
+/// The name of the draft that `do` makes for this letter, if it makes one. `turn`: so many names before it are taken.
+pub fn Desk.wants(d: Desk, head: [u8], turn: u64) -> Option<str> {
+    let Option.Some(.Keep { key, piece: .Whole { .. }, .. }) = Job.of(head, []) else { return .None }
+    .Some(name_of_draft(d.shelf.dir, key, d.shelf.next_gen(key) + turn))
+}
+
+/// Does what the letter says. The answer goes to `Keeper.heard`. None: there is none, or it was no letter of ours.
+pub fn Desk.do(mut d: Desk, head: [u8], body: [u8]) -> Option<Letter> needs { Drawer } {
+    let n = d.shelf.do(Job.of(head, body)?)?
+    n.letter()
+}
+
+/// Somebody has deleted this draft while we held it.
+pub fn Desk.lost(mut d: Desk, path: str) -> Option<Letter> needs { Drawer } {
+    let key = ""
+    for x in d.shelf.drafts.view_linear() { if x.path == path { key = x.key.clone() } }
+    if move d.shelf.take(key) is .Some(x) { x.close() } else { return .None }
+    News.Lost { key }.letter()
+}
+
+/// So many drafts are open in other tabs.
+pub fn elsewhere(count: u64) -> Option<Letter> { News.Elsewhere { count }.letter() }
