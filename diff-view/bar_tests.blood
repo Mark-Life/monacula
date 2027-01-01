@@ -1,0 +1,63 @@
+/// The bar of a narrow view.
+namespace monacula.diff_view.bar
+
+const OLD: str = monacula.diff_view.tests.OLD
+const NEW: str = monacula.diff_view.tests.NEW
+
+fn narrow(h: f32) -> monacula.diff_view.Review {
+    let r = monacula.diff_view.writes.editing(.One)
+    r.buttons = true
+    r.apply(.Size(ui.Size { w: 390.0, h }))
+    r
+}
+fn old_text(r: monacula.diff_view.Review) -> str { monacula.diff_view.writes.old_text(r, 0) }
+fn new_text(r: monacula.diff_view.Review) -> str { monacula.diff_view.writes.new_text(r, 0) }
+
+/// A finger on a button.
+priv fn tap(mut r: monacula.diff_view.Review, act: monacula.diff_view.Act) -> monacula.diff_view.Reply {
+    for k in r.knobs() { if k.act == act { return r.on(monacula.diff_view.tests.down(k.at.x + k.at.w / 2.0, k.at.y + k.at.h / 2.0), 1) } }
+    monacula.diff_view.Reply {}
+}
+
+test "a narrow view has its buttons below the code and none over it" {
+    let r = narrow(360.0)
+    assert r.chips(r.lines(0.0)).is_empty() && r.size.h == 316.0 && r.knobs().len() == 5
+    let end: f32 = 0.0
+    for k in r.knobs() { assert k.at.y == r.size.h && k.at.h >= 44.0 && k.at.w >= 44.0 && k.at.x - end < 0.01; end = k.at.x + k.at.w }
+    assert end - 390.0 < 0.01 && 390.0 - end < 0.01
+    r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+    assert r.knobs().is_empty() && r.size.h == 360.0 && r.chips(r.lines(0.0)).len() > 0
+}
+
+test "the bar goes through all changes, and back" {
+    let r = narrow(600.0)
+    assert tap(mut r, .Accept).decisions.len() == 1 && tap(mut r, .Reject).decisions.len() == 1
+    assert old_text(r) == new_text(r) && r.aim() is .None && r.writes_in() is .None
+    assert tap(mut r, .Accept).decisions.is_empty()
+    let _ = tap(mut r, .Undo)
+    let _ = tap(mut r, .Undo)
+    assert old_text(r) == OLD && new_text(r) == NEW
+}
+
+test "what is not on screen is not touched" {
+    let r = narrow(144.0)
+    let _ = tap(mut r, .NextChange)
+    let first = r.aim()
+    assert first is .Some(_) && first == r.here_rows()
+    r.apply(.Scroll { dx: 0.0, dy: 1000.0 })
+    assert r.aim() is .Some(_) && r.aim() != first
+    assert tap(mut r, .Reject).decisions.len() == 1 && r.sheet(0).diff().blocks().len() == 1
+}
+
+test "with the caret in a change the bar means that one, and selected lines go alone" {
+    let r = narrow(600.0)
+    let l = r.sheet(0).code(.New).text().line(4)
+    assert r.edit_at(0, l.from, l.from)
+    let .Some(a) = r.aim() else { assert false; return }
+    let d = r.sheet(0).diff()
+    assert d.change_at(d.row_of_new(4)) == .Some(a.1)
+    assert r.edit_at(0, l.from, l.next)
+    let x = tap(mut r, .Reject)
+    assert x.decisions.len() == 1 && x.decisions[0].change.new_len == 1 && x.decisions[0].change.old_len == 0
+    assert r.writes_in() == .Some(0)
+}

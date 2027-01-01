@@ -3,6 +3,7 @@
 import { resolve } from 'node:path'
 import { colors, mouse, oldKeys, onlyChromium, screen, typing } from './check/code.ts'
 import { changes, chat, field, framed, markdown, touch, without } from './check/parts.ts'
+import { phone } from './check/finger.ts'
 import { hints, leave, written } from './check/people.ts'
 import { launch, score, want, wait, type Hands, type Kind } from './check/rig.ts'
 
@@ -51,6 +52,7 @@ try {
   want('errors in the page', '', h.errors.join('\n'))
   await h.close()
   await touch(browser, url, kind)
+  await phone(browser, url, kind)
   await framed(browser, url)
   await without(browser, url)
   await hints(browser, url)

@@ -21,11 +21,14 @@ enum Spot {
     Head { file: u64 }
     /// A button at a change.
     Chip(Chip)
+    /// A button of the bar below.
+    Knob(Act)
     /// `x` counts from the start of the text, `k` is the row on screen of a wrapped line.
     Row { at: Shown, side: Side, number: bool, x: f32, k: u64 }
 }
 
 fn Review.spot(r: Review, x: f32, y: f32) -> Spot {
+    for k in r.knobs() { if y >= k.at.y && y < k.at.y + k.at.h && x >= k.at.x && x < k.at.x + k.at.w { return .Knob(k.act) } }
     if y < 0.0 || y >= r.size.h || x < 0.0 || x >= r.size.w { return .Nothing }
     let high = r.head().to_f32()
     let hit = Spot.Nothing
@@ -71,7 +74,9 @@ pub fn Review.apply(mut r: Review, e: monacula.view.Event) {
     match e {
         .Size(s) => {
             let m = r.first_line()
-            r.size = ui.Size { w: if s.w > 0.0 && s.w < 1.0e6 { s.w } else { 0.0 }, h: if s.h > 0.0 && s.h < 1.0e6 { s.h } else { 0.0 } }
+            let (w, h) = (if s.w > 0.0 && s.w < 1.0e6 { s.w } else { 0.0 }, if s.h > 0.0 && s.h < 1.0e6 { s.h } else { 0.0 })
+            r.bar = std.num.min(r.bar_for(w), h)
+            r.size = ui.Size { w, h: h - r.bar }
             let _ = r.fit()
             r.back_to(m, false)
         }
@@ -127,6 +132,7 @@ priv fn Review.press(mut r: Review, x: f32, y: f32, clicks: u32, extend: bool) {
     r.drag.on = false
     match r.spot(x, y) {
         .Nothing | .Chip(_) => ()
+        .Knob(act) => r.run(act)
         .Head { file } => r.open_file(file, !r.sheets[file].open)
         .Row { at, side, number, x: right, k } => {
             if at.note { return }
