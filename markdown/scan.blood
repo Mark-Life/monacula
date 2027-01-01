@@ -1,0 +1,220 @@
+/// The small parts of Markdown that are found by reading on from one sign: HTML, addresses, names of links.
+/// Each gives the byte behind it, or 0 when it is none: nothing of it can end at byte 0.
+namespace monacula.markdown
+
+/// Tags that start a block of HTML wherever they stand.
+priv const BLOCKS: str = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+priv const WORDS: [str; 4] = ["script", "pre", "style", "textarea"]
+
+priv fn low(c: u8) -> u8 { std.text.ascii_lower(c) }
+fn is_space(c: u8) -> bool { is_blank(c) || c == '\n' || c == '\r' }
+priv fn is_name(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '-' }
+priv fn past_spaces(b: [u8], at: u64) -> u64 { let i = at; while i < b.len && is_space(b[i]) { i += 1 }; i }
+
+/// `s` in any case at `at`.
+fn has(b: [u8], at: u64, s: [u8]) -> bool {
+    if at + s.len > b.len { return false }
+    for i in 0..s.len { if low(b[at + i]) != s[i] { return false } }
+    true
+}
+
+priv fn behind(b: [u8], from: u64, s: [u8]) -> u64 { let k = std.bytes.find(b, std.num.min(from, b.len), b.len, s); if k < b.len { k + s.len } else { 0 } }
+
+/// Which of the seven kinds of CommonMark starts here, or 0. `inside`: in a paragraph, where the last kind cannot start.
+fn html_start(b: [u8], at: u64, inside: bool) -> u64 {
+    let i = at + 1
+    if i >= b.len { return 0 }
+    for w in WORDS { let n = w.len(); if has(b, i, std.bytes.of_str(w)) && (i + n >= b.len || is_blank(b[i + n]) || b[i + n] == '>') { return 1 } }
+    if has(b, i, b"!--") { return 2 }
+    if b[i] == '?' { return 3 }
+    if has(b, i, b"![cdata[") { return 5 }
+    if b[i] == '!' && i + 1 < b.len && std.text.is_ascii_alpha(b[i + 1]) { return 4 }
+    let from = if b[i] == '/' { i + 1 } else { i }
+    let end = from
+    while end < b.len && end < from + 12 && std.text.is_ascii_alnum(b[end]) { end += 1 }
+    if end > from && (end >= b.len || is_blank(b[end]) || b[end] == '>' || (b[end] == '/' && end + 1 < b.len && b[end + 1] == '>')) {
+        let name = Vec.with_capacity<u8>(end - from + 2)
+        name.push(' ')
+        for k in from..end { name.push(low(b[k])) }
+        name.push(' ')
+        if std.bytes.find(std.bytes.of_str(BLOCKS), 0, BLOCKS.len(), name) < BLOCKS.len() { return 6 }
+    }
+    let end = if inside { 0 } else { tag(b, at) }
+    if end > 0 && past_blanks(b, end) == b.len { 7 } else { 0 }
+}
+
+priv fn past_blanks(b: [u8], at: u64) -> u64 { let i = at; while i < b.len && is_blank(b[i]) { i += 1 }; i }
+
+/// Does a block of this kind end in the line? The last two end at a blank line.
+fn html_ends(kind: u64, b: [u8], from: u64) -> bool {
+    match kind {
+        1 => {
+            let i = from
+            loop {
+                i = std.bytes.find(b, i, b.len, b"</")
+                if i >= b.len { return false }
+                for w in WORDS { if has(b, i + 2, std.bytes.of_str(w)) && i + 2 + w.len() < b.len && b[i + 2 + w.len()] == '>' { return true } }
+                i += 2
+            }
+            false
+        }
+        2 => behind(b, from, b"-->") > 0
+        3 => behind(b, from, b"?>") > 0
+        4 => behind(b, from, b">") > 0
+        5 => behind(b, from, b"]]>") > 0
+        _ => false
+    }
+}
+
+/// The end of an opening or closing tag.
+fn tag(b: [u8], at: u64) -> u64 {
+    let i = at + 1
+    let close = i < b.len && b[i] == '/'
+    if close { i += 1 }
+    if i >= b.len || !std.text.is_ascii_alpha(b[i]) { return 0 }
+    while i < b.len && is_name(b[i]) { i += 1 }
+    loop {
+        let gap = past_spaces(b, i)
+        if gap >= b.len { return 0 }
+        if b[gap] == '>' { return gap + 1 }
+        if close { return 0 }
+        if b[gap] == '/' { return if gap + 1 < b.len && b[gap + 1] == '>' { gap + 2 } else { 0 } }
+        if gap == i || !(std.text.is_ascii_alpha(b[gap]) || b[gap] == '_' || b[gap] == ':') { return 0 }
+        i = gap
+        while i < b.len && (is_name(b[i]) || b[i] == '_' || b[i] == ':' || b[i] == '.') { i += 1 }
+        let eq = past_spaces(b, i)
+        if eq >= b.len || b[eq] != '=' { continue }
+        i = past_spaces(b, eq + 1)
+        if i >= b.len { return 0 }
+        if b[i] == '"' || b[i] == '\'' {
+            i = std.bytes.find_byte(b, i + 1, b.len, b[i]) + 1
+            if i > b.len { return 0 }
+            continue
+        }
+        let from = i
+        while i < b.len && !is_space(b[i]) && !(b[i] is '"' | '\'' | '=' | '<' | '>' | '`') { i += 1 }
+        if i == from { return 0 }
+    }
+    0
+}
+
+/// `<https://...>` or `<name@host>`.
+fn address(b: [u8], at: u64) -> u64 {
+    let (from, i) = (at + 1, at + 1)
+    while i < b.len && (std.text.is_ascii_alnum(b[i]) || b[i] is '+' | '.' | '-') { i += 1 }
+    if i < b.len && b[i] == ':' && i >= from + 2 && i <= from + 32 && std.text.is_ascii_alpha(b[from]) {
+        while i < b.len && b[i] > ' ' && b[i] != 0x7Fu8 && b[i] != '<' && b[i] != '>' { i += 1 }
+        return if i < b.len && b[i] == '>' { i + 1 } else { 0 }
+    }
+    while i < b.len && (std.text.is_ascii_alnum(b[i]) || b[i] is '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~' | '-') { i += 1 }
+    if i == from || i >= b.len || b[i] != '@' { return 0 }
+    loop {
+        let start = i + 1
+        i = start
+        while i < b.len && is_name(b[i]) { i += 1 }
+        if i == start || i > start + 63 || i >= b.len || b[start] == '-' || b[i - 1] == '-' { return 0 }
+        if b[i] == '>' { return i + 1 }
+        if b[i] != '.' { return 0 }
+    }
+    0
+}
+
+/// An address that is written down without signs around it: `https://...` or `www....`.
+fn bare(b: [u8], at: u64) -> u64 {
+    if at > 0 && !(is_space(b[at - 1]) || b[at - 1] is '*' | '_' | '~' | '(' || (b[at] | 32) == 'h' && b[at - 1] is '"' | '\'' | '<') { return 0 }
+    let host = if has(b, at, b"https://") { at + 8 } else if has(b, at, b"http://") { at + 7 } else if has(b, at, b"www.") { at + 4 } else { return 0 }
+    if host >= b.len || !(std.text.is_ascii_alnum(b[host]) || b[host] >= 0x80u8) { return 0 }
+    let (i, opens) = (host, 0u64)
+    while i < b.len && !is_space(b[i]) && b[i] != '<' { if b[i] == '(' { opens += 1 }; i += 1 }
+    let shuts: u64 = 0
+    for k in host..i { if b[k] == ')' { shuts += 1 } }
+    while i > host {
+        let c = b[i - 1]
+        if c == ')' && shuts > opens { shuts -= 1 } else if !(c is '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"') { break }
+        i -= 1
+    }
+    i
+}
+
+/// An address and its title in brackets, from the `(` on.
+fn target(b: [u8], at: u64) -> u64 {
+    let i = past_spaces(b, at + 1)
+    if i >= b.len { return 0 }
+    if b[i] == ')' { return i + 1 }
+    let end = place(b, i)
+    if end == 0 { return 0 }
+    let gap = past_spaces(b, end)
+    if gap < b.len && b[gap] == ')' { return gap + 1 }
+    let close = if gap > end { title(b, gap) } else { 0 }
+    if close == 0 { return 0 }
+    let last = past_spaces(b, close)
+    if last < b.len && b[last] == ')' { last + 1 } else { 0 }
+}
+
+/// The address of a link: in `<...>`, or up to the next space, with pairs of brackets in it.
+priv fn place(b: [u8], at: u64) -> u64 {
+    let (i, deep) = (at, 0u64)
+    if b[at] == '<' {
+        i += 1
+        while i < b.len && b[i] != '>' { if b[i] == '<' || b[i] == '\n' { return 0 }; i += if b[i] == '\\' { 2 } else { 1 } }
+        return if i < b.len { i + 1 } else { 0 }
+    }
+    while i < b.len && b[i] > ' ' && b[i] != 0x7Fu8 {
+        if b[i] == '\\' && i + 1 < b.len && is_sign(b[i + 1]) { i += 2; continue }
+        if b[i] == '(' { deep += 1; if deep > 32 { return 0 } } else if b[i] == ')' { if deep == 0 { break }; deep -= 1 }
+        i += 1
+    }
+    if i == at || deep > 0 { 0 } else { i }
+}
+
+/// Words in quotes or brackets, without a blank line.
+priv fn title(b: [u8], at: u64) -> u64 {
+    if at >= b.len || !(b[at] is '"' | '\'' | '(') { return 0 }
+    let close = if b[at] == '(' { ')' } else { b[at] }
+    let i = at + 1
+    while i < b.len && b[i] != close { if b[i] == '(' && close == ')' { return 0 }; i += if b[i] == '\\' { 2 } else { 1 } }
+    if i < b.len { i + 1 } else { 0 }
+}
+
+/// Signs of ASCII: only these can stand behind a `\`.
+fn is_sign(c: u8) -> bool { (c > ' ' && c < '0') || (c > '9' && c < 'A') || (c > 'Z' && c < 'a') || (c > 'z' && c < 0x7Fu8) }
+
+/// The end of `[name]`. A name has at most 999 bytes and no `[`.
+fn name_end(b: [u8], at: u64) -> u64 {
+    let (i, some) = (at + 1, false)
+    while i < b.len && i < at + 1000 && b[i] != ']' {
+        if b[i] == '[' { return 0 }
+        if !is_space(b[i]) { some = true }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    if some && i < b.len && b[i] == ']' { i + 1 } else { 0 }
+}
+
+/// A number for a name: upper and lower case are one, and so is any row of blanks.
+@overflow(wrap)
+fn name_key(name: [u8]) -> u64 {
+    let s = std.text.from_utf8_lossy(name)
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    let gap = true
+    for c in s.chars() {
+        let u: u32 = std.text.fold_char(c)
+        if u == 32 || u == 9 || u == 10 { gap = true; continue }
+        if gap { h = (h ^ 32) * 0x100_0000_01B3; gap = false }
+        h = (h ^ u.to_u64()) * 0x100_0000_01B3
+    }
+    h
+}
+
+/// `[name]: address "title"` in one line: the number of the name.
+fn definition(b: [u8], at: u64) -> Option<u64> {
+    if at >= b.len || b[at] != '[' { return .None }
+    let close = name_end(b, at)
+    if close == 0 || close >= b.len || b[close] != ':' { return .None }
+    let i = past_blanks(b, close + 1)
+    if i >= b.len { return .None }
+    let end = place(b, i)
+    if end == 0 { return .None }
+    let gap = past_blanks(b, end)
+    if gap < b.len { let close = if gap > end { title(b, gap) } else { 0 }; if close == 0 || past_blanks(b, close) < b.len { return .None } }
+    .Some(name_key(b[at + 1..close - 1]))
+}

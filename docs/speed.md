@@ -253,6 +253,36 @@ Replacing 100,000 notes takes longer than a refresh on the EPYC, and most of one
 
 What a text without notes pays on the EPYC, against the version before, 40 turns, medians: a key 7.06 µs, before 7.07 µs. A frame 104 µs, before 102 µs; in the median turn it was 0.8% faster than before. Single runs differ by up to 40% here, so this shows no cost, but cannot prove less than 2%.
 
+## A page of Markdown
+
+`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw.
+
+| What | M4, whole frame, 1 MB | M4, whole frame, 10 MB | EPYC, our part, 1 MB |
+|---|---:|---:|---:|
+| Scroll by 3 rows | 1.14 / 1.9 | 1.15 / 1.5 | 0.10 / 0.28 |
+| Scroll by a page | 1.28 / 2.0 | 1.34 / 2.7 | 0.18 / 1.0 |
+| First page, fonts known | 2.2 / 3.2 | 2.0 / 4.4 | 0.9 / 1.2 |
+| First page, the first time | 13 | 14 | 15 |
+
+"First page" leaves out reading the file and opening a window. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them: none took more than 81 ms on the EPYC. The single slowest frame of a scroll took 4.0 ms in three runs.
+
+| A key: text, reading and layout, without the frame | M4 | EPYC |
+|---|---:|---:|
+| In a paragraph of about 320 bytes | 0.13 / 0.14 | 0.18 / 0.32 |
+| In a paragraph of 10 KB | 0.27 / 0.32 | 0.49 / 0.91 |
+| In a paragraph of 100 KB | 1.7 / 1.8 | 3.6 / 4.5 |
+| A fence that comes or goes: what is on screen | 0.19 / 0.73 | 0.57 / 2.1 |
+| The same, all lines below, in spare time | 7.4 | 16 |
+| In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
+
+| 1 MB | M4 | EPYC |
+|---|---:|---:|
+| All lines read, counted and colored, in spare time | 46 ms in 9 steps | 71 ms |
+| Memory of the page | 4.1 MB | 4.1 MB |
+| Memory of the text and its colors | 1.4 MB | 1.4 MB |
+| 40 far jumps and back by points, the same line at the top: before all is counted | 31 | 29 |
+| The same, after it | 40 | 40 |
+
 ## In a real window
 
 M4, 60 Hz, a window of 1440 x 820 with three panes, 108,251 lines in the file and in the editor. From event to screen, median / slowest 1%, milliseconds:

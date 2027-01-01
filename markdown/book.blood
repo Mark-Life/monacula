@@ -1,0 +1,311 @@
+/// What is known about all lines: the state before each, kept by runs of equal ones in a tree, and the names that have an address.
+/// An edit reads from its line on until the states are the old ones again.
+namespace monacula.markdown
+
+/// Lines from `line` on have to be read, those before `until` in any case.
+@derive(Copy)
+priv struct Todo { line: u64, until: u64 }
+
+@derive(Copy)
+priv struct Name { line: u64, key: u64 }
+
+/// Reads a whole text and keeps it right under edits: `Book.of`, `heard`, `work` until `unread` is none, then `shape` for a line.
+pub struct Book {
+    /// An item is a run of lines: `a` = lines, `d` = the state before each.
+    priv tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new()
+    /// In order. Where one reaches the next they become one.
+    priv todo: Vec<Todo> = []
+    priv names: Vec<Name> = []
+    priv keys: Map<u64, u64> = Map.new()
+    /// Names that came or went since the last `work`, as often as they did.
+    priv turned: Vec<u64> = []
+    /// Goes up when a name gets its address or loses it.
+    pub round: u64 = 0
+    priv lines: Lines = Lines {}
+    priv boxes: Vec<Box> = []
+    priv reader: Reader = Reader {}
+    priv part: Part = Part {}
+}
+
+/// The paragraph that was read last: its lines, where each starts in `text`, and its styles. `level`: a line of `=` or `-` makes it a heading.
+priv struct Part { first: u64 = 0, starts: Vec<u64> = [], text: Vec<u8> = [], spans: Vec<Span> = [], level: u64 = 0 }
+
+/// A line as the page shows it: what it is, what is around it, the styles of all its bytes. `level`: of a heading, also of one with a line below it.
+pub struct Shape { pub line: Line = Line {}, pub level: u64 = 0, pub boxes: Vec<Box> = [], pub spans: Vec<Span> = [] }
+
+/// A paragraph with more bytes than this has no styles.
+const WIDE: u64 = 262_144
+/// More changes than this at once are read as one.
+priv const MANY: u64 = 256
+/// Bytes read at once.
+priv const READ: u64 = 65_536
+priv const FIRST: u64 = 2048
+
+/// The bytes around a line, and where they start in the text.
+priv struct Lines { bytes: Vec<u8> = [], from: u64 = 0 }
+
+/// The line that starts at `at`, and the one below it, as places in `bytes`, without their line breaks; the end of the first with it.
+priv fn Lines.take(mut l: Lines, t: monacula.text.Text, at: u64) -> (monacula.text.Range, monacula.text.Range, u64) {
+    // A key reads a few lines only.
+    let size = if l.bytes.is_empty() { FIRST } else { READ }
+    loop {
+        let all = l.from + l.bytes.len() == t.len()
+        if at >= l.from && at - l.from <= l.bytes.len() {
+            let from = at - l.from
+            let end = std.bytes.find_byte(l.bytes, from, l.bytes.len(), '\n')
+            let next = std.num.min(end + 1, l.bytes.len())
+            let last = if end < l.bytes.len() { std.bytes.find_byte(l.bytes, next, l.bytes.len(), '\n') } else { end }
+            if last < l.bytes.len() || all { return (monacula.text.Range { from, to: before_return(l.bytes, from, end) }, monacula.text.Range { from: next, to: before_return(l.bytes, next, last) }, l.from + next) }
+            if at == l.from { size = std.num.max(size, 2 * l.bytes.len()) }
+        }
+        l.bytes.clear()
+        l.from = at
+        t.read(monacula.text.Range { from: at, to: std.num.min(at + size, t.len()) }, mut l.bytes)
+    }
+    (monacula.text.Range {}, monacula.text.Range {}, at)
+}
+
+priv fn before_return(b: [u8], from: u64, end: u64) -> u64 { if end > from && b[end - 1] == '\r' { end - 1 } else { end } }
+
+/// Nothing is read yet.
+pub fn Book.of(t: monacula.text.Text) -> Book {
+    let b = Book { todo: [Todo { line: 0, until: t.lines() }] }
+    b.tree.splice(.A, 0, 0, [states(t.lines(), State {})])
+    b.look_at_top(t)
+    b
+}
+
+/// Properties may have so many lines.
+priv const PROPERTY_LINES: u64 = 256
+
+/// Does the text start with properties: a line of `---`, one with a `:`, and below them another line of signs?
+priv fn has_properties(t: monacula.text.Text) -> bool {
+    if t.lines() < 3 || t.line(0).to < 3 || t.line(0).to > 64 { return false }
+    let (first, second) = (bytes_of(t, 0), bytes_of(t, 1))
+    if first[0] != '-' || !ends_properties(first) || std.bytes.find_byte(second, 0, second.len(), ':') == second.len() { return false }
+    for n in 2..std.num.min(t.lines(), PROPERTY_LINES) { let l = t.line(n); if l.to - l.from <= 64 && ends_properties(bytes_of(t, n)) { return true } }
+    false
+}
+
+priv fn Book.look_at_top(mut b: Book, t: monacula.text.Text) {
+    let s = if has_properties(t) { TOP } else { State {} }
+    if b.state(0) != s { b.put(0, 1, [states(1, s)]); b.ask(Todo { line: 0, until: 1 }) }
+}
+
+priv fn states(lines: u64, s: State) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, d: s.bits } }
+
+/// The state before a line, as far as it is known.
+pub fn Book.state(b: Book, line: u64) -> State { State { bits: b.tree.seek(.A, line).item.d } }
+
+/// The first line that is not read, or none.
+pub fn Book.unread(b: Book) -> Option<u64> { if b.todo.is_empty() { .None } else { .Some(b.todo[0].line) } }
+
+priv fn add(mut list: Vec<monacula.text.tree.Item>, lines: u64, s: State) {
+    if lines == 0 { return }
+    let n = list.len()
+    if n > 0 && list[n - 1].d == s.bits { list[n - 1].a += lines } else { list.push(states(lines, s)) }
+}
+
+/// Puts states in place of lines `[from, to)`.
+priv fn Book.put(mut b: Book, from: u64, to: u64, items: Vec<monacula.text.tree.Item>) {
+    let (lo, hi) = (from, to)
+    let list: Vec<monacula.text.tree.Item> = Vec.with_capacity(items.len() + 2)
+    if from > 0 { let x = b.tree.seek(.A, from - 1); lo = x.before.a; add(mut list, from - lo, State { bits: x.item.d }) }
+    for x in items { add(mut list, x.a, State { bits: x.d }) }
+    if to < b.tree.sum.a { let x = b.tree.seek(.A, to); hi = x.before.a + x.item.a; add(mut list, hi - to, State { bits: x.item.d }) }
+    b.tree.splice(.A, lo, hi, list)
+}
+
+/// Call after each change of the text, in their order.
+pub fn Book.heard(mut b: Book, t: monacula.text.Text, changes: [monacula.text.Change]) {
+    b.part.starts.clear()
+    b.lines = Lines {}
+    let from = std.u64.MAX
+    for x in changes {
+        let first = x.line.saturating_sub(1)
+        from = std.num.min(from, first)
+        // The state before the first of them is still right.
+        if x.old_lines > 0 && x.new_lines > 0 { b.put(x.line + 1, x.line + x.old_lines, [states(x.new_lines - 1, State {})]) } else { b.put(x.line, x.line + x.old_lines, [states(x.new_lines, State {})]) }
+        b.move_names(x)
+        if changes.len <= MANY { b.move_todo(x); b.ask(Todo { line: first, until: x.line + x.new_lines }) }
+    }
+    if changes.len > MANY { b.todo = [Todo { line: from, until: t.lines() }] }
+    if from < PROPERTY_LINES { b.look_at_top(t) }
+}
+
+priv fn moved(line: u64, x: monacula.text.Change) -> u64 { if line < x.line { line } else if line < x.line + x.old_lines { std.num.min(line, x.line + x.new_lines) } else { line - x.old_lines + x.new_lines } }
+
+priv fn Book.move_todo(mut b: Book, x: monacula.text.Change) { for y in mut b.todo { y = Todo { line: moved(y.line, x), until: moved(y.until, x) } } }
+
+priv fn Book.ask(mut b: Book, x: Todo) {
+    let k = std.slice.partition_point(b.todo.view_of()) { y => y.line < x.line }
+    b.todo.insert(k, x) catch { _ => () }
+    b.join()
+}
+
+/// Work that starts where other work has to go anyway is a part of it.
+priv fn Book.join(mut b: Book) {
+    let out: Vec<Todo> = []
+    for y in b.todo { let n = out.len(); if n > 0 && y.line <= out[n - 1].until { out[n - 1].until = std.num.max(out[n - 1].until, y.until) } else { out.push(y) } }
+    b.todo = move out
+}
+
+priv fn Book.move_names(mut b: Book, x: monacula.text.Change) {
+    if b.names.is_empty() { return }
+    b.swap_names(x.line, x.line + x.old_lines, [])
+    if x.old_lines != x.new_lines { for y in mut b.names { if y.line >= x.line { y.line = y.line - x.old_lines + x.new_lines } } }
+}
+
+/// The names of lines `[from, to)` are these now.
+priv fn Book.swap_names(mut b: Book, from: u64, to: u64, new: [Name]) {
+    let (lo, hi) = (std.slice.partition_point(b.names.view_of()) { y => y.line < from }, std.slice.partition_point(b.names.view_of()) { y => y.line < to })
+    if lo == hi && new.len == 0 { return }
+    for y in b.names.view_of()[lo..hi] {
+        let n = b.keys.get_cloned(y.key) ?? 1
+        if n > 1 { b.keys.insert(y.key, n - 1) } else { let _ = b.keys.remove(y.key); b.turned.push(y.key) }
+    }
+    for y in new { let n = b.keys.get_cloned(y.key) ?? 0; if n == 0 { b.turned.push(y.key) }; b.keys.insert(y.key, n + 1) }
+    let out = b.names.slice(0, lo)
+    for y in new { out.push(y) }
+    out.append_copy(b.names.slice(hi, b.names.len()))
+    b.names = move out
+}
+
+/// A name that went and came again has not changed.
+priv fn Book.settle_names(mut b: Book) {
+    if b.turned.is_empty() { return }
+    b.turned.sort()
+    let (i, n) = (0u64, b.turned.len())
+    while i + 1 < n && b.turned[i] == b.turned[i + 1] { i += 2 }
+    if i < n { b.round += 1 }
+    b.turned.clear()
+}
+
+/// Reads about `bytes` bytes of what is not read. `f` gets each line with its number, what it is, the quotes and items around it and its bytes.
+/// Gives the lines that were read.
+pub fn Book.work(mut b: Book, t: monacula.text.Text, bytes: u64, f: |u64, Line, Vec<Box>, u64| -> ()) -> monacula.text.Range {
+    if b.todo.is_empty() { return monacula.text.Range {} }
+    let x = b.todo[0]
+    let end = t.lines()
+    let (from, n, s, at) = (x.line, x.line, b.state(x.line), t.line(x.line).from)
+    let stop = at.saturating_add(bytes)
+    let items: Vec<monacula.text.tree.Item> = []
+    let names: Vec<Name> = []
+    let old = b.tree.seek(.A, n)
+    let done = false
+    while n < end {
+        if n >= x.until {
+            if n >= old.before.a + old.item.a { old = b.tree.seek(.A, n) }
+            if old.item.d == s.bits { done = true; break }
+        }
+        if at > stop && n > from { break }
+        add(mut items, 1, s)
+        let (here, next, after) = b.lines.take(t, at)
+        let all = b.lines.bytes.view_of()
+        let (line, state) = read(s, all[here.from..here.to], all[next.from..next.to], mut b.boxes)
+        if line.kind == .Define { if definition(all[here.from..here.to], line.at) is .Some(key) { names.push(Name { line: n, key }) } }
+        f(n, line, b.boxes, here.to - here.from)
+        s = state
+        at = after
+        n += 1
+    }
+    b.put(from, n, items)
+    b.swap_names(from, n, names)
+    b.settle_names()
+    if done || n >= end { let _ = b.todo.remove(0) catch { _ => return monacula.text.Range {} } } else {
+        // The next step starts with this state.
+        b.put(n, n + 1, [states(1, s)])
+        b.todo[0] = Todo { line: n, until: std.num.max(x.until, n + 1) }
+        b.join()
+    }
+    monacula.text.Range { from, to: n }
+}
+
+/// Line `n` as it is shown, with `text` in the place of its own if an input method has a draft in it.
+pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft: bool, mut out: Shape) {
+    out.boxes.clear()
+    out.spans.clear()
+    let s = b.state(n)
+    let after = if n + 1 < t.lines() { bytes_of(t, n + 1) } else { [] }
+    let line = read(s, text, after, mut out.boxes).0
+    out.line = line
+    out.level = line.level
+    let all = text.len
+    for x in out.boxes { wear(mut out.spans, x.mark.from, 0); wear(mut out.spans, x.mark.to, MARK) }
+    match line.kind {
+        .Text => {
+            wear(mut out.spans, line.at, 0)
+            let first = if line.goes_on { n.saturating_sub(s.lines()) } else { n }
+            if draft || b.part.starts.is_empty() || b.part.first != first || n - first >= b.part.starts.len() { b.read_part(t, first, n, text, draft) }
+            let from = if n - first < b.part.starts.len() { b.part.starts[n - first] } else { 0 }
+            let k = std.slice.partition_point(b.part.spans.view_of()) { x => x.to <= from }
+            while k < b.part.spans.len() && line.at < all {
+                let x = b.part.spans[k]
+                wear(mut out.spans, std.num.min(line.at + x.to - from, all), x.style)
+                if line.at + x.to - from >= all { break }
+                k += 1
+            }
+            wear(mut out.spans, all, 0)
+            out.level = b.part.level
+            if draft { b.part.starts.clear() }
+        }
+        .Head => {
+            wear(mut out.spans, line.at, MARK)
+            let spans = b.styles(text[line.at..line.end])
+            for x in spans { wear(mut out.spans, line.at + x.to, x.style) }
+            wear(mut out.spans, all, MARK)
+        }
+        .Under | .Rule | .Fence => wear(mut out.spans, all, MARK)
+        .Table => for i in line.at..all { let bar = text[i] == '|' && !(i > 0 && text[i - 1] == '\\'); wear(mut out.spans, i + 1, if bar || s.leaf() == TABLE && s.more() == 1 { MARK } else { 0 }) }
+        _ => wear(mut out.spans, all, 0)
+    }
+}
+
+priv fn wear(mut out: Vec<Span>, to: u64, style: u8) {
+    let n = out.len()
+    if to <= (if n > 0 { out[n - 1].to } else { 0 }) { return }
+    if n > 0 && out[n - 1].style == style { out[n - 1].to = to } else { out.push(Span { to, style }) }
+}
+
+fn bytes_of(t: monacula.text.Text, n: u64) -> Vec<u8> { let (l, b) = (t.line(n), Vec.new<u8>()); t.read(monacula.text.Range { from: l.from, to: l.to }, mut b); b }
+
+/// The paragraph that starts at line `first`. Line `n` has `text` in it.
+priv fn Book.read_part(mut b: Book, t: monacula.text.Text, first: u64, n: u64, text: [u8], draft: bool) {
+    let p = Part { first }
+    let (s, m, at) = (b.state(first), first, t.line(first).from)
+    while m < t.lines() {
+        let (here, next, after) = b.lines.take(t, at)
+        let all = b.lines.bytes.view_of()
+        let own = if draft && m == n { text } else { all[here.from..here.to] }
+        let (line, state) = read(s, own, all[next.from..next.to], mut b.boxes)
+        if m > first && line.kind == .Under { p.level = line.level; break }
+        if line.kind != .Text || (m > first && !line.goes_on) { break }
+        p.starts.push(p.text.len())
+        p.text.push_bytes(own[line.at..own.len])
+        p.text.push('\n')
+        s = state
+        at = after
+        m += 1
+    }
+    let _ = p.text.pop() catch { _ => 0 }
+    if p.text.len() <= WIDE { p.spans = b.styles(p.text) }
+    b.part = move p
+}
+
+priv fn Book.styles(mut b: Book, text: [u8]) -> Vec<Span> {
+    let (r, out) = (std.mem.replace(mut b.reader, Reader {}), Vec.new<Span>())
+    r.read(text, { key => b.keys.contains(key) }, mut out)
+    b.reader = move r
+    out
+}
+
+/// The lines whose styles can hang on line `n`: its paragraph.
+fn Book.around(b: Book, t: monacula.text.Text, n: u64) -> monacula.text.Range {
+    let (first, last, lines) = (n.saturating_sub(b.state(n).lines()), n + 1, t.lines())
+    while last + 1 < lines && last < n + MOST_LINES && b.state(last + 1).lines() == b.state(last).lines() + 1 { last += 1 }
+    // And the line below it that makes it a heading.
+    monacula.text.Range { from: first, to: std.num.min(last + 1, lines) }
+}
+
+/// Bytes it keeps, without the text.
+pub fn Book.memory(b: Book) -> u64 { b.tree.memory() + b.names.cap() * 16 }

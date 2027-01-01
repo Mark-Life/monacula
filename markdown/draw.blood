@@ -1,0 +1,108 @@
+/// Draws the rows of a page that are on screen, in one node.
+namespace monacula.markdown
+
+/// The inks of a page, from a theme for code.
+pub struct Inks { pub text: ui.Color, pub head: ui.Color, pub mark: ui.Color, pub item: ui.Color, pub link: ui.Color, pub bar: ui.Color, pub block: ui.Color, pub code: ui.Color, pub ground: ui.Color }
+
+/// Those that go with a theme for code.
+pub fn Inks.of(t: monacula.colors.Theme) -> Inks {
+    Inks { text: mixed(t, 225), head: mixed(t, 255), mark: mixed(t, 124), item: mixed(t, 165), link: monacula.view.color(link_of(t)), bar: mixed(t, 72), block: mixed(t, 13), code: mixed(t, 26), ground: monacula.view.color(t.ground) }
+}
+
+priv fn mixed(t: monacula.colors.Theme, n: u8) -> ui.Color { monacula.view.color(t.ground.mix(t.text(), n)) }
+
+/// Blue that can be read on a dark and on a light ground.
+priv fn link_of(t: monacula.colors.Theme) -> monacula.colors.Rgb { if t.ground.contrast(.hex(0xffffff)) > 4.5 { .hex(0x7ab0ff) } else { .hex(0x1a5fc4) } }
+
+/// The page as an editor. `look` is that of `Page.look`, `code` the theme, `inks` those of the text around it.
+pub fn edit<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, page: Page, p: monacula.view.Pane, look: monacula.view.Look, theme: monacula.colors.Theme, inks: Inks, send: |move monacula.view.Event| -> Msg) {
+    let size = p.area()
+    let ground = v.style(ui.Style { bg: .Some(inks.ground), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
+        let (side, shown) = (p.gutter(c, look), p.shown(c, look))
+        v.stack("text-side", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => grounds(mut v, page, shown, side, inks); monacula.view.thumb(mut v, size.w, size.h.to_f64(), p.top, p.height(c, look) - size.h.to_f64(), theme) }
+        let inner = v.style(ui.Style { pad: ui.Insets { left: side, right: 0.0, top: 0.0, bottom: 0.0 } })
+        v.row("rows", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: inner }) { mut v =>
+            v.stack("text", ui.Box { w: .Fixed(size.w - side), h: .Fixed(size.h) }) { mut v =>
+                let b = monacula.view.Brush.of(c, p, true)
+                for x in shown { let _ = b.row(mut v, c, p, x, x.look(look), theme, false) }
+                let runs: Vec<monacula.view.Run> = []
+                for x in shown { if page.sheet(x.line) is .Some(s) { if x.k < s.rows.len() { s.draw(mut v, c, page, x, theme, inks, mut runs) } } }
+            }
+        }
+        v.decorative()
+        monacula.view.field(mut v, c, p, size)
+        monacula.view.listen_pane(mut v, p, look, p.is_dragged(), true, send)
+    }
+}
+
+/// What lies under the text: blocks of code, the bars of quotes, a rule. `side`: free space at the left.
+priv fn grounds<Msg>(mut v: ui.View<Msg>, page: Page, shown: [monacula.view.Shown], side: f32, i: Inks) {
+    let t = page.t
+    for x in shown {
+        let .Some(s) = page.sheet(x.line) else { continue }
+        let each = t.high(s.shape.line, s.shape.boxes, s.shape.level)
+        let (top, high) = (x.y - (if x.k == 0 { each.above.to_f32() } else { 0.0 }), x.high + (if x.k == 0 { each.above.to_f32() } else { 0.0 }) + (if x.ends { each.below.to_f32() } else { 0.0 }))
+        if s.shape.line.kind.on_ground() {
+            let (left, wide) = (side + s.left, page.room - s.left)
+            if s.shape.line.kind == .Fence {
+                // Round corners: the other half of this one lies under its neighbor.
+                let opens = !s.shape.line.goes_on
+                monacula.view.rect(mut v, left, top, wide, high, i.block, 7.0)
+                if opens && x.ends || !opens && x.k == 0 { monacula.view.rect(mut v, left, if opens { top + high - 8.0 } else { top }, wide, 8.0, i.block, 0.0) }
+            } else { monacula.view.rect(mut v, left, top, wide, high, i.block, 0.0) }
+        }
+        let left = side
+        for b in s.shape.boxes { if b.quote { monacula.view.rect(mut v, left, top, t.part(3.0), high, i.bar, 0.0) }; left += t.step(b) }
+        if s.shape.line.kind == .Rule && s.words.len() > 0 {
+            let w = s.words[s.words.len() - 1]
+            let from = side + w.x + w.w + 10.0
+            monacula.view.rect(mut v, from, std.f32.round(x.y + x.high / 2.0), side + page.room - from, 1.0, i.bar, 0.0)
+        }
+    }
+}
+
+/// The text of a row. `x`: its place.
+priv fn Sheet.draw<Msg>(s: Sheet, mut v: ui.View<Msg>, c: monacula.code.Code, page: Page, x: monacula.view.Shown, theme: monacula.colors.Theme, i: Inks, mut all: Vec<monacula.view.Run>) {
+    let (t, kind, level) = (page.t, s.shape.line.kind, s.shape.level)
+    // All fonts of a row stand on one line.
+    let foot = x.y + std.f32.round(x.high * 0.5 + t.size(level) * 0.35)
+    for w in s.words.view_of()[s.rows[x.k].from..s.rows[x.k].to] {
+        let f = page.w.fonts[w.font]
+        if w.style & (MONO | MARK) == MONO { monacula.view.rect(mut v, w.x - 1.0, x.y + 3.0, w.w + 2.0, x.high - 6.0, i.code, 0.0) }
+        let ink = if w.item { i.item } else if w.style & MARK != 0 { i.mark } else if w.style & (LINK | IMAGE) != 0 { i.link } else if level > 0 { i.head } else if w.style & HTML_TAG != 0 { i.mark } else { i.text }
+        if w.style & (LINK | IMAGE | MARK) == LINK { monacula.view.rect(mut v, w.x, foot + 2.0, w.w, 1.0, i.bar, 0.0) }
+        if w.style & (STRIKE | MARK) == STRIKE { monacula.view.rect(mut v, w.x, foot - std.f32.round(f.size * 0.27), w.w, 1.0, ink, 0.0) }
+        let _ = v.paint_text(s.text[w.from..w.to], ui.PaintText { at: ui.Rect { x: w.x, y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: ink, font: ui.Font.sized(f.size, f.face) })
+    }
+    if !kind.in_cells() || x.k + 1 >= s.cells.len() { return }
+    let (from, to, look) = (s.cells[x.k], s.cells[x.k + 1].at, monacula.view.Look { line_height: x.high / t.code.size_pt, ..t.code })
+    let x0 = s.left + (if kind.on_ground() { t.inset() } else { 0.0 })
+    let part = s.text[from.at..to].clone()
+    all.clear()
+    if kind is .Table | .Html | .Fence || s.draft {
+        // Parts in the ink of a mark or in that of text.
+        monacula.view.runs(part, from, [], 0, theme, 4, std.u64.MAX, 0, mut all)
+        for r in all {
+            let (at, column) = (r.from, r.column)
+            for z in s.shape.spans {
+                if z.to <= at { continue }
+                if at >= r.to { break }
+                let end = std.num.min(z.to, r.to)
+                let wide = if end == r.to { r.column + r.cells - column } else { monacula.view.width(s.text[at..end]) }
+                monacula.view.put(mut v, s.text[at..end], x0 + (column - from.column).to_f32() * look.wide(), x.y, (wide + 2).to_f32() * look.wide(), look, look.face, if z.style & MARK != 0 { i.mark } else { i.text })
+                column += wide
+                at = end
+            }
+        }
+        return
+    }
+    let lang = c.lang_at(s.line)
+    let inks = theme.inks_in(lang)
+    monacula.view.runs(part, from, c.tokens(s.line), 0, theme, 4, std.u64.MAX, std.u64.MAX, mut all, lang)
+    for r in all {
+        let ink = inks[r.kind.number()]
+        let face = if r.cells == 2 && s.text.byte(r.from) >= 0xE1u8 { look.wide_face ?? look.face } else if ink.bold && ink.italic { look.bold_italic } else if ink.bold { look.bold } else if ink.italic { look.italic } else { look.face }
+        monacula.view.put(mut v, s.text[r.from..r.to], x0 + (r.column - from.column).to_f32() * look.wide(), x.y, (r.cells + 2).to_f32() * look.wide(), look, face, monacula.view.color(ink.color))
+    }
+}
