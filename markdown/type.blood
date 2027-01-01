@@ -1,0 +1,83 @@
+/// The type of a page: fonts, sizes and free space. All of it grows with the size of the text.
+namespace monacula.markdown
+
+/// `faces`: plain, bold, italic, both. `far`: for Chinese, Japanese and Korean, where the system finds none by itself: on Linux.
+/// `code`: the font of code, as `monacula.host.with_faces` gives it. `letters`: a row ends after about so many, 0: at the edge of the window.
+@derive(Copy)
+pub struct Type {
+    pub size_pt: f32 = 16.0
+    pub line_height: f32 = 1.65
+    pub letters: u64 = 70
+    pub faces: [u8; 4] = own_faces()
+    pub far: Option<u8> = far_face()
+    pub code: monacula.view.Look = monacula.view.Look {}
+}
+
+priv const FACE: u8 = ui.FACE_USER + 8
+priv const FAR: u8 = ui.FACE_USER + 12
+
+priv fn own_faces() -> [u8; 4] { [FACE, FACE + 1, FACE + 2, FACE + 3] }
+priv fn far_face() -> Option<u8> { if std.os.target_os() == 0 { .Some(FAR) } else { .None } }
+
+/// The fonts of a page by their exact names, for the window: wide open letters with clear differences.
+/// A name that the machine does not know gives the font of the system.
+pub fn faces() -> Vec<(u8, str)> {
+    let os = std.os.target_os()
+    let names = if os == 0 { ["DejaVu Sans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-BoldOblique"] } else { ["Verdana", "Verdana-Bold", "Verdana-Italic", "Verdana-BoldItalic"] }
+    let all: Vec<(u8, str)> = []
+    for i in 0..names.len { all.push((FACE + i.to_u8(), names[i].clone())) }
+    if os == 0 { all.push((FAR, "Noto Sans CJK SC")) }
+    all
+}
+
+/// Sizes of headings, against that of the text.
+priv const HEADS: [f32; 7] = [1.0, 1.75, 1.4, 1.2, 1.05, 1.0, 1.0]
+/// Free points above a heading, for text of 16 points.
+priv const ABOVE: [f32; 7] = [0.0, 18.0, 16.0, 12.0, 8.0, 6.0, 6.0]
+
+fn Type.size(t: Type, level: u64) -> f32 { std.f32.round(t.size_pt * HEADS[std.num.min(level, 6)]) }
+
+/// So many points at 16 points, for this size.
+fn Type.part(t: Type, points: f32) -> f32 { std.f32.round(t.size_pt / 16.0 * points) }
+
+fn Type.row(t: Type) -> f32 { std.f32.round(t.size_pt * t.line_height) }
+
+/// Left and right of the letters of code, on its ground.
+fn Type.inset(t: Type) -> f32 { t.part(14.0) }
+
+/// The step to the right of a quote, or of an item: room for its sign.
+fn Type.step(t: Type, b: Box) -> f32 { if b.quote { t.part(27.0) } else { t.part(26.0 + 11.0 * (std.num.clamp(b.columns, 3, 18) - 3).to_f32()) } }
+
+fn Type.left(t: Type, boxes: [Box]) -> f32 { let x: f32 = 0.0; for b in boxes { x += t.step(b) }; x }
+
+/// The points of a row, with those above and below its text.
+@derive(Copy)
+struct High { all: u64, above: u64 = 0, below: u64 = 0 }
+
+fn Type.high(t: Type, line: Line, level: u64) -> High {
+    match line.kind {
+        .Blank => High { all: (t.row() * 0.7).to_u64() }
+        .Code | .Indented => High { all: t.code_row().to_u64() }
+        .Fence => High { all: t.code_row().to_u64() + 2, above: if line.goes_on { 0 } else { 2 }, below: if line.goes_on { 2 } else { 0 } }
+        .Head | .Text if level > 0 => {
+            let (above, below) = (if line.goes_on { 0 } else { t.part(ABOVE[std.num.min(level, 6)]).to_u64() }, t.part(4.0).to_u64())
+            High { all: std.f32.round(t.size(level) * 1.35).to_u64() + above + below, above, below }
+        }
+        _ => High { all: t.row().to_u64() }
+    }
+}
+
+fn Type.code_row(t: Type) -> f32 { std.f32.round(t.code.size_pt * 1.55) }
+
+/// The fonts that words are measured in: four for each level, of which headings use the bold ones, then one for code in text of each level, then one for far scripts.
+const FONTS: u64 = 42
+
+@inline
+fn font_of(level: u64, style: u8, far: bool) -> u64 { let n = std.num.min(level, 6); if far { 35 + n } else if style & MONO != 0 { 28 + n } else { n * 4 + (style & 3).to_u64() | (if n > 0 { 1 } else { 0 }) } }
+
+/// Face and size of a font.
+fn Type.font(t: Type, font: u64) -> (u8, f32) {
+    if font >= 35 { return (t.far ?? t.faces[0], t.size(font - 35)) }
+    if font >= 28 { return (t.code.face, std.f32.round(t.size(font - 28) * 0.9)) }
+    (t.faces[font % 4], t.size(font / 4))
+}

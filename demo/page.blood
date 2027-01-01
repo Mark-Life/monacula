@@ -1,0 +1,236 @@
+/// Markdown as a page that can be edited, by `monacula.markdown`. Command and E: the source, and back to the page.
+///
+/// monacula.demo --page FILE                 a window
+/// monacula.demo --page-shot PNG FILE [Y]    a picture, scrolled down by Y points
+/// monacula.demo --page-time FILE            times: see page_time.blood
+namespace monacula.demo
+
+pub enum PageMsg { Window(ui.WindowInfo), At(monacula.view.Event), Tick, Blink }
+
+/// A Markdown file as a page or as its source, with one pane and one editor for both.
+pub struct Reading {
+    pub block: Block
+    pub page: monacula.markdown.Page
+    pub on_page: bool = true
+    pub engine: monacula.languages.Engine
+    pub theme: monacula.colors.Theme
+    priv chosen: u64 = 0
+    pub look: monacula.view.Look = monacula.view.Look { size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true }
+    pub size: ui.Size = ui.Size { w: 980.0, h: 900.0 }
+    /// Of the window, for the widths of letters.
+    pub host: u64 = 0
+    pub needs: Vec<Need> = []
+    priv working: bool = false
+    priv blinking: bool = false
+    pub wants: monacula.host.Wants = monacula.host.Wants {}
+}
+
+pub fn Reading.open(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, host: u64, look: monacula.view.Look) -> Reading needs { ui.WindowHost, monacula.markdown.Letters } {
+    let code = monacula.code.Code.of(monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN, move file)
+    let page = monacula.markdown.Page.of(code, monacula.markdown.Type { code: look }, host)
+    let pane = monacula.view.Pane.page()
+    pane.focused = true
+    let s = Reading { block: Block { title: std.path.file_name(path) ?? path.clone(), code: move code, pane: move pane, editor: monacula.editor.Editor.new() }, page: move page, engine: monacula.languages.Engine.new(), theme: theme.clone(), look, host }
+    let size = s.size
+    s.resize(size)
+    s
+}
+
+pub fn Reading.look_now(s: Reading) -> monacula.view.Look { if s.on_page { s.page.look(s.size.w) } else { s.look } }
+
+priv fn Reading.fill(mut s: Reading, changes: [monacula.text.Change]) needs { ui.WindowHost, monacula.markdown.Letters } {
+    if !s.on_page { return }
+    let look = s.look_now()
+    s.page.heard(s.block.code, mut s.block.pane, look, changes)
+}
+
+pub fn Reading.resize(mut s: Reading, size: ui.Size) needs { ui.WindowHost, monacula.markdown.Letters } {
+    s.size = size
+    let look = s.look_now()
+    s.block.pane.apply(s.block.code, look, .Size(ui.Size { w: size.w, h: std.num.max(size.h - HEAD, 0.0) }))
+    s.fill([])
+}
+
+/// The source or the page, with the same line at the top and the same carets.
+pub fn Reading.turn(mut s: Reading) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let was = s.look_now()
+    s.on_page = !s.on_page
+    let now = s.look_now()
+    s.block.pane.turn_page(s.block.code, was, now, s.on_page)
+    s.fill([])
+}
+
+priv fn Reading.grow(mut s: Reading, by: f32) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let (was, t, code) = (s.look_now(), s.page.kind(), s.look)
+    code.size_pt = std.num.clamp(s.look.size_pt + by, 8.0, 26.0)
+    code.cell = s.look.cell / s.look.size_pt * code.size_pt
+    s.look = code
+    t.code = code
+    t.size_pt = std.f32.round(code.size_pt * 16.0 / 13.0)
+    s.page.set_type(t, s.host)
+    let now = s.look_now()
+    s.block.pane.restyle(s.block.code, was, now)
+    s.fill([])
+}
+
+/// Command and T: next theme. Command and plus or minus: size of the text.
+priv fn Reading.keys(mut s: Reading, e: monacula.view.Event) -> bool needs { ui.WindowHost, monacula.markdown.Letters } {
+    let .Key { key: .Char { ch }, mods } = e else { return false }
+    if !monacula.host.chord(mods) || s.block.search.open { return false }
+    match ch {
+        'e' => s.turn()
+        't' => { s.chosen += 1; s.theme = theme_for(s.wants, s.chosen, s.theme.style(monacula.colors.BLOOD)) }
+        '+' | '=' => s.grow(1.0)
+        '-' => s.grow(-1.0)
+        _ => return false
+    }
+    true
+}
+
+pub fn Reading.event(mut s: Reading, e: monacula.view.Event) needs { ui.WindowHost, monacula.markdown.Letters } {
+    if s.keys(e) { return }
+    let (look, now) = (s.look_now(), std.perf.now_ns())
+    if s.block.search.open && pastes(e) { s.needs.push(.Plain(.Paste)); return }
+    let ends = s.block.editor.settle(mut s.block.code, mut s.block.pane, look, e, now)
+    let _ = s.block.told(ends)
+    s.fill(ends.changes)
+    if s.block.searches(look, e) { s.fill([]); return }
+    if !s.on_page { if s.block.event(look, e) is .Some(need) { s.needs.push(need) }; return }
+    let r = s.page.on(mut s.block.editor, mut s.block.code, mut s.block.pane, look, e, now)
+    if s.block.told(r) is .Some(need) { s.needs.push(need) }
+}
+
+priv fn Reading.settle(mut s: Reading, board: |Need| -> monacula.editor.Got) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let look = s.look_now()
+    for x in std.mem.take(mut s.needs) {
+        let r = match board(x) {
+            .Text(text) => { if !s.block.searches(look, .Type(ui.field_single_line(text))) { s.pasted(text) }; continue }
+            .Cut => s.block.editor.cut(mut s.block.code, mut s.block.pane, look)
+            _ => continue
+        }
+        let _ = s.block.told(r)
+        s.fill(r.changes)
+    }
+}
+
+fn Reading.pasted(mut s: Reading, text: str) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let look = s.look_now()
+    let r = s.block.editor.paste(mut s.block.code, mut s.block.pane, look, text)
+    let _ = s.block.told(r)
+    s.fill(r.changes)
+}
+
+/// Colors, heights and the search, for as long as a frame can wait. True when nothing is left.
+pub fn Reading.work(mut s: Reading) -> bool needs { ui.WindowHost, monacula.markdown.Letters } {
+    let (end, look) = (std.perf.now_ns() + PATIENCE, s.look_now())
+    loop {
+        let done = s.block.pane.work(mut s.block.code, look, mut s.engine, STEP)
+        if s.block.search.open || s.block.search.find.is_on() { done = s.block.hunt(look) && done; s.fill([]) }
+        if s.on_page { done = s.page.work(s.block.code, mut s.block.pane, look, STEP) && done }
+        if done || std.perf.now_ns() > end { return done }
+    }
+    true
+}
+
+fn on_page(mut s: Reading, move m: PageMsg, mut cmds: ui.Cmds<PageMsg>, board: |Need| -> monacula.editor.Got) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let sizing = m is .Window(_)
+    match move m {
+        .Window(w) => s.resize(ui.Size { w: w.w, h: w.h })
+        .At(e) => { s.event(e); s.settle(board) }
+        .Tick => s.working = false
+        .Blink => s.blinking = false
+    }
+    let look = s.look_now()
+    if s.block.pane.pulls(s.block.code, look) { s.block.pane.pull(s.block.code, look, 0.016); s.fill([]) }
+    if s.block.pane.beat(std.perf.now_ns(), s.wants.beat) is .Some(ns) && !s.blinking { s.blinking = true; cmds.after(std.time.nanos(ns), .Blink) }
+    let done = !sizing && s.work() && !s.block.pane.pulls(s.block.code, look)
+    if !done && !s.working { s.working = true; cmds.after(std.time.millis(if sizing { 50 } else { 8 }), .Tick) }
+}
+
+fn draw_page(s: Reading, mut v: ui.View<PageMsg>) {
+    let lines = s.block.code.text().lines()
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        title_bar(mut v, s.theme, true, if s.block.search.open { s.block.found() } else { "${s.block.title} : ${if s.on_page { "page" } else { "source" }}, $lines lines" })
+        if s.on_page { monacula.markdown.edit(mut v, "pane", s.block.code, s.page, s.block.pane, s.look_now(), s.theme, monacula.markdown.Inks.of(s.theme)) { move e => .At(move e) } } else { monacula.view.edit(mut v, "pane", s.block.code, s.block.pane, s.look, s.theme) { move e => .At(move e) } }
+    }
+}
+
+fn page_of(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } fails { std.sys.IoError } {
+    let mode = args[0].clone()
+    let skip: u64 = if mode == "--page-shot" { 2 } else { 1 }
+    if args.len() <= skip { std.sys.Stdio.eprintln("usage: demo [--plain] [--theme THEME] --page FILE | --page-shot PNG FILE [Y] | --page-time FILE"); return 2 }
+    let (path, file) = (args[skip].clone(), std.sys.Fs.read(args[skip])?)
+    if mode == "--page-time" { return page_time(path, move file, theme) }
+    if mode == "--page-shot" { return page_shot(path, move file, theme, args[1], if args.len() > 3 { (std.num.parse_f64(args[3]) ?? 0.0).to_f32() } else { 0.0 }) }
+    page_window(path, move file, theme, plain)
+}
+
+fn page_window(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
+    let s = Reading.open(path, move file, theme, 0, monacula.host.expected(monacula.view.Look { size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true }))
+    let r = ui.app.Runner.open<u64, PageMsg>()
+    defer r.close()
+    let fonts = ui.app.FontSet.new()
+    for f in page_faces() { fonts.add(f.0, f.1) }
+    r.set_fonts(move fonts)
+    let size = s.size
+    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").child("pane")), .Blink) { return 2 }
+    let ready = false
+    let pace = monacula.host.Pace.new(plain)
+    loop {
+        if !ready {
+            ready = true
+            let _ = r.with_window(WINDOW) { mut sh => s.meet(sh) }
+            r.send(mut s, WINDOW, .Tick, { mut s, move m, mut c => on_page(mut s, move m, mut c) { _ => .Nothing } })
+        }
+        let board = monacula.host.Board.of(r.window_handle(WINDOW))
+        if !pace.next(mut r, WINDOW, mut s, { s, mut sh =>
+            sh.window_with(WINDOW, "Monacula", ui.app.WindowSpec.standard(s.size.w, s.size.h))
+            sh.on_change() { w => .Window(w) }
+        }, { _, s, mut v => draw_page(s, mut v) }, { mut s, move m, mut c => on_page(mut s, move m, mut c) { x => clipboard(mut board, x) } }) { return 0 }
+        let now = monacula.host.Wants.now()
+        if now != s.wants { dress(now, s.wants, mut s.theme, s.chosen); s.wants = now; s.block.pane.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
+        let _ = r.with_window(WINDOW) { mut sh =>
+            let look = s.look_now()
+            s.block.pane.tell_host(s.block.code, look, ui.Rect { x: 0.0, y: HEAD, w: s.size.w, h: std.num.max(s.size.h - HEAD, 0.0) }, mut sh)
+            monacula.host.announce(sh, s.block.pane.take_words())
+        }
+    }
+}
+
+fn page_faces() -> Vec<(u8, str)> { let all = monacula.host.faces(); for f in monacula.markdown.faces() { all.push((f.0, f.1.clone())) }; all }
+
+/// The fonts of this window: all widths are measured again.
+fn Reading.meet(mut s: Reading, sh: ui.Window) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let was = s.look_now()
+    s.host = sh.host_handle()
+    s.look = monacula.host.with_faces(s.look, sh)
+    s.page.set_type(monacula.markdown.Type { code: s.look, ..s.page.kind() }, s.host)
+    let now = s.look_now()
+    s.block.pane.restyle(s.block.code, was, now)
+    s.fill([])
+}
+
+fn page_stage(w: f32, h: f32) -> ui.Window needs { ui.WindowHost, monacula.markdown.Letters } {
+    let window = ui.Window.open(w, h, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w, h } }.headless_mode(.Retina2x))
+    for f in page_faces() { let _ = window.font(f.0, f.1, 0u8) }
+    window
+}
+
+fn page_shot(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, png: str, y: f32) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, std.sys.Stdio } {
+    let window = page_stage(980.0, 900.0)
+    let s = Reading.open(path, move file, theme, window.host_handle(), monacula.view.Look { size_pt: 13.0 })
+    s.meet(window)
+    while !s.work() {}
+    s.event(.Scroll { dx: 0.0, dy: y })
+    while !s.work() {}
+    let scene = ui.Scene.open<PageMsg>(256, s.size.w, s.size.h)
+    for _ in 0..6u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, { s, mut v => draw_page(s, mut v) })
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    let ok = window.screenshot(png)
+    window.close()
+    std.sys.Stdio.eprintln("saved $ok")
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,162 @@
+/// Markdown as a page that can be edited: what `monacula.view` and `monacula.editor` need to know of it. The app owns it beside its `Code`, `Pane` and `Editor`.
+///
+///     let (look, now) = (page.look(width), std.perf.now_ns())
+///     let reply = page.on(mut editor, mut code, mut pane, look, event, now)
+namespace monacula.markdown
+
+pub struct Page {
+    priv t: Type
+    priv w: Words
+    book: Book
+    /// The text that `book` and `sheets` know.
+    priv rev: monacula.text.Rev
+    /// The lines that the pane has laid out, in order.
+    priv sheets: Vec<Sheet> = []
+    priv setter: Setter = Setter {}
+    priv shape: Shape = Shape {}
+    /// The heights of all lines before this one are counted.
+    priv counted: u64 = 0
+    priv room: f32 = 0.0
+    /// The line with a draft in it, which can have another height.
+    priv drafted: Option<u64> = .None
+    priv round: u64 = 0
+}
+
+/// So many bytes are read at once after an edit and before a frame.
+priv const STEP: u64 = 65_536
+/// So many lines that are laid out are kept.
+priv const KEPT: u64 = 2500
+
+/// A page for this text, with a pane of `Pane.page`. `host`: of the window whose fonts it has, `host_handle()`.
+pub fn Page.of(c: monacula.code.Code, t: Type, host: u64) -> Page needs { Letters } { Page { t, w: Words.new(t, host), book: Book.of(c.text()), rev: c.text().rev() } }
+
+/// Other fonts, sizes, or another window. Then `Pane.restyle`.
+pub fn Page.set_type(mut p: Page, t: Type, host: u64) needs { Letters } {
+    p.t = t
+    p.w = Words.new(t, host)
+    p.counted = 0
+}
+
+pub fn Page.kind(p: Page) -> Type { p.t }
+
+/// For the pane and the editor: a page in the middle of a pane that is `width` wide, with rows that are not too long to read.
+pub fn Page.look(p: Page, width: f32) -> monacula.view.Look {
+    let cell: f32 = 8.0
+    let most = std.f32.round(p.t.letters.to_f32() * p.w.usual)
+    let side = if p.t.letters > 0 && width > most + 2.0 * p.t.part(28.0) { std.f32.round(width - most) / 2.0 } else { p.t.part(28.0) }
+    monacula.view.Look {
+        size_pt: p.t.size_pt, line_height: p.t.line_height, numbers: false, cell, pad_x: side - cell, pad_y: p.t.part(36.0)
+        face: p.t.faces[0], bold: p.t.faces[1], italic: p.t.faces[2], bold_italic: p.t.faces[3]
+    }
+}
+
+/// An event, as `Editor.on`. Enter goes on with a list, Tab moves its items.
+pub fn Page.on(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> monacula.editor.Reply needs { Letters } {
+    let out = p.in_list(mut e, mut c, mut pane, look, x, now) ?? e.on(mut c, mut pane, look, x, now)
+    p.heard(c, mut pane, look, out.changes)
+    out
+}
+
+/// Call after each change of the text that did not come with `Page.on`, when the pane knows it, and after each event for the pane alone.
+pub fn Page.heard(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, changes: [monacula.text.Change]) needs { Letters } {
+    let t = c.text()
+    if changes.len > 0 && changes[0].rev.n == p.rev.n + 1 && changes[changes.len - 1].rev == t.rev() {
+        p.rev = t.rev()
+        p.book.heard(t, changes)
+        for x in changes { p.move_sheets(x); p.counted = std.num.min(p.counted, x.line) }
+        // A line with a draft is read with it, and so with all lines of its paragraph.
+        if pane.composes() { let n = t.line_of(std.num.min(pane.caret(), t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
+    }
+    p.fill(c, mut pane, look)
+}
+
+@overflow(wrap)
+priv fn Page.move_sheets(mut p: Page, x: monacula.text.Change) {
+    let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
+    p.sheets.retain() { s => s.line < x.line || s.line >= end }
+    for s in mut p.sheets { if s.line >= end { s.line += by } }
+}
+
+priv fn Page.slot(p: Page, line: u64) -> u64 { std.slice.partition_point(p.sheets.view_of()) { s => s.line < line } }
+
+fn Page.sheet(p: Page, line: u64) -> Option<view Sheet> from { p } { let k = p.slot(line); if k < p.sheets.len() && p.sheets[k].line == line { .Some(p.sheets[k]) } else { .None } }
+
+/// Reads on in the text, and lays out again what that changes: the lines, and those in a paragraph with them. Gives how many were read.
+priv fn Page.read(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> u64 {
+    let (t, room, heights) = (p.t, p.room, Vec.new<u64>())
+    let w = std.mem.replace(mut p.w, Words {})
+    let r = p.book.work(c.text(), bytes) { _, line, boxes, len => heights.push(guess(t, line, boxes, len, room, w)) }
+    p.w = move w
+    if r.from < r.to {
+        let t = c.text()
+        let first = p.book.around(t, r.from).from
+        pane.lay_again(c, look, monacula.text.Range { from: first, to: p.book.around(t, r.to - 1).to })
+        pane.tell(c, look, r.from, heights)
+        p.counted = std.num.min(p.counted, first)
+    }
+    if p.book.round != p.round { p.round = p.book.round; p.counted = 0; pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }) }
+    r.to - r.from
+}
+
+/// Lays out what the pane asks for.
+fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) needs { Letters } {
+    if p.rev != c.text().rev() {
+        // A change was missed.
+        p.rev = c.text().rev()
+        p.book = Book.of(c.text())
+        p.sheets.clear()
+        p.counted = 0
+        pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
+    }
+    let room = pane.room(c, look)
+    if room != p.room { p.room = room; p.counted = 0 }
+    // After an edit at many carets there are many places to read, each with few lines.
+    let left: u64 = 500
+    while left > 0 && p.book.unread().is_some() { left = left.saturating_sub(4 + p.read(c, mut pane, look, STEP)) }
+    loop {
+        let asks = pane.asks(c, look)
+        if asks.is_empty() { return }
+        if p.sheets.len() > KEPT { p.sheets.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }); continue }
+        for a in move asks {
+            let k = p.slot(a.line)
+            if k == p.sheets.len() || p.sheets[k].line != a.line { p.sheets.insert(k, Sheet { line: a.line }) catch { _ => return } }
+            let s = std.mem.replace(mut p.sheets[k], Sheet {})
+            s.draft = a.draft
+            if a.draft { p.drafted = .Some(a.line) }
+            s.text = a.text
+            p.book.shape(c.text(), a.line, std.bytes.of_str(s.text), s.draft, mut s.shape)
+            pane.lay(c, look, a.line, p.setter.lay(p.t, mut s, room, mut p.w))
+            p.sheets[k] = move s
+        }
+    }
+}
+
+/// Work for spare time, about `bytes` of the text: what the lines far from the screen are, and how high. True when all is done.
+/// Until then the scroll bar goes by a guess. Colors of code are for `Pane.work`.
+pub fn Page.work(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> bool needs { Letters } {
+    let t = c.text()
+    if p.book.unread().is_some() { let _ = p.read(c, mut pane, look, 4 * bytes); p.fill(c, mut pane, look); return false }
+    if p.drafted is .Some(n) && !pane.composes() { p.counted = std.num.min(p.counted, n); p.drafted = .None }
+    if pane.uncounted(0) is .Some(n) { p.counted = std.num.min(p.counted, n) }
+    let (from, left, heights) = (p.counted, bytes, Vec.new<u64>())
+    while p.counted < t.lines() && left > 0 && heights.len() < 1024 {
+        let l = t.line(p.counted)
+        let b: Vec<u8> = Vec.with_capacity(l.to - l.from)
+        t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+        left = left.saturating_sub(b.len() + 32)
+        let text = monacula.view.lossy(move b)
+        p.book.shape(t, p.counted, std.bytes.of_str(text), false, mut p.shape)
+        heights.push(p.setter.count(p.t, text, p.shape, p.room, mut p.w))
+        p.counted += 1
+    }
+    pane.tell(c, look, from, heights)
+    p.fill(c, mut pane, look)
+    p.counted >= t.lines()
+}
+
+/// Bytes that the page keeps, without the text and its colors.
+pub fn Page.memory(p: Page) -> u64 {
+    let n = p.book.memory() + p.w.memory()
+    for s in p.sheets { n += s.text.len() + s.words.cap() * std.mem.size_of<Word>() + 256 }
+    n
+}

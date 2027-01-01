@@ -1,0 +1,137 @@
+/// How wide words are. `ui` gives the width of a whole string only, so each word is asked for once and kept. Letters added up would be wrong.
+namespace monacula.markdown
+
+/// What a window knows of its fonts; `host`: its `host_handle()`. `foot`: points from the top of a string that `ui` paints to the foot of its letters, and the height of its box.
+pub service Letters {
+    fn width(host: u64, s: [u8], size_pt: f32, face: u8) -> f32
+    fn foot(host: u64, size_pt: f32, face: u8) -> (f32, f32)
+}
+
+pub layer Letters.Live: Letters needs { ui.WindowHost } {
+    fn width(host: u64, s: [u8], size_pt: f32, face: u8) -> f32 { let none: [u8] = []; ui.WindowHost.measure_text(host, s, size_pt, face.to_u64(), none) }
+    fn foot(host: u64, size_pt: f32, face: u8) -> (f32, f32) {
+        let m: [f32; 4] = [0.0; 4]
+        if ui.WindowHost.font_metrics(host, size_pt, face.to_u64(), mut m) == ui.FONT_METRICS_LEN { (m[2] * 0.5 + m[0], m[2] + m[0] + m[1]) } else { (size_pt, size_pt * 1.2) }
+    }
+}
+
+/// For tests, without a window: each character has a width of its own, in eighths of a point, so sums are exact.
+pub layer Letters.Fake: Letters {
+    fn width(_host: u64, s: [u8], size_pt: f32, face: u8) -> f32 {
+        let n: u64 = 0
+        for c in s { if (c & 0xC0u8) != 0x80u8 { n += if face == ui.FACE_MONO { 5 } else { 3 + (c.to_u64() * 7 + face.to_u64()) % 7 } } }
+        std.f32.round(size_pt) * n.to_f32() * 0.125
+    }
+    fn foot(_host: u64, size_pt: f32, _face: u8) -> (f32, f32) { (size_pt, size_pt * 1.25) }
+}
+
+@derive(Copy)
+struct Font { face: u8, size: f32, space: f32, foot: f32, high: f32 }
+
+@derive(Copy)
+priv struct Slot { key: u64 = 0, w: f32 = 0.0 }
+
+/// The end of a letter in its word: bytes and points before it.
+@derive(Copy)
+struct End { at: u64, x: f32 }
+
+/// A longer word is measured in pieces, so that a key in it costs no more.
+const LONGEST: u64 = 32
+priv const SMALL: u64 = 4096
+/// Places for words, and ends of letters. With more than that the store starts anew: 4 MB and 2 MB.
+priv const MOST: u64 = 262_144
+priv const MOST_ENDS: u64 = 131_072
+
+struct Words {
+    host: u64 = 0
+    fonts: Vec<Font> = []
+    /// The usual width of a letter.
+    usual: f32 = 8.0
+    priv slots: Vec<Slot> = []
+    priv used: u64 = 0
+    priv ends: Vec<End> = []
+    priv spelled: Map<u64, (u64, u64)> = Map.new()
+    priv one: Vec<End> = []
+}
+
+priv const SAMPLE: str = "the quick brown fox jumps over the lazy dog and goes on to write some more text "
+
+fn Words.new(t: Type, host: u64) -> Words needs { Letters } {
+    let w = Words { host, slots: Vec.filled(SMALL, Slot {}) }
+    for i in 0..FONTS {
+        let (face, size) = t.font(i)
+        let (foot, high) = Letters.foot(host, size, face)
+        w.fonts.push(Font { face, size, foot, high, space: std.num.max(Letters.width(host, b"n n", size, face) - Letters.width(host, b"nn", size, face), 1.0) })
+    }
+    w.usual = std.num.max(Letters.width(host, std.bytes.of_str(SAMPLE), t.size_pt, t.faces[0]) / SAMPLE.len().to_f32(), 1.0)
+    w
+}
+
+@inline
+@overflow(wrap)
+priv fn hash(s: [u8], font: u64) -> u64 {
+    let h = (font + 1) * 0x9E37_79B9_7F4A_7C15
+    let i: u64 = 0
+    while i + 8 <= s.len {
+        h = (h ^ std.bytes.load_u64_le(s, i)) * 0xFF51_AFD7_ED55_8CCD
+        h = h ^ (h >> 32)
+        i += 8
+    }
+    let last: u64 = s.len
+    while i < s.len { last = (last << 8) | s[i].to_u64(); i += 1 }
+    h = (h ^ last) * 0xC4CE_B9FE_1A85_EC53
+    h = h ^ (h >> 29)
+    if h == 0 { 1 } else { h }
+}
+
+/// The width of a word of `LONGEST` letters at most.
+fn Words.width(mut w: Words, s: [u8], font: u64) -> f32 needs { Letters } {
+    if s.len == 0 { return 0.0 }
+    let (key, mask) = (hash(s, font), w.slots.len() - 1)
+    let i = key & mask
+    loop {
+        let x = w.slots[i]
+        if x.key == key { return x.w }
+        if x.key == 0 { break }
+        i = (i + 1) & mask
+    }
+    let wide = std.num.max(Letters.width(w.host, s, w.fonts[font].size, w.fonts[font].face), 0.0)
+    w.slots[i] = Slot { key, w: wide }
+    w.used += 1
+    if w.used * 2 > w.slots.len() { w.grow() }
+    wide
+}
+
+priv fn Words.grow(mut w: Words) {
+    if w.slots.len() >= MOST { w.slots = Vec.filled(SMALL, Slot {}); w.used = 0; return }
+    let old = std.mem.replace(mut w.slots, Vec.filled(w.slots.len() * 2, Slot {}))
+    let mask = w.slots.len() - 1
+    for x in old {
+        if x.key == 0 { continue }
+        let i = x.key & mask
+        while w.slots[i].key != 0 { i = (i + 1) & mask }
+        w.slots[i] = x
+    }
+}
+
+/// The ends of all letters of a word, each measured with those before it. They never go back.
+fn Words.letters(mut w: Words, s: [u8], font: u64) -> [End] from { w } needs { Letters } {
+    let key = hash(s, font)
+    if w.spelled.get_cloned(key) is .Some(r) { return w.ends.view_of()[r.0..r.1] }
+    if w.ends.len() > MOST_ENDS { w.ends.clear(); w.spelled = Map.new() }
+    let from = w.ends.len()
+    let (i, x) = (0u64, 0.0f32)
+    while i < s.len {
+        i = next_letter(s, i)
+        x = std.num.max(if i == s.len { w.width(s, font) } else { Letters.width(w.host, s[0..i], w.fonts[font].size, w.fonts[font].face) }, x)
+        w.ends.push(End { at: i, x })
+    }
+    w.spelled.insert(key, (from, w.ends.len()))
+    w.ends.view_of()[from..w.ends.len()]
+}
+
+/// The end of the letter that starts at `i`, with its accents.
+@inline
+fn next_letter(b: [u8], i: u64) -> u64 { if b[i] < 0x80u8 && (i + 1 >= b.len || b[i + 1] < 0x80u8) { i + 1 } else { std.num.min(i + std.num.max(std.text.next_grapheme_bytes(b[i..std.num.min(i + 128, b.len)], 0), 1), b.len) } }
+
+fn Words.memory(w: Words) -> u64 { w.slots.cap() * std.mem.size_of<Slot>() + w.ends.cap() * std.mem.size_of<End>() + w.spelled.len() * 40 }

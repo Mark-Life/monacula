@@ -1,0 +1,48 @@
+/// What is open at the start of a line, in one number: quotes and items around it, and the block that goes on.
+/// With it each line is read alone, and after an edit the reader stops where the numbers are the same again.
+namespace monacula.markdown
+
+/// Equal numbers mean: all lines below are read in the same way.
+@derive(Copy, Eq)
+pub struct State { pub bits: u64 = 0 }
+
+/// More quotes and lists in each other than this are read as text.
+const DEEP: u64 = 8
+
+/// A box of 6 bits: 0 is none, 1 a quote, else an item whose text starts so many columns further right.
+const QUOTE: u64 = 1
+priv const BOX: u64 = 63
+
+/// What goes on: `State.leaf`. With `State.more`: lines of the paragraph so far; sign, length and indent of a fence; the kind of HTML; the part of a table.
+const NONE: u64 = 0
+const TEXT: u64 = 1
+const FENCE: u64 = 2
+const HTML: u64 = 3
+const TABLE: u64 = 4
+
+/// A paragraph is read again as a whole. One with more lines is read in pieces.
+const MOST_LINES: u64 = 255
+
+fn State.box(s: State, k: u64) -> u64 { if k >= DEEP { 0 } else { (s.bits >> (6 * k)) & BOX } }
+
+/// How many quotes and items are open.
+fn State.depth(s: State) -> u64 { let k: u64 = 0; while s.box(k) != 0 { k += 1 }; k }
+
+fn State.leaf(s: State) -> u64 { (s.bits >> 48) & 7 }
+fn State.more(s: State) -> u64 { (s.bits >> 51) & 511 }
+
+/// The last item has no text yet: a blank line ends it.
+fn State.is_fresh(s: State) -> bool { (s.bits >> 60) & 1 == 1 }
+
+/// The first `k` boxes, with nothing in them.
+fn State.cut(s: State, k: u64) -> State { State { bits: s.bits & ((1 << (6 * k)) - 1) } }
+
+fn State.push(s: State, box: u64) -> State { State { bits: s.bits | (std.num.min(box, BOX) << (6 * s.depth())) } }
+
+/// The same boxes with another block in them.
+fn State.with(s: State, leaf: u64, more: u64) -> State { State { bits: (s.bits & 0xFFFF_FFFF_FFFF) | (leaf << 48) | (more << 51) } }
+
+fn State.fresh(s: State) -> State { State { bits: s.bits | (1 << 60) } }
+
+/// Lines of the paragraph that is open, or 0.
+fn State.lines(s: State) -> u64 { if s.leaf() == TEXT { s.more() } else { 0 } }

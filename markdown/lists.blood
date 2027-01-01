@@ -1,0 +1,67 @@
+/// Enter and Tab in a list.
+namespace monacula.markdown
+
+/// What the keys do there, or none if they do what they do everywhere. For one caret without a selection.
+fn Page.in_list(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
+    let act = match x { .Key { key, mods } => { let (act, extend) = pane.act(key, mods); if extend { monacula.view.Act.Nothing } else { act } }, .Do { act, extend: false } => act, _ => return .None }
+    if !(act is .Enter | .Indent | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes() { return .None }
+    let .Some((cuts, bytes)) = p.list_edit(c, pane.caret(), act) else { return .None }
+    let out = e.settle(mut c, mut pane, look, x, now)
+    let more = e.replace(mut c, mut pane, look, move cuts, move bytes)
+    for y in more.changes { out.changes.push(y) }
+    pane.reveal(c, look)
+    .Some(move out)
+}
+
+/// A replacement that leaves the caret behind the new text.
+priv fn one(from: u64, to: u64, text: [u8]) -> Option<(Vec<monacula.text.Cut>, Vec<u8>)> { .Some(([monacula.text.Cut { at: monacula.text.Range { from, to }, from: 0, to: text.len }], text.to_vec())) }
+
+priv fn Page.list_edit(mut p: Page, c: monacula.code.Code, caret: u64, act: monacula.view.Act) -> Option<(Vec<monacula.text.Cut>, Vec<u8>)> {
+    let t = c.text()
+    let n = t.line_of(caret)
+    let (l, b) = (t.line(n), Vec.new<u8>())
+    if l.to - l.from > WIDE { return .None }
+    t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+    p.book.shape(t, n, b, false, mut p.shape)
+    let (kind, boxes) = (p.shape.line.kind, p.shape.boxes.view_of())
+    if boxes.len == 0 || kind.in_cells() && kind != .Table { return .None }
+    let last = boxes[boxes.len - 1]
+    let at = caret - l.from
+    if act != .Enter {
+        // The line of the sign, one step: to the text of the item above, or back to the sign of the one around.
+        if last.quote || last.mark.from == last.mark.to { return .None }
+        let from = last.from
+        let outer = boxes.len > 1 && !boxes[boxes.len - 2].quote
+        if act == .Indent { let blanks = Vec.filled<u8>(last.columns - (last.mark.from - from), ' '); return one(l.from + from, l.from + from, blanks) }
+        let step = if outer { boxes[boxes.len - 2].columns } else { 0 }
+        let back = std.num.min(std.num.max(step, last.mark.from - from), last.mark.from)
+        return if back == 0 { .None } else { one(l.from + last.mark.from - back, l.from + last.mark.from, []) }
+    }
+    if at < last.to { return .None }
+    let text_ends = b.len()
+    while text_ends > last.to && is_blank(b[text_ends - 1]) { text_ends -= 1 }
+    let task = p.shape.line.task
+    // An item or a quote without text: Enter takes its sign away.
+    if text_ends <= (if task.from < task.to { task.to } else { last.to }) { return if last.mark.from < last.mark.to { one(l.from + last.from, l.to, []) } else { .None } }
+    let out: Vec<u8> = b"\n".to_vec()
+    if l.next > l.to + 1 { out = b"\r\n".to_vec() }
+    for i in 0..boxes.len {
+        let q = boxes[i]
+        if q.mark.from == q.mark.to { out.push_bytes(b.view_of()[q.from..q.to]); continue }
+        if q.quote || i + 1 == boxes.len { next_sign(b.view_of()[q.from..q.to], q, mut out) } else { for _ in q.from..q.to { out.push(' ') } }
+    }
+    if task.from < task.to { out.push_bytes(b"[ ] ") }
+    let from = at
+    while from > last.to && is_blank(b[from - 1]) { from -= 1 }
+    one(l.from + from, caret, out)
+}
+
+/// The same sign, or the next number.
+priv fn next_sign(b: [u8], q: Box, mut out: Vec<u8>) {
+    let (from, to) = (q.mark.from - q.from, q.mark.to - q.from)
+    let n: u64 = 0
+    for c in b[from..to] { if std.text.is_ascii_digit(c) { n = n * 10 + (c - '0').to_u64() } }
+    out.push_bytes(b[0..from])
+    if std.text.is_ascii_digit(b[from]) { out.push_str("${n + 1}"); out.push(b[to - 1]) } else { out.push_bytes(b[from..to]) }
+    if to == b.len && !q.quote { out.push(' ') } else { out.push_bytes(b[to..b.len]) }
+}

@@ -1,0 +1,241 @@
+/// What a line of Markdown is, and where its marks and its text are: from the line, the state before it and a look at the next line.
+/// The rules of CommonMark 0.31.2, with the tables of GitHub.
+namespace monacula.markdown
+
+/// `Text`: a line of a paragraph. `Under`: `===` or `---` below one, which makes it a heading. `Define`: `[name]: address`.
+/// `Code` stands between fences, `Indented` is code without them.
+@derive(Copy, Eq, Show)
+pub enum Kind { Blank, Text, Head, Under, Rule, Fence, Code, Indented, Html, Define, Table }
+
+/// A quote or an item around a line. `mark`: its sign, if it stands in this line. All bytes from `from` to `to` belong to it.
+/// `columns`: so far right of the sign of an item, or of the blanks before it, is its text.
+@derive(Copy, Eq)
+pub struct Box { pub quote: bool, pub from: u64, pub to: u64, pub mark: monacula.text.Range = monacula.text.Range {}, pub columns: u64 = 2 }
+
+/// `level`: of a heading. `at`, `end`: the text behind all signs, and before those that close a heading.
+/// `goes_on`: belongs to the block of the line before: a paragraph, a table, HTML, or what a fence has opened. `task`: where `[ ]` or `[x]` stands.
+@derive(Copy, Eq)
+pub struct Line {
+    pub kind: Kind = .Blank
+    pub level: u64 = 0
+    pub at: u64 = 0
+    pub end: u64 = 0
+    pub goes_on: bool = false
+    pub task: monacula.text.Range = monacula.text.Range {}
+}
+
+/// A place in a line. A tab can be used up in part: then `col` is in the middle of it.
+@derive(Copy)
+struct Cursor { at: u64 = 0, col: u64 = 0 }
+
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// Columns of blanks from here on, and the byte behind them.
+fn Cursor.blanks(c: Cursor, b: [u8]) -> (u64, u64) {
+    let (at, col) = (c.at, c.col)
+    while at < b.len && is_blank(b[at]) { col += if b[at] == ' ' { 1 } else { 4 - col % 4 }; at += 1 }
+    (col - c.col, at)
+}
+
+/// Goes over so many columns of blanks.
+fn Cursor.skip(c: Cursor, b: [u8], columns: u64) -> Cursor {
+    let (x, left) = (c, columns)
+    while left > 0 && x.at < b.len && is_blank(b[x.at]) {
+        let wide = if b[x.at] == ' ' { 1 } else { 4 - x.col % 4 }
+        if wide > left { x.col += left; break }
+        x = Cursor { at: x.at + 1, col: x.col + wide }
+        left -= wide
+    }
+    x
+}
+
+/// Over signs that take a column each.
+fn Cursor.over(c: Cursor, n: u64) -> Cursor { Cursor { at: c.at + n, col: c.col + n } }
+
+priv fn run(b: [u8], from: u64, c: u8) -> u64 { let i = from; while i < b.len && b[i] == c { i += 1 }; i - from }
+
+/// The boxes that go on in this line: how many, and where they end.
+priv fn enter(s: State, b: [u8], mut boxes: Vec<Box>) -> (u64, Cursor) {
+    let (c, k, deep) = (Cursor {}, 0u64, s.depth())
+    while k < deep {
+        let (columns, at) = c.blanks(b)
+        let was = c.at
+        if s.box(k) == QUOTE {
+            if columns > 3 || at >= b.len || b[at] != '>' { break }
+            c = c.skip(b, columns).over(1).skip(b, 1)
+            boxes.push(Box { quote: true, from: was, to: c.at, mark: monacula.text.Range { from: at, to: at + 1 } })
+        } else if at >= b.len {
+            if k + 1 == deep && s.is_fresh() { break }
+            boxes.push(Box { quote: false, from: was, to: was, columns: s.box(k) })
+        } else if columns >= s.box(k) {
+            c = c.skip(b, s.box(k))
+            boxes.push(Box { quote: false, from: was, to: c.at, columns: s.box(k) })
+        } else { break }
+        k += 1
+    }
+    (k, c)
+}
+
+/// Reads line `b`, which has no line break. `next`: the line below it. Gives what it is and the state behind it. `boxes` gets what is around it.
+pub fn read(s: State, b: [u8], next: [u8], mut boxes: Vec<Box>) -> (Line, State) {
+    boxes.clear()
+    let (k, c) = enter(s, b, mut boxes)
+    let whole = k == s.depth()
+    let (now, leaf, open) = (s.cut(k), s.leaf(), s.leaf() == TEXT)
+    let (columns, at) = c.blanks(b)
+    if whole && leaf == FENCE {
+        if columns < 4 && closes(s.more(), b, at) { return (Line { kind: .Fence, at, end: b.len, goes_on: true }, now) }
+        return (Line { kind: .Code, at: c.skip(b, s.more() >> 7).at, end: b.len, goes_on: true }, s)
+    }
+    if whole && leaf == HTML {
+        if at >= b.len && s.more() >= 6 { return (Line { at: b.len, end: b.len }, now) }
+        return (Line { kind: .Html, at: c.at, end: b.len, goes_on: true }, if html_ends(s.more(), b, c.at) { now } else { s })
+    }
+    // The line below the head of a table was looked at before.
+    if whole && leaf == TABLE && s.more() == 1 { return (Line { kind: .Table, at, end: b.len, goes_on: true }, now.with(TABLE, 2)) }
+    // No box was opened in this line yet: it can still belong to the paragraph before it.
+    let same = true
+    let task = monacula.text.Range {}
+    loop {
+        let (columns, at) = c.blanks(b)
+        if at >= b.len { return (Line { at: b.len, end: b.len }, if !same && boxes[boxes.len() - 1].quote == false { now.fresh() } else { now }) }
+        if columns > 3 {
+            if open && same { break }
+            return (Line { kind: .Indented, at: c.skip(b, 4).at, end: b.len }, now)
+        }
+        let x = b[at]
+        if x == '>' && now.depth() < DEEP {
+            let was = c.at
+            c = c.skip(b, columns).over(1).skip(b, 1)
+            boxes.push(Box { quote: true, from: was, to: c.at, mark: monacula.text.Range { from: at, to: at + 1 } })
+            now = now.push(QUOTE)
+            same = false
+            continue
+        }
+        if x == '#' { if head(b, at) is .Some(l) { return (l, now) } }
+        if x == '`' || x == '~' { if fence(b, at) is .Some(n) { return (Line { kind: .Fence, at, end: b.len }, now.with(FENCE, (columns << 7) | (std.num.min(n, 63) << 1) | (if x == '~' { 1 } else { 0 }))) } }
+        if x == '<' {
+            let n = html_start(b, at, open && same)
+            if n > 0 { return (Line { kind: .Html, at: c.at, end: b.len }, if html_ends(n, b, at) { now } else { now.with(HTML, n) }) }
+        }
+        if open && same && whole && (x == '=' || x == '-') {
+            let n = run(b, at, x)
+            if rest_is_blank(b, at + n) { return (Line { kind: .Under, level: if x == '=' { 1 } else { 2 }, at, end: b.len, goes_on: true }, now) }
+        }
+        if is_rule(b, at) { return (Line { kind: .Rule, at, end: b.len }, now) }
+        let n = if now.depth() < DEEP { item(b, at, open && same && whole) } else { 0 }
+        if n == 0 { break }
+        let was = c.at
+        let inside = c.skip(b, columns).over(n)
+        let (gap, to) = inside.blanks(b)
+        let wide = if to >= b.len || gap > 4 { 1 } else { gap }
+        c = inside.skip(b, wide)
+        boxes.push(Box { quote: false, from: was, to: c.at, mark: monacula.text.Range { from: at, to: at + n }, columns: columns + n + wide })
+        now = now.push(columns + n + wide)
+        same = false
+        task = task_at(b, c.at)
+    }
+    let (_, at) = c.blanks(b)
+    let text = Line { kind: .Text, at, end: b.len, task }
+    if open && same {
+        // A line that leaves out the signs of its quotes still belongs to the paragraph in them.
+        while boxes.len() < s.depth() { boxes.push(Box { quote: s.box(boxes.len()) == QUOTE, from: c.at, to: c.at, columns: std.num.max(s.box(boxes.len()), 2) }) }
+        now = s
+        text.goes_on = s.more() < MOST_LINES
+    }
+    if whole && same && leaf == TABLE { return (Line { kind: .Table, goes_on: true, ..text }, now.with(TABLE, 2)) }
+    if (whole || !open || !same) && is_head_of_table(now, b, at, next) { return (Line { kind: .Table, goes_on: false, ..text }, now.with(TABLE, 1)) }
+    if !(open && same) && definition(b, at) is .Some(_) { return (Line { kind: .Define, ..text }, now) }
+    (text, now.with(TEXT, if text.goes_on { s.more() + 1 } else { 1 }))
+}
+
+priv fn rest_is_blank(b: [u8], from: u64) -> bool { let i = from; while i < b.len && is_blank(b[i]) { i += 1 }; i >= b.len }
+
+priv fn head(b: [u8], at: u64) -> Option<Line> {
+    let n = run(b, at, '#')
+    let from = at + n
+    if n > 6 || (from < b.len && !is_blank(b[from])) { return .None }
+    while from < b.len && is_blank(b[from]) { from += 1 }
+    let end = b.len
+    while end > from && is_blank(b[end - 1]) { end -= 1 }
+    let k = end
+    while k > from && b[k - 1] == '#' { k -= 1 }
+    if k == from { end = from } else if k < end && is_blank(b[k - 1]) { end = k; while end > from && is_blank(b[end - 1]) { end -= 1 } }
+    .Some(Line { kind: .Head, level: n, at: from, end })
+}
+
+/// How many signs open a block of code.
+priv fn fence(b: [u8], at: u64) -> Option<u64> {
+    let n = run(b, at, b[at])
+    if n < 3 || (b[at] == '`' && std.bytes.find_byte(b, at + n, b.len, '`') < b.len) { .None } else { .Some(n) }
+}
+
+/// `more`: see `State.more`.
+priv fn closes(more: u64, b: [u8], at: u64) -> bool {
+    let n = run(b, at, if more & 1 == 1 { '~' } else { '`' })
+    n > 0 && n >= (more >> 1) & 63 && rest_is_blank(b, at + n)
+}
+
+priv fn is_rule(b: [u8], at: u64) -> bool {
+    let (c, n) = (b[at], 0u64)
+    if c != '-' && c != '*' && c != '_' { return false }
+    for i in at..b.len { if b[i] == c { n += 1 } else if !is_blank(b[i]) { return false } }
+    n >= 3
+}
+
+/// How long the sign of an item is, or 0. `inside`: in a paragraph an item needs text, and a number 1.
+priv fn item(b: [u8], at: u64, inside: bool) -> u64 {
+    let end = at
+    if b[at] == '-' || b[at] == '*' || b[at] == '+' { end = at + 1 } else {
+        while end < b.len && end < at + 9 && std.text.is_ascii_digit(b[end]) { end += 1 }
+        if end == at || end >= b.len || (b[end] != '.' && b[end] != ')') { return 0 }
+        if inside && (end != at + 1 || b[at] != '1') { return 0 }
+        end += 1
+    }
+    if (end < b.len && !is_blank(b[end])) || (inside && rest_is_blank(b, end)) { 0 } else { end - at }
+}
+
+priv fn task_at(b: [u8], from: u64) -> monacula.text.Range {
+    let at = Cursor { at: from }.blanks(b).1
+    if at + 3 <= b.len && b[at] == '[' && (b[at + 1] == ' ' || (b[at + 1] | 32) == 'x') && b[at + 2] == ']' && (at + 3 == b.len || is_blank(b[at + 3])) { monacula.text.Range { from: at, to: at + 3 } } else { monacula.text.Range {} }
+}
+
+/// The line below has only `-`, `:` and `|`, and as many cells. `now`: the boxes that it must go on with.
+priv fn is_head_of_table(now: State, b: [u8], at: u64, next: [u8]) -> bool {
+    let plain = true
+    for x in next { if !(is_blank(x) || x == '-' || x == ':' || x == '|' || x == '>') { plain = false; break } }
+    if !plain || std.bytes.find_byte(next, 0, next.len, '-') == next.len { return false }
+    let boxes: Vec<Box> = []
+    let (k, c) = enter(now, next, mut boxes)
+    let (columns, from) = c.blanks(next)
+    if k != now.depth() || columns > 3 || from >= next.len { return false }
+    let n = cells(next, from, true)
+    n > 0 && n == cells(b, at, false) && std.bytes.find_byte(b, at, b.len, '|') < b.len
+}
+
+/// The cells of a row. `under`: of the line below the head, 0 if it is none.
+priv fn cells(b: [u8], from: u64, under: bool) -> u64 {
+    let end = b.len
+    while end > from && is_blank(b[end - 1]) { end -= 1 }
+    let i = if from < end && b[from] == '|' { from + 1 } else { from }
+    if end > i && b[end - 1] == '|' && (end < 2 || b[end - 2] != '\\') { end -= 1 }
+    let (n, first) = (1u64, i)
+    loop {
+        if i >= end || b[i] == '|' {
+            if under && !is_under(b[first..std.num.min(i, end)]) { return 0 }
+            if i >= end { return n }
+            n += 1
+            first = i + 1
+        } else if b[i] == '\\' { i += 1 }
+        i += 1
+    }
+}
+
+priv fn is_under(cell: [u8]) -> bool {
+    let (i, end) = (0u64, cell.len)
+    while i < end && is_blank(cell[i]) { i += 1 }
+    while end > i && is_blank(cell[end - 1]) { end -= 1 }
+    if i < end && cell[i] == ':' { i += 1 }
+    if end > i && cell[end - 1] == ':' { end -= 1 }
+    i < end && run(cell, i, '-') == end - i
+}

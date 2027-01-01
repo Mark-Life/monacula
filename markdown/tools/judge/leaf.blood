@@ -1,0 +1,138 @@
+/// A document as a list of leaves: each with the quotes and lists around it, what it is, and its letters with their styles. Blanks are left out.
+namespace monacula.judge
+
+/// `path`: `q` for a quote, `i` for an item, from the outside in. `name`: `p`, `h1`, `code`, `html`, `table`, `rule`.
+pub struct Leaf { pub path: str, pub name: str, pub text: Vec<u8> = [], pub styles: Vec<u8> = [], pub fenced: bool = false }
+
+const INK: u8 = monacula.markdown.BOLD | monacula.markdown.ITALIC | monacula.markdown.STRIKE | monacula.markdown.MONO | monacula.markdown.LINK | monacula.markdown.IMAGE | monacula.markdown.HTML_TAG
+/// An address of mail without signs around it: GitHub makes a link of it, we do not.
+const ANY: u8 = 0xFF
+
+/// Of a table also the signs between its cells.
+fn Leaf.put(mut l: Leaf, b: [u8], style: u8) { for c in b { if c > ' ' && !(l.name == "table" && (c == '|' || c == '\\')) { l.text.push(c); l.styles.push(style) } } }
+
+pub fn Leaf.show(l: Leaf) -> str {
+    let out: Vec<u8> = []
+    let was = 0u8
+    for i in 0..l.text.len() {
+        let s = l.styles[i]
+        if s != was { out.push_str("{"); for k in 0..7u64 { if s >> k.to_u8() & 1 == 1 { out.push("bis`lmh".byte(k)) } }; out.push_str("}"); was = s }
+        out.push(l.text[i])
+    }
+    "${l.path}:${l.name} ${std.text.from_utf8_lossy(out)}"
+}
+
+fn same(a: Leaf, b: Leaf) -> bool {
+    if a.path != b.path || a.name != b.name || a.text != b.text { return false }
+    for i in 0..a.text.len() { if a.styles[i] != b.styles[i] && a.styles[i] != ANY && b.styles[i] != ANY { return false } }
+    true
+}
+
+/// What our reader says.
+pub fn ours(s: str) -> Vec<Leaf> {
+    let t = monacula.text.Text.of(std.bytes.of_str(s))
+    let book = monacula.markdown.Book.of(t)
+    while book.unread().is_some() { let _ = book.work(t, 65_536) { _, _, _, _ => () } }
+    of_book(mut book, t)
+}
+
+pub fn of_book(mut book: monacula.markdown.Book, t: monacula.text.Text) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    let x = monacula.markdown.Shape {}
+    for n in 0..t.lines() {
+        let (l, b) = (t.line(n), Vec.new<u8>())
+        t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+        book.shape(t, n, b, false, mut x)
+        let path: Vec<u8> = []
+        for y in x.boxes { path.push(if y.quote { 'q' } else { 'i' }) }
+        let (path, k, k0) = (std.text.from_utf8_lossy(path), x.line.kind, out.len())
+        let name = match k { .Blank | .Define => continue, .Text => if x.level > 0 { "h${x.level}" } else { "p" }, .Head => "h${x.line.level}", .Under => continue, .Rule => "rule", .Fence | .Code | .Indented => "code", .Html => "html", .Table => "table" }
+        let more = k0 > 0 && out[k0 - 1].name == name && match k {
+            .Indented => !out[k0 - 1].fenced && out[k0 - 1].path == path
+            _ => x.line.goes_on
+        }
+        if !more { out.push(Leaf { path, name, fenced: k == .Fence }) }
+        let i = out.len() - 1
+        if k is .Fence | .Rule { continue }
+        let (from, skip) = (0u64, if k is .Code | .Indented | .Html { x.line.at } else { 0 })
+        for y in x.spans {
+            if y.style & monacula.markdown.MARK == 0 { for at in std.num.max(from, skip)..y.to { if at < x.line.task.from || at >= x.line.task.to { out[i].put([b[at]], y.style & INK) } } }
+            from = y.to
+        }
+    }
+    out
+}
+
+struct Inks { bits: u8 = 0, over: Vec<u8> = [] }
+
+/// What `md` says.
+pub fn theirs(s: str) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    let path: Vec<u8> = []
+    md.parse_events(s, .Gfm) { batch, inlines =>
+        for e in batch.events {
+            let here = std.text.from_utf8_lossy(path)
+            match e {
+                .Quote { count } => for _ in 0..count { path.push('q') }
+                .EndQuote { count } => path.truncate(path.len() - count)
+                .EndList { count, .. } => path.truncate(path.len() - count)
+                .Item { position, .. } => if position is .First { .. } { path.push('i') }
+                .EndItem => ()
+                .Heading { level, text } => out.push(words(Leaf { path: here, name: "h$level" }, mut inlines, text.slice(batch.text)))
+                .Para { text, .. } => out.push(words(Leaf { path: here, name: "p" }, mut inlines, text.slice(batch.text)))
+                .Rule => out.push(Leaf { path: here, name: "rule" })
+                .Code { text, .. } => { let l = Leaf { path: here, name: "code" }; l.put(text.slice(batch.text), 0); out.push(move l) }
+                .Raw { text } => { let l = Leaf { path: here, name: "html" }; l.put(text.slice(batch.text), 0); out.push(move l) }
+                .Table { text, layout } => {
+                    let l = Leaf { path: here, name: "table" }
+                    let all = text.slice(batch.text)
+                    for c in batch.columns[layout.start..layout.end] { l.put(c.cell.slice(all), 0) }
+                    l.put(all[layout.body..all.len], 0)
+                    out.push(move l)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn words(move l: Leaf, mut inlines: md.Inlines, text: [u8]) -> Leaf {
+    let out = move l
+    let bits = 0u8
+    // Tags of one kind can stand in each other.
+    let deep: [u64; 5] = [0, 0, 0, 0, 0]
+    inlines.parse(text) { e =>
+        let (k, up): (u64, bool) = match e {
+            .Text { text } => { out.put(text, bits); return }
+            .Code { text } => { out.put(text, bits | monacula.markdown.MONO); return }
+            .Html { text } => { out.put(text, bits | monacula.markdown.HTML_TAG); return }
+            .Autolink { kind, text, .. } => { out.put(text, if kind is .Email | .Address { ANY } else { bits | monacula.markdown.LINK }); return }
+            .Break { .. } => return
+            .Open { tag } => (match tag { .Strong => 0, .Em => 1, .Del => 2 }, true)
+            .Close { tag } => (match tag { .Strong => 0, .Em => 1, .Del => 2 }, false)
+            .Link { .. } => (3, true)
+            .EndLink => (3, false)
+            .Image { .. } => (4, true)
+            .EndImage => (4, false)
+        }
+        if up { deep[k] += 1 } else { deep[k] -= 1 }
+        let bit = [monacula.markdown.BOLD, monacula.markdown.ITALIC, monacula.markdown.STRIKE, monacula.markdown.LINK, monacula.markdown.IMAGE][k]
+        bits = if deep[k] > 0 { bits | bit } else { bits & (bit ^ 0xFFu8) }
+    }
+    out
+}
+
+/// None, or the first leaf that differs.
+pub fn differs(s: str) -> Option<str> {
+    // `md` gives the letter for `&amp;`, we leave it as it is written.
+    if s.contains("&") { return .None }
+    // `- [x]` alone is a task for us, and only with text behind it for `md`.
+    for l in s.split("\n") { let end = l.trim(); if end.ends_with("[x]") || end.ends_with("[X]") || end.ends_with("[ ]") { return .None } }
+    let (a, b) = (ours(s), theirs(s))
+    for i in 0..std.num.max(a.len(), b.len()) {
+        if i >= a.len() { return .Some("leaf $i: ours has none, theirs ${b[i].show()}") }
+        if i >= b.len() { return .Some("leaf $i: theirs has none, ours ${a[i].show()}") }
+        if !same(a[i], b[i]) { return .Some("leaf $i\n  ours   ${a[i].show()}\n  theirs ${b[i].show()}") }
+    }
+    .None
+}
