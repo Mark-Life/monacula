@@ -200,6 +200,26 @@ A frame three lines on, against the version without edits, 10 rounds in turns, m
 
 A piece of 20 bytes of a patch that arrives, without its frame, takes longer: 0.66 µs on the M4, before 0.58.
 
+### A language server
+
+`.deps/servers-check --times` (`tools/servers/times.blood`): the demo without a window, 20,000 lines of TypeScript, 5,000 problems of the server. EPYC, 5 runs, in turns with the version before names; the middle run of each:
+
+| A key at a random place, with all that the client does in that turn | Median | Slowest 1% |
+|---|---:|---:|
+| Before | 8.3 µs | 40 µs |
+| Now | 8.6 µs | 43 µs |
+| Now, with 80,000 names of the server as colors | 75.1 µs | 137 µs |
+
+Most of the last row is laying the names over each line on screen again. The slowest turn while 80,000 names and 5,000 problems come takes 2.1 to 2.4 ms.
+
+At rest, a window of the demo under X11 with typescript-language-server connected, 20 s, three runs before and three now, EPYC with a Vulkan driver without a graphics card:
+
+| Wakes a second | Before | Now |
+|---|---:|---:|
+| Thread of the window | 174 to 188 | 9 to 10, one turn |
+| Thread of the server | 51 | 1 |
+| Threads that draw, all together | 875 to 942 | 0 |
+
 ### Notes, and the list for completion
 
 `times notes`: 100,000 lines of TypeScript with a note on each line, 50 lines on screen. Middle one of three runs, median / slowest 1%:
