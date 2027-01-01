@@ -1,6 +1,7 @@
 // The site as a reader has it: in a browser without a window, with the headers that Cloudflare will send.
 import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 import { weakTexts } from './contrast.ts'
+import { framed } from './framed.ts'
 import { serve } from '../serve.ts'
 
 const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
@@ -40,13 +41,21 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.getByRole('button', { name: 'Light' }).click()
     want('the other theme', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
     await h.page.goto(`${url}/docs/find/`)
+    want('the key of the search has the name of this system', process.platform === 'darwin' ? '⌘K' : 'Ctrl K', await h.run(`[...document.querySelectorAll('.find kbd')].filter(x => x.checkVisibility()).map(x => x.textContent).join('') || getComputedStyle(document.querySelector('.find'), '::after').content.replaceAll('"', '')`))
     want('it stays on the next page', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
     want('code has colors', true, await h.run(`new Set([...document.querySelectorAll('.code code span')].map(x => getComputedStyle(x).color)).size > 3`))
     await h.until(`performance.getEntriesByType('resource').some(x => x.name.endsWith('.wasm'))`)
     await wait(300)
     await h.page.keyboard.press('ControlOrMeta+KeyK')
     await h.page.getByPlaceholder(/search/i).waitFor({ state: 'visible' })
+    await h.page.keyboard.type('undo')
+    await h.until(`document.querySelector('.hit')`)
+    await h.page.keyboard.press('Escape')
+    await h.page.getByPlaceholder(/search/i).waitFor({ state: 'hidden' })
+    await h.page.keyboard.press('ControlOrMeta+KeyK')
+    await h.page.getByPlaceholder(/search/i).waitFor({ state: 'visible' })
     await h.page.keyboard.type('many carets')
+    want('a second search takes the place of the first', 'many carets', await h.page.getByPlaceholder(/search/i).inputValue())
     await h.until(`document.querySelector('.hit')`)
     await h.page.keyboard.press('Enter')
     await h.page.waitForURL('**/docs/design/#many-carets')
@@ -59,8 +68,11 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     for (const path of PAGES) {
       const p = await open(path, small)
       want(`${path} fits a phone`, 360, await p.run('document.documentElement.scrollWidth'))
+      want('and no button lies on code', 0, await p.run(`[...document.querySelectorAll('.copy')].filter(b => b.getBoundingClientRect().bottom > b.parentElement.querySelector('code').getBoundingClientRect().top).length`))
       await p.close()
     }
+    await framed(open, kind)
+
     const menu = await open('/docs/find/', small)
     await menu.page.getByRole('button', { name: 'Toggle navigation' }).click()
     want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())
