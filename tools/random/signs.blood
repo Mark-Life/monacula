@@ -71,3 +71,77 @@ priv fn Leaf.face(s: Leaf) -> str {
     if s.page.sheet(at.row.line) is .Some(p) { for g in p.gaps { out.push(" ${g.from}-${g.to}") } }
     out
 }
+
+/// Each line as its kind, and what is around it.
+priv struct Outline { kind: monacula.markdown.Kind, boxes: u64, quotes: u64, item: bool, lazy: bool, indent: u64, letters: str }
+
+priv fn Leaf.outline(s: Leaf) -> Vec<Outline> needs { monacula.markdown.Letters } {
+    let (out, x): (Vec<Outline>, monacula.markdown.Shape) = ([], monacula.markdown.Shape {})
+    let t = s.c.text()
+    let m = Model.of(s)
+    for n in 0..t.lines() {
+        let text = s.line_text(n)
+        m.book.shape(t, n, std.bytes.of_str(text), false, mut x)
+        let (quotes, at, item, lazy) = (0u64, 0u64, false, false)
+        for q in x.boxes { if q.quote { quotes += 1 }; at = q.to; lazy = q.from == q.to; item = !q.quote && q.mark.to > 0 }
+        out.push(Outline { kind: x.line.kind, boxes: x.boxes.len(), quotes, item, lazy, indent: blanks_at(text), letters: text[std.num.max(at, std.num.min(x.line.at, text.len()))..text.len()].trim().clone() })
+    }
+    out
+}
+
+/// Blanks before a line, behind the signs of quotes.
+priv fn blanks_at(s: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) { if c == ' ' { n += 1 } else if c == '\t' { n += 4 } else if c == '>' { n = 0 } else { break } }
+    n
+}
+
+/// Tab: the item and all in it have one box more, all else is as before, but for numbers. Undo brings the text back.
+fn Leaf.tab(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    s.pane.drop_draft(s.c, s.look)
+    s.does(.Do { act: .OneCaret, extend: false })
+    let at = if one_in(mut seed, 2) { s.pane.caret() } else { next(mut seed, s.c.text().len() + 1) }
+    s.pane.go(at, at)
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (was, text, n) = (s.outline(), monacula.view.whole_text(s.c), s.c.text().line_of(at))
+    let deep = was[n].boxes
+    s.does(.Do { act: .Indent, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    let now = s.outline()
+    if now.len() != was.len() || now[n].boxes == deep || !was[n].item || was[n].kind.in_cells() { return .None }
+    let inside = true
+    for i in 0..was.len() {
+        if was[i].kind == .Blank && i != n { continue }
+        if i > n && was[i].boxes < deep { inside = false }
+        // One beside it that is further right than it was can be in the item above too now: that is how it is written.
+        if i > n && was[i].indent > was[n].indent && (was[i].boxes < deep || was[i].boxes == deep && (was[i].item || was[i].lazy)) { break }
+        // An item beside it has the same count of boxes: then the rest stays too.
+        let more = now[i].boxes == was[i].boxes + 1 && i >= n && inside
+        if i > n && now[i].boxes == was[i].boxes && was[i].boxes == deep { inside = false }
+        if now[i].quotes != was[i].quotes || now[i].kind != was[i].kind || now[i].letters != was[i].letters || !(more || now[i].boxes == was[i].boxes && i != n) { return .Some("Tab in line $n, ${was[n].indent} in $deep: line $i was ${was[i].kind} in ${was[i].boxes}, ${was[i].indent} ${was[i].item} is ${now[i].kind} in ${now[i].boxes}: ${s.near(n, i)}") }
+    }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text { return .Some("Undo after Tab gives another text") }
+    .None
+}
+
+priv fn Leaf.near(s: Leaf, n: u64, i: u64) -> str { let out = ""; for k in n.saturating_sub(3)..i + 1 { let x = s.line_text(k); out.push("\n$k: ${x[0..std.text.floor_char_boundary(x, std.num.min(x.len(), 40))]}") }; out }
+
+/// Command and B or I: then the letters have the style, and once more, then they have not. The words are the same all the time.
+fn Leaf.style(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    s.pane.drop_draft(s.c, s.look)
+    let (ch, text) = ([98u32, 105, 107][next(mut seed, 3)], monacula.view.whole_text(s.c))
+    if one_in(mut seed, 2) { let at = next(mut seed, text.len() + 1); s.pane.go(at, std.num.min(at + next(mut seed, 30), text.len())); if s.fill() is .Some(w) { return .Some(w) } }
+    let was = s.pane.carets()
+    s.does(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if s.signs_are_wrong() is .Some(w) { return .Some(w) }
+    if s.c.text().len() == text.len() { return .None }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text { return .Some("Undo after a style gives another text") }
+    let now = s.pane.carets()
+    if now.list.len() != was.list.len() || now.list[0].at != was.list[0].at { return .Some("Undo after a style gives other carets") }
+    .None
+}

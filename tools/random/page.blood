@@ -13,7 +13,7 @@ struct Strip { line: u64, k: u64, top: u64, high: u64, above: u64, below: u64, e
 /// Lays out a line from nothing, with a new reader for the whole text: no edit can have left something behind.
 struct Model { book: monacula.markdown.Book, words: monacula.markdown.Words, setter: monacula.markdown.Setter = monacula.markdown.Setter {} }
 
-priv fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
+fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
     let m = Model { book: monacula.markdown.Book.of(s.c.text()), words: monacula.markdown.Words.new(s.page.kind(), 0) }
     while m.book.unread().is_some() { let _ = m.book.work(s.c.text(), 1_000_000) { _, _, _, _ => () } }
     m
@@ -67,7 +67,7 @@ priv fn Leaf.strips(s: Leaf) -> Vec<Strip> needs { monacula.markdown.Letters } {
 }
 
 /// With the draft in it.
-priv fn Leaf.line_text(s: Leaf, n: u64) -> str {
+fn Leaf.line_text(s: Leaf, n: u64) -> str {
     let t = s.c.text()
     let b: Vec<u8> = []
     let l = t.line(n)
@@ -138,7 +138,7 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     for step in 0..20 + next(mut seed, 100) {
         steps += 1
         s.now += 400_000_000
-        let what = next(mut seed, 12)
+        let what = next(mut seed, 14)
         let wrong = s.turn(what, mut e, mut seed)
         if wrong is .None { wrong = s.is_wrong(mut seed) }
         if wrong is .None { wrong = s.signs_are_wrong() }
@@ -155,6 +155,8 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
 /// What makes a line of Markdown something else, or a part of it.
 priv const OPENERS: [str; 27] = ["- \n", "* ", "2. ", "", "", "", "", "# ", "### ", "```", "```", "~~~", "> ", "> ", "- ", "- ", "  - ", "1. ", "10) ", "- [ ] ", "| a | b |\n| - | - |\n| ", "    ", "---\n", "===\n", "<div>", "**", "[x]: /y\n"]
 
+priv const ITEMS: [str; 20] = ["- a", "- b", "  - c", "  - d", "    - e", "1. f", "2. g", "3. h", "9. i", "10. j", "   1. k", "   2. l", "   3. m", "- [ ] n", "", "  text", "   more", "text", "  ```", "\t- o"]
+
 priv fn type_of(mut seed: u64) -> monacula.markdown.Type {
     let code = monacula.view.Look { size_pt: [13.0f32, 10.0][next(mut seed, 2)], cell: [7.25f32, 10.5][next(mut seed, 2)] }
     monacula.markdown.Type { size_pt: [16.0f32, 11.0, 22.5][next(mut seed, 3)], letters: [70u64, 0, 30][next(mut seed, 3)], code }
@@ -165,6 +167,7 @@ priv fn page_size(mut seed: u64) -> ui.Size { ui.Size { w: 90.0 + next(mut seed,
 priv fn page_text(mut seed: u64, lines: u64) -> Vec<u8> {
     let b: Vec<u8> = []
     if one_in(mut seed, 8) { b.push_str("---\na: b\n---\n") }
+    if one_in(mut seed, 4) { let quote = one_in(mut seed, 4); for _ in 0..lines { if quote { b.push_str("> ") }; b.push_str(ITEMS[next(mut seed, ITEMS.len)]); b.push('\n') }; return b }
     for _ in 0..lines {
         b.push_str(OPENERS[next(mut seed, OPENERS.len)])
         b.push_bytes(bits(mut seed, next(mut seed, if one_in(mut seed, 5) { 80 } else { 9 }), true))
@@ -241,6 +244,8 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             if s.fill() is .Some(w) { return .Some(w) }
             return s.stays(top)
         }
+        12 => return s.style(mut seed)
+        13 => return s.tab(mut seed)
         10 => { let text: str = ["", "n", "ni hao ", "\u{65e5}\u{672c}"][next(mut seed, 4)].clone(); s.does(.Compose { text, caret: 0 }); return s.fill() }
         _ => {
             let t = s.c.text()
@@ -365,7 +370,7 @@ priv fn Leaf.is_wrong(s: Leaf, mut seed: u64) -> Option<str> needs { monacula.ma
         // In the middle between two letters both are right.
         let (near_hit, near_want) = (1.0e9f64, 1.0e9f64)
         for q in r.stops { let at = t.line(r.line).from + q.at; if at == hit { near_hit = away(q, x0.to_f64()) }; if at == want { near_want = away(q, x0.to_f64()) } }
-        if hit != want && near_hit - near_want > 0.01 { return .Some("a click at $x0 in row ${r.k} of line ${r.line}: byte $hit, not $want") }
+        if hit != want && near_hit - near_want > 0.01 { return .Some("a click at $x0 in row ${r.k} of line ${r.line}: byte $hit, not $want: ${s.line_text(r.line)} ${places_of(r)}") }
     }
     let .Some((i, k)) = s.find(all, s.pane.caret()) else { return .None }
     let c = s.pane.caret_at(s.c, s.look)
@@ -399,3 +404,5 @@ priv fn Leaf.boxes_are_wrong(s: Leaf) -> Option<str> needs { ui.WindowHost, mona
     .None
 }
 
+
+priv fn places_of(r: Strip) -> str { let out = ""; for z in r.stops { out.push(" ${z.at}:${z.x}") }; out }
