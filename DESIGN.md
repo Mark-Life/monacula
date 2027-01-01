@@ -1035,6 +1035,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 ```sh
 sh tools/test.sh    # blood test, all packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
+sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts    # real language servers, into .deps only
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
 
@@ -1042,7 +1043,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 726 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 738 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
@@ -1083,6 +1084,19 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
+
+**Real language servers** (`tools/servers`). The program opens a small project of ours, types letter by letter, takes an item, asks about a name and a call, jumps in the file and out of it, makes an error and takes it back, types here and there, takes a fix, renames, is refused after a change, formats, and goes back with one undo each time. Then the server is killed and comes back. A plain client asks a second server for the same text and place. 1 Jan 2027, EPYC and M4, all equal:
+
+| Server | Units | Of its own way |
+|---|---|---|
+| typescript-language-server 6.1.0, TypeScript 5.9.3 | UTF-16 | Names of a part, no changes in names |
+| TypeScript 7.1.2, its own server | UTF-8 | Has to be asked for problems. No fix for a wrong spelling |
+| pyright 1.1.414 | UTF-16 | No names, no format |
+| basedpyright 1.40.3 | UTF-16 | Names of the whole text only |
+| rust-analyzer 2026-12-28 | UTF-8 | Sends changes in names. Problems of the compiler only after a save |
+| gopls 0.25.0 | UTF-16 | Names only with the setting `semanticTokens`, so not in the window of the demo |
+| clangd 23.1.8, on the M4 21.0.0 of Apple | UTF-8 | Sends changes in names |
+| `blood lsp` 0.0.28 | UTF-8 | Problems, hover and definitions. Knows nothing about a file with an error in it |
 
 `bench` also has a check in a real window, on macOS: 38 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, find, Escape, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
 With the plan `people` it asks the window what the system asks: 16 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere and in another pane, a real dead key, Escape behind it, a held key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.
