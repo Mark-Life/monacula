@@ -28,10 +28,11 @@ pub struct Book {
 }
 
 /// The paragraph that was read last: its lines, where each starts in `text`, and its styles. `level`: a line of `=` or `-` makes it a heading.
-priv struct Part { first: u64 = 0, starts: Vec<u64> = [], text: Vec<u8> = [], spans: Vec<Span> = [], level: u64 = 0 }
+priv struct Part { first: u64 = 0, starts: Vec<u64> = [], text: Vec<u8> = [], spans: Vec<Span> = [], pieces: Vec<Piece> = [], level: u64 = 0 }
 
-/// A line as the page shows it: what it is, what is around it, the styles of all its bytes. `level`: of a heading, also of one with a line below it.
-pub struct Shape { pub line: Line = Line {}, pub level: u64 = 0, pub boxes: Vec<Box> = [], pub spans: Vec<Span> = [] }
+/// A line as the page shows it: what it is, what is around it, the styles of all its bytes, the parts with signs in the order in which they start.
+/// A part over more lines than one is cut at the ends of this one. A heading is a part with its `#`. `level`: of a heading, also of one with a line below it.
+pub struct Shape { pub line: Line = Line {}, pub level: u64 = 0, pub boxes: Vec<Box> = [], pub spans: Vec<Span> = [], pub pieces: Vec<Piece> = [] }
 
 /// A paragraph with more bytes than this has no styles.
 const WIDE: u64 = 262_144
@@ -225,6 +226,7 @@ pub fn Book.work(mut b: Book, t: monacula.text.Text, bytes: u64, f: |u64, Line, 
 pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft: bool, mut out: Shape) {
     out.boxes.clear()
     out.spans.clear()
+    out.pieces.clear()
     let s = b.state(n)
     let after = if n + 1 < t.lines() { bytes_of(t, n + 1) } else { [] }
     let line = read(s, text, after, mut out.boxes).0
@@ -238,6 +240,9 @@ pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft:
             let first = if line.goes_on { n.saturating_sub(s.lines()) } else { n }
             if draft || b.part.starts.is_empty() || b.part.first != first || n - first >= b.part.starts.len() { b.read_part(t, first, n, text, draft) }
             let from = if n - first < b.part.starts.len() { b.part.starts[n - first] } else { 0 }
+            // `[x]` is no link here, whatever has that name.
+            wear(mut out.spans, line.task.to, MARK)
+            put_pieces(b.part.pieces, from, line.at, all, mut out.pieces)
             let k = std.slice.partition_point(b.part.spans.view_of()) { x => x.to <= from }
             while k < b.part.spans.len() && line.at < all {
                 let x = b.part.spans[k]
@@ -252,12 +257,25 @@ pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft:
         .Head => {
             wear(mut out.spans, line.at, MARK)
             let spans = b.styles(text[line.at..line.end])
+            let from = if out.boxes.is_empty() { 0 } else { out.boxes[out.boxes.len() - 1].to }
+            if line.at < line.end { out.pieces.push(Piece { from, to: all, text_from: line.at, text_to: line.end, hides: true }) }
+            put_pieces(b.reader.pieces, 0, line.at, line.end, mut out.pieces)
             for x in spans { wear(mut out.spans, line.at + x.to, x.style) }
             wear(mut out.spans, all, MARK)
         }
         .Under | .Rule | .Fence => wear(mut out.spans, all, MARK)
         .Table => for i in line.at..all { let bar = text[i] == '|' && !(i > 0 && text[i - 1] == '\\'); wear(mut out.spans, i + 1, if bar || s.leaf() == TABLE && s.more() == 1 { MARK } else { 0 }) }
         _ => wear(mut out.spans, all, 0)
+    }
+}
+
+priv fn in_line(x: u64, from: u64, at: u64, end: u64) -> u64 { if x <= from { at } else { std.num.min(x - from + at, end) } }
+
+/// Those of a paragraph that are in the line whose text starts at `from` in it, and at `at` in the line, and ends at `end` there.
+priv fn put_pieces(all: [Piece], from: u64, at: u64, end: u64, mut out: Vec<Piece>) {
+    for x in all {
+        if x.from > from + end - at { return }
+        if x.to > from { out.push(Piece { from: in_line(x.from, from, at, end), to: in_line(x.to, from, at, end), text_from: in_line(x.text_from, from, at, end), text_to: in_line(x.text_to, from, at, end), ..x }) }
     }
 }
 
@@ -281,14 +299,15 @@ priv fn Book.read_part(mut b: Book, t: monacula.text.Text, first: u64, n: u64, t
         if m > first && line.kind == .Under { p.level = line.level; break }
         if line.kind != .Text || (m > first && !line.goes_on) { break }
         p.starts.push(p.text.len())
-        p.text.push_bytes(own[line.at..own.len])
+        if line.task.to > 0 { p.text.push_bytes(b"...") }
+        p.text.push_bytes(own[std.num.max(line.at, line.task.to)..own.len])
         p.text.push('\n')
         s = state
         at = after
         m += 1
     }
     let _ = p.text.pop() catch { _ => 0 }
-    if p.text.len() <= WIDE { p.spans = b.styles(p.text) }
+    if p.text.len() <= WIDE { p.spans = b.styles(p.text); p.pieces = b.reader.pieces.clone() }
     b.part = move p
 }
 

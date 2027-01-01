@@ -1,0 +1,168 @@
+/// Links and checkboxes: where a link goes, and what a click or a key does to them.
+namespace monacula.markdown
+
+/// The address of the link at byte `at`, or of the image if there is no link. As it is written: `docs/a.md`, `#part`, `https://...`.
+pub fn Book.link(mut b: Book, t: monacula.text.Text, at: u64) -> Option<str> {
+    let n = t.line_of(at)
+    let l = t.line(n)
+    if l.to - l.from > WIDE { return .None }
+    let (x, text) = (Shape {}, bytes_of(t, n))
+    b.shape(t, n, text, false, mut x)
+    let (from, byte) = (x.line.at, at - l.from)
+    if x.line.kind == .Define { return address_in(text, name_end(text, from) + 1) }
+    if byte < from { return .None }
+    let found = match x.line.kind {
+        .Text if b.part.first <= n && n - b.part.first < b.part.starts.len() => place_in(b.part.text, b.part.pieces, byte - from + b.part.starts[n - b.part.first])
+        .Head => place_in(text.view_of()[from..x.line.end], b.reader.pieces, byte - from)
+        _ => return .None
+    }
+    match found { .Name(key) => b.address_of(t, key), .Address(s) => if s.is_empty() { .None } else { .Some(s) }, .None => .None }
+}
+
+priv enum Goal { None, Address(str), Name(u64) }
+
+priv fn place_in(b: [u8], pieces: [Piece], at: u64) -> Goal {
+    for style in [LINK, IMAGE] {
+        let best: Option<Piece> = .None
+        for x in pieces { if x.from > at { break }; if x.style == style && at < x.to { best = .Some(x) } }
+        if best is .Some(x) { return goal_of(b, x) }
+    }
+    .None
+}
+
+priv fn goal_of(b: [u8], x: Piece) -> Goal {
+    let all = std.text.from_utf8_lossy(b[x.text_from..x.text_to])
+    if b[x.from] == '<' { return .Address(if all.contains(":") { all } else { "mailto:$all" }) }
+    if b[x.from] != '[' && b[x.from] != '!' { return .Address(if has(b, x.from, b"www.") { "https://$all" } else { all }) }
+    let close = x.text_to + 1
+    if close < x.to && b[close] == '(' { return .Address(address_in(b[0..x.to - 1], close + 1) ?? "") }
+    .Name(name_key(if x.to - close > 2 { b[close + 1..x.to - 1] } else { b[x.text_from..x.text_to] }))
+}
+
+/// The address that starts at `at` or behind the blanks there, without the signs around it.
+priv fn address_in(b: [u8], at: u64) -> Option<str> {
+    let i = at
+    while i < b.len && is_space(b[i]) { i += 1 }
+    if i >= b.len { return .None }
+    let end = place(b, i)
+    if end == 0 { return .None }
+    let (from, to) = if b[i] == '<' { (i + 1, end - 1) } else { (i, end) }
+    let (out, k) = (Vec.new<u8>(), from)
+    while k < to { if b[k] == '\\' && k + 1 < to && is_sign(b[k + 1]) { k += 1 }; out.push(b[k]); k += 1 }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Of lines that give one name an address the first one counts.
+priv fn Book.address_of(b: Book, t: monacula.text.Text, key: u64) -> Option<str> {
+    for x in b.names {
+        if x.key != key { continue }
+        let text = bytes_of(t, x.line)
+        let at = std.bytes.find_byte(text, 0, text.len(), '[')
+        if at < text.len() { return address_in(text, name_end(text, at) + 1) }
+    }
+    .None
+}
+
+/// The address of a link that was clicked with Command (Ctrl), or opened with that and Enter. Only once. Nobody has looked at it: the app says what may be opened.
+pub fn Page.take_open(mut p: Page) -> Option<str> { std.mem.take(mut p.open) }
+
+/// The address of the link under the pointer: for a hint, and for a pointer that is a hand. The pane has to have `hovers`.
+pub fn Page.pointed(p: Page) -> Option<str> { p.over.clone() }
+
+/// Is the pointer over something to click: a link or a checkbox?
+pub fn Page.is_over(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look) -> bool {
+    if p.over.is_some() { return true }
+    let .Some(at) = pane.pointer() else { return false }
+    p.box_at(c, pane, look, at.0, at.1).is_some()
+}
+
+/// The link under the pointer, looked up once for each letter.
+fn Page.point(mut p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look) {
+    let at: Option<u64> = match pane.pointer() { .Some(o) => pane.letter_at(c, look, o.0, o.1), .None => .None }
+    if at == p.over_at && at.is_some() { return }
+    p.over_at = at
+    p.over = match at { .Some(byte) => p.book.link(c.text(), byte), .None => .None }
+}
+
+/// The byte between the brackets of the checkbox that is drawn at a point.
+priv fn Page.box_at(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, x: f32, y: f32) -> Option<u64> {
+    let at = pane.letter_at(c, look, x, y)?
+    let l = c.text().line(c.text().line_of(at))
+    let s = p.sheet(c.text().line_of(at))?
+    let task = s.shape.line.task
+    if s.has_box(p.t) && at - l.from >= task.from && at - l.from < task.to { .Some(l.from + task.from + 1) } else { .None }
+}
+
+/// What an event does to links, checkboxes and styles, or none.
+fn Page.does(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
+    match x {
+        .Visit { x, y } => {
+            p.open = .None
+            if pane.letter_at(c, look, x, y) is .Some(at) { p.open = p.book.link(c.text(), at) }
+            // Without a link it is a click like others.
+            .Some(if p.open.is_some() { monacula.editor.Reply {} } else { e.on(mut c, mut pane, look, .Down { x, y, clicks: 1u32, extend: false }, now) })
+        }
+        .Down { x: left, y, .. } if !e.read_only => {
+            let at = p.box_at(c, pane, look, left, y)?
+            let out = e.settle(mut c, mut pane, look, x, now)
+            // A draft that went in has moved the letters.
+            if out.changes.is_empty() { join(mut out, toggle(mut e, mut c, mut pane, look, [at])) }
+            .Some(move out)
+        }
+        .Up => { p.even(mut pane, c.text()); .None }
+        .Key { key: .Enter, mods } if mods.cmd && !mods.shift && !mods.opt && pane.composes() is .None => {
+            let at = pane.caret()
+            let to = p.book.link(c.text(), at)
+            if to is .None && at > 0 { to = p.book.link(c.text(), at - 1) }
+            if to is .Some(s) { p.open = .Some(s); return .Some(monacula.editor.Reply {}) }
+            if e.read_only { return .None }
+            let all = p.tasks(c.text(), pane)
+            if all.is_empty() { .None } else { .Some(toggle(mut e, mut c, mut pane, look, all)) }
+        }
+        _ => .None
+    }
+}
+
+fn join(mut out: monacula.editor.Reply, more: monacula.editor.Reply) { for y in more.changes { out.changes.push(y) } }
+
+/// The checkboxes in lines with a caret or a selection: the byte in each.
+priv fn Page.tasks(mut p: Page, t: monacula.text.Text, pane: monacula.view.Pane) -> Vec<u64> {
+    let (out, next) = (Vec.new<u64>(), 0u64)
+    for x in pane.carets().list {
+        for n in std.num.max(t.line_of(x.at.from), next)..t.line_of(x.at.to) + 1 {
+            next = n + 1
+            let l = t.line(n)
+            if l.to - l.from > WIDE { continue }
+            p.book.shape(t, n, bytes_of(t, n), false, mut p.shape)
+            if p.shape.line.task.to > 0 { out.push(l.from + p.shape.line.task.from + 1) }
+        }
+    }
+    out
+}
+
+/// Checks all if one is open, else opens all. One step of undo, and the carets stay.
+priv fn toggle(mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, all: [u64]) -> monacula.editor.Reply {
+    let (open, one) = (false, Vec.new<u8>())
+    for at in all { one.clear(); c.text().read(monacula.text.Range { from: at, to: at + 1 }, mut one); if one[0] == ' ' { open = true } }
+    let cuts: Vec<monacula.text.Cut> = []
+    for at in all { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at, to: at + 1 }, from: 0, to: 1 }) }
+    e.replace(mut c, mut pane, look, move cuts, if open { [120u8] } else { [32u8] })
+}
+
+/// The ends of a selection that the mouse made stand beside hidden signs, where the eye sees one place: it takes the signs at both ends of a part, or none.
+priv fn Page.even(p: Page, mut pane: monacula.view.Pane, t: monacula.text.Text) {
+    let r = pane.select
+    if !pane.is_dragged() || r.from >= r.to || pane.count_carets() > 1 { return }
+    let (from, to, back) = (r.from, r.to, pane.caret() == r.from)
+    for end in [true, false] {
+        let n = t.line_of(if end { to } else { from })
+        let (.Some(s), l) = (p.sheet(n), t.line(n)) else { continue }
+        // From the inside out.
+        for i in 0..s.shape.pieces.len() {
+            let x = s.shape.pieces[if end { i } else { s.shape.pieces.len() - 1 - i }]
+            if x.style == 0 || !(std.slice.any(s.gaps.view_of()) { g => g.to == x.to }) { continue }
+            if end { if l.from + x.to == to && from > l.from + x.from { to = l.from + x.text_to } } else if l.from + x.text_from == from && to >= l.from + x.to { from = l.from + x.from }
+        }
+    }
+    if from != r.from || to != r.to { if back { pane.go(to, from) } else { pane.go(from, to) } }
+}

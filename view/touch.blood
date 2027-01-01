@@ -1,0 +1,47 @@
+/// What a page has to know of carets and the pointer: which letters they touch.
+namespace monacula.view
+
+/// A caret or the other end of a selection: a byte in its line, as that is on screen.
+@derive(Copy, Eq)
+pub struct Edge { pub line: u64, pub at: u64 }
+
+/// All of them, by line.
+pub fn Pane.edges(p: Pane, t: monacula.text.Text) -> Vec<Edge> {
+    let out: Vec<Edge> = Vec.with_capacity(2 * p.count_carets() + 2)
+    p.edge(t, p.chosen(t), mut out)
+    for o in p.others { p.edge(t, o.at, mut out) }
+    if p.composed(t) is .Some(d) {
+        for at in [d.from, d.caret, d.to] { out.push(Edge { line: d.line, at }) }
+    }
+    out.sort_by_key() { x => x.line }
+    out
+}
+
+priv fn Pane.edge(p: Pane, t: monacula.text.Text, r: monacula.text.Range, mut out: Vec<Edge>) {
+    let n = t.line_of(std.num.min(r.from, t.len()))
+    let l = t.line(n)
+    out.push(Edge { line: n, at: p.on_screen(t, n, std.num.min(r.from, l.to) - l.from) })
+    if r.to == r.from { return }
+    let m = if r.to <= l.to { n } else { t.line_of(std.num.min(r.to, t.len())) }
+    let l = t.line(m)
+    out.push(Edge { line: m, at: p.on_screen(t, m, std.num.min(r.to, l.to) - l.from) })
+}
+
+/// The byte of the letter at a point. None if there is no text.
+pub fn Pane.letter_at(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) -> Option<u64> {
+    let (at, left) = p.row_under(c, look, x, y)
+    let top = p.y_of(look, at)
+    if x < p.gutter(c, look) || y.to_f64() < top || y.to_f64() >= top + at.high.to_f64() { return .None }
+    let (byte, behind) = p.letter(c.text(), look, at, left)
+    if behind { .None } else { .Some(byte) }
+}
+
+/// Where the pointer is, as the last `Event.Hover` said.
+pub fn Pane.pointer(p: Pane) -> Option<(f32, f32)> { p.over }
+
+/// Remembers the letter for the second click.
+fn Pane.touch(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clicks: u32) {
+    if !p.rows.page.on || clicks > 1u32 { return }
+    let (at, left) = p.row_under(c, look, x, y)
+    p.hit = .Some(p.letter(c.text(), look, at, left).0)
+}
