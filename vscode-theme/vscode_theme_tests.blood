@@ -46,8 +46,8 @@ fn asked(json: [u8]) -> str {
 }
 
 test "a theme that needs another file names it" {
-    provide { std.sys.Host } { assert asked(load("dark-plus")) == "./dark_vs.json" }
-    assert asked(std.bytes.of_str("{\"tokenColors\": \"./a.tmTheme\"}")) == "./a.tmTheme"
+    provide { std.sys.Host } { assert asked(load("dark-plus")) == "dark_vs.json" }
+    assert asked(std.bytes.of_str("{\"tokenColors\": \"./a.tmTheme\"}")) == "a.tmTheme"
     assert asked(std.bytes.of_str("{\"include\": 3, \"colors\": {}}")) == "a theme"
     for x in ["{}", "[]", "3", "{\"name\": \"a\"}"] { assert asked(std.bytes.of_str(x)) == "none" }
     for x in ["", "\"", "{", "/*", "{\"colors\": oops}"] { assert asked(std.bytes.of_str(x)) == "bad" }
@@ -75,6 +75,52 @@ test "the longest scope counts, of equal ones the last, color and font apart" {
     assert ink(t, "keyword.control") == plain(0x020000)
     assert ink(t, "keyword") == monacula.colors.Ink { color: hex(0x102030).mix(hex(0x050000), 0x80), bold: true, underline: true }
     assert ink(t, "variable") == plain(0xffffff) && ink(t, "function") == plain(0x060000) && ink(t, "function.method") == plain(0x060000)
+}
+
+/// A theme of several files: each has a name and a text. Also the names that were asked for.
+fn many(files: [(str, str)]) -> (Option<monacula.colors.Theme>, Vec<str>, str) {
+    let (asked, wrong): (Vec<str>, str) = ([], "")
+    let t = monacula.vscode_theme.read_with(std.bytes.of_str(files[0].1), { name =>
+        asked.push(name.clone())
+        for f in files { if f.0 == name { return .Some(std.bytes.of_str(f.1)) } }
+        .None
+    }) catch {
+        std.json.Bad => { wrong = "bad"; .None }
+        monacula.vscode_theme.Elsewhere { file } => { wrong = file.clone(); .None }
+    }
+    (t, asked, wrong)
+}
+
+test "Dark+ is read with the file that it includes" {
+    provide { std.sys.Host } {
+        let dark = load("dark-vs")
+        let t = (monacula.vscode_theme.read_with(load("dark-plus"), { name => if name == "dark_vs.json" { .Some(dark.clone()) } else { .None } }) catch { _ => .None }) ?? monacula.colors.Theme.light()
+        assert t.name == "Dark+" && t.dark && t.ground == hex(0x1e1e1e) && t.text() == hex(0xd4d4d4) && t.select_idle == hex(0x3a3d41)
+        assert ink(t, "function") == plain(0xdcdcaa) && ink(t, "type") == plain(0x4ec9b0) && ink(t, "keyword.control") == plain(0xc586c0) && ink(t, "variable") == plain(0x9cdcfe)
+        assert ink(t, "string") == plain(0xce9178) && ink(t, "comment") == plain(0x6a9955) && ink(t, "keyword.declaration") == plain(0x569cd6)
+    }
+}
+
+test "what a theme says itself wins over the files it includes, and names are followed from file to file" {
+    let (t, asked, wrong) = many([
+        ("a", "{\"include\": \"./base/b.json\", \"name\": \"A\", \"colors\": {\"editor.background\": \"#100000\",}, \"tokenColors\": [{\"scope\": \"string\", \"settings\": {\"foreground\": \"#0000aa\"}},]} // end"),
+        ("base/b.json", "{\"include\": \"../c.json\", \"name\": \"B\", \"colors\": {\"editor.background\": \"#200000\", \"editor.foreground\": \"#eeeeee\"}, \"semanticHighlighting\": true}"),
+        ("c.json", "{\"type\": \"dark\", \"colors\": {\"editor.foreground\": \"#cccccc\", \"editorCursor.foreground\": \"#dddddd\"}, \"settings\": [{\"scope\": \"string\", \"settings\": {\"foreground\": \"#0000bb\"}}, {\"scope\": \"comment\", \"settings\": {\"foreground\": \"#0000cc\"}}], \"semanticTokenColors\": {\"function\": \"#0000dd\"}}"),
+    ])
+    let t = t ?? monacula.colors.Theme.light()
+    assert asked == ["base/b.json", "c.json"] && wrong == ""
+    assert t.name == "A" && t.dark && t.ground == hex(0x100000) && t.text() == hex(0xeeeeee) && t.caret == hex(0xdddddd)
+    assert ink(t, "string") == plain(0xaa) && ink(t, "comment") == plain(0xcc) && ink(t, "function") == plain(0xdd)
+}
+
+test "an included file that is missing, broken, or includes itself is an error with its name" {
+    let a = ("a", "{\"include\": \"d/b\", \"colors\": {}}")
+    assert many([a.clone()]).2 == "d/b"
+    for x in ["", "{", "{\"colors\": oops}"] { assert many([a.clone(), ("d/b", x.clone())]).2 == "bad" }
+    for x in ["3", "[]", "{}", "{\"colors\": 3, \"tokenColors\": {}}"] { assert many([a.clone(), ("d/b", x.clone())]).0 is .Some(_) }
+    let round = many([a.clone(), ("d/b", "{\"include\": \"b\"}")])
+    assert round.2 == "d/b" && round.1.len() == 7
+    assert many([a.clone(), ("d/b", "{\"tokenColors\": \"x.tmTheme\"}")]).2 == "d/x.tmTheme"
 }
 
 fn selected(ink: str) -> monacula.colors.Theme { one("{\"colors\": {\"editor.background\": \"#000000\", \"editor.selectionBackground\": \"#ffffff\", \"editor.selectionForeground\": \"$ink\"}}") }
@@ -151,7 +197,7 @@ test "files cut, garbled and repeated at random never trap" (seed: u64) {
         }
         let _ = asked(b)
         // Closed again, so that more than the first broken byte is read.
-        for end in ["\"}}]}", "\"]}]}", "}}]}", "}]}", "]}", "}}", "}"] { let c = b.clone(); c.append_copy(std.bytes.of_str(end)); let _ = asked(c) }
+        for end in ["\"}}]}", "\"]}]}", "}}]}", "}]}", "]}", "}}", "}"] { let c = b.clone(); c.append_copy(std.bytes.of_str(end)); let _ = asked(c); let _ = monacula.vscode_theme.read_with(b"{\"include\": \"b\", \"colors\": {}}", { _ => .Some(c.clone()) }) catch { _ => .None } }
     }
 }
 
