@@ -21,7 +21,7 @@ bun site/check.ts .deps/site
 | Before `site/build.sh` | Does |
 |---|---|
 | `TEST=1` | also runs the tests of the pages |
-| `DEMO=FOLDER` | uses a demo that [web/build.sh](../web/build.sh) has already built |
+| `DEMO=FOLDER` | uses a demo that [web/build.sh](../web/build.sh) has already built, with `STAGE=site/stage` |
 | `VERSION=0.1.0` | builds the pages as they will be with that release. `site/check.ts` then checks the downloads too |
 
 blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downloads 0.0.30 into `.deps` and checks its sum. The Blood on your machine does not change.
@@ -31,8 +31,9 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 | The release | Write its number into `VERSION` in `pages/release.blood`. The pages then show the downloads. Without a number they say that there is no release |
 | The numbers on the start page | Edit `pages/facts.blood`. The build stops if [docs/speed.md](../docs/speed.md) has another number in that place |
 | The docs pages | Add a line to the table at the top of `pages/docs.blood` |
-| The pictures of the demo, and the cards for links | `bun site/pictures.ts DEMO`, with the demo as a folder |
-| `pictures/app-dark.webp`, `app-light.webp` | `monacula --theme dark --shot PNG docs/sample/colors.ts` on Linux, with the window in `app/state.blood` set to 720 by 570 points, for larger letters |
+| The cards for links, and the picture above | `bun site/pictures.ts .deps/site`, after a build |
+| The films | Put a short `.mp4` without sound into `public/films`, and name it in `data-films`: `scripts/film.ts` says what can stand there. The page draws it in two colors |
+| The editor on the first page | `stage/`: its script, its colors, and the texts in it. The program is that of [examples/show](../examples/show/README.md), and `stage/after` has the same after a change |
 | Notices for the code of others | `public/NOTICE.txt`. The demo brings its own |
 
 ## Going online

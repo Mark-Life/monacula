@@ -10,9 +10,15 @@ work="$root/.deps/build/site"
 mkdir -p "$work"
 rm -rf "$work/public"
 cp -R site/public "$work/public"
-if [ -z "${DEMO:-}" ]; then DEMO="$work/demo"; sh web/build.sh "$DEMO"; fi
+if [ -z "${DEMO:-}" ]; then DEMO="$work/demo"; STAGE=site/stage sh web/build.sh "$DEMO"; fi
 cp -R "$DEMO" "$work/public/demo"
 rm "$work/public/demo/index.html"
+# The texts in the editor on the first page: the program of a guide, before and after a change.
+stage="$work/public/demo/stage"
+cp -R site/stage/after site/stage/reply.md.txt "$stage"
+for f in main package; do cp "examples/show/$f.blood" "$stage/$f.blood.txt"; done
+cp docs/sample/page.md "$stage/page.md.txt"
+bun build site/scripts/first.ts --minify --outfile "$work/public/first.js"
 
 # Members of a workspace lie in its folder, so the highlighter comes as a copy.
 src="$work/src"

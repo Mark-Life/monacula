@@ -1,7 +1,10 @@
 // The bar above the demo: which part is on screen, and what it wears.
 import type { Name, Worn } from './program.ts'
 
-type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
+export type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
+
+/** `dress`: a part has come up. `look`: it may wear something else now. */
+export type Menu = (of: Of) => { start: () => Promise<void>, look: () => void, dress: () => void, is: (name: Name) => boolean }
 
 const ABOUT: Record<Name, string> = {
   code: 'A file, a streaming text, and an editor: type on the right.',
@@ -13,7 +16,7 @@ const isName = (s: string): s is Name => s in ABOUT
 const here = (): Name => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
 
-export function menu({ themes, worn, wear, show, toDemo }: Of) {
+export const menu: Menu = ({ themes, worn, wear, show, toDemo }) => {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!, style = document.querySelector<HTMLSelectElement>('#style')!
   const about = document.querySelector<HTMLElement>('#about')!
   let chosen: [number, number] | undefined, last = ''

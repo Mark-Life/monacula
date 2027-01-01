@@ -2,11 +2,16 @@
 import { NO_CLIP, QUAD, QUAD_CLIP_INDEX, STRIDE, CLIP } from './ui/abi.js'
 import { decodeHalf, readRuns } from './ui/render.js'
 
-const MONO = '"DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-const PAGE = 'Verdana, "DejaVu Sans", system-ui, sans-serif'
+/** `title`: for the large letters of a page. They take the place of bold ones, so this gives the whole font for a size. */
+export const fonts = {
+  mono: '"DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  page: 'Verdana, "DejaVu Sans", system-ui, sans-serif',
+  title: undefined as ((size: number) => string) | undefined,
+}
+const LARGE = 21
 const STYLES = ['', 'bold ', 'italic ', 'italic bold ']
 /** The faces of `monacula.host` for code, those of `monacula.markdown` for a page, and the ones of `ui`. */
-const font = (face: number, size: number) => face >= 24 ? `${STYLES[face - 24] ?? ''}${size}px ${PAGE}` : face >= 16 ? `${STYLES[face - 16] ?? ''}${size}px ${MONO}` : `${face === 1 ? 500 : 400} ${size}px system-ui, sans-serif`
+const font = (face: number, size: number) => face === 25 && size > LARGE && fonts.title ? fonts.title(size) : face >= 24 ? `${STYLES[face - 24] ?? ''}${size}px ${fonts.page}` : face >= 16 ? `${STYLES[face - 16] ?? ''}${size}px ${fonts.mono}` : `${face === 1 ? 500 : 400} ${size}px system-ui, sans-serif`
 
 export type Plane = { at: number, n: number }
 export type Planes = { quads: Plane, runs: Plane, clips: Plane, words: Plane }

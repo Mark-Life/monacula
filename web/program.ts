@@ -3,13 +3,9 @@ import { ABI_VERSION, HEADER, HEADER_BYTES, HEADER_WORDS, STRIDE } from './ui/ab
 import { ascentOf, cellOf, descentOf, widthOf, type Plane, type Planes } from './paint.ts'
 
 export type Name = 'code' | 'changes' | 'chat' | 'page'
-/** The texts of each part. A browser takes .ts for a film, so they end with .txt. */
-const TEXTS: Record<Name, string[]> = {
-  code: ['queue.ts', 'answer.md'],
-  changes: ['queue.before.ts', 'queue.ts', 'weather.before.ts', 'weather.ts'],
-  chat: ['reply.md'],
-  page: ['page.md'],
-}
+/** The texts of each part: `old/a.ts` is the file `old/a.ts.txt`, and its name is `a.ts`. A browser takes .ts for a film. */
+export type Files = { program: string, texts: string[] }
+export type Parts = Record<Name, Files>
 export type Frame = { flags: number, deadline: number, undrawn: number }
 export type Worn = { theme: number, style: number, ground: number, ink: number, dark: boolean }
 
@@ -60,13 +56,13 @@ function room(e: any, stride: number) {
 }
 
 const joined = (names: string[], texts: ArrayBuffer[]) => {
-  const parts = names.flatMap((name, i) => [encoder.encode(`${name}\0`), new Uint8Array(texts[i]), new Uint8Array(1)])
+  const parts = names.flatMap((name, i) => [encoder.encode(`${name.replace(/.*\//, '')}\0`), new Uint8Array(texts[i]), new Uint8Array(1)])
   const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
   parts.reduce((at, p) => { all.set(p, at); return at + p.length }, 0)
   return all
 }
 
-export async function program(name: Name, width: number, height: number, size: number) {
+export async function program(name: Name, { program, texts: names }: Files, width: number, height: number, size: number) {
   let e: any
   const bytes = (at: number, n: number) => decoder.decode(new Uint8Array(e.memory.buffer, at >>> 0, n >>> 0))
   const env = {
@@ -76,8 +72,7 @@ export async function program(name: Name, width: number, height: number, size: n
   }
   // `ui` names functions of a real window too. Nothing here calls them.
   const all = new Proxy(env, { get: (own, what) => own[what as keyof typeof own] ?? (() => { throw new Error(`${String(what)}: not in a browser`) }) })
-  const names = TEXTS[name]
-  const [{ instance }, ...texts] = await Promise.all([start(`${name}.wasm`, { env: all }), ...names.map(f => load(`${f}.txt`).then(r => r.arrayBuffer()))])
+  const [{ instance }, ...texts] = await Promise.all([start(`${program}.wasm`, { env: all }), ...names.map(f => load(`${f}.txt`).then(r => r.arrayBuffer()))])
   e = instance.exports
   const ready = performance.now()
   const input = room(e, 1), head = room(e, HEADER_BYTES), numbers = room(e, 4)

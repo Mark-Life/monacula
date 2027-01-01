@@ -1,15 +1,24 @@
 // The site as a reader has it: in a browser without a window, with the headers that Cloudflare will send.
 import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 import { weakTexts } from './contrast.ts'
-import { framed } from './framed.ts'
+import { films } from './films.ts'
+import { framed, toEditor } from './framed.ts'
 import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
 
+const LIGHT = 'rgb(243, 234, 220)'
 const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
 const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
 /** What came over the line: path and bytes. */
 const fetched = (h: Hands) => h.run<[string, number][]>(`[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map(x => [new URL(x.name).pathname, x.transferSize])`)
 
+/** What the editor on the first page shows in its lower corner, and what the page has there. */
+const grounds = (h: Hands) => h.run<[number[], number[]]>(`(() => {
+  const at = document.querySelector('.editor canvas'), pen = new OffscreenCanvas(1, 1).getContext('2d')
+  pen.fillStyle = getComputedStyle(document.body).backgroundColor
+  pen.fillRect(0, 0, 1, 1)
+  return [[...at.getContext('2d').getImageData(at.width - 40, at.height - 4, 1, 1).data], [...pen.getImageData(0, 0, 1, 1).data]]
+})()`)
 const themeOf = (h: Hands) => h.page.frameLocator('#demo-frame').locator('#theme').evaluate(x => (x as HTMLSelectElement).selectedOptions[0]!.text)
 
 export async function checkBrowser(folder: string, kind: Kind, pictures?: string) {
@@ -18,7 +27,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
   console.log(`${kind} ${browser.version}`)
   const open = async (path: string, options = {}) => {
     const h = await browser.open(url + path, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark', ...options })
-    h.page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) h.errors.push(m.text()) })
+    h.page.on('console', m => { if (m.type() === 'error' && !/404|Prefetch request denied: URL must be secure/.test(m.text())) h.errors.push(m.text()) })
     return h
   }
   try {
@@ -26,30 +35,41 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await wait(500)
     const came = await fetched(h)
     want('the first page brings no demo', '', came.map(([p]) => p).filter(p => /^\/demo|wasm/.test(p)).join())
-    want('and the pictures of one theme only', true, came.some(([p]) => p.includes('app-dark')) && !came.some(([p]) => p.includes('-light')))
+    want('and one film', '/films/stairs.mp4', came.map(([p]) => p).filter(p => p.startsWith('/films/')).join())
     console.log(`note  first page: ${came.length} requests, ${came.reduce((sum, [, n]) => sum + n, 0)} bytes with their headers`)
 
     await h.page.keyboard.press('Tab')
     want('the first key leads past the bar', 'Skip to content', await h.run('document.activeElement.textContent'))
-    const start = h.page.getByRole('button', { name: 'Start the demo' })
-    await start.focus()
     await h.page.keyboard.press('Enter')
-    const frame = h.page.frameLocator('#demo-frame')
-    await frame.locator('#theme option').first().waitFor({ state: 'attached' })
-    want('it starts in the theme of the page', 'Monacula Dark', await themeOf(h))
-    await frame.locator('canvas').click({ position: { x: 900, y: 120 } })
+    want('and into the page', 'content', await h.run('document.activeElement.id'))
+    await toEditor(h)
+    want('the program is there before the editor is, for all who have no script', true, await h.run(`document.querySelector('.still').textContent.includes('pub fn main()')`))
+    await h.page.locator('.editor canvas').click({ position: { x: 700, y: 120 } })
     await h.page.keyboard.press('ControlOrMeta+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('on the first page'); await wait(100)
-    want('the demo runs on the first page', 'on the first page', await h.page.frames()[1]!.evaluate(() => document.querySelector('textarea')!.value))
+    want('the editor runs on the first page', 'on the first page', await h.page.locator('.editor textarea').inputValue())
+    const same = async (theme: string) => { const [there, here] = await grounds(h); want(`its ground is that of the page, ${theme}`, here.join(), there.join()) }
+    await same('dark')
+    await h.page.getByRole('button', { name: 'Light' }).click()
+    want('the other theme', LIGHT, await h.run('getComputedStyle(document.body).backgroundColor'))
+    await wait(200)
+    await same('light')
+    for (const [name, part] of [['Diff', 'changes'], ['Chat', 'chat'], ['Markdown', 'page']] as const) {
+      await h.page.keyboard.press('Escape')
+      await h.page.getByRole('tab', { name }).click()
+      await h.until(`monacula.part === '${part}'`)
+      want(`the tab ${name}`, 'true', await h.page.getByRole('tab', { name }).getAttribute('aria-selected'))
+    }
+    await h.page.keyboard.press('ArrowRight')
+    await h.until(`monacula.part === 'code'`)
+    want('the arrows go round the tabs', 'Code', await h.run('document.activeElement.textContent'))
     want('no errors there', '', h.errors.join('\n'))
 
-    await h.page.getByRole('button', { name: 'Light' }).click()
-    want('the other theme', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
     await h.page.goto(`${url}/demo/`)
     await h.page.frameLocator('#demo-frame').locator('#theme option').first().waitFor({ state: 'attached' })
     want('the demo runs on its page without a press, in the theme that was picked', 'Monacula Light', await themeOf(h))
     await h.page.goto(`${url}/docs/find/`)
     want('the key of the search has the name of this system', process.platform === 'darwin' ? '⌘K' : 'Ctrl K', await h.run(`[...document.querySelectorAll('.find kbd')].filter(x => x.checkVisibility()).map(x => x.textContent).join('') || getComputedStyle(document.querySelector('.find'), '::after').content.replaceAll('"', '')`))
-    want('it stays on the next page', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
+    want('it stays on the next page', LIGHT, await h.run('getComputedStyle(document.body).backgroundColor'))
     want('code has colors', true, await h.run(`new Set([...document.querySelectorAll('.code code span')].map(x => getComputedStyle(x).color)).size > 3`))
     await h.until(`performance.getEntriesByType('resource').some(x => x.name.endsWith('.wasm'))`)
     await wait(300)
@@ -80,6 +100,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     }
     for (const width of [1440, 1024, 390]) await wide(open, width)
     await framed(open, kind)
+    await films(open)
     await release(open)
 
     const menu = await open('/docs/find/', small)
