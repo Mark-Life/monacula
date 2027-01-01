@@ -14,7 +14,7 @@
 | Lists with dots and numbers, checkboxes to click | Command and K: makes a link, or takes it away. The caret waits where the address goes |
 | Quotes with a bar, rules | Command and Enter: opens the link at the caret, else checks the boxes of the lines with a caret |
 | Blocks of code with the colors of their language | Enter in a list: the next item, with its number or an empty checkbox. In an empty item: the list ends |
-| Tables: [more below](#tables). HTML as it is written | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
+| Tables: [more below](#tables). [Images](#images). HTML as it is written | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
 | Properties at the top of a file, between two lines of `---`, as code | Each of them is one step of undo |
 
 On Linux and Windows it is Ctrl in place of Command.
@@ -103,6 +103,39 @@ let byte = page.heading(code.text(), "fonts")      // where `#fonts` goes
 
 The text decides what an address is, so let only few through. [The app](../app/README.md#markdown) gives `http`, `https` and `mailto` to the system, opens paths beside the file as tabs, and refuses all else. It never runs anything.
 
+## Images
+
+![A page with a picture of the folder, and one from the web that waits](pictures.png)
+
+An image on a line of its own stands on the page: as wide as the rows at most, and 440 points high at a text size of 16. It is never larger than it is. Its words stand below it, and a screen reader says them. With a caret there you see the source, in the same place: nothing moves.
+
+| Where the image is | What is seen |
+|---|---|
+| Alone in its line, also in an item, a quote or a task, also as the words of a link | The picture |
+| In a line of words, in a cell, in a heading, two in one line, `![words][name]`, HTML | Its words, as written |
+
+**The package loads nothing.** Without `show_pictures` all images are words. That is so in the demo, here and in a browser. With it, the page gives each address once, and takes an answer:
+
+```blood
+page.show_pictures(true, scale)                        // scale: pixels for a point
+for address in page.new_pictures() { ... }             // after each Page.heard; check it as you check a link
+let wants = page.near_pictures(code, pane, look)       // on screen or near it, with their size in points
+if page.take_picture() is .Some(address) { ... }       // a click on a box that waits, or Command and Enter in its line
+page.give_picture(code, mut pane, look, address, .Sized { w: 1200, h: 520, image })
+page.heard(code, mut pane, look, [])                   // then draw
+```
+
+| `Picture` | |
+|---|---|
+| `.Comes` | A quiet box with the address |
+| `.Waits("Click to load")` | The same, with these words. A click is told to you |
+| `.Fails("There is no such file")` | The same, without a click |
+| `.Sized { w, h, image }` | The size in pixels. `image` comes from `Window.upload_image`, or is `ui.ImageId.none()` until you have it |
+
+The size may come late: the line at the top of the window stays, and so does the line of the caret. Give all sizes early, and pixels only for what is near. [The app](../app/README.md#images) does it in [app/gallery.blood](../app/gallery.blood).
+
+In [chat answers](../examples/chat/README.md) an image is its words, as a link. Nothing loads it.
+
 ## Text to read, also while it arrives
 
 For a text that nobody edits, such as an answer of a model, there is `Flow`: all signs hidden, lines of a paragraph joined, tables as a grid. Nothing it has shown changes when more comes. [monacula.chat](../examples/chat/README.md) is made of it. By itself:
@@ -151,10 +184,10 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 
 ## Limits
 
-- Images are not drawn yet: they are seen as they are written. Styles in HTML keep their signs.
+- Styles in HTML keep their signs.
+- No animation and no SVG: a GIF shows its first picture. A page shows 4,096 different images at most, the rest stay words.
 - A table with more than 1,000 rows or 256 KB stands as it is written, in letters of one width. Keys do what they do in code there.
-- Text of an input method that is ended by a click or a key, not by the input method, goes into a cell as it is, also a `|`.
-- Cells do not wrap. `<br>` is seen as it is written.
+- Cells do not wrap. A `<br>` is the sign `↵`.
 - The line `|---|` is a thin line. Its signs are seen with a caret in it: Left, Right and a click get there, Up and Down go past it.
 - A row without a `|` at its start can become something else, as in Markdown: `* |` is an item.
 - Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
