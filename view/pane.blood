@@ -46,6 +46,7 @@ pub fn whole(x: f64) -> u64 { if x > 0.0 { std.num.min(x, 1.0e15).to_u64() } els
 pub fn Look.stop(l: Look) -> u64 { std.num.clamp(l.tab, 1, 256) }
 
 /// The height of a row. A size that cannot be drawn gives that of 12 points.
+@inline
 pub fn Look.row(l: Look) -> f32 { tame(std.f32.round(l.size_pt * l.line_height), 1.0, 10_000.0, 18.0) }
 
 /// The width of a cell, in the same way.
@@ -185,21 +186,21 @@ priv const FEW: u64 = 256
 /// After many changes at once call it for each, in their order. Only the last call measures lines.
 pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.text.Change) {
     let t = c.text()
-    let row = look.row().to_f64()
-    let first = p.rows.line_at(whole((p.top - look.above()) / row))
-    let was = p.rows.sum()
+    // As the text was before the change.
+    let first = p.rows.runs.at(p.place(look, 0.0)).0
+    let was = p.rows.runs.sum()
     let now = x.rev == t.rev()
     follow_rulers(mut p.rulers, t, x)
     p.kept = .None
     if p.folding.len() > 0 && x.line < p.folding[0].at() { p.folding = [] }
-    if !p.rows.follows(x) { p.fit(c, look) } else if p.rows.sum() == 0 { p.rows.rev = x.rev } else {
+    if !p.rows.follows(t, x) { p.fit(c, look) } else if p.rows.runs.is_empty() { p.rows.rev = x.rev } else {
         if now && x.new_lines == 1 { p.rule(t, x.line, look) }
-        let new: Vec<monacula.text.tree.Item> = [p.rows.unmeasured(x.new_lines)]
-        if now && x.new_lines <= FEW { new = count_rows(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, p.rows.wrap, std.u64.MAX).0 }
+        let new: Vec<monacula.text.tree.Item> = []
+        if now && x.new_lines <= FEW { new = p.rows.measure(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, std.u64.MAX).0 } else { p.rows.runs.add(mut new, x.new_lines, p.rows.unmeasured()) }
         p.rows.change(x, new)
     }
     p.wake()
-    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { x.new_lines.to_f64() - x.old_lines.to_f64() } else { p.rows.sum().to_f64() - was.to_f64() } * row }
+    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { (x.new_lines.to_f64() - x.old_lines.to_f64()) * p.rows.runs.guess.to_f64() } else { p.rows.runs.sum().to_f64() - was.to_f64() } }
     p.select = monacula.text.Range { from: shifted(p.select.from, x), to: shifted(p.select.to, x) }
     if p.others.len() > 0 {
         for o in mut p.others { o.at = monacula.text.Range { from: shifted(o.at.from, x), to: shifted(o.at.to, x) } }
@@ -211,7 +212,7 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
     if std.mem.take(mut p.gone) is .Some(g) { if g.0.from == x.from && g.0.to == x.old_to { p.words = g.1.clone() } }
     if std.mem.take(mut p.draft) is .Some(d) { p.draft = .Some(Draft { at: monacula.text.Range { from: shifted(d.at.from, x), to: shifted(d.at.to, x) }, text: d.text, caret: d.caret }) }
     if !now { return }
-    p.settle(c, look)
+    p.settle(c, p.rows.own(look))
     p.fit(c, look)
     p.ready(c, look)
     p.measure(c, look)
@@ -219,14 +220,11 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
 
 /// Call after the font, its size, the spacing or the wrap has changed: the line at the top stays there.
 pub fn Pane.restyle(mut p: Pane, c: monacula.code.Code, was: Look, now: Look) {
-    let (old, new) = (was.above(), now.above())
-    let before = p.top
-    p.top = if p.top > old { (p.top - old) / was.row().to_f64() * now.row().to_f64() + new } else if old > 0.0 { p.top / old * new } else { 0.0 }
+    p.fit(c, was)
+    let t = c.text()
+    let a = p.hold_for(t, was, now)
     p.left = p.left / was.wide().to_f64() * now.wide().to_f64()
-    p.kept = match p.kept { .Some(a) if a.top == before => .Some(Anchor { at: a.at, off: if a.off > 0.0 { a.off / was.row().to_f64() * now.row().to_f64() } else { a.off }, top: p.top }), _ => .None }
-    p.fit(c, now)
-    p.around(c, now, 0)
-    p.settle(c, now)
+    p.cut_for(t, now, p.wrap(c, now), a)
     p.ready(c, now)
     p.measure(c, now)
 }
@@ -236,8 +234,9 @@ fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
     let low = p.lowest(c, look)
     p.top = if p.follow { low } else { std.num.min(p.scroll(true), low) }
     p.left = if p.rows.wrap.cols > 0 { 0.0 } else { p.scroll(false) }
+    let was = p.select
     p.select = p.chosen(c.text())
-    if p.others.len() > 0 { p.keep_inside(c.text().len()) }
+    if p.others.len() > 0 { p.keep_inside(c.text().len(), p.select != was) }
 }
 
 /// Selects from `anchor` to `caret`. There is one caret then.
