@@ -11,3 +11,8 @@ uint64_t idle_wait(uint64_t ms, uint64_t windows) {
         return [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:NO] != nil;
     }
 }
+
+// Ends the wait, also that of `ui`, or the next one. From any thread.
+void idle_ring(void) {
+    @autoreleasepool { [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO]; }
+}

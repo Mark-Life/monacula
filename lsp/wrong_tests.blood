@@ -53,13 +53,19 @@ fn value(mut seed: u64, depth: u64) -> str {
     out
 }
 
+fn numbers(mut seed: u64) -> str {
+    let out = "["
+    for i in 0..next(mut seed, 32) { if i > 0 { out.push(",") }; out.push(if next(mut seed, 40) == 0 { "4294967295" } else { "${next(mut seed, 4)}" }) }
+    "$out]"
+}
+
 test "any message, for each kind of question" (seed: u64) {
     let s = seed
-    let c = monacula.lsp.Client.new(monacula.lsp.Options {}, 0)
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { names: true }, 0)
     let doc = c.open("file:///a", "x")
     let t = monacula.text.Text.of(std.bytes.of_str("a\u{1f600}\nb"))
     c.state = .Ready
-    c.can = monacula.lsp.Can { sync: .Changes, complete: true, hover: true, signature: true, rename: true, format: true, definition: true, references: true, actions: true, rest: true }
+    c.can = monacula.lsp.Can { sync: .Changes, complete: true, hover: true, signature: true, rename: true, format: true, definition: true, references: true, actions: true, rest: true, names: true, patches: true, part: true, roles: [1, 2, 3] }
     for i in 0..400u64 {
         if i % 3 == 0 { let junk = ""; for _ in 0..next(mut s, 20) { junk.push(WORDS[next(mut s, 34)]) }; c.hear(monacula.lsp.read(std.bytes.of_str(junk))) }
         for k in monacula.lsp.KINDS {
@@ -68,8 +74,12 @@ test "any message, for each kind of question" (seed: u64) {
             c.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":$id,\"result\":$what}")))
             c.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":[$id],\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":$what}}")))
             c.hear(monacula.lsp.read(std.bytes.of_str("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":$what},$what]}}")))
+            let (data, from, gone) = (numbers(mut s), next(mut s, 30), next(mut s, 9))
+            c.hear(monacula.lsp.read(std.bytes.of_str(if next(mut s, 2) == 0 { "{\"id\":$id,\"result\":{\"resultId\":\"1\",\"data\":$data}}" } else { "{\"id\":$id,\"result\":{\"resultId\":\"1\",\"edits\":[{\"start\":$from,\"deleteCount\":$gone,\"data\":$data}]}}" })))
             if c.state != .Ready { c.state = .Ready }
             c.sync(doc, t, i)
+            let last: u64 = 0
+            c.names(doc, monacula.text.Range { from: 0, to: std.u64.MAX }) { n => assert n.at.from >= last && n.at.from < n.at.to && n.at.to <= t.len(); last = n.at.to; true }
         }
         for n in c.take_news() {
             if n is .Notes { notes, .. } { for x in notes { assert x.at.from <= x.at.to && x.at.to <= t.len() } }

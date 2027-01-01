@@ -1,0 +1,260 @@
+/// servers PLAN.json: opens, types, completes, hovers, jumps, renames, sees an error come and go and the server die and come back.
+/// servers --times: see times.blood.
+/// Each step writes a line of JSON: what the demo has, the text at that time and the place. real.ts asks the server itself and compares.
+namespace monacula.servers
+
+/// `~` in a place stands for the caret. An empty step is left out.
+@derive(std.Json)
+struct Plan {
+    program: str, args: Vec<str>, folder: str, file: str, settings: str, names: bool
+    hover: str, define: str, away: str, at: str, typed: str, item: str, call: str, wrong: str, fix: str, title: str, rename: str, to: str, format: bool, marks: bool
+}
+
+@derive(std.Json)
+struct Line { step: str, ms: u64, ok: bool, text: str, line: u64, unit: u64, got: Vec<str> }
+
+struct Run { s: monacula.demo.Tools, server: monacula.lsp_run.Server, from: u64, slowest: u64, turns: u64 }
+
+fn now() -> u64 { std.perf.now_ns() }
+
+fn Run.text(r: Run) -> str { let b: Vec<u8> = []; let t = r.s.code.text(); t.read(monacula.text.Range { from: 0, to: t.len() }, mut b); std.text.from_utf8_lossy(b) }
+
+/// Turns as the window takes them, until something is so. False after `seconds`.
+fn Run.until(mut r: Run, seconds: u64, is_so: |monacula.demo.Tools| -> bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
+    let pause = std.sync.WaitFlag.new()
+    let end = now() + seconds * 1_000_000_000
+    let ok = false
+    while !ok && now() < end {
+        let from = now()
+        let _ = r.s.listen(mut r.server, from)
+        while !r.s.color() {}
+        r.slowest = std.num.max(r.slowest, now() - from)
+        r.turns += 1
+        ok = is_so(r.s)
+        if !ok { let _ = pause.wait_timeout(std.num.min(r.s.due(r.server, now()), 2_000_000)) }
+    }
+    std.sync.WaitFlag.close(move pause)
+    ok
+}
+
+/// Nothing is on its way, and nothing comes for a while.
+fn Run.settle(mut r: Run, ms: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
+    let calm = now()
+    r.until(20) { s => if s.client.is_busy() { calm = now() }; now() > calm + ms * 1_000_000 }
+}
+
+fn Run.say(mut r: Run, step: str, ok: bool, got: Vec<str>) needs { std.sys.Stdio } {
+    let p = r.s.client.can().units.place(r.s.code.text(), r.s.pane.caret())
+    std.sys.Stdio.eprintln("${step}: ${if ok { "ok" } else { "FAILED" }}, ${r.s.status}")
+    let line = std.json.encode(Line { step: step.clone(), ms: (now() - r.from) / 1_000_000, ok, text: r.text(), line: p.line, unit: p.unit, got: got.clone() })
+    std.sys.Stdio.write_out("$line\n") catch { _ => () }
+    r.from = now()
+}
+
+/// The caret to a place such as `shelf.ad~d(`.
+fn Run.go(mut r: Run, place: str) -> bool {
+    let parts = std.text.split(place, "~")
+    let t = r.text()
+    let at = t.find("${parts[0]}${if parts.len() > 1 { parts[1] } else { "" }}") catch { _ => return false }
+    r.s.pane.go(at + parts[0].len(), at + parts[0].len())
+    true
+}
+
+fn Run.key(mut r: Run, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { r.s.event(.Key { key, mods }, now()) }
+
+fn command(shift: bool = false) -> ui.Mods { ui.Mods { cmd: true, shift } }
+
+/// Letter by letter, with turns between them.
+fn Run.type(mut r: Run, text: str, ms: u64 = 20) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
+    for x in text.chars() {
+        let one = ""
+        one.push_char(x)
+        if one == "\n" { r.key(.Enter) } else { r.s.event(.Type(one), now()) }
+        let end = now() + ms * 1_000_000
+        let _ = r.until(1) { _ => now() >= end }
+    }
+}
+
+/// Undo until the text is the old one. Gives how many steps that took.
+fn Run.back(mut r: Run, was: str) -> u64 {
+    r.key(.Escape)
+    for i in 0..200u64 { if r.text() == was { return i }; r.key(.Char { ch: 'z' }, command()) }
+    999
+}
+
+/// The marks as the server counts places.
+fn marks(s: monacula.demo.Tools) -> Vec<str> {
+    let out: Vec<str> = []
+    let (t, u) = (s.code.text(), s.client.can().units)
+    s.code.notes().each(monacula.text.Range { from: 0, to: std.u64.MAX }) { x =>
+        let p = u.span(t, x.at)
+        out.push("${p.from.line}:${p.from.unit}-${p.to.line}:${p.to.unit} ${s.code.notes().message(x)}")
+        true
+    }
+    out
+}
+
+fn names(s: monacula.demo.Tools) -> Vec<str> {
+    let out: Vec<str> = []
+    let (t, u) = (s.code.text(), s.client.can().units)
+    s.names_in(monacula.text.Range { from: 0, to: std.u64.MAX }) { n => let p = u.span(t, n.at); out.push("${p.from.line}:${p.from.unit}-${p.to.unit} ${n.role.name()}"); true }
+    out
+}
+
+fn said(s: monacula.demo.Tools) -> Vec<str> { s.said.map() { x => x.text.clone() } }
+
+fn errors(s: monacula.demo.Tools) -> u64 { s.code.notes().count(.Error) + s.code.notes().count(.Warning) }
+
+fn Run.all(mut r: Run, p: Plan) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Stdio, monacula.lsp_run.Bell } {
+    let first = r.text()
+    r.say("ready", r.until(60) { s => s.client.state() == .Ready }, [r.s.client.can().name.clone(), if r.s.client.can().units == .Utf8 { "UTF-8" } else { "UTF-16" }])
+    if p.marks { let ok = r.until(60) { s => errors(s) > 0 }; let _ = r.settle(1000); r.say("problems", ok, marks(r.s)) }
+    if p.names { let ok = r.until(60) { s => names(s).len() > 0 }; let _ = r.settle(500); r.say("names", ok, names(r.s)) }
+    if !p.hover.is_empty() {
+        let at = r.go(p.hover)
+        let caret = r.s.pane.caret()
+        r.s.about(caret, now())
+        let before = r.s.said.len()
+        r.say("hover", at && r.until(20) { s => s.said.len() > before }, said(r.s))
+        r.key(.Escape)
+    }
+    for x in [("define", p.define.clone()), ("away", p.away.clone())] {
+        if x.1.is_empty() { continue }
+        let at = r.go(x.1)
+        let was = r.s.pane.caret()
+        r.s.status = ""
+        r.key(.F { n: 12 })
+        let ok = at && r.until(20) { s => s.pane.caret() != was || !s.status.is_empty() }
+        let to = r.s.client.can().units.place(r.s.code.text(), r.s.pane.caret())
+        r.s.pane.go(was, was)
+        r.say(x.0, ok, [if r.s.status.is_empty() { "${to.line}:${to.unit}" } else { r.s.status.clone() }])
+    }
+    if !p.typed.is_empty() {
+        let at = r.go(p.at)
+        r.type(p.typed)
+        let ok = at && r.until(20) { s => !s.list.is_empty() }
+        r.key(.Escape)
+        let _ = r.settle(200)
+        r.s.complete("", now())
+        ok = ok && r.until(20) { s => !s.list.is_empty() }
+        r.say("complete", ok, r.s.items.map() { x => x.label.clone() })
+        let mine = r.s.items.map() { x => x.label.clone() }
+        ok = false
+        for _ in 0..400u64 { if r.s.list.chosen() is .Some(i) { if mine[i] == p.item { ok = true; break } }; r.key(.Down) }
+        let _ = r.settle(200)
+        r.key(.Enter)
+        r.say("take", ok, [])
+        let n = r.back(first)
+        r.say("take back", n < 999, [])
+    }
+    if !p.call.is_empty() {
+        let at = r.go(p.at)
+        r.type(p.call)
+        r.say("call", at && r.until(20) { s => s.said.len() > 0 }, said(r.s))
+        let n = r.back(first)
+        r.say("call back", n < 999, [])
+    }
+    if !p.wrong.is_empty() {
+        let _ = r.settle(1500)
+        let was = errors(r.s)
+        let at = r.go(p.at)
+        r.type(p.wrong, 5)
+        let ok = at && r.until(30) { s => errors(s) > was }
+        r.say("error comes", ok, [])
+        let _ = r.settle(1500)
+        r.say("problems", ok, marks(r.s))
+        let n = r.back(first)
+        r.say("error goes", n < 999 && r.until(30) { s => errors(s) <= was }, [])
+        let _ = r.settle(1500)
+        r.say("problems", true, marks(r.s))
+    }
+    if p.names {
+        // Fast, here and there, lines too: what moved with the edits and what came must be the same in the end.
+        for i in 0..12u64 {
+            let (x, t) = (i * 31, r.text())
+            let at = t.floor_char_boundary(x % t.len())
+            r.s.pane.go(at, at)
+            if i % 4 == 3 { r.key(.Backspace) } else if i % 4 == 2 { r.type("\n", 3) } else { r.type("ab", 3) }
+        }
+        let _ = r.settle(1500)
+        r.say("names", true, names(r.s))
+        let n = r.back(first)
+        let _ = r.settle(1500)
+        r.say("names", n < 999, names(r.s))
+    }
+    if !p.fix.is_empty() {
+        let at = r.go(p.fix)
+        r.s.fixes(now())
+        let ok = at && r.until(30) { s => !s.list.is_empty() }
+        r.say("fixes", ok, r.s.fixes.map() { x => x.title.clone() })
+        let all = r.s.fixes.map() { x => x.title.clone() }
+        ok = false
+        for _ in 0..100u64 { if r.s.list.chosen() is .Some(i) { if all[i].contains(p.title) { ok = true; break } }; r.key(.Down) }
+        r.key(.Enter)
+        ok = ok && r.until(20) { s => s.status.contains("change") } && r.text() != first
+        r.say("fix", ok, [])
+        let n = r.back(first)
+        r.say("fix back", n == 1, ["$n"])
+    }
+    if !p.rename.is_empty() {
+        let _ = r.settle(500)
+        let at = r.go(p.rename)
+        r.key(.F { n: 2 })
+        r.type(p.to, 2)
+        r.key(.Enter)
+        let ok = at && r.until(30) { s => said(s).len() == 2 && said(s)[0].contains("Enter does it") }
+        r.say("rename", ok, said(r.s))
+        r.key(.Enter)
+        r.say("renamed", r.text() != first, [])
+        let n = r.back(first)
+        r.say("rename back", n == 1, ["$n"])
+        // The text changes while the places are shown: refused.
+        let _ = r.settle(500)
+        let _ = r.go(p.rename)
+        r.key(.F { n: 2 })
+        r.type(p.to, 2)
+        r.key(.Enter)
+        let _ = r.until(30) { s => said(s).len() == 2 }
+        r.s.change_behind(monacula.text.Range { from: 0, to: 0 }, "x", now())
+        let other = r.text()
+        r.key(.Enter)
+        r.say("rename refused", r.text() == other && r.s.status.contains("changed"), [])
+        r.s.change_behind(monacula.text.Range { from: 0, to: 1 }, "", now())
+    }
+    if p.format {
+        let _ = r.settle(500)
+        r.s.status = ""
+        r.key(.Char { ch: 'f' }, command(true))
+        r.say("format", r.until(30) { s => !s.status.is_empty() }, [])
+        let n = r.back(first)
+        r.say("format back", n == 1, ["$n"])
+    }
+    let _ = r.settle(500)
+    r.say("kill", true, [])
+    let died = r.until(20) { s => s.client.state() != .Ready }
+    r.say("killed", died && errors(r.s) == 0, if p.names { names(r.s) } else { [] })
+    let ready = r.until(60) { s => s.client.state() == .Ready }
+    let ok = ready && (!p.marks || r.until(60) { s => errors(s) > 0 })
+    let _ = r.settle(1500)
+    r.say("back", ok, [])
+    r.say("problems", ok, marks(r.s))
+    if p.names { r.say("names", ok, names(r.s)) }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.lsp_run.Bell.Silent } {
+        if std.os.args()[0] == "--times" { for with in [false, true] { times(with) }; return 0 }
+        let plan = std.json.decode<Plan>(std.sys.Fs.read_text(std.os.args()[0])?)?
+        let file = std.sys.Fs.read(plan.file)?
+        let from = now()
+        let spec = monacula.lsp_run.Spec { program: plan.program.clone(), args: plan.args.clone(), folder: plan.folder.clone() }
+        let s = monacula.demo.Tools.open(plan.file, plan.folder, file, monacula.colors.Theme.dark(), .None, from, plan.names, plan.settings)
+        let r = Run { s: move s, server: monacula.lsp_run.Server.new(move spec, monacula.lsp_run.Options {}, from), from, slowest: 0, turns: 0 }
+        r.all(plan)
+        let end = now()
+        let Run { s: tools, server, slowest, turns, .. } = move r
+        tools.finish(move server)
+        std.sys.Stdio.eprintln("slowest turn ${slowest / 1000} us of $turns, end ${(now() - end) / 1_000_000} ms")
+        0
+    }
+}

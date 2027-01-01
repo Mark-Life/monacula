@@ -22,6 +22,7 @@ pub fn read(body: [u8]) -> Message {
     if m.get("error") is .Some(e) && !e.is_null() { return .Refused { id: n, why: words(e, "message") } }
     let .Some(r) = m.get("result") else { return .Refused { id: n, why: "" } }
     if Kind.of(n) == .Start { return .Started(can(r)) }
+    if Kind.of(n) == .Rename && files(r) is .None { return .Refused { id: n, why: "files to make, rename or delete" } }
     .Answer { id: n, what: answer(Kind.of(n), r) }
 }
 
@@ -97,7 +98,9 @@ priv fn rest(n: std.json.DocNode) -> str {
 
 priv fn question(method: str, p: Option<std.json.DocNode>) -> Question {
     if method == "workspace/configuration" { return .Settings(match p { .Some(x) => match x.get("items") { .Some(i) => i.len(), .None => 0 }, .None => 0 }) }
-    if method == "workspace/applyEdit" { return .Apply(match p { .Some(x) => match x.get("edit") { .Some(e) => files(e), .None => [] }, .None => [] }) }
+    if method == "workspace/applyEdit" { return if (p ?? return .Apply([])).get("edit") is .Some(e) { if files(e) is .Some(all) { .Apply(move all) } else { .NotOurs } } else { .Apply([]) } }
+    if method == "workspace/semanticTokens/refresh" { return .Names }
+    if method == "workspace/diagnostic/refresh" { return .Pull }
     if method is "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" { return .Nothing }
     .Unknown
 }
@@ -115,9 +118,11 @@ priv fn answer(k: Kind, r: std.json.DocNode) -> Answer {
             if r.is_array() { return .Places(some(.Some(r), target)) }
             .Places(match target(r) { .Some(one) => [one.clone()], .None => [] })
         }
-        .Rename => .Edits(files(r))
+        .Rename => .Edits(files(r) ?? [])
         .Format => .Edits([FileEdit { uri: "", swaps: swaps(r) }])
         .Actions => .Actions(some(.Some(r), action))
+        .Names | .Part => if r.is_null() { .Done } else { names(r) }
+        .Pull => if r.get("items") is .Some(list) { .Problems(some(.Some(list), problem)) } else { .Done }
         _ => .Done
     }
 }
@@ -194,20 +199,20 @@ priv fn target(n: std.json.DocNode) -> Option<Target> {
     .Some(Target { uri: text(n, "uri"), at })
 }
 
-/// The changes of a `WorkspaceEdit`. New, renamed and deleted files are left out: the client says that it cannot do these.
-priv fn files(n: std.json.DocNode) -> Vec<FileEdit> {
-    let out: Vec<FileEdit> = []
+/// The changes of a `WorkspaceEdit`. None: files are to be made, renamed or deleted too. The client has said that it cannot do that, and a part of the changes would do harm.
+priv fn files(n: std.json.DocNode) -> Option<Vec<FileEdit>> {
+    let (out, other): (Vec<FileEdit>, bool) = ([], false)
     if n.get("documentChanges") is .Some(all) {
         each(all) { x =>
-            if x.get("textDocument") is .Some(d) { out.push(FileEdit { uri: text(d, "uri"), version: match d.get("version") { .Some(v) => v.as_i64(), .None => .None }, swaps: match x.get("edits") { .Some(e) => swaps(e), .None => [] } }) }
+            if x.get("textDocument") is .Some(d) { out.push(FileEdit { uri: text(d, "uri"), version: match d.get("version") { .Some(v) => v.as_i64(), .None => .None }, swaps: match x.get("edits") { .Some(e) => swaps(e), .None => [] } }) } else { other = true }
         }
-        return out
+        return if other { .None } else { .Some(out) }
     }
     if n.get("changes") is .Some(all) && all.is_object() {
         let it = all.fields()
         while it.next(all) is .Some(f) { out.push(FileEdit { uri: f.key_str(), swaps: swaps(f.value) }) }
     }
-    out
+    .Some(out)
 }
 
 priv fn command(n: std.json.DocNode) -> Option<Command> {
@@ -219,8 +224,26 @@ priv fn command(n: std.json.DocNode) -> Option<Command> {
 priv fn action(n: std.json.DocNode) -> Option<Action> {
     let title = words(n, "title")
     if title.is_empty() || n.get("disabled").is_some() { return .None }
+    let edits = match n.get("edit") { .Some(e) => files(e) ?? return .None, .None => [] }
     let own: Option<Command> = match n.get("command") { .Some(c) => if c.is_str() { command(n) } else { command(c) }, .None => .None }
-    .Some(Action { title: move title, kind: text(n, "kind"), best: flag(n, "isPreferred"), edits: match n.get("edit") { .Some(e) => files(e), .None => [] }, command: move own, raw: raw(n) })
+    .Some(Action { title: move title, kind: text(n, "kind"), best: flag(n, "isPreferred"), edits: move edits, command: move own, raw: raw(n) })
+}
+
+priv fn names(r: std.json.DocNode) -> Answer {
+    let id = text(r, "resultId")
+    if r.get("edits") is .Some(_) {
+        // All of them: without one the others are wrong.
+        let list: Vec<Patch> = []
+        each_in(r, "edits") { e => list.push(Patch { from: number(e, "start") ?? std.u64.MAX, gone: number(e, "deleteCount") ?? 0, data: numbers(e.get("data")) }) }
+        return .Patches { list: move list, id }
+    }
+    .Names { data: numbers(r.get("data")), id }
+}
+
+priv fn numbers(n: Option<std.json.DocNode>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if n is .Some(list) { each(list) { x => out.push(std.num.min(x.as_u64() ?? 0, 0xffff_ffff).to_u32()) } }
+    out
 }
 
 priv fn has(n: std.json.DocNode, key: str) -> bool { match n.get(key) { .Some(x) => x.as_bool() ?? x.is_object(), .None => false } }
@@ -239,6 +262,13 @@ priv fn can(r: std.json.DocNode) -> Can {
     c.rename = has(all, "renameProvider")
     c.format = has(all, "documentFormattingProvider")
     c.actions = has(all, "codeActionProvider")
+    c.pulls = has(all, "diagnosticProvider")
+    if all.get("semanticTokensProvider") is .Some(x) {
+        c.names = has(x, "full")
+        c.patches = match x.get("full") { .Some(f) => flag(f, "delta"), .None => false }
+        c.part = has(x, "range")
+        if x.get("legend") is .Some(l) { each_in(l, "tokenTypes") { w => c.roles.push(role_of(w.as_str() ?? "")) } }
+    }
     if all.get("completionProvider") is .Some(x) { c.complete = true; c.rest = flag(x, "resolveProvider"); c.complete_signs = signs(x) }
     if all.get("signatureHelpProvider") is .Some(x) { c.signature = true; c.signature_signs = signs(x) }
     c

@@ -1,0 +1,157 @@
+/// Random work in a file while a server answers late, or says no. The server here keeps its own text, from the changes that it is told.
+namespace monacula.demo.random_tests
+
+const NOW: u64 = 1_000_000_000
+const PARTS: [str; 12] = ["x", "y", "xx", "  ", " ", "\n", "(", "\u{e9}", "\u{1f600}", "a", ".", "x"]
+const CAN: str = "\"textDocumentSync\":2,\"renameProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"semanticTokensProvider\":{\"full\":true,\"range\":true,\"legend\":{\"tokenTypes\":[\"class\"]}}"
+
+struct Server { text: monacula.text.Text, units: monacula.lsp.Units, frames: monacula.lsp.Frames, mail: Vec<str>, seed: u64, quiet: bool = false, done: u64 = 0 }
+
+fn Server.next(mut s: Server, n: u64) -> u64 { s.seed = s.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (s.seed >> 33) % n }
+
+fn all(t: monacula.text.Text) -> str { let b: Vec<u8> = []; t.read(monacula.text.Range { from: 0, to: t.len() }, mut b); std.text.from_utf8_lossy(b) }
+
+fn json_str(s: str) -> str { let b = std.bytes.Bytes.new(); std.json.push_str(mut b, s); b.into_str_lossy() }
+
+fn place(n: std.json.DocNode, key: str) -> monacula.lsp.Place fails { std.NotFound } {
+    let p = n.get(key).get()?
+    monacula.lsp.Place { line: p.get("line").get()?.as_u64() ?? 0, unit: p.get("character").get()?.as_u64() ?? 0 }
+}
+
+fn Server.range(s: Server, r: monacula.text.Range) -> str {
+    let x = s.units.span(s.text, r)
+    "{\"start\":{\"line\":${x.from.line},\"character\":${x.from.unit}},\"end\":{\"line\":${x.to.line},\"character\":${x.to.unit}}}"
+}
+
+/// Where the runs of the letter x are.
+fn runs(t: str) -> Vec<monacula.text.Range> {
+    let (out, from): (Vec<monacula.text.Range>, u64) = ([], 0)
+    for i in 0..t.len() + 1 { if i == t.len() || t.byte(i) != 'x' { if i > from { out.push(monacula.text.Range { from, to: i }) }; from = i + 1 } }
+    out
+}
+
+/// All that the demo wrote. The answers wait in the mail.
+fn Server.read(mut s: Server, move bytes: Vec<u8>) fails { std.NotFound } {
+    s.frames.push(bytes)
+    while s.frames.next() is .Some(f) {
+        let .Body(b) = f else { assert false; return }
+        let doc = std.json.Doc.parse_bytes(b) catch { _ => return }
+        let m = doc.root()
+        let .Some(way) = m.get("method") else { continue }
+        let (method, id) = (way.as_str() ?? "", if m.get("id") is .Some(i) { i.as_u64() ?? 0 } else { 0u64 })
+        let .Some(p) = m.get("params") else { continue }
+        let words = runs(all(s.text))
+        let result = match method {
+            "textDocument/didOpen" | "textDocument/didChange" => {
+                if method == "textDocument/didOpen" { s.text = monacula.text.Text.of(std.bytes.of_str(p.get("textDocument").get()?.get("text").get()?.as_str() ?? "")) } else {
+                    let c = p.get("contentChanges").get()?.at(0).get()?
+                    let r = c.get("range").get()?
+                    let at = s.units.range(s.text, monacula.lsp.Span { from: place(r, "start")?, to: place(r, "end")? })
+                    let _ = s.text.edit(at, std.bytes.of_str(c.get("text").get()?.as_str() ?? ""))
+                }
+                let list: Vec<str> = []
+                for w in runs(all(s.text)) { list.push("{\"range\":${s.range(w)},\"message\":\"x\"}") }
+                let version = if s.next(2) == 0 { ",\"version\":${p.get("textDocument").get()?.get("version").get()?.as_u64() ?? 0}" } else { "" }
+                s.mail.push("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\"$version,\"diagnostics\":[${std.text.join(list, ",")}]}}")
+                continue
+            }
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
+                let (list, line, unit): (Vec<str>, u64, u64) = ([], 0, 0)
+                for w in words {
+                    let x = s.units.span(s.text, w)
+                    list.push("${x.from.line - line},${if x.from.line == line { x.from.unit - unit } else { x.from.unit }},${x.to.unit - x.from.unit},0,0")
+                    line = x.from.line
+                    unit = x.from.unit
+                }
+                "{\"data\":[${std.text.join(list, ",")}]}"
+            }
+            "textDocument/rename" => {
+                let (list, name): (Vec<str>, str) = ([], json_str(p.get("newName").get()?.as_str() ?? ""))
+                for w in words { list.push("{\"range\":${s.range(w)},\"newText\":$name}") }
+                "{\"changes\":{\"file:///p/a.ts\":[${std.text.join(list, ",")}]}}"
+            }
+            // Any two blanks become one.
+            "textDocument/formatting" => {
+                let (list, t, i): (Vec<str>, str, u64) = ([], all(s.text), 0)
+                while i + 1 < t.len() { if t.byte(i) == ' ' && t.byte(i + 1) == ' ' { list.push("{\"range\":${s.range(monacula.text.Range { from: i, to: i + 2 })},\"newText\":\" \"}"); i += 2 } else { i += 1 } }
+                "[${std.text.join(list, ",")}]"
+            }
+            "textDocument/completion" => "[{\"label\":\"xab\"},{\"label\":\"xxy\"},{\"label\":\"ya\"},{\"label\":\"xxx\"}]"
+            _ => continue
+        }
+        s.mail.push(if !s.quiet && s.next(8) == 0 { "{\"id\":$id,\"error\":{\"code\":-32801,\"message\":\"content modified\"}}" } else { "{\"id\":$id,\"result\":$result}" })
+    }
+}
+
+fn swapped(t: str, name: str) -> str { let (out, at) = ("", 0u64); for w in runs(t) { out.push(t[at..w.from]); out.push(name); at = w.to }; out.push(t[at..t.len()]); out }
+
+/// What the server sent goes in, oldest first, at times two messages in one turn. A format changes all of the text or nothing.
+fn deliver(mut s: monacula.demo.Tools, mut far: Server, now: u64) fails { std.NotFound } {
+    if far.mail.is_empty() { return }
+    let was = all(s.code.text())
+    for _ in 0..1 + far.next(2) { if far.mail.try_remove(0) is .Some(one) { s.client.hear(monacula.lsp.read(std.bytes.of_str(one))) } }
+    let _ = s.heed_server(now)
+    let text = all(s.code.text())
+    assert text == was || text == was.replace("  ", " ")
+    if text != was { far.done += 1 }
+}
+
+fn session(first: u64) -> u64 fails { std.NotFound } {
+    let units: monacula.lsp.Units = if first % 2 == 0 { .Utf16 } else { .Utf8 }
+    let far = Server { text: monacula.text.Text.new(), units, frames: monacula.lsp.Frames.new(), mail: [], seed: first }
+    let (s, now) = (monacula.demo.Tools.open("/p/a.ts", "/p", std.bytes.of_str("let x = xx;\nfoo(x, y)  \n"), monacula.colors.Theme.dark(), .None, 0, true), NOW)
+    s.client.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":16,\"result\":{\"capabilities\":{\"positionEncoding\":\"${if units == .Utf8 { "utf-8" } else { "utf-16" }}\",$CAN}}}")))
+    for _ in 0..250u64 {
+        now += far.next(40) * 1_000_000
+        let was = all(s.code.text())
+        let len = s.code.text().len()
+        match far.next(18) {
+            0 | 1 | 2 | 3 | 4 => s.event(.Type(PARTS[far.next(PARTS.len)].clone()), now)
+            5 => { let at = was.floor_char_boundary(far.next(len + 1)); s.pane.go(at, at) }
+            6 => s.event(.Key { key: [ui.KeyIn.Backspace, .Delete, .Escape, .Down, .Char { ch: 'z' }][far.next(5)], mods: ui.Mods { cmd: far.next(2) == 0 } }, now)
+            7 => s.complete("", now)
+            8 | 17 => {
+                let x = runs(was)
+                if x.len() > 0 { let at = x[far.next(x.len())].from; s.pane.go(at, at) }
+                s.event(.Key { key: .F { n: 2 }, mods: ui.Mods {} }, now)
+                s.event(.Type("new"), now)
+                s.event(.Key { key: .Enter, mods: ui.Mods {} }, now)
+            }
+            9 => s.event(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, shift: true } }, now)
+            10 => {
+                let shown = s.naming is .Some(.Shown { .. })
+                s.event(.Key { key: .Enter, mods: ui.Mods {} }, now)
+                if shown { let text = all(s.code.text()); assert text == was || text == swapped(was, "new"); if text != was { far.done += 1 } }
+            }
+            11 => if len > 0 && far.next(3) == 0 { let at = was.floor_char_boundary(far.next(len)); s.change_behind(monacula.text.Range { from: at, to: at }, "x ", now) }
+            // The server has time for all.
+            14 | 15 => while true { let _ = s.heed_server(now); far.read(s.client.take_out())?; if far.mail.is_empty() { break }; deliver(mut s, mut far, now)? }
+            _ => deliver(mut s, mut far, now)?
+        }
+        let _ = s.heed_server(now)
+        let _ = s.color()
+        far.read(s.client.take_out())?
+    }
+    // At rest the server has our text, and what it says stands where it belongs.
+    far.quiet = true
+    s.event(.Key { key: .Escape, mods: ui.Mods {} }, now)
+    s.event(.Type("x"), now)
+    for _ in 0..200u64 { now += 100_000_000; let _ = s.heed_server(now); far.read(s.client.take_out())?; deliver(mut s, mut far, now)? }
+    let _ = s.heed_server(now)
+    let text = all(s.code.text())
+    assert all(far.text) == text
+    assert !s.client.is_busy()
+    let notes: Vec<monacula.text.Range> = []
+    s.code.notes().each(monacula.text.Range { from: 0, to: std.u64.MAX }) { x => notes.push(x.at); true }
+    let names: Vec<monacula.text.Range> = []
+    s.names_in(monacula.text.Range { from: 0, to: std.u64.MAX }) { x => names.push(x.at); true }
+    assert notes == runs(text)
+    assert names == runs(text)
+    far.done
+}
+
+test "random work with a server that is late: all or none of its changes, and its notes and names at the right places" {
+    let done: u64 = 0
+    for i in 1..40u64 { done += session(i)? }
+    assert done > 100
+}
