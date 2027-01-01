@@ -1,0 +1,340 @@
+/// Ruby, written by hand. Its strings are in `ruby_text.blood`.
+/// Same tokens as `ruby.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const RUBY_IMAGE: u32 = 0xf100_0018
+
+/// What the next name is.
+priv const RUBY_DEF: u8 = 1
+priv const RUBY_CLASS: u8 = 2
+
+/// What the next sign can start. In front of a value `/`, `%` and `<<` open a text. Behind a name only `<<` does, behind `puts` and such all may.
+priv const RUBY_SIGN: u8 = 0
+priv const RUBY_VALUE: u8 = 1
+priv const RUBY_NAME: u8 = 2
+priv const RUBY_COMMAND: u8 = 3
+
+/// What a line leaves open.
+const RUBY_TEXT: u8 = 1
+/// The text of a `<<`.
+const RUBY_HEREDOC: u8 = 2
+/// Between `=begin` and `=end`.
+const RUBY_REMARK: u8 = 3
+/// Behind `__END__`.
+const RUBY_DATA: u8 = 4
+
+priv const RUBY_WORDS: [(str, u8, u8); 9] = [
+    ("if do in END end for case else next redo then when BEGIN begin break elsif raise retry until while yield ensure rescue return unless", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("def", monacula.colors.kind.KEYWORD_DECLARATION, RUBY_DEF)
+    ("class module", monacula.colors.kind.KEYWORD_DECLARATION, RUBY_CLASS)
+    ("alias", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("or and not", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("nil", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("self super", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+    ("pp loop proc puts catch print throw using extend freeze lambda public include prepend private require protected alias_method define_method module_function require_relative", monacula.colors.kind.FUNCTION, 0)
+]
+priv const RUBY_MIX: u64 = 0xf3fb_e985_7388_11dd
+priv const RUBY_KEYS: [u64; 256] = group_keys(RUBY_WORDS, RUBY_MIX)
+priv const RUBY_ROWS: [Word; 256] = group_rows(RUBY_WORDS, RUBY_MIX)
+
+struct Ruby {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    /// Nothing but blanks stands in front of it.
+    head: bool = true
+    before: u8 = RUBY_VALUE
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind `.` or `&.` 1, behind `::` 2.
+    member: u8 = 0
+    /// The open text, and the one around the `#{` at hand.
+    text: RubyText = RubyText {}
+    around: RubyText = RubyText {}
+    /// Open braces behind `#{`, 0 outside one.
+    braces: u32 = 0
+    /// The word that ends the text of a `<<`, which starts behind this line if `mode` is not `RUBY_HEREDOC`. Blanks may stand in front of it.
+    label: Vec<u8> = []
+    loose: bool = false
+}
+
+fn Ruby.rest(mut s: Ruby) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Ruby.save(s: Ruby, mut image: std.bytes.Bytes) {
+    let some = s.braces > 0 || s.label.len() > 0
+    image.push_u64_le(pair(RUBY_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | (s.member.to_u32() << 16) | ((bit(s.loose && s.label.len() > 0, 0) | bit(s.head, 1) | s.before << 2).to_u32() << 24)))
+    if s.mode != RUBY_TEXT && !some { return }
+    image.push_u64_le(s.text.image())
+    image.push_u64_le(s.around.image())
+    image.push_u32_le(s.braces)
+    image.push_bytes(s.label.view_of())
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Ruby.load(mut s: Ruby, image: [u8]) {
+    s = Ruby {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != RUBY_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.member = image[6]
+    s.loose = image[7] & 1 != 0
+    s.head = image[7] & 2 != 0
+    s.before = image[7] >> 2
+    if image.len < 28 { return }
+    s.text = ruby_text_of(std.bytes.load_u64_le(image, 8))
+    s.around = ruby_text_of(std.bytes.load_u64_le(image, 16))
+    s.braces = std.bytes.load_u32_le(image, 24)
+    s.label.push_bytes(image[28..image.len])
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Ruby.run(mut s: Ruby, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        if s.mode == RUBY_TEXT { s.body(b, n, mut pen, mut out) } else { s.token(b, n, mut pen, mut out) }
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Ruby.resume(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.mode == RUBY_HEREDOC || s.mode == RUBY_REMARK { s.lines(b, n, mut pen, mut out) }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+    if s.mode == RUBY_DATA && s.at < n { s.sign(b, n - s.at, monacula.colors.kind.COMMENT, mut pen, mut out) }
+}
+
+@inline(always)
+fn Ruby.sign(mut s: Ruby, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+/// Blanks. A line break among them starts a line.
+@inline(always)
+priv fn Ruby.blanks(mut s: Ruby, b: [u8], n: u64) -> u64 {
+    let from = s.at
+    let to = space_end(b, n, from)
+    if (to > from + 1 || (to > from && b[from] != ' ')) && line_end(b, to, from) < to {
+        s.head = true
+        s.before = RUBY_VALUE
+        s.expects = 0
+        s.label.clear()
+    }
+    to
+}
+
+@inline(always)
+priv fn Ruby.token(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    if s.label.len() > 0 && s.enter_heredoc(b, n, mut pen, mut out) { return }
+    let from = s.blanks(b, n)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    let head = s.head
+    s.head = false
+    if starts_name(c) && c != '$' {
+        if head && c == '_' && s.ends_code(b, n, mut pen, mut out) { return }
+        return s.name(b, n, mut pen, mut out)
+    }
+    let c2 = b[from + 1]
+    match c {
+        '#' => {
+            s.at = line_end(b, n, from + 1)
+            return pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+        }
+        '"' | '\'' | '`' => s.open(b, 1, c, 0, if c == '\'' { RUBY_RAW } else { RUBY_CODE }, mut pen, mut out)
+        '(' | ')' | '[' | ']' | '{' | '}' => {
+            if s.bracket(b, c, mut pen, mut out) { return }
+            s.expects = 0
+            s.before = if c == '(' || c == '[' || c == '{' { RUBY_VALUE } else { RUBY_SIGN }
+        }
+        ',' | ';' => {
+            s.expects = 0
+            s.before = RUBY_VALUE
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => if is_digit(c2) { s.number(b, n, mut pen, mut out) } else if c2 != '.' { return s.scope(b, 1, 1, mut pen, mut out) } else { s.operator(b, n, mut pen, mut out) }
+        ':' => if c2 == ':' { return s.scope(b, 2, 2, mut pen, mut out) } else { s.symbol(b, n, c2, mut pen, mut out) }
+        '@' | '$' => s.marked(b, n, c, c2, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '=' => {
+            if head && b[from + 1..from + 5] == b"begi" { return s.remark(b, n, mut pen, mut out) }
+            s.operator(b, n, mut pen, mut out)
+        }
+        '&' => if c2 == '.' { return s.scope(b, 2, 1, mut pen, mut out) } else { s.operator(b, n, mut pen, mut out) }
+        '<' => if !(c2 == '<' && s.heredoc(b, n, gap, head, mut pen, mut out)) { s.operator(b, n, mut pen, mut out) }
+        '/' => if s.before & 1 != 0 { s.open(b, 1, '/', 0, RUBY_CODE | RUBY_REGEX | RUBY_ONE_LINE, mut pen, mut out) } else { s.operator(b, n, mut pen, mut out) }
+        '%' => if !(s.before & 1 != 0 && s.percent(b, c2, mut pen, mut out)) { s.operator(b, n, mut pen, mut out) }
+        '?' => if !(s.before == RUBY_VALUE && s.letter(b, n, c2, mut pen, mut out)) { s.operator(b, n, mut pen, mut out) }
+        '!' | '*' | '+' | '-' | '>' | '^' | '|' | '~' => s.operator(b, n, mut pen, mut out)
+        _ => {
+            s.before = RUBY_VALUE
+            s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+        }
+    }
+    s.member = 0
+}
+
+/// `.`, `&.` and `::`
+@inline(always)
+priv fn Ruby.scope(mut s: Ruby, b: [u8], len: u64, member: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.member = member
+    s.before = RUBY_SIGN
+    s.sign(b, len, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+}
+
+/// A value: `/`, `%` and `<<` behind it are signs.
+@inline(always)
+fn Ruby.value(mut s: Ruby, b: [u8], to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.before = RUBY_SIGN
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+priv fn Ruby.number(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) { s.value(b, number_run(b, n, s.at, b[s.at] == '0' && (b[s.at + 1] | 32) == 'x'), monacula.colors.kind.NUMBER, mut pen, mut out) }
+
+/// True for the `}` of a `#{`.
+@inline(always)
+priv fn Ruby.bracket(mut s: Ruby, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    if s.braces > 0 {
+        if c == '{' { s.braces += 1 }
+        if c == '}' { s.braces -= 1 }
+        if s.braces == 0 {
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+            s.text = s.around
+            s.around = RubyText {}
+            s.mode = RUBY_TEXT
+            s.member = 0
+            s.expects = 0
+            return true
+        }
+    }
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+    false
+}
+
+@inline(always)
+priv fn Ruby.operator(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    // `def ==(a)` has its name here.
+    if s.expects == RUBY_DEF { s.expects = 0 }
+    s.before = RUBY_VALUE
+    s.sign(b, ruby_signs_end(b, n, s.at + 1, '.') - s.at, monacula.colors.kind.OPERATOR, mut pen, mut out)
+}
+
+@inline(always)
+fn ruby_signs_end(b: [u8], n: u64, from: u64, more: u8) -> u64 {
+    let at = from
+    while at < n && (b[at] == more || is_ruby_sign(b[at])) { at += 1 }
+    at
+}
+
+@inline(always)
+fn is_ruby_sign(c: u8) -> bool {
+    match c { '!' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '=' | '>' | '?' | '^' | '|' | '~' => true, _ => false }
+}
+
+/// `@a`, `@@a`, `$a` and `$1`
+priv fn Ruby.marked(mut s: Ruby, b: [u8], n: u64, c: u8, c2: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let twice = c == '@' && c2 == '@'
+    if !(if c == '$' { c2 > 32 } else { starts_name(if twice { b[from + 2] } else { c2 }) }) {
+        s.before = RUBY_VALUE
+        return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    let name = if twice { from + 2 } else { from + 1 }
+    s.value(b, if goes_on(b[name]) { name_end(b, n, name, true) } else { name + 1 }, monacula.colors.kind.VARIABLE_SPECIAL, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Ruby.name(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    if (b[to] == '?' || b[to] == '!') && b[to + 1] != '=' {
+        to += 1
+        if s.member == 0 && to - from == 8 && b[from..to] == b"defined?" {
+            s.before = RUBY_VALUE
+            return s.sign(b, 8, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out)
+        }
+    }
+    let scope = b[to] == ':' && b[to + 1] == ':'
+    let word = word_in(b, from, to, RUBY_KEYS, RUBY_ROWS, RUBY_MIX)
+    let kind = monacula.colors.kind.STRING_SPECIAL_SYMBOL
+    if b[to] == ':' && !scope && s.member == 0 {
+        // `a:` in front of a value
+        to += 1
+        s.before = RUBY_VALUE
+        s.expects = 0
+    } else if (s.member != 1 || s.expects != 0) && word.len > 0 {
+        kind = word.token
+        // `def self.a`
+        s.expects = if kind == monacula.colors.kind.VARIABLE_SPECIAL && b[to] == '.' { RUBY_DEF } else { word.word }
+        s.before = match kind {
+            monacula.colors.kind.KEYWORD_CONTROL | monacula.colors.kind.KEYWORD_DECLARATION | monacula.colors.kind.KEYWORD_OPERATOR => RUBY_VALUE
+            monacula.colors.kind.FUNCTION => RUBY_COMMAND
+            _ => RUBY_SIGN
+        }
+    } else { kind = s.name_kind(b, n, from, to, scope) }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = 0
+}
+
+@inline(always)
+priv fn Ruby.name_kind(mut s: Ruby, b: [u8], n: u64, from: u64, to: u64, scope: bool) -> u8 {
+    if s.member != 1 || s.expects != 0 {
+        if to - from >= 6 && b[from..from + 5] == b"attr_" {
+            s.expects = 0
+            s.before = RUBY_COMMAND
+            return monacula.colors.kind.FUNCTION
+        }
+        if to - from >= 5 && b[from] == '_' && b[from + 1] == '_' && b[to - 1] == '_' && b[to - 2] == '_' {
+            s.expects = if b[to] == '.' { RUBY_DEF } else { 0 }
+            s.before = RUBY_SIGN
+            return monacula.colors.kind.VARIABLE_SPECIAL
+        }
+    }
+    s.before = RUBY_SIGN
+    if s.expects != 0 {
+        let kind = if s.expects == RUBY_DEF { monacula.colors.kind.FUNCTION_DEFINITION } else { monacula.colors.kind.TYPE }
+        // `class A::B`
+        if !scope { s.expects = 0 }
+        return kind
+    }
+    let upper = is_upper(b[from])
+    if s.member == 1 || (s.member == 2 && !upper) { return monacula.colors.kind.FUNCTION_METHOD }
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if upper { return monacula.colors.kind.TYPE }
+    let called = is_command(b, n, to)
+    s.before = if called { RUBY_VALUE } else { RUBY_NAME }
+    if called { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }
+}
+
+/// `a(`, or a name with what can only be its argument behind a blank.
+@inline(always)
+priv fn is_command(b: [u8], n: u64, to: u64) -> bool {
+    if b[to] == '(' { return true }
+    let at = blanks_end(b, n, to)
+    if at == to { return false }
+    let (c, c2) = (b[at], b[at + 1])
+    if starts_name(c) { return word_in(b, at, name_end(b, n, at, true), RUBY_KEYS, RUBY_ROWS, RUBY_MIX).len == 0 }
+    c == '"' || c == '\'' || c == '@' || (c == ':' && starts_name(c2)) || (c == '/' && c2 > 32 && c2 != '=')
+}

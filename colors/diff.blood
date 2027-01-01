@@ -1,0 +1,253 @@
+/// Patches, written by hand.
+/// Same tokens as `diff.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const DIFF_IMAGE: u32 = 0xf100_001d
+
+/// What was seen: any line, a first line of prose, a message of a commit, a normal diff, one with context, the old part of it.
+priv const DIFF_SEEN: u8 = 1
+priv const DIFF_PROSE: u8 = 2
+priv const DIFF_MESSAGE: u8 = 4
+priv const DIFF_NORMAL: u8 = 8
+priv const DIFF_CONTEXT: u8 = 16
+priv const DIFF_OLD: u8 = 32
+
+struct Diff {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    seen: u8 = 0
+    /// The signs in front of each line of a merge, 0 elsewhere.
+    signs: u32 = 0
+}
+
+fn Diff.rest(mut s: Diff) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Diff.save(s: Diff, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(DIFF_IMAGE, s.seen.to_u32()))
+    if s.signs > 0 { image.push_u32_le(s.signs) }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Diff.load(mut s: Diff, image: [u8]) {
+    s = Diff {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != DIFF_IMAGE { return }
+    s.seen = image[4]
+    if image.len >= 12 { s.signs = std.bytes.load_u32_le(image, 8) }
+}
+
+/// Lexes the whole line: it has only a few tokens.
+@inline(never)
+fn Diff.run(mut s: Diff, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.at = past_tail(b, 0, n)
+        pen.to = s.at
+        if s.at < n { s.start(b, n) }
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        let to = line_end(b, n, s.at)
+        charge(mut fuel, to - s.at)
+        s.line(b, s.at, to, mut pen, mut out)
+        while to < n && (b[to] == '\n' || b[to] == '\r') { to += 1 }
+        pen.to = to
+        s.at = to
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// A text that starts with a line of prose and an empty one is the message of a commit.
+priv fn Diff.start(mut s: Diff, b: [u8], n: u64) {
+    let (at, c) = (s.at, b[s.at])
+    if s.seen & DIFF_PROSE != 0 { s.seen = s.seen ^ DIFF_PROSE | (if c == '\n' || c == '\r' { DIFF_MESSAGE } else { 0 }) }
+    if s.seen != 0 { return }
+    s.seen = DIFF_SEEN
+    if c == ' ' || c == '+' || c == '-' || leads(b, n, at, "@@") || leads(b, n, at, "diff ") || leads(b, n, at, "*** ") || leads(b, n, at, "Index: ") { return }
+    let to = line_end(b, n, at)
+    if to < n && b[to] == '\r' { to += 1 }
+    if to < n && b[to] == '\n' { to += 1 }
+    s.seen |= if to >= n { DIFF_PROSE } else if b[to] == '\n' || b[to] == '\r' { DIFF_MESSAGE } else { 0 }
+}
+
+priv fn leads(b: [u8], n: u64, from: u64, word: str) -> bool {
+    if from + word.len() > n { return false }
+    for i in 0..word.len() { if b[from + i] != word.byte(i) { return false } }
+    true
+}
+
+/// One line, from `from` to its break at `to`.
+@inline(always)
+priv fn Diff.line(mut s: Diff, b: [u8], from: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let c = b[from]
+    if c == '+' || c == '-' {
+        if s.signs > 0 { return s.merged(b, from, to, mut pen, mut out) }
+        let file = b[from + 1] == c && b[from + 2] == c && to >= from + 4 && is_space(b[from + 3])
+        if s.seen != DIFF_SEEN && s.special(b, from, to, file, mut pen, mut out) { return }
+        let at = from + 1
+        if file { at = from + 3 } else { while at < to && b[at] == c { at += 1 } }
+        pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, at, mut out)
+        return pen.emit_some(b, if c == '+' { monacula.colors.kind.DIFF_PLUS } else { monacula.colors.kind.DIFF_MINUS }, at, to, mut out)
+    }
+    if c == ' ' {
+        if s.signs > 0 { return s.merged(b, from, to, mut pen, mut out) }
+        return pen.emit_some(b, monacula.colors.kind.NONE, from, to, mut out)
+    }
+    s.about(b, from, to, mut pen, mut out)
+}
+
+/// A line with `+` or `-` in a message, or `--- 1,2 ----` of a diff with context. False if it is like any other.
+@inline(never)
+priv fn Diff.special(mut s: Diff, b: [u8], from: u64, to: u64, file: bool, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    if s.seen & DIFF_MESSAGE != 0 {
+        if !file {
+            pen.emit(b, monacula.colors.kind.NONE, to, mut out)
+            return true
+        }
+        s.seen ^= DIFF_MESSAGE
+    }
+    if !file || b[from] != '-' || s.seen & DIFF_CONTEXT == 0 || to < from + 9 || !is_digit(b[from + 4]) || b[to - 4..to] != b"----" { return false }
+    s.seen = s.seen & ~DIFF_OLD
+    pen.emit(b, monacula.colors.kind.ATTRIBUTE, to, mut out)
+    true
+}
+
+/// A line of a merge: a `-` in any of its first columns wins.
+@inline(never)
+priv fn Diff.merged(s: Diff, b: [u8], from: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let end = std.num.min(from + s.signs.to_u64(), to)
+    let (plus, minus) = (false, false)
+    for c in b[from..end] {
+        plus = plus || c == '+'
+        minus = minus || c == '-'
+    }
+    if !plus && !minus { return pen.emit(b, monacula.colors.kind.NONE, to, mut out) }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, end, mut out)
+    pen.emit_some(b, if minus { monacula.colors.kind.DIFF_MINUS } else { monacula.colors.kind.DIFF_PLUS }, end, to, mut out)
+}
+
+priv const LABELS: [str; 5] = ["rename from", "rename to", "copy from", "copy to", "Binary files"]
+priv const MODES: [str; 4] = ["new file mode", "deleted file mode", "new mode", "old mode"]
+
+/// Any other line: the head of a hunk, or what git tells of a file.
+@inline(never)
+priv fn Diff.about(mut s: Diff, b: [u8], from: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if from == to { return }
+    let c = b[from]
+    if leads(b, to, from, "@@") {
+        let at = from + 2
+        while at < to && b[at] == '@' { at += 1 }
+        s.seen = DIFF_SEEN
+        s.signs = if at - from > 2 { (at - from - 1).to_u32() } else { 0 }
+        return pen.emit(b, monacula.colors.kind.ATTRIBUTE, to, mut out)
+    }
+    if c == '#' { return pen.emit(b, monacula.colors.kind.COMMENT, to, mut out) }
+    if leads(b, to, from, "diff") && (to == from + 4 || is_space(b[from + 4])) {
+        s.seen = DIFF_SEEN
+        s.signs = 0
+        pen.emit(b, monacula.colors.kind.FUNCTION, from + 4, mut out)
+        let start = spaces_end(b, to, from + 4)
+        let at = start
+        pen.to = start
+        while at < to && !is_space(b[at]) { at += 1 }
+        pen.emit_some(b, monacula.colors.kind.VARIABLE_PARAMETER, start, at, mut out)
+        return pen.emit_some(b, monacula.colors.kind.NONE, at, to, mut out)
+    }
+    if leads(b, to, from, "index") && (to == from + 5 || is_space(b[from + 5])) { return index_line(b, from, to, mut pen, mut out) }
+    if leads(b, to, from, "similarity index") {
+        let at = labelled_number(b, from, from + 16, to, mut pen, mut out)
+        if at < to && b[at] == '%' {
+            at += 1
+            pen.emit(b, monacula.colors.kind.NUMBER, at, mut out)
+        }
+        return pen.emit_some(b, monacula.colors.kind.LABEL, at, to, mut out)
+    }
+    for word in MODES {
+        if leads(b, to, from, word) {
+            let at = labelled_number(b, from, from + word.len(), to, mut pen, mut out)
+            return pen.emit_some(b, monacula.colors.kind.LABEL, at, to, mut out)
+        }
+    }
+    for word in LABELS { if leads(b, to, from, word) { return pen.emit(b, monacula.colors.kind.LABEL, to, mut out) } }
+    if is_change(b, from, to) {
+        s.seen |= DIFF_NORMAL
+        return pen.emit(b, monacula.colors.kind.ATTRIBUTE, to, mut out)
+    }
+    if c == '*' && leads(b, to, from, "*** ") && to >= from + 9 && is_digit(b[from + 4]) && b[to - 4..to] == b"****" {
+        s.seen |= DIFF_CONTEXT | DIFF_OLD
+        return pen.emit(b, monacula.colors.kind.ATTRIBUTE, to, mut out)
+    }
+    let sign = ((c == '<' || c == '>') && s.seen & DIFF_NORMAL != 0) || (c == '!' && s.seen & DIFF_CONTEXT != 0)
+    if !sign || (to > from + 1 && b[from + 1] != ' ') { return pen.emit(b, monacula.colors.kind.NONE, to, mut out) }
+    let old = if c == '!' { s.seen & DIFF_OLD != 0 } else { c == '<' }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, from + 1, mut out)
+    pen.emit_some(b, if old { monacula.colors.kind.DIFF_MINUS } else { monacula.colors.kind.DIFF_PLUS }, from + 1, to, mut out)
+}
+
+/// `index 1a2b..3c4d 100644`
+priv fn index_line(b: [u8], from: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) {
+    pen.emit(b, monacula.colors.kind.KEYWORD, from + 5, mut out)
+    let first = spaces_end(b, to, from + 5)
+    pen.to = first
+    let at = hex_end(b, to, first, to)
+    pen.emit_some(b, monacula.colors.kind.CONSTANT, first, at, mut out)
+    if at > first && leads(b, to, at, "..") {
+        pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, at + 2, mut out)
+        let second = at + 2
+        at = hex_end(b, to, second, to)
+        pen.emit_some(b, monacula.colors.kind.CONSTANT, second, at, mut out)
+        if at > second {
+            let digits = spaces_end(b, to, at)
+            pen.to = digits
+            at = count_end(b, to, digits)
+            pen.emit_some(b, monacula.colors.kind.NUMBER, digits, at, mut out)
+        }
+    }
+    pen.emit_some(b, monacula.colors.kind.NONE, at, to, mut out)
+}
+
+/// A label to `word`, blanks and a number. Gives the end of the number.
+priv fn labelled_number(b: [u8], from: u64, word: u64, to: u64, mut pen: Pen, mut out: Vec<Token>) -> u64 {
+    let start = spaces_end(b, to, word)
+    let at = count_end(b, to, start)
+    pen.emit_some(b, monacula.colors.kind.LABEL, from, start, mut out)
+    pen.emit_some(b, monacula.colors.kind.NUMBER, start, at, mut out)
+    at
+}
+
+/// The whole line is `1,2c3,4`, or the same with `a` or `d`.
+priv fn is_change(b: [u8], from: u64, to: u64) -> bool {
+    let at = lines_end(b, to, from)
+    if at == from || at >= to || (b[at] != 'a' && b[at] != 'c' && b[at] != 'd') { return false }
+    let last = lines_end(b, to, at + 1)
+    last > at + 1 && last == to
+}
+
+/// Past `1` or `1,2`, or `from`.
+priv fn lines_end(b: [u8], to: u64, from: u64) -> u64 {
+    let at = count_end(b, to, from)
+    if at == from || at >= to || b[at] != ',' { return at }
+    let last = count_end(b, to, at + 1)
+    if last == at + 1 { from } else { last }
+}
+
+priv fn count_end(b: [u8], to: u64, from: u64) -> u64 {
+    let at = from
+    while at < to && is_digit(b[at]) { at += 1 }
+    at
+}
+
+priv fn spaces_end(b: [u8], to: u64, from: u64) -> u64 {
+    let at = from
+    while at < to && is_space(b[at]) { at += 1 }
+    at
+}

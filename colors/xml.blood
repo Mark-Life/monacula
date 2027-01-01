@@ -1,0 +1,193 @@
+/// XML, written by hand.
+/// Same tokens as `xml.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const XML_IMAGE: u32 = 0xf100_001c
+
+/// What a line leaves open. The first three end at `>` behind some bytes of their own.
+priv const XML_REMARK: u8 = 1
+priv const XML_CDATA: u8 = 2
+priv const XML_INSTRUCTION: u8 = 3
+priv const XML_DOCTYPE: u8 = 4
+priv const XML_TAG: u8 = 5
+
+struct Xml {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    /// The open quote in a tag or a doctype. In a doctype also `-` for a comment and `?` for an instruction.
+    quote: u8 = 0
+    /// The open brackets of a doctype.
+    depth: u32 = 0
+}
+
+fn Xml.rest(mut s: Xml) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Xml.save(s: Xml, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(XML_IMAGE, s.mode.to_u32() | (s.quote.to_u32() << 8)))
+    if s.depth > 0 { image.push_u32_le(s.depth) }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Xml.load(mut s: Xml, image: [u8]) {
+    s = Xml {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != XML_IMAGE { return }
+    s.mode = image[4]
+    s.quote = image[5]
+    if image.len >= 12 { s.depth = std.bytes.load_u32_le(image, 8) }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Xml.run(mut s: Xml, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode == 0 { s.at = past_tail(b, 0, n) }
+        pen.to = s.at
+        if s.mode == XML_DOCTYPE { s.doctype(b, n, 0, mut pen, mut out) } else if s.mode != 0 && s.mode != XML_TAG { s.section(b, n, 0, s.mode, mut pen, mut out) }
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        if s.mode == XML_TAG { s.attribute(b, n, mut pen, mut out) } else { s.text(b, n, mut pen, mut out) }
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Xml.sign(mut s: Xml, b: [u8], to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+@inline(always)
+priv fn Xml.text(mut s: Xml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let (c, c2) = (b[from], b[from + 1])
+    if c == '&' {
+        let to = xml_entity_end(b, n, from)
+        return s.sign(b, std.num.max(to, from + 1), if to > from { monacula.colors.kind.STRING_SPECIAL } else { monacula.colors.kind.NONE }, mut pen, mut out)
+    }
+    if c != '<' { return s.sign(b, find4(b, n, from + 1, '<', '&', '<', '&'), monacula.colors.kind.NONE, mut pen, mut out) }
+    if c2 == '!' && from + 4 <= n && b[from + 2..from + 4] == b"--" { return s.section(b, n, from + 4, XML_REMARK, mut pen, mut out) }
+    if c2 == '!' && from + 9 <= n && b[from + 2..from + 9] == b"[CDATA[" { return s.section(b, n, from + 9, XML_CDATA, mut pen, mut out) }
+    if c2 == '!' && from + 9 <= n && b[from + 2..from + 9] == b"DOCTYPE" { return s.doctype(b, n, from + 2, mut pen, mut out) }
+    if c2 == '?' && from + 1 < n { return s.section(b, n, from + 2, XML_INSTRUCTION, mut pen, mut out) }
+    let name = if c2 == '/' { from + 2 } else { from + 1 }
+    if name >= n || !starts_xml_name(b[name]) { return s.sign(b, from + 1, monacula.colors.kind.NONE, mut pen, mut out) }
+    s.sign(b, name, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, mut pen, mut out)
+    s.sign(b, xml_name_end(b, n, name), monacula.colors.kind.TAG, mut pen, mut out)
+    s.mode = XML_TAG
+}
+
+@inline(always)
+priv fn Xml.attribute(mut s: Xml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.quote != 0 { return s.quoted(b, n, s.at, s.quote, mut pen, mut out) }
+    let from = space_end(b, n, s.at)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if c == '"' || c == '\'' { return s.quoted(b, n, from + 1, c, mut pen, mut out) }
+    if c == '=' { return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER_HTML, mut pen, mut out) }
+    if starts_xml_name(c) { return s.sign(b, xml_name_end(b, n, from), monacula.colors.kind.ATTRIBUTE, mut pen, mut out) }
+    if c == '>' || c == '<' || (c == '/' && b[from + 1] == '>' && from + 1 < n) {
+        s.mode = 0
+        // A `<` starts the next tag.
+        if c != '<' { s.sign(b, if c == '>' { from + 1 } else { from + 2 }, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, mut pen, mut out) }
+        return
+    }
+    let to = from + 1
+    while to < n && !is_space(b[to]) && b[to] != '>' && b[to] != '<' { to += 1 }
+    s.sign(b, to, monacula.colors.kind.STRING, mut pen, mut out)
+}
+
+/// The rest of a value, looked for from `from` on; its token starts at `s.at`.
+priv fn Xml.quoted(mut s: Xml, b: [u8], n: u64, from: u64, quote: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let to = find_byte(b, n, from, quote)
+    s.quote = if to < n { 0 } else { quote }
+    s.sign(b, std.num.min(to + 1, n), monacula.colors.kind.STRING, mut pen, mut out)
+}
+
+/// A comment, `<![CDATA[` or `<?`, whose end is looked for from `from` on.
+@inline(never)
+priv fn Xml.section(mut s: Xml, b: [u8], n: u64, from: u64, mode: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (c, kind): (u8, u8) = match mode {
+        XML_REMARK => ('-', monacula.colors.kind.COMMENT)
+        XML_CDATA => (']', monacula.colors.kind.TEXT_LITERAL)
+        _ => ('?', monacula.colors.kind.PREPROC)
+    }
+    let at = find_byte(b, n, from, '>')
+    while at < n && !ends_xml_section(b, at, c) { at = find_byte(b, n, at + 1, '>') }
+    s.mode = if at < n { 0 } else { mode }
+    s.sign(b, std.num.min(at + 1, n), kind, mut pen, mut out)
+}
+
+/// The `>` at `at` ends `-->`, `]]>` or `?>`.
+@inline(always)
+priv fn ends_xml_section(b: [u8], at: u64, c: u8) -> bool {
+    if c == '?' { return at >= 1 && b[at - 1] == c }
+    at >= 2 && b[at - 1] == c && b[at - 2] == c
+}
+
+/// To the `>` outside quotes and brackets.
+@inline(never)
+priv fn Xml.doctype(mut s: Xml, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = (from, from)
+    s.mode = XML_DOCTYPE
+    while at < n && s.mode == XML_DOCTYPE {
+        let c = b[at]
+        at += 1
+        if s.quote == '-' || s.quote == '?' {
+            if c == '>' && at - open >= (if s.quote == '-' { 3 } else { 2 }) && ends_xml_section(b, at - 1, s.quote) { s.quote = 0 }
+            continue
+        }
+        if s.quote != 0 {
+            if c == s.quote { s.quote = 0 }
+            continue
+        }
+        match c {
+            '"' | '\'' => s.quote = c
+            '[' => s.depth += 1
+            ']' => s.depth = s.depth.saturating_sub(1)
+            '>' => if s.depth == 0 { s.mode = 0 }
+            '<' => {
+                if b[at] == '?' && at < n {
+                    s.quote = '?'
+                    at += 1
+                } else if at + 3 <= n && b[at..at + 3] == b"!--" {
+                    s.quote = '-'
+                    at += 3
+                }
+                open = at
+            }
+            _ => {}
+        }
+    }
+    s.sign(b, at, monacula.colors.kind.TAG_DOCTYPE, mut pen, mut out)
+}
+
+priv fn starts_xml_name(c: u8) -> bool { is_letter(c) || c == '_' || c == ':' || c >= 128 }
+
+priv fn xml_name_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = short_name_end(b, n, from)
+    while at < n && (b[at] == '-' || b[at] == '.' || b[at] == ':') { at = short_name_end(b, n, at + 1) }
+    at
+}
+
+/// Past `&name;`, or `from`.
+priv fn xml_entity_end(b: [u8], n: u64, from: u64) -> u64 {
+    let to = from + 1
+    while to < n && to - from <= 32 && (goes_on(b[to]) || b[to] == '#') { to += 1 }
+    if to < n && to - from <= 32 && to > from + 1 && b[to] == ';' { to + 1 } else { from }
+}

@@ -3,7 +3,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CORE } from './core.ts';
+import { CORE, TWINS } from './core.ts';
 import { kinds, names, unicode } from './tables.ts';
 import { translate } from './wat2blood.ts';
 
@@ -14,7 +14,7 @@ const out = resolve(to ?? new URL('../..', import.meta.url).pathname);
 const build = await import(pathToFileURL(`${root}/scripts/build.ts`).href);
 const src = build.transformWat(pathToFileURL(`${root}/src/highlights.wat`));
 const number = (name: string): number => src.languages[name] ?? (() => { throw Error(`no language ${name}`); })();
-const { core, more } = translate(src, CORE.map(number));
+const { core, more } = translate(src, CORE.map(number), TWINS.map(number));
 core.set('names.blood', names(src, build));
 core.set('kinds.blood', kinds(src, build));
 core.set('unicode.blood', unicode());

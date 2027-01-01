@@ -29,7 +29,7 @@ priv fn took(mut e: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u
 }
 
 /// Lines that once took a lexer written by hand many times as long as the translated one: how they start, and what comes again and again.
-priv const HARD: [(str, str, str); 20] = [
+priv const HARD: [(str, str, str); 27] = [
     ("markdown", "", "[![a](b ")
     ("markdown", "", "[![a](b)](c ")
     ("markdown", "", "\\``")
@@ -50,14 +50,25 @@ priv const HARD: [(str, str, str); 20] = [
     ("csharp", "$$@\"", "{")
     ("html", "", "<script></script><?a>")
     ("html", "", "<?a?>")
+    ("scss", "", "\r{a:+")
+    ("svelte", "", "<style")
+    ("svelte", "", "<script lang=\"ts\"></script>")
+    ("astro", "", "&a<style lang=ts")
+    ("vue", "", "</ a")
+    ("toml", "a = ", "2000-02-29")
+    ("docker", "", "-$$a$$b")
 ]
 /// A little time says nothing.
 priv const SHORT: u64 = 3_000_000
+
+/// No line may take this long, whatever the translated lexer does with it: 1 MB of natural code takes 5 to 10 ms.
+priv const HANGS: u64 = 500_000_000
 
 /// The lexer by hand takes over three times as long as the translated one, also when asked again.
 priv fn is_behind(mut e: monacula.colors.Engine, mut old: monacula.colors.Engine, lang: monacula.colors.Lang, line: [u8]) -> bool {
     for _ in 0..4 {
         let hand = took(mut e, lang, line)
+        if hand > HANGS { continue }
         if hand < SHORT || hand < 3 * took(mut old, lang, line) { return false }
     }
     true
@@ -79,18 +90,20 @@ pub fn hard() -> (str, bool) needs { std.sys.Stdio } {
             }
         }
     }
-    ("${HARD.len} known hard parts at 3 lengths: $bad over 3 times the time of the translated lexer\n", bad == 0)
+    ("${HARD.len} known hard parts at 3 lengths: $bad over 3 times the time of the translated lexer, or over 0.5 s\n", bad == 0)
 }
 
 /// Prints each part that is slow and takes over three times as long at twice the length, each that is given up,
 /// and each that takes a lexer written by hand far longer than the translated one.
-pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
+pub fn slope(seed: u64, tries: u64, only: str) -> str needs { std.sys.Stdio } {
     let r = Random { at: seed * 0x9E37 + 1 }
     let e = monacula.colors.Engine.new()
     let old = monacula.colors.Engine.new().translated()
     let (parts, behind): (u64, u64) = (0, 0)
     let (steep, plain, slowest, far, farthest): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let (wide, widest): (u64, u64) = (0, 0)
     for name in monacula.colors.gen.LANGS {
+        if only.len() > 0 && only != name { continue }
         let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
         let by_hand = name == "markdown" || name == "blood" || is_one_of(HAND, name)
         let tokens = dense_tokens(name)
@@ -98,11 +111,17 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
             let own = i >= tries
             parts += 1
             let part = ""
-            for _ in 0..1 + below(mut r, 4) { part.push(if name == "markdown" { MARKS[below(mut r, MARKS.len)].clone() } else if own { token_of(mut r, tokens) } else { piece(mut r).clone() }) }
+            for _ in 0..1 + below(mut r, 4) { part.push(if own { token_of(mut r, tokens) } else { piece(mut r).clone() }) }
             // One that opens a string or a tag, now and then.
             let head = if own && below(mut r, 2) == 0 { token_of(mut r, tokens) } else { "" }
             let one = took(mut e, lang, repeated(head, part, SMALL))
             let two = took(mut e, lang, repeated(head, part, 2 * SMALL))
+            // Another program may have had the processor.
+            for _ in 0..4 {
+                if two <= QUICK { break }
+                one = std.num.min(one, took(mut e, lang, repeated(head, part, SMALL)))
+                two = std.num.min(two, took(mut e, lang, repeated(head, part, 2 * SMALL)))
+            }
             slowest = std.num.max(slowest, two)
             let bad = two > QUICK && two > 3 * one
             if bad { steep += 1 }
@@ -112,9 +131,21 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
                 behind += 1
                 std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(head))} ${std.enc.hex_str(std.bytes.of_str(part))} takes over 3 times as long as translated")
             }
+            // A square that is still small here is not so at 1 MB.
+            if two > SHORT && 2 * two > 5 * one {
+                let line = repeated(head, part, TAIL)
+                let whole = took(mut e, lang, line)
+                for _ in 0..4 { if whole > LONG { whole = std.num.min(whole, took(mut e, lang, line)) } }
+                widest = std.num.max(widest, whole)
+                if whole > LONG {
+                    wide += 1
+                    std.sys.Stdio.eprintln("$name ${std.enc.hex_str(std.bytes.of_str(head))} ${std.enc.hex_str(std.bytes.of_str(part))} 128 KB ${two / 1000} us, 1 MB ${whole / 1000} us, plain ${e.gave_up()}")
+                }
+            }
             let line = repeated(head, part, HEAD)
             line.push_bytes(Vec.filled<u8>(TAIL, 'a'))
             let long = took(mut e, lang, line)
+            for _ in 0..4 { if long > QUICK { long = std.num.min(long, took(mut e, lang, line)) } }
             farthest = std.num.max(farthest, long)
             if long > LONG {
                 far += 1
@@ -122,5 +153,5 @@ pub fn slope(seed: u64, tries: u64) -> str needs { std.sys.Stdio } {
             }
         }
     }
-    "$parts parts: $steep steep, $plain given up, $behind slower than translated, slowest 128 KB ${slowest / 1000} us; with 1 MB behind them $far slow, slowest ${farthest / 1000} us\n"
+    "$parts parts: $steep steep, $plain given up, $behind slower than translated, slowest 128 KB ${slowest / 1000} us, $wide slow at 1 MB, slowest ${widest / 1000} us; with 1 MB behind them $far slow, slowest ${farthest / 1000} us\n"
 }

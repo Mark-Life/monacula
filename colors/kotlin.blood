@@ -1,0 +1,354 @@
+/// Kotlin, written by hand.
+/// Same tokens as `kotlin.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const KOTLIN_IMAGE: u32 = 0xf100_0015
+
+/// What the next name is.
+priv const KOTLIN_FUN: u8 = 1
+priv const KOTLIN_TYPE: u8 = 2
+/// A plain name too, if no other word follows it.
+priv const KOTLIN_SOFT: u8 = 4
+
+/// What a line leaves open.
+priv const KOTLIN_COMMENT: u8 = 1
+priv const KOTLIN_DOC: u8 = 2
+priv const KOTLIN_CHAR: u8 = 3
+priv const KOTLIN_TEXT: u8 = 4
+/// Between `"""` and `"""`.
+priv const KOTLIN_BLOCK: u8 = 5
+
+priv const KOTLIN_WORDS: [(str, u8, u8); 12] = [
+    ("do if for try else when break catch throw while return finally continue", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("fun", monacula.colors.kind.KEYWORD_DECLARATION, KOTLIN_FUN)
+    ("class object interface typealias", monacula.colors.kind.KEYWORD_DECLARATION, KOTLIN_TYPE)
+    ("val var enum init constructor", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("package import", monacula.colors.kind.KEYWORD_IMPORT, 0)
+    ("in is as", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("by out open data const final infix inner inline public sealed vararg private reified suspend abstract internal lateinit operator override companion protected", monacula.colors.kind.KEYWORD, KOTLIN_SOFT)
+    ("where", monacula.colors.kind.KEYWORD, 0)
+    ("Int Any Long Byte Char Unit Float Short Double String Boolean Nothing", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("null", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("this super", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+]
+priv const KOTLIN_MIX: u64 = 0x3a0c_afb9_2782_75a7
+priv const KOTLIN_KEYS: [u64; 256] = group_keys(KOTLIN_WORDS, KOTLIN_MIX)
+priv const KOTLIN_ROWS: [Word; 256] = group_rows(KOTLIN_WORDS, KOTLIN_MIX)
+
+struct Kotlin {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind `.`, `?.` or `::`.
+    member: bool = false
+    /// The text that goes on behind the `}` of `$${`.
+    around: u8 = 0
+    /// Open braces behind `$${`, 0 outside one.
+    braces: u32 = 0
+    /// Open `<` behind a word that waits for a name.
+    angles: u32 = 0
+    /// Open comments.
+    depth: u32 = 0
+}
+
+fn Kotlin.rest(mut s: Kotlin) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Kotlin.save(s: Kotlin, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(KOTLIN_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | (s.around.to_u32() << 16) | (if s.member { 1u32 } else { 0 } << 24)))
+    if s.braces == 0 && s.angles == 0 && s.depth == 0 { return }
+    image.push_u64_le(pair(s.braces, s.angles))
+    image.push_u32_le(s.depth)
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Kotlin.load(mut s: Kotlin, image: [u8]) {
+    s = Kotlin {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != KOTLIN_IMAGE { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.around = image[6]
+    s.member = image[7] != 0
+    if image.len < 20 { return }
+    s.braces = std.bytes.load_u32_le(image, 8)
+    s.angles = std.bytes.load_u32_le(image, 12)
+    s.depth = std.bytes.load_u32_le(image, 16)
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Kotlin.run(mut s: Kotlin, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.resume(b, n, mut pen, mut out)
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        if s.mode >= KOTLIN_TEXT { s.text(b, n, mut pen, mut out) } else { s.token(b, n, mut pen, mut out) }
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+/// Goes on with what the line before left open.
+priv fn Kotlin.resume(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.mode == KOTLIN_COMMENT || s.mode == KOTLIN_DOC { s.comment(b, n, 0, mut pen, mut out) } else if s.mode == KOTLIN_CHAR && n > 0 { s.char(b, n, 0, mut pen, mut out) }
+    s.at = past_tail(b, s.at, n)
+    pen.to = s.at
+}
+
+@inline(always)
+priv fn Kotlin.token(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    let from = space_end(b, n, gap)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if starts_name(c) { return s.name(b, n, mut pen, mut out) }
+    let c2 = b[from + 1]
+    match c {
+        '(' | ')' | '[' | ']' => {
+            s.drop()
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '{' | '}' => s.brace(b, c, mut pen, mut out)
+        ',' | ';' => {
+            if c == ';' || s.angles == 0 { s.drop() }
+            s.member = false
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => if is_digit(c2) { s.number(b, n, mut pen, mut out) } else {
+            s.member = c2 != '.'
+            s.sign(b, if s.member { 1 } else { 2 }, if s.member { monacula.colors.kind.PUNCTUATION_DELIMITER } else { monacula.colors.kind.OPERATOR }, mut pen, mut out)
+        }
+        ':' => {
+            s.member = c2 == ':'
+            s.sign(b, if s.member { 2 } else { 1 }, if s.member { monacula.colors.kind.OPERATOR } else { monacula.colors.kind.PUNCTUATION_DELIMITER }, mut pen, mut out)
+        }
+        '"' => {
+            s.member = false
+            s.mode = if c2 == '"' && b[from + 2] == '"' { KOTLIN_BLOCK } else { KOTLIN_TEXT }
+            s.sign(b, if s.mode == KOTLIN_BLOCK { 3 } else { 1 }, monacula.colors.kind.STRING, mut pen, mut out)
+        }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '/' => if c2 == '/' {
+            let doc = b[from + 2] == '/'
+            s.at = line_end(b, n, from + 2)
+            pen.emit(b, if doc { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+        } else if c2 == '*' {
+            s.depth = 1
+            s.mode = if b[from + 2] == '*' { KOTLIN_DOC } else { KOTLIN_COMMENT }
+            s.comment(b, n, from + 2, mut pen, mut out)
+        } else { s.signs(b, n, mut pen, mut out) }
+        '!' | '%' | '&' | '*' | '+' | '-' | '<' | '=' | '>' | '^' | '|' => s.signs(b, n, mut pen, mut out)
+        '?' => if c2 == '.' {
+            s.member = true
+            s.sign(b, 2, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        } else { s.signs(b, n, mut pen, mut out) }
+        '\'' => s.char(b, n, from + 1, mut pen, mut out)
+        '@' => {
+            let label = from == gap && from > 0 && goes_on(b[from - 1])
+            s.at = name_end(b, n, from + 1, true)
+            pen.emit(b, if label { monacula.colors.kind.LABEL } else { monacula.colors.kind.ATTRIBUTE }, s.at, mut out)
+        }
+        '`' => s.quoted_name(b, n, mut pen, mut out)
+        _ => {
+            s.drop()
+            s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+        }
+    }
+}
+
+/// No name is waited for any more.
+@inline(always)
+priv fn Kotlin.drop(mut s: Kotlin) {
+    s.expects = 0
+    s.angles = 0
+    s.member = false
+}
+
+@inline(always)
+priv fn Kotlin.sign(mut s: Kotlin, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Kotlin.brace(mut s: Kotlin, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.drop()
+    if s.braces > 0 { s.braces = if c == '{' { s.braces + 1 } else { s.braces - 1 } }
+    let last = s.around != 0 && s.braces == 0
+    if last {
+        s.mode = s.around
+        s.around = 0
+    }
+    s.sign(b, 1, if last { monacula.colors.kind.PUNCTUATION_SPECIAL } else { monacula.colors.kind.PUNCTUATION_BRACKET }, mut pen, mut out)
+}
+
+/// Signs up to a comment.
+@inline(always)
+priv fn Kotlin.signs(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, at) = (s.at, s.at + 1)
+    while at < n && is_kotlin_sign(b[at]) && !(b[at] == '/' && (b[at + 1] == '/' || b[at + 1] == '*')) { at += 1 }
+    s.at = at
+    pen.emit(b, monacula.colors.kind.OPERATOR, at, mut out)
+    s.member = false
+    if s.expects == 0 { return }
+    for c in b[from..at] { s.angles = if c == '<' { s.angles + 1 } else if c == '>' { s.angles.saturating_sub(1) } else { s.angles } }
+}
+
+@inline(always)
+priv fn is_kotlin_sign(c: u8) -> bool {
+    match c { '!' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '=' | '>' | '?' | '^' | '|' => true, _ => false }
+}
+
+@inline(always)
+priv fn Kotlin.name(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, KOTLIN_KEYS, KOTLIN_ROWS, KOTLIN_MIX)
+    let next = blanks_end(b, n, to)
+    let kind = word.token
+    if word.len > 0 && (word.word != KOTLIN_SOFT || changes(b, next)) {
+        if (word.word & 3) != 0 && !s.member {
+            s.expects = word.word
+            s.angles = 0
+        }
+    } else { kind = s.name_kind(b, from, to, b[next]) }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = false
+}
+
+/// A word such as `data` belongs to the word behind it, if that is not `in`, `is` or `as`.
+@inline(always)
+priv fn changes(b: [u8], next: u64) -> bool {
+    if !starts_name(b[next]) { return false }
+    let (c, c2) = (b[next], b[next + 1])
+    goes_on(b[next + 2]) || !((c == 'i' && (c2 == 'n' || c2 == 's')) || (c == 'a' && c2 == 's'))
+}
+
+@inline(always)
+priv fn Kotlin.name_kind(mut s: Kotlin, b: [u8], from: u64, to: u64, next: u8) -> u8 {
+    if s.expects != 0 {
+        // A type parameter, or `fun List<T>.name`: the name comes later.
+        if s.angles > 0 || (s.expects == KOTLIN_FUN && (next == '.' || next == '<' || next == '?')) { return monacula.colors.kind.TYPE }
+        let kind = if s.expects == KOTLIN_FUN { monacula.colors.kind.FUNCTION_DEFINITION } else { monacula.colors.kind.TYPE }
+        s.expects = 0
+        return kind
+    }
+    let upper = is_upper(b[from])
+    if next == '(' || (next == '{' && (s.member || !upper)) { return if s.member { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.FUNCTION } }
+    if s.member { return monacula.colors.kind.PROPERTY }
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if upper { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+/// A name between backticks.
+@inline(never)
+priv fn Kotlin.quoted_name(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let to = find4(b, n, s.at + 1, '`', 0, '\n', '\r')
+    let closed = to < n && b[to] == '`'
+    let called = closed && b[to + 1] == '('
+    let kind = if !closed { monacula.colors.kind.NONE } else if s.expects == KOTLIN_FUN { monacula.colors.kind.FUNCTION_DEFINITION } else if s.expects != 0 { monacula.colors.kind.TYPE } else if s.member {
+        if called { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.PROPERTY }
+    } else if called { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.VARIABLE }
+    s.drop()
+    s.at = if closed { to + 1 } else { s.at + 1 }
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Kotlin.number(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = number_run(b, n, s.at, b[s.at] == '0' && (b[s.at + 1] | 32) == 'x')
+    s.member = false
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+/// A text in single quotes from `from` on; its token starts at `s.at`.
+@inline(never)
+priv fn Kotlin.char(mut s: Kotlin, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let start = s.at
+    if s.mode == 0 && b[from] == '\\' && b[from + 1] == 'u' {
+        let to = hex_end(b, n, from + 2, 4)
+        if to < n && b[to] == '\'' {
+            pen.emit(b, monacula.colors.kind.STRING, from, mut out)
+            pen.emit(b, monacula.colors.kind.STRING_ESCAPE, to, mut out)
+            return s.sign(b, to + 1 - start, monacula.colors.kind.STRING, mut pen, mut out)
+        }
+    }
+    let (at, end) = c_string(b, n, start, from, '\'', monacula.colors.kind.STRING, mut pen, mut out, true)
+    s.at = at
+    s.mode = if end == .Open { KOTLIN_CHAR } else { 0 }
+}
+
+/// Goes on in a text with double quotes, to its end or to a `$${`.
+@inline(never)
+priv fn Kotlin.text(mut s: Kotlin, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at, block) = (s.at, s.at, s.mode == KOTLIN_BLOCK)
+    while true {
+        at = if block { find4(b, n, at, '"', '$', '"', '$') } else { text_stop(b, n, at, '"', '$', '$') }
+        if at >= n {
+            pen.emit_some(b, monacula.colors.kind.STRING, start, n, mut out)
+            s.at = n
+            if !block { s.mode = 0 }
+            return
+        }
+        match b[at] {
+            '"' => if block && !(b[at + 1] == '"' && b[at + 2] == '"') { at += 1 } else {
+                s.at = at + if block { 3 } else { 1 }
+                s.mode = 0
+                return pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+            }
+            '\\' => {
+                pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+                at = text_escape_end(b, n, at)
+                pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+                start = at
+                if at == n && ends_line(b, n) {
+                    s.at = n
+                    return
+                }
+            }
+            '$' => {
+                let c2 = b[at + 1]
+                if c2 == '{' && s.braces == 0 {
+                    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+                    s.at = at + 2
+                    s.around = s.mode
+                    s.mode = 0
+                    s.braces = 1
+                    return pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+                }
+                if starts_name(c2) && c2 != '$' {
+                    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+                    at = short_name_end(b, n, at + 1)
+                    pen.emit(b, monacula.colors.kind.VARIABLE, at, mut out)
+                    start = at
+                } else { at += 1 }
+            }
+            _ => {
+                pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+                s.at = at
+                s.mode = 0
+                return
+            }
+        }
+    }
+}
+
+priv fn Kotlin.comment(mut s: Kotlin, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = nested_end(b, n, from, mut s.depth)
+    pen.emit(b, if s.mode == KOTLIN_DOC { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+    if s.depth == 0 { s.mode = 0 }
+}

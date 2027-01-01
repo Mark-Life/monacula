@@ -1,0 +1,41 @@
+/// Astro has a lexer by hand in the core. The translated one, which it is compared with, is only here.
+namespace monacula.languages.engine
+
+const ASTRO: [str; 5] = [
+    "---\nimport a from \"b\";\nconst { c }: D = e;\n---\n<F {...g} h={i} j=\"{k}\" l=`m$${n}`>{o.map((p) => <q>{p}</q>)}</F>\n"
+    "---\na = 1\n --- \n----\n---\n---\n{b}<script define:vars={{ c }}>let d: E</script>{f}"
+    "--- \n---\n{a}\n<a b=\"c {d\n} e\" f=g{h}i>{/* j */}<!-- {k} --></a><style lang=\"{l\n}\">m{n}</style>"
+    "---\r\n#!a\r\n---\r\n<style define:vars={{a}}>b{c:d}</style>\n<style\n e=\"{f}\">g:h{}</style>"
+    "---\ra\r---\rb{c}\r\n<>{d}</>{<>e{f}g</>}{{h}}\n"
+]
+
+priv fn rows(mut e: monacula.colors.Engine, name: str, text: [u8], step: u64) -> Vec<Vec<monacula.colors.Token>> {
+    let s = monacula.colors.States.new()
+    let before = monacula.colors.START
+    let all: Vec<Vec<monacula.colors.Token>> = []
+    let at: u64 = 0
+    while at < text.len {
+        let to = std.num.min(std.bytes.find_byte(text, at, text.len, '\n') + 1, text.len)
+        e.open(s, monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN, before, to - at)
+        e.put(text[at..to])
+        let tokens: Vec<monacula.colors.Token> = []
+        while !e.run_as<monacula.languages.Engine>(step, mut tokens) {}
+        all.push(move tokens)
+        before = e.close(mut s)
+        at = to
+    }
+    all
+}
+
+test "Astro, cut at every byte, also in Markdown" {
+    let e = monacula.colors.Engine.new()
+    let old = monacula.colors.Engine.new().translated()
+    for text in ASTRO { for n in 1..=text.len() {
+        let b = std.bytes.of_str(text).view_of()[0..n]
+        let want = rows(mut old, "astro", b, std.u64.MAX)
+        assert rows(mut e, "astro", b, std.u64.MAX) == want && rows(mut e, "astro", b, 1) == want
+        let fence = std.bytes.of_str("```astro\n").clone()
+        fence.push_bytes(b)
+        assert rows(mut e, "markdown", fence, 7) == rows(mut old, "markdown", fence, std.u64.MAX)
+    } }
+}

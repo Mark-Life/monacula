@@ -13,20 +13,53 @@ struct Twins {
 
 fn Twins.new() -> Twins { Twins { e: monacula.colors.Engine.new(), old: monacula.colors.Engine.new().translated() } }
 
-/// `deep`: also each line alone from its state, and with pauses.
-fn Twins.compare(mut s: Twins, mut r: Random, name: str, text: Vec<u8>, deep: bool) needs { std.sys.Stdio } {
+/// `deep`: also each line alone from its state, and with pauses. `alike`: the translated lexer gives the same.
+fn Twins.compare(mut s: Twins, mut r: Random, name: str, text: Vec<u8>, deep: bool, alike: bool = true) needs { std.sys.Stdio } {
     let lang = monacula.colors.Lang.named(name) ?? monacula.colors.PLAIN
     let states = monacula.colors.States.new()
     let got = pass(mut s.e, mut states, lang, cut(text))
-    let want = pass(mut s.old, mut monacula.colors.States.new(), lang, cut(text))
+    let want = if alike { pass(mut s.old, mut monacula.colors.States.new(), lang, cut(text)) } else { got.clone() }
     s.texts += 1
     s.lines += got.lines.len()
     s.split += finer(want, got)
-    let same = got.tokens == want.tokens
+    let same = got.tokens == want.tokens || (has_ruby(name, text) && (as_whole(mut s.old, lang, text, got) || s.as_whole_plain(lang, text)))
     let steady = !deep || (alone(mut s.e, mut states, lang, got) && paused(mut r, mut s.e, mut states, lang, got))
     if same && steady { return }
     s.bad += 1
-    if s.bad <= 5 { std.sys.Stdio.eprintln("BAD $name, tokens $same, alone and paused $steady\n${first(text, got.tokens, want.tokens, false)}") }
+    if s.bad <= 12 { std.sys.Stdio.eprintln("BAD $name, tokens $same, alone and paused $steady\n$name ${std.enc.hex_str(text[0..std.num.min(text.len(), 400)])}\n${first(text, got.tokens, want.tokens, false)}") }
+}
+
+priv fn has_ruby(name: str, text: [u8]) -> bool {
+    if name == "ruby" { return true }
+    for at in 0..12u64 { if name == "markdown" && text.len >= at + 7 && text[at..at + 7] == b"```ruby" { return true } }
+    false
+}
+
+/// The same with a letter for each byte that is no ASCII: a line may not start inside a character, the whole text has no such place.
+priv fn Twins.as_whole_plain(mut s: Twins, lang: monacula.colors.Lang, text: [u8]) -> bool {
+    let plain: Vec<u8> = []
+    for c in text { plain.push(if c < 128 { c } else { 'x' }) }
+    let got = pass(mut s.e, mut monacula.colors.States.new(), lang, cut(plain))
+    as_whole(mut s.old, lang, plain, got)
+}
+
+/// The whole text as one line gives these colors. Pierre's lexer of Ruby fed line by line loses the word of a `<<` if a string
+/// that goes on in the next line stands behind it.
+priv fn as_whole(mut old: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u8], got: Doc) -> bool {
+    old.open(monacula.colors.States.new(), lang, monacula.colors.START, text.len)
+    feed(mut old, text)
+    let want: Vec<monacula.colors.Kind> = []
+    for t in lex(mut old, std.u64.MAX) { for _ in 0..t.len() { want.push(t.kind()) } }
+    let start: u64 = 0
+    for i in 0..got.lines.len() {
+        let at = start
+        for t in got.tokens[i] {
+            for k in at..at + t.len() { if text[k] > ' ' && !(k < start + 4 && text[k] & 0xc0 == 0x80) && (k >= want.len() || want[k] != t.kind()) { return false } }
+            at += t.len()
+        }
+        start += got.lines[i].len()
+    }
+    true
 }
 
 fn Twins.report(s: Twins, what: str) -> (str, bool) {

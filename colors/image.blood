@@ -1,10 +1,12 @@
 /// The state of a translated lexer between two lines, as bytes. Holds what `$lvCaptureBlob` in `src/live.wat` of
 /// @pierre/highlights (Apache-2.0, see NOTICE) saves, without the zeros: a state is nearly all zeros, and one is made for each line.
 ///
-///     length of the stack, language above 16 bits | bits: which words are not zero | these words | stacks | memory of the lexers
+///     length of the stack, language above 16 bits | bits: which words are not zero | these words | stacks | memory of the lexers | state of a body, see `body.blood`
 namespace monacula.colors
 
 const IMAGE_HEAD: u64 = 16
+/// Stands in front of the state of a body: no place in `ROOM`.
+priv const BODY: u32 = 0xffff_0000
 /// Most bytes of a stack, of a list of open tags, and of the memory where lexers keep their variables.
 priv const STACK: u64 = 1024
 priv const TAGS: u64 = 4096
@@ -35,6 +37,10 @@ fn Engine.capture(mut e: Engine) {
     }
     e.capture_stacks(base.to_u64(), stack.to_u64())
     e.capture_locals()
+    if Body.goes_on(e.g) {
+        e.image.push_u32_le(BODY)
+        e.image.push_bytes(e.g.body.image)
+    }
 }
 
 /// Where the stacks are and how long, in the order of the image.
@@ -79,6 +85,7 @@ fn is_image_of(image: [u8], lang: Lang) -> bool { image.len >= IMAGE_HEAD && std
 
 /// Puts the lexer in a state. The image of another lexer gives that of a new text.
 fn Engine.restore(mut e: Engine, image: [u8]) {
+    e.g.body.image.clear()
     if !is_image_of(image, e.lang) {
         monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g)
         return
@@ -106,6 +113,10 @@ fn Engine.restore(mut e: Engine, image: [u8]) {
     let lo = ROOM
     while from < image.len {
         let x = word(image, mut from)
+        if x == BODY {
+            e.g.body.image.push_bytes(image[from..image.len])
+            break
+        }
         let at = (x >> 16).to_u64()
         let left = x & 0xffff
         lo = std.num.min(lo, at)
