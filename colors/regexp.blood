@@ -1,0 +1,241 @@
+/// Patterns, written by hand: a whole text of them, one or more lines. Nothing stays open at the end of a line.
+/// Same tokens as `regexp.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const REGEXP_IMAGE: u32 = 0xf100_001e
+
+/// In `[...]`, and there before its first member, which may be a `]`.
+priv const IN_CLASS: u8 = 1
+priv const CLASS_START: u8 = 2
+
+struct Regexp {
+    at: u64 = 0
+    begun: bool = false
+    /// The next byte starts a line.
+    fresh: bool = true
+    class: u8 = 0
+    /// The last `/` of a line `/a/g`, or 0.
+    close: u64 = 0
+}
+
+fn Regexp.rest(mut s: Regexp) { s = Regexp {} }
+
+fn Regexp.save(s: Regexp, mut image: std.bytes.Bytes) { image.push_u64_le(pair(REGEXP_IMAGE, 0)) }
+
+fn Regexp.load(mut s: Regexp, image: [u8]) { s = Regexp {} }
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Regexp.run(mut s: Regexp, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.at = past_tail(b, 0, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Regexp.sign(mut s: Regexp, b: [u8], to: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+@inline(always)
+priv fn Regexp.token(mut s: Regexp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, c) = (s.at, b[s.at])
+    let c2 = pattern_byte(b, n, from + 1)
+    if c == '\n' || c == '\r' {
+        s = Regexp { at: from + 1, begun: true }
+        pen.to = s.at
+        return
+    }
+    if s.fresh {
+        s.fresh = false
+        if c == '/' {
+            s.close = closing_slash(b, n, from)
+            if s.close > 0 { return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out) }
+        }
+    }
+    if c == '\\' { return s.escape(b, n, mut pen, mut out) }
+    if s.class != 0 { return s.member(b, n, mut pen, mut out) }
+    if from == s.close && from > 0 {
+        s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        pen.emit_some(b, monacula.colors.kind.KEYWORD, s.at, line_end(b, n, s.at), mut out)
+        s.at = line_end(b, n, s.at)
+        return
+    }
+    match c {
+        '[' => {
+            s.class = CLASS_START
+            s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+            if c2 == '^' { s.sign(b, from + 2, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out) }
+        }
+        '(' => {
+            s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+            if c2 == '?' { s.group(b, n, mut pen, mut out) }
+        }
+        ')' => s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        '*' | '+' | '?' => s.sign(b, if c2 == '?' || c2 == '+' { from + 2 } else { from + 1 }, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out)
+        '|' => s.sign(b, from + 1, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out)
+        '^' | '$' => s.sign(b, from + 1, monacula.colors.kind.KEYWORD_CONTROL, mut pen, mut out)
+        '.' => s.sign(b, from + 1, monacula.colors.kind.CONSTANT_BUILTIN, mut pen, mut out)
+        _ => {
+            if c == '{' && s.times(b, n, mut pen, mut out) { return }
+            let to = from + 1
+            while to < n && to != s.close && !is_pattern_sign(b[to]) { to += 1 }
+            s.sign(b, to, monacula.colors.kind.STRING, mut pen, mut out)
+        }
+    }
+}
+
+/// The byte at `at`, 0 behind the end.
+@inline(always)
+priv fn pattern_byte(b: [u8], n: u64, at: u64) -> u8 { if at < n { b[at] } else { 0 } }
+
+priv fn is_pattern_sign(c: u8) -> bool {
+    match c {
+        '\n' | '\r' | '\\' | '$' | '(' | ')' | '*' | '+' | '.' | '?' | '[' | '^' | '{' | '|' => true
+        _ => false
+    }
+}
+
+/// The last `/` of a line that ends with it, or with letters behind it. 0 if there is none.
+priv fn closing_slash(b: [u8], n: u64, from: u64) -> u64 {
+    let at = line_end(b, n, from) - 1
+    while at > from && is_letter(b[at]) { at -= 1 }
+    if at == from || b[at] != '/' { return 0 }
+    let first = at
+    while first > from + 1 && b[first - 1] == '\\' { first -= 1 }
+    if (at - first) & 1 == 0 { at } else { 0 }
+}
+
+/// A part of `[...]`.
+@inline(always)
+priv fn Regexp.member(mut s: Regexp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, c) = (s.at, b[s.at])
+    let c2 = pattern_byte(b, n, from + 1)
+    if c == ']' && s.class == IN_CLASS {
+        s.class = 0
+        return s.sign(b, from + 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+    }
+    let range = c == '-' && s.class == IN_CLASS && c2 != ']'
+    s.class = IN_CLASS
+    if range { return s.sign(b, from + 1, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out) }
+    if c == '[' && c2 == ':' {
+        let at = from + 2
+        if b[at] == '^' { at += 1 }
+        while at < n && is_letter(b[at]) { at += 1 }
+        if at + 2 <= n && b[at] == ':' && b[at + 1] == ']' { return s.sign(b, at + 2, monacula.colors.kind.CONSTANT_BUILTIN, mut pen, mut out) }
+    }
+    let to = from + 1
+    while to < n && b[to] != '\n' && b[to] != '\r' && b[to] != '\\' && b[to] != '[' && b[to] != ']' && b[to] != '-' { to += 1 }
+    s.sign(b, to, monacula.colors.kind.CONSTANT, mut pen, mut out)
+}
+
+/// `\n`, `\x41`, `\p{L}`, `\b`, `\1` or `\k<name>`
+@inline(never)
+priv fn Regexp.escape(mut s: Regexp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let c = pattern_byte(b, n, from + 1)
+    let inside = s.class != 0
+    if inside { s.class = IN_CLASS }
+    if c == 0 || c == '\n' || c == '\r' { return s.sign(b, from + 1, monacula.colors.kind.STRING_ESCAPE, mut pen, mut out) }
+    let (to, kind) = (past_break(b, n, from), monacula.colors.kind.STRING_ESCAPE)
+    if !inside {
+        match c {
+            'A' | 'B' | 'G' | 'Z' | 'b' | 'z' => kind = monacula.colors.kind.KEYWORD_CONTROL
+            _ if c >= '1' && c <= '9' => {
+                kind = monacula.colors.kind.VARIABLE_SPECIAL
+                while to < n && is_digit(b[to]) { to += 1 }
+            }
+            'k' | 'g' => {
+                kind = monacula.colors.kind.VARIABLE_SPECIAL
+                let quote = pattern_byte(b, n, to)
+                if quote == '<' { to = past_in_line(b, n, to, '>') } else if quote == '\'' { to = past_in_line(b, n, to, quote) }
+            }
+            _ => {}
+        }
+    }
+    if pattern_byte(b, n, from + 2) == '{' && takes_braces(c) { to = std.num.max(to, past_in_line(b, n, from + 2, '}')) } else {
+        match c {
+            'x' => to = hex_end(b, n, to, 2)
+            'u' => to = hex_end(b, n, to, 4)
+            'c' => if to < n && is_letter(b[to]) { to += 1 }
+            _ => {}
+        }
+    }
+    s.sign(b, to, kind, mut pen, mut out)
+}
+
+priv fn takes_braces(c: u8) -> bool {
+    match c {
+        'N' | 'P' | 'g' | 'k' | 'o' | 'p' | 'u' | 'x' => true
+        _ => false
+    }
+}
+
+/// Past the next `quote` behind `from`, or `from` if a `\` or the end of the line comes first.
+priv fn past_in_line(b: [u8], n: u64, from: u64, quote: u8) -> u64 {
+    let at = from + 1
+    while at < n && b[at] != quote && b[at] != '\\' && b[at] != 0 && b[at] != '\n' && b[at] != '\r' { at += 1 }
+    if at < n && b[at] == quote { at + 1 } else { from }
+}
+
+/// What stands behind a `(`: `?:`, `?<=`, `?<name>`, `?P=name`, `?i-m:` or `?#comment`
+@inline(never)
+priv fn Regexp.group(mut s: Regexp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let at = from + 1
+    if pattern_byte(b, n, at) == '#' {
+        let to = find4(b, n, at, ')', '\n', '\r', 0)
+        return s.sign(b, if to < n && b[to] == 0 { line_end(b, n, to) } else { to }, monacula.colors.kind.COMMENT, mut pen, mut out)
+    }
+    let python = pattern_byte(b, n, at) == 'P'
+    if python { at += 1 }
+    let c = pattern_byte(b, n, at)
+    if c == '\'' || (c == '=' && python) || (c == '<' && starts_name(pattern_byte(b, n, at + 1)) && b[at + 1] != '$') {
+        s.sign(b, at + 1, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out)
+        let to = short_name_end(b, n, at + 1)
+        // Pierre takes a zero byte as a part of a name here.
+        while to < n && b[to] == 0 { to = short_name_end(b, n, to + 1) }
+        pen.emit_some(b, if c == '=' { monacula.colors.kind.VARIABLE_SPECIAL } else { monacula.colors.kind.VARIABLE }, at + 1, to, mut out)
+        s.at = to
+        if c != '=' && pattern_byte(b, n, to) == (if c == '<' { '>' } else { c }) { s.sign(b, to + 1, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out) }
+        return
+    }
+    if c == '<' { at += 1 }
+    while at < n && (is_letter(b[at]) || b[at] == '-' || b[at] == '^') { at += 1 }
+    match pattern_byte(b, n, at) {
+        ':' | '=' | '!' | '>' | '|' => at += 1
+        _ => {}
+    }
+    s.sign(b, at, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out)
+}
+
+/// `{2,}` or `{,3}`. False if the `{` is text.
+priv fn Regexp.times(mut s: Regexp, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let (from, at) = (s.at, s.at + 1)
+    let (digits, comma) = (false, false)
+    while at < n && (is_digit(b[at]) || (b[at] == ',' && !comma)) {
+        digits = digits || b[at] != ','
+        comma = comma || b[at] == ','
+        at += 1
+    }
+    if at >= n || b[at] != '}' || !digits { return false }
+    for i in from..at + 1 { pen.emit(b, if is_digit(b[i]) { monacula.colors.kind.NUMBER } else { monacula.colors.kind.KEYWORD_OPERATOR }, i + 1, mut out) }
+    s.at = at + 1
+    let c = pattern_byte(b, n, s.at)
+    if c == '?' || c == '+' { s.sign(b, s.at + 1, monacula.colors.kind.KEYWORD_OPERATOR, mut pen, mut out) }
+    true
+}
