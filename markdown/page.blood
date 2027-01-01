@@ -28,6 +28,9 @@ pub struct Page {
     priv inside: Vec<Gap> = []
     /// Those with a row that was laid out, in order.
     priv tables: Vec<Table> = []
+    pictures: Pictures = Pictures {}
+    /// All lines have to be laid out again.
+    priv anew: bool = false
 }
 
 /// So many bytes are read at once after an edit and before a frame.
@@ -70,6 +73,13 @@ pub fn Page.on(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.
 /// The same for an app that measures its fonts elsewhere: before the next frame it calls `Page.heard` with all changes since the last time.
 /// Until then tables and lists of the new text are not known: keys do there what they do in code. So call it after each event, if you can.
 pub fn Page.act(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> monacula.editor.Reply {
+    let out = p.settle_bars(mut e, mut c, mut pane, look, x, now)
+    if !out.changes.is_empty() {
+        let r = e.on(mut c, mut pane, look, x, now)
+        join(mut out, r)
+        out.need = r.need.clone()
+        return out
+    }
     if p.does(mut e, mut c, mut pane, look, x, now) is .Some(r) { return r }
     if p.rev != c.text().rev() { return e.on(mut c, mut pane, look, x, now) }
     p.in_cells(mut e, mut c, mut pane, look, x, now) ?? p.erases(mut e, mut c, mut pane, look, x, now) ?? p.in_list(mut e, mut c, mut pane, look, x, now) ?? e.on(mut c, mut pane, look, x, now)
@@ -81,7 +91,7 @@ pub fn Page.heard(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pa
     if changes.len > 0 && changes[0].rev.n == p.rev.n + 1 && changes[changes.len - 1].rev == t.rev() {
         p.rev = t.rev()
         p.book.heard(t, changes)
-        for x in changes { p.move_sheets(x); p.move_tables(x) }
+        for x in changes { p.move_sheets(x); p.move_tables(x); p.pictures.move_spots(x) }
         p.over_at = .None
         // A line with a draft is read with it, and so with all lines of its paragraph.
         if pane.composes() is .Some(at) { let n = t.line_of(std.num.min(at, t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
@@ -147,18 +157,19 @@ priv fn Page.turn_signs(mut p: Page, c: monacula.code.Code, mut pane: monacula.v
         pane.pin_caret(c, look)
         pane.lay_again(c, look, monacula.text.Range { from: s.line, to: s.line + 1 })
         // It may be far from the screen now, and nobody lays it out.
-        if s.edges.is_empty() { pane.tell(c, look, s.line, [p.setter.count(p.t, s.text, s.shape, p.room, mut p.w)]) }
+        if s.edges.is_empty() { let above = match s.picture { .Some(f) => p.pictures.frame(p.t, f.key, p.t.wide_at(p.room, s.shape)).above(p.t), .None => 0 }; pane.tell(c, look, s.line, [p.setter.count(p.t, s.text, s.shape, p.room, above, mut p.w)]) }
     }
 }
 
 /// Lays out what the pane asks for.
 fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) needs { Letters } {
-    if p.rev != c.text().rev() {
-        // A change was missed.
+    if std.mem.replace(mut p.anew, false) || p.rev != c.text().rev() {
+        // Or a change was missed.
         p.rev = c.text().rev()
         p.book = Book.of(c.text())
         p.sheets.clear()
         p.tables.clear()
+        p.pictures.spots.clear()
         p.counted = 0
         pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
     }
@@ -186,6 +197,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
             // What is a row only with its draft has no columns.
             s.columns = Columns {}
             if p.table_at(a.line) is .Some(x) { s.columns = Columns { wide: x.columns.wide.clone(), sides: x.columns.sides.clone() }; s.caret = caret_in(c.text(), pane, a.line, s.edges) }
+            p.frame_for(mut s)
             pane.lay(c, look, a.line, p.setter.lay(p.t, mut s, room, pane.gutter(c, look), mut p.w))
             p.sheets[k] = move s
         }
@@ -207,7 +219,7 @@ pub fn Page.work(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pan
         left = left.saturating_sub(b.len() + 32)
         let text = monacula.view.lossy(move b)
         p.book.shape(t, p.counted, std.bytes.of_str(text), false, mut p.shape)
-        heights.push(p.setter.count(p.t, text, p.shape, p.room, mut p.w))
+        heights.push(p.count(p.counted, text))
         p.counted += 1
     }
     pane.tell(c, look, from, heights)

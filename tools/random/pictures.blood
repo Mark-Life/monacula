@@ -1,0 +1,102 @@
+/// Images on lines of their own: addresses come and go by edits, and sizes, failures and pixels come at any time.
+namespace monacula.random
+
+/// What the app has said of an address.
+struct Told { address: str, what: monacula.markdown.Picture }
+
+priv const ADDRESSES: [str; 6] = ["a.png", "b.jpg", "c d.png", "https://x.y/z.png", "../up.png", "a/very/long/path/to/a/picture/that/takes/more/than/one/row/of/the/page/when/its/source/is/seen.png"]
+
+priv fn picture_line(mut seed: u64) -> str {
+    let i = next(mut seed, ADDRESSES.len)
+    let k = next(mut seed, 4)
+    let form = next(mut seed, 9)
+    let (a, words) = (ADDRESSES[i].clone(), ["", "x", "some words", "*b* \u{65e5}"][k].clone())
+    let image = "![$words](<$a>)"
+    match form { 0 => "[$image](page.md)", 1 => "  $image  ", 2 => "> $image", 3 => "- [ ] $image", 4 => "$image $image", 5 => "| $image |\n|---|\n", _ => image }
+}
+
+/// What the model takes for the picture of a line: a fresh list, told the same.
+fn Model.picture(mut m: Model, s: Leaf, mut sheet: monacula.markdown.Sheet) needs { monacula.markdown.Letters } {
+    let g = monacula.markdown.Pictures { on: s.page.pictures.on }
+    let .Some((key, bare)) = g.find(0, std.bytes.of_str(sheet.text), sheet.shape) else { return }
+    for x in s.told { if monacula.markdown.key_of(x.address) == key { g.known[0].what = x.what.clone() } }
+    let t = s.page.kind()
+    sheet.picture = .Some(monacula.markdown.Frame { bare, ..g.frame(t, key, std.num.max(s.pane.room(s.c, s.look) - t.left(sheet.shape.boxes), 60.0)) })
+}
+
+fn Leaf.pictures(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    let _ = s.page.new_pictures()
+    if one_in(mut seed, 2) {
+        let t = s.c.text()
+        let at = t.line(next(mut seed, t.lines())).from
+        s.pane.drop_draft(s.c, s.look)
+        s.pane.go(at, at)
+        s.goal = -1.0
+        let look = s.look
+        let line = "${picture_line(mut seed)}\n"
+        let r = s.page.paste(mut s.editor, mut s.c, mut s.pane, look, line)
+        s.page.heard(s.c, mut s.pane, look, r.changes)
+        if s.fill() is .Some(w) { return .Some(w) }
+    }
+    let n = s.page.pictures.known.len()
+    if n == 0 { return .None }
+    let address = s.page.pictures.known[next(mut seed, n)].address.clone()
+    let what: monacula.markdown.Picture = match next(mut seed, 6) { 0 => .Comes, 1 => .Waits("Click"), 2 => .Fails("There is no such file"), _ => .Sized { w: [1u64, 40, 700, 4000, 100_000][next(mut seed, 5)], h: [1u64, 40, 300, 4000][next(mut seed, 4)], image: if one_in(mut seed, 3) { ui.ImageId.none() } else { ui.ImageId { raw: 1 + next(mut seed, 9).to_u32() } } } }
+    s.told.retain() { x => x.address != address }
+    s.told.push(Told { address: address.clone(), what: what.clone() })
+    let (was, top, row) = (s.caret_y(), s.top_line(), s.pane.caret_at(s.c, s.look).row)
+    let (above, below) = s.pane.rows.free(row)
+    let seen = s.pane.draft is .None && was >= 0.0 && was + (row.high - above - below).to_f64() <= s.pane.size.h.to_f64()
+    let look = s.look
+    s.last = "give $address"
+    s.page.give_picture(s.c, mut s.pane, look, address, move what)
+    if s.fill() is .Some(w) { return .Some(w) }
+    let now = s.caret_y()
+    if seen && !s.at_end() && !near(now.to_f32(), was) { return .Some("the row of the caret went from $was to $now when a size came, line ${s.c.text().line_of(s.pane.caret())}, top ${top.0} ${top.1} now ${s.top_line().0} ${s.top_line().1} of ${s.pane.size.h} lowest ${s.pane.lowest(s.c, s.look)}") }
+    if !seen && s.pane.draft is .None { if s.stays(top) is .Some(w) { return .Some(w) } }
+    s.click_box()
+}
+
+/// A click into the middle of a box gives its address and moves no caret.
+priv fn Leaf.click_box(mut s: Leaf) -> Option<str> needs { monacula.markdown.Letters } {
+    let side = s.pane.gutter(s.c, s.look)
+    for x in s.pane.shown(s.c, s.look) {
+        if x.k > 0 { continue }
+        let .Some((key, left, high)) = s.box_of(x.line) else { continue }
+        let y = x.y - high / 2.0
+        if y < 0.0 || y >= s.pane.size.h { continue }
+        let (at, waits) = (s.pane.caret(), std.slice.any(s.told.view_of()) { z => monacula.markdown.key_of(z.address) == key && z.what is .Waits(_) })
+        if !waits || s.pane.draft is .Some(_) { continue }
+        s.does(.Down { x: side + left + 2.0, y, clicks: 1u32, extend: false })
+        s.does(.Up)
+        if s.page.take_picture() is .None || s.pane.caret() != at { return .Some("a click on the box in line ${x.line} did not give its address") }
+        return s.fill()
+    }
+    .None
+}
+
+priv fn Leaf.box_of(s: Leaf, line: u64) -> Option<(u64, f32, f32)> {
+    let p = s.page.sheet(line)?
+    let f = p.picture?
+    .Some((f.key, p.left, f.above(s.page.kind()).to_f32()))
+}
+
+/// Each picture is drawn once, above the text of its line.
+fn Leaf.pictures_are_wrong(s: Leaf, all: Vec<ui.engine.ImageInst>) -> Option<str> {
+    let (want, t, side) = (0u64, s.page.kind(), s.pane.gutter(s.c, s.look))
+    for x in s.pane.shown(s.c, s.look) {
+        let Option.Some(p) = s.page.sheet(x.line) else { continue }
+        if x.k > 0 || p.picture is .None { continue }
+        let .Some(f) = p.picture else { continue }
+        let .Some(k) = s.page.pictures.knows(f.key) else { return .Some("line ${x.line} has a picture that nobody knows") }
+        if !(s.page.pictures.known[k].what is .Sized { image, .. } && !image.is_none()) { continue }
+        let (left, top) = (side + p.left, x.y - f.above(t).to_f32())
+        if top + f.h < 1.0 || top > s.pane.size.h - 1.0 || left > s.pane.size.w - 1.0 { continue }
+        want += 1
+        let found = std.slice.any(all.view_of()) { q => let at = std.simd.f32x4.to_array(q.rect); around(at[0], left) && around(at[1], top) && near(at[2], f.w.to_f64()) && near(at[3], f.h.to_f64()) }
+        if !found { return .Some("the picture of line ${x.line} is not drawn at $left, $top, ${f.w} wide and ${f.h} high, but at ${std.text.join(all.map({ q => "${std.simd.f32x4.to_array(q.rect)[0]} ${std.simd.f32x4.to_array(q.rect)[1]} ${std.simd.f32x4.to_array(q.rect)[2]} ${std.simd.f32x4.to_array(q.rect)[3]}" }), "; ")}") }
+    }
+    if all.len() < want { .Some("${all.len()} pictures are drawn, not $want") } else { .None }
+}
+
+priv fn around(a: f32, b: f32) -> bool { std.f32.abs(a - b) <= 0.51 }
