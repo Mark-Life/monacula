@@ -271,3 +271,56 @@ test "another program changes the file, and the own text is taken back: theirs i
         assert quit(mut s, move x)
     }
 }
+
+/// Typed, saved, and taken back before the disk has it.
+fn save_and_undo(mut s: State, mut x: Store, words: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    kind(mut s, FIRST, words)
+    does(mut s, .Act(FIRST, .Save))
+    turn(mut s, mut x)
+    does(mut s, .At(FIRST, .Do { act: .Undo, extend: false }))
+}
+
+test "an undo while a save is on its way is unsaved: a close asks, and another save gives the file the text of now" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } { provide { Slow } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, drafts) = (t.join("a.txt")?, t.join("drafts")?)
+        let wait = "$a.wait"
+        put_file(a, "one")
+        let (s, x) = start([a.clone()], drafts)
+        put_file(wait, "")
+        save_and_undo(mut s, mut x, "two ")
+        assert s.docs[0].saving is .Some(_) && text_of(s.docs[0]) == "one" && s.docs[0].changed
+        does(mut s, .Act(FIRST, .Close))
+        assert s.docs.len() == 1
+        lose_file(wait)
+        assert until(mut s, mut x, { s => s.docs[0].saving is .None })
+        assert file_of(a) == "two one" && s.docs[0].changed && s.docs[0].box.len() == 1
+        does(mut s, .Cancel(FIRST))
+        does(mut s, .Act(FIRST, .Save))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == "one"
+
+        put_file(wait, "")
+        save_and_undo(mut s, mut x, "three ")
+        does(mut s, .Act(FIRST, .Save))
+        lose_file(wait)
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == "one"
+
+        // The save fails, so the file has the text from before: nothing is unsaved.
+        put_file(a, "theirs")
+        save_and_undo(mut s, mut x, "four ")
+        assert until(mut s, mut x, { s => s.docs[0].saving is .None && !s.docs[0].changed && text_of(s.docs[0]) == "theirs" }) && file_of(a) == "theirs"
+
+        // The end of the app does not ask. The next start has both texts.
+        put_file(wait, "")
+        save_and_undo(mut s, mut x, "five ")
+        does(mut s, .Quit)
+        lose_file(wait)
+        assert until(mut s, mut x, { s => s.done }) && file_of(a) == "five theirs"
+        s.shut(move x)
+        let (s2, x2) = start([a.clone()], drafts)
+        let back = until(mut s2, mut x2, { s => s.docs[0].changed && text_of(s.docs[0]) == "theirs" })
+        s2.shut(move x2)
+        assert back
+    } }
+}

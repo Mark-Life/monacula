@@ -8,6 +8,16 @@ layer MayWrite: Rights {
     fn leave_within(_ms: u64) -> () { () }
 }
 
+/// A slow disk: while `FILE.wait` is there, a save of FILE does not end. Provide it over `Host`.
+layer Slow: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } { while waits_for(to) { nap() }; std.sys.Fs.rename(from, to)? }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { while waits_for(to.to_str() ?? "") { nap() }; std.sys.Fs.link_os(from, to)? }
+    ..
+}
+
+priv fn waits_for(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$path.wait") catch { _ => false } }
+priv fn nap() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: 200_000 }) }
+
 fn text_of(d: Doc) -> str { d.bytes().to_str() ?? "" }
 
 fn put_file(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(path, std.bytes.of_str(text)) }
