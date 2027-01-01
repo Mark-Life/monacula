@@ -1,0 +1,278 @@
+/// Tables on a page: keys, typing, paste and deletes in cells. `^` is a caret, or the two ends of a selection.
+namespace monacula.markdown
+
+fn celled(s: str) -> Desk needs { Letters } {
+    let (text, at) = (s.replace("^", ""), Vec.new<u64>())
+    for i in 0..s.len() { if s.byte(i) == '^' { at.push(i - at.len()) } }
+    let d = desk(text)
+    d.pane.go(at[0], at[at.len() - 1])
+    d.settle()
+    d
+}
+
+fn Desk.cells(d: Desk) -> str {
+    let (s, r) = (d.text(), d.pane.select)
+    if r.from == r.to { "${s[0..r.from]}^${s[r.from..s.len()]}" } else { "${s[0..r.from]}^${s[r.from..r.to]}^${s[r.to..s.len()]}" }
+}
+
+/// After one key, which is one step of undo if it changes the text.
+fn keyed(s: str, act: monacula.view.Act) -> str needs { Letters } {
+    let d = celled(s)
+    let was = d.cells()
+    let out = d.does(.Do { act, extend: false })
+    let now = d.cells()
+    if !out.changes.is_empty() { d.act(.Undo); assert d.cells() == was }
+    now
+}
+
+fn type_in(s: str, text: str) -> str needs { Letters } { let d = celled(s); let _ = d.does(.Type(text.clone())); d.cells() }
+
+fn pasted(s: str, text: str) -> str needs { Letters } {
+    let d = celled(s)
+    let (was, look) = (d.cells(), d.look)
+    let r = d.page.paste(mut d.e, mut d.c, mut d.pane, look, text)
+    d.page.heard(d.c, mut d.pane, look, r.changes)
+    let now = d.cells()
+    d.act(.Undo)
+    assert d.cells() == was
+    now
+}
+
+priv const HEAD: str = "| a | b |\n|---|---|\n"
+
+test "Tab and Enter go from cell to cell, and make rows" {
+    provide { Letters.Fake } {
+        assert keyed("| ^a | b |\n|---|---|\n| c | d |", .Indent) == "| a | b^ |\n|---|---|\n| c | d |"
+        assert keyed("| a | b^ |\n|---|---|\n| c | d |", .Indent) == "${HEAD}| c^ | d |"
+        assert keyed("${HEAD}| c | ^d |", .Indent) == "${HEAD}| c | d |\n| ^ |  |"
+        assert keyed("${HEAD}| c^ | d |", .OutdentLines) == "| a | b^ |\n|---|---|\n| c | d |"
+        assert keyed("| a^ | b |\n|---|---|", .OutdentLines) == "| a^ | b |\n|---|---|"
+        assert keyed("| a | b |\n|-^--|---|", .Indent) == "${HEAD}| ^ |  |"
+        assert keyed("| a | b |\n|-^--|---|\n| c | d |", .Indent) == "${HEAD}| c^ | d |"
+        // A row that lacks cells gets them.
+        assert keyed("${HEAD}| c^ |", .Indent) == "${HEAD}| c | ^ |"
+        assert keyed("${HEAD}c^", .Indent) == "${HEAD}c | ^ |"
+        assert keyed("| a | ^b |\n|---|---|\n| c | d |", .Enter) == "${HEAD}| c | d^ |"
+        assert keyed("${HEAD}| c | ^d |", .Enter) == "${HEAD}| c | d |\n|  | ^ |"
+        assert keyed("> | a | b |\n> |---|---|\n> | c | ^d |", .Indent) == "> | a | b |\n> |---|---|\n> | c | d |\n> | ^ |  |"
+        assert keyed("- | a | b |\n  |---|---|\n  | c | ^d |", .Indent) == "- | a | b |\n  |---|---|\n  | c | d |\n  | ^ |  |"
+        assert keyed("| a |\r\n|---|\r\n| ^c |", .Enter) == "| a |\r\n|---|\r\n| c |\r\n| ^ |"
+    }
+}
+
+test "there is a way out of a table above and below it" {
+    provide { Letters.Fake } {
+        assert keyed("${HEAD}| c | d |\n| ^ |  |", .Enter) == "${HEAD}| c | d |\n\n^"
+        assert keyed("> | a |\n> |---|\n> | c |\n> | ^ |", .Enter) == "> | a |\n> |---|\n> | c |\n>\n> ^"
+        assert keyed("^${HEAD}| c | d |", .Enter) == "^\n${HEAD}| c | d |"
+        assert keyed("${HEAD}^| c | d |", .Enter) == "${HEAD}| ^ |  |\n| c | d |"
+        assert keyed("${HEAD}| c | d |^", .Enter) == "${HEAD}| c | d |\n| ^ |  |"
+        assert keyed("| a | b |^\n|---|---|\n| c | d |", .Enter) == "${HEAD}| ^ |  |\n| c | d |"
+        assert keyed("x\n| ^a | b |\n|---|---|", .Up) == "^x\n| a | b |\n|---|---|"
+        // Over the line of `-`.
+        assert keyed("| ^a | b |\n|---|---|\n| c | d |", .Down) == "${HEAD}| ^c | d |"
+        assert keyed("${HEAD}| ^c | d |", .Up) == "| ^a | b |\n|---|---|\n| c | d |"
+    }
+}
+
+test "every byte of a table can be reached by Left and Right" {
+    provide { Letters.Fake } {
+        let s = "x\n\n| a \\| b | **c** |\n|:--|--:|\n| `d \\| e` |  | f |\n g\n\ny"
+        let d = celled("^$s")
+        for at in 0..s.len() { assert d.pane.caret() == at; d.act(.Right) }
+        for k in 0..s.len() { assert d.pane.caret() == s.len() - k; d.act(.Left) }
+    }
+}
+
+test "a bar in a cell is a letter, and a sign behind a row that is not closed" {
+    provide { Letters.Fake } {
+        assert type_in("${HEAD}| c^ | d |", "|") == "${HEAD}| c\\|^ | d |"
+        assert type_in("${HEAD}| c^ | d |", "a|b") == "${HEAD}| ca\\|b^ | d |"
+        assert type_in("${HEAD}| c\\^ | d |", "|") == "${HEAD}| c\\|^ | d |"
+        assert type_in("${HEAD}| c^", "|") == "${HEAD}| c|^"
+        assert type_in("${HEAD}| c^", "x") == "${HEAD}| cx^"
+        assert type_in("${HEAD}|c^|d|", "\\") == "${HEAD}|c\\^ |d|"
+        assert type_in("${HEAD}| ^c\\| | d |", "\\") == "${HEAD}| \\^c\\| | d |" && type_in("${HEAD}| c^\\| | d |", "\\") == "${HEAD}| c\\^ \\| | d |"
+        assert type_in("${HEAD}| c\\^| | d |", "x") == "${HEAD}| cx^\\| | d |"
+        // A `\|` that is selected by half goes as a whole, and so does a pair of `\` before a sign.
+        assert type_in("${HEAD}| c^\\^|x | d |", "") == "${HEAD}| c^x | d |" && type_in("${HEAD}| [c\\^]^| | d |", "x") == "${HEAD}| [c\\x^| | d |"
+        assert type_in("${HEAD}| ^[c\\^|] | d |", "x") == "${HEAD}| x^] | d |" && type_in("${HEAD}|^\\^\\|d|", "x") == "${HEAD}|x^|d|"
+        assert type_in("${HEAD}|\\^\\|d|", "x") == "${HEAD}|x^\\\\|d|"
+        // Over a selection of more than one cell the others get empty.
+        assert type_in("${HEAD}| ^c | d^ |", "x") == "${HEAD}| x^| |"
+        assert type_in("a ^ b", "|") == "a |^ b"
+    }
+}
+
+test "a paste into a cell stays in it and loses nothing" {
+    provide { Letters.Fake } {
+        let s = "${HEAD}| c^ | d |"
+        assert pasted(s, "x|y") == "${HEAD}| cx\\|y^ | d |"
+        assert pasted(s, "x\ny\r\n\r\nz\n") == "${HEAD}| cx<br>y<br><br>z^ | d |"
+        assert pasted(s, "x y") == "${HEAD}| cx y^ | d |"
+        assert pasted(s, "| 1 | 2 |\n| 3 | 4 |\n") == "${HEAD}| c | d |\n| 1 | 2 |\n| 3 | 4 |^"
+        assert pasted("| a^ | b |\n|---|---|", "| 1 | 2 |") == "${HEAD}| 1 | 2 |^"
+        assert pasted("x^", "a|b\nc") == "xa|b\nc^"
+        assert pasted("${HEAD}| ^c^ | d |", "x\ny") == "${HEAD}| x<br>y^ | d |"
+        // One line is a row only with the cells of this table.
+        assert pasted(s, "||") == "${HEAD}| c\\|\\|^ | d |" && pasted(s, "|x|") == "${HEAD}| c\\|x\\|^ | d |" && pasted("| a |\n|---|\n| c^ |", "|x|") == "| a |\n|---|\n| c\\|x\\|^ |"
+        assert pasted(s, "| a | b |\n|---|---|\n| 1 | 2 |") == "${HEAD}| c | d |\n| a | b |\n| 1 | 2 |^"
+    }
+}
+
+test "keys that delete step over the bars" {
+    provide { Letters.Fake } {
+        for (act, from, to) in [
+            (monacula.view.Act.DeleteLeft, "| c | ^d |", "| c^ | d |"), (.DeleteWordLeft, "| c | ^d |", "| c^ | d |"), (.DeleteToLineStart, "| c | ^d |", "| c^ | d |"), (.DeleteToLineStart, "| c | d^ |", "| c | ^ |")
+            (.DeleteRight, "| c^ | d |", "| c | ^d |"), (.Kill, "| c^ | d |", "| c | ^d |"), (.Kill, "| ^c | d |", "| ^ | d |"), (.DeleteRight, "| c | d^ |", "| c | d^ |"), (.DeleteLeft, "| c | d |^", "| c | d^ |")
+            (.DeleteLeft, "| c\\|^ | d |", "| c^ | d |"), (.DeleteRight, "| c^\\| | d |", "| c^ | d |"), (.DeleteLeft, "| ^c | d^ |", "| ^| |"), (.DeleteLeft, "| c ^|^ d |", "| c ^ d |"), (.DeleteWordLeft, "| c | e **d** ^|", "| c | e ^|"), (.DeleteLeft, "| c\\ ^| d |", "| c^| d |"), (.DeleteLeft, "| c\\^x^| d |", "| c\\^ | d |")
+        ] { assert keyed("$HEAD$from", act) == "$HEAD$to" }
+        assert keyed("${HEAD}| ^c | d |", .DeleteLeft) == "| a | b^ |\n|---|---|\n| c | d |"
+        assert keyed("${HEAD}| c | d |\n| ^ |  |", .DeleteLeft) == "${HEAD}| c | d^ |"
+        // With many carets, too.
+        let d = celled("${HEAD}| ^c | d |\n| e | f |")
+        let (t, all) = (d.text(), d.pane.carets())
+        let at = std.bytes.find(std.bytes.of_str(t), 0, t.len(), b"e | f")
+        all.list.push(monacula.view.Caret.of(at, at))
+        d.pane.set_carets(move all)
+        d.act(.DeleteLeft)
+        assert d.text() == t
+        d.act(.DeleteRight)
+        assert d.text() == "${HEAD}|  | d |\n|  | f |"
+    }
+}
+
+/// Where the letters of a line on screen stand.
+fn Desk.stops(d: Desk, n: u64) -> Vec<monacula.view.Stop> { for x in d.pane.shown(d.c, d.look) { if x.line == n { return d.pane.stops(x).to_vec() } }; [] }
+
+fn Desk.x_at(d: Desk, n: u64, at: u64) -> f32 { for s in d.stops(n) { if s.at == at { return s.x } }; -1.0e9 }
+
+test "columns are as wide as their longest cell, and a caret moves nothing" {
+    provide { Letters.Fake } {
+        let d = celled("^x\n\n| a | b |\n|---|--:|\n| a long cell | 1 |\n| c | 1,200 |")
+        assert d.x_at(2, 6) > d.x_at(4, 13)
+        // The right column ends in one line.
+        let ends = d.x_at(4, 17)
+        assert d.x_at(5, 11) == ends && d.x_at(2, 7) == ends
+        let (was, high) = (d.stops(4), d.pane.height(d.c, d.look))
+        let at = d.c.text().line(4).from + 5
+        d.pane.go(at, at)
+        d.settle()
+        assert d.stops(4) == was && d.pane.height(d.c, d.look) == high
+        // The longest cell gets shorter, then longer.
+        let before = d.x_at(5, 6)
+        for _ in 0..3u64 { d.act(.DeleteLeft) }
+        assert d.x_at(5, 6) < before
+        for _ in 0..3u64 { d.act(.Undo) }
+        assert d.x_at(5, 6) == before
+    }
+}
+
+test "a table without room is cut, and the cell with the caret is whole" {
+    provide { Letters.Fake } {
+        let long = ""
+        for _ in 0..30u64 { long.push("words and ") }
+        let d = celled("^x\n\n| a | b |\n|---|---|\n| $long| $long|\n| c | d |")
+        let (n, all) = (d.c.text().line(4), d.stops(4))
+        assert all[all.len() - 1].x < 600.0 && d.page.sheet(4) is .Some(s) && (std.slice.any(s.words.view_of()) { w => w.role == .Cut })
+        for at in [n.from + 2, n.from + 200, n.from + 400, n.to - 2] {
+            d.pane.go(at, at)
+            d.settle()
+            let x = d.x_at(4, at - n.from)
+            assert x > -30.0 && x < 600.0
+            if d.page.sheet(4) is .Some(s) { assert std.slice.any(s.words.view_of()) { w => w.role == .Text && at - n.from >= w.from && at - n.from <= w.to } }
+        }
+        d.pane.go(0, 0)
+        d.settle()
+        assert d.stops(4) == all
+    }
+}
+
+test "a click beside the text of a cell goes to its end" {
+    provide { Letters.Fake } {
+        let d = celled("^x\n\n| a | b |\n|---|---|\n| a very long cell | 1 |\n| c | d |")
+        let (from, y) = (d.c.text().line(5).from, d.pane.rect_of(d.c, d.look, d.c.text().line(5).from).y + 5.0)
+        let (c, next) = (d.pane.rect_of(d.c, d.look, from + 3).x, d.pane.rect_of(d.c, d.look, from + 6).x)
+        for x in [c + 3.0, (c + next) / 2.0, next - 16.0] {
+            let _ = d.does(.Down { x, y, clicks: 1u32, extend: false })
+            let _ = d.does(.Up)
+            assert d.pane.caret() == from + 3
+        }
+        let _ = d.does(.Down { x: next + 300.0, y, clicks: 1u32, extend: false })
+        assert d.pane.caret() == from + 7
+    }
+}
+
+test "links in cells can be clicked" {
+    provide { Letters.Fake } {
+        let d = celled("^x\n\n| [a](u.md) | b |\n|---|---|")
+        let r = d.pane.rect_of(d.c, d.look, 6)
+        let _ = d.does(.Visit { x: r.x + 1.0, y: r.y + 5.0 })
+        assert d.page.take_open() == .Some("u.md")
+    }
+}
+
+test "a table with more than 1000 rows stands as it is written, and one row less makes it a table again" {
+    provide { Letters.Fake } {
+        let s = "^x\n\n| a | b |\n|---|---|\n"
+        for i in 0..1000u64 { s.push("| $i | word |\n") }
+        let d = celled(s)
+        while !d.page.work(d.c, mut d.pane, d.look, 100_000) {}
+        let (high, end) = (d.pane.height(d.c, d.look), d.c.text().len())
+        assert d.page.sheet(2) is .Some(p) && !p.shape.line.raw && p.columns.wide.len() == 2
+        d.edit(end, end, "| more | rows |\n")
+        assert d.page.sheet(2) is .Some(p) && p.shape.line.raw && !p.cells.is_empty()
+        while !d.page.work(d.c, mut d.pane, d.look, 100_000) {}
+        assert d.pane.height(d.c, d.look) < high
+        d.edit(end, end + 16, "")
+        while !d.page.work(d.c, mut d.pane, d.look, 100_000) {}
+        assert d.pane.height(d.c, d.look) == high && d.page.sheet(2) is .Some(p) && !p.shape.line.raw
+    }
+}
+
+test "text of an input method is a letter in a cell, too" {
+    provide { Letters.Fake } {
+        let d = celled("${HEAD}| c^ | d |")
+        let _ = d.does(.Compose { text: "ni", caret: 2 })
+        let _ = d.does(.Type("\u{4f60}|\n."))
+        assert d.cells() == "${HEAD}| c\u{4f60}\\|<br>.^ | d |" && d.pane.composes() is .None
+        d.act(.Undo)
+        assert d.cells() == "${HEAD}| c^ | d |"
+    }
+}
+
+test "letters change places only in a cell, and what was killed comes back as text" {
+    provide { Letters.Fake } {
+        for s in ["|c^|d|", "| c | ^d |", "| c\\|^ | d |", "| c^\\| | d |", "| c\\|^x | d |", "| c | d |^"] { assert keyed("$HEAD$s", .Transpose) == "$HEAD$s" }
+        assert keyed("${HEAD}| a^b | d |", .Transpose) == "${HEAD}| ba^ | d |"
+        let d = celled("${HEAD}| c | d |\n\n^a|b")
+        d.act(.Kill)
+        d.pane.go(23, 23)
+        d.act(.Yank)
+        assert d.cells() == "${HEAD}| ca\\|b^ | d |\n\n"
+    }
+}
+
+test "a style takes the whole of a bar that is selected by half" {
+    provide { Letters.Fake } {
+        for (from, to) in [("| ^c\\^| x | d |", "| **c\\|** x | d |"), ("| c \\^|x^ | d |", "| c **\\|x** | d |"), ("| c\\^|x | d |", "| **c**\\|x | d |")] {
+            let d = celled("$HEAD$from")
+            let _ = d.does(.Key { key: .Char { ch: 'b' }, mods: monacula.view.CMD })
+            assert d.text() == "$HEAD$to"
+        }
+    }
+}
+
+test "before the page knows a change, no line is taken for a row that it was before" {
+    provide { Letters.Fake } {
+        let d = celled("${HEAD}| c^ | d |")
+        let (look, all, changes) = (d.look, d.text().len(), Vec.new<monacula.text.Change>())
+        for (from, s) in [(0u64, "x\ny\nz"), (5u64, "w\n")] {
+            d.pane.go(from, if from == 0 { all } else { from })
+            for x in d.page.act(mut d.e, mut d.c, mut d.pane, look, .Type(s.clone()), 0).changes { changes.push(x) }
+        }
+        assert d.text() == "x\ny\nzw\n"
+        d.page.heard(d.c, mut d.pane, look, changes)
+        assert d.cells() == "x\ny\nzw\n^"
+    }
+}

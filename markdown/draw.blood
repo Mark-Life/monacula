@@ -53,6 +53,11 @@ priv fn grounds<Msg>(mut v: ui.View<Msg>, page: Page, shown: [monacula.view.Show
                 if opens && x.k == 0 && !s.sees(t) { name(mut v, s, left + wide, x.y, t, i) }
             } else { monacula.view.rect(mut v, left, top, wide, high, i.block, 0.0) }
         }
+        if s.shape.line.kind == .Table && !s.shape.line.raw && !(s.shape.line.rule && s.sees(t)) {
+            let y = if s.shape.line.rule { std.f32.round(x.y + x.high / 2.0) } else { top + high - 1.0 }
+            // The head has the line of `-` below it.
+            if s.shape.line.goes_on { monacula.view.rect(mut v, side + s.line_from, y, s.line_to - s.line_from, 1.0, if s.shape.line.rule { i.mark } else { i.bar }, 0.0) }
+        }
         let left = side
         for b in s.shape.boxes { if b.quote { monacula.view.rect(mut v, left, top, t.part(3.0), high, i.bar, 0.0) }; left += t.step(b) }
         if s.shape.line.kind == .Rule && s.words.len() > 0 {
@@ -63,23 +68,33 @@ priv fn grounds<Msg>(mut v: ui.View<Msg>, page: Page, shown: [monacula.view.Show
     }
 }
 
+/// The blanks from a word to the next one, if what is below or behind both of them is one.
+priv fn Sheet.between(s: Sheet, w: Word, next: Word) -> f32 {
+    let b: [u8] = s.text
+    if next.style != w.style || w.role != .Text || next.role != .Text || next.from < w.to || (std.slice.any(b[w.to..next.from]) { c => !(c is ' ' | '\t' | '\\') }) { return 0.0 }
+    std.num.max(next.x - w.x - w.w, 0.0)
+}
+
 /// The text of a row. `x`: its place.
 priv fn Sheet.draw<Msg>(s: Sheet, mut v: ui.View<Msg>, c: monacula.code.Code, page: Page, x: monacula.view.Shown, theme: monacula.colors.Theme, i: Inks, mut all: Vec<monacula.view.Run>) {
     let (t, kind, level) = (page.t, s.shape.line.kind, s.shape.level)
     // All fonts of a row stand on one line.
     let foot = x.y + std.f32.round(x.high * 0.5 + t.size(level) * 0.35)
     let sees = s.sees(t)
-    for w in s.words.view_of()[s.rows[x.k].from..s.rows[x.k].to] {
+    for n in s.rows[x.k].from..s.rows[x.k].to {
+        let w = s.words[n]
         if w.role == .Task && s.has_box(t) { if w.from == s.shape.line.task.from { s.check(mut v, t, w.x + (w.w - t.part(15.0)) / 2.0, x, i) }; continue }
         if !sees && s.stands_for(mut v, t, w, x, i) { continue }
         let f = page.w.fonts[w.font]
-        if w.style & (MONO | MARK) == MONO { monacula.view.rect(mut v, w.x - 1.0, x.y + 3.0, w.w + 2.0, x.high - 6.0, i.code, 0.0) }
+        if w.role == .Cut { let _ = v.paint_text("…", ui.PaintText { at: ui.Rect { x: w.x, y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: i.mark, font: ui.Font.sized(f.size, f.face) }); continue }
+        let wide = w.w + if n + 1 < s.rows[x.k].to { s.between(w, s.words[n + 1]) } else { 0.0 }
+        if w.style & (MONO | MARK) == MONO { monacula.view.rect(mut v, w.x - 1.0, x.y + 3.0, wide + 2.0, x.high - 6.0, i.code, 0.0) }
         let ink = if w.role == .Item { i.item } else if w.style & MARK != 0 { i.mark } else if w.style & (LINK | IMAGE) != 0 { i.link } else if level > 0 { i.head } else if w.style & HTML_TAG != 0 { i.mark } else { i.text }
-        if w.style & (LINK | IMAGE | MARK) == LINK { monacula.view.rect(mut v, w.x, foot + 2.0, w.w, 1.0, i.bar, 0.0) }
-        if w.style & (STRIKE | MARK) == STRIKE { monacula.view.rect(mut v, w.x, foot - std.f32.round(f.size * 0.27), w.w, 1.0, ink, 0.0) }
+        if w.style & (LINK | IMAGE | MARK) == LINK { monacula.view.rect(mut v, w.x, foot + 2.0, wide, 1.0, i.bar, 0.0) }
+        if w.style & (STRIKE | MARK) == STRIKE { monacula.view.rect(mut v, w.x, foot - std.f32.round(f.size * 0.27), wide, 1.0, ink, 0.0) }
         let _ = v.paint_text(s.text[w.from..w.to], ui.PaintText { at: ui.Rect { x: w.x, y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: ink, font: ui.Font.sized(f.size, f.face) })
     }
-    if !kind.in_cells() || kind == .Fence && !sees || x.k + 1 >= s.cells.len() { return }
+    if !s.shape.line.in_cells() || kind == .Fence && !sees || x.k + 1 >= s.cells.len() { return }
     let (from, to, look) = (s.cells[x.k], s.cells[x.k + 1].at, monacula.view.Look { line_height: x.high / t.code.size_pt, ..t.code })
     let x0 = s.left + (if kind.on_ground() { t.inset() } else { 0.0 })
     let part = s.text[from.at..to].clone()
@@ -117,14 +132,14 @@ fn Sheet.sees(s: Sheet, t: Type) -> bool { t.signs || !s.edges.is_empty() }
 /// A sign in a line without a caret: a dot for an item, else nothing. False for what is drawn as it is.
 priv fn Sheet.stands_for<Msg>(s: Sheet, mut v: ui.View<Msg>, t: Type, w: Word, x: monacula.view.Shown, i: Inks) -> bool {
     match w.role {
-        .Quote | .Head => true
+        .Quote | .Head | .Bar => true
         .Item if std.text.is_ascii_digit(s.text.byte(w.from)) => false
         .Item => {
             let size = std.num.max(t.part(5.0), 3.0)
             if s.shape.line.task.to == 0 { monacula.view.rect(mut v, std.f32.round(w.x + (w.w - size) / 2.0), std.f32.round(x.y + x.high * 0.53 - size / 2.0), size, size, i.item, size / 2.0) }
             true
         }
-        _ => s.shape.line.kind is .Under | .Rule
+        _ => s.shape.line.kind is .Under | .Rule || s.shape.line.rule
     }
 }
 

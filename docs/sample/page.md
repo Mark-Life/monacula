@@ -23,9 +23,11 @@ export const greet = (name: string, times = 3) => {
 }
 ```
 
-| Table | Plain for now |
-| --- | --- |
-| Rows | stand in cells |
+| Key in a table | What it does | Undo steps |
+| :--- | --- | ---: |
+| `Tab` | goes to the **next** cell | 0 |
+| `Enter` | goes to the cell below | 0 |
+| A vertical bar | is a letter in a cell: `a \| b` | 1 |
 
 ---
 

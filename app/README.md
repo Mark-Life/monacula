@@ -70,6 +70,7 @@ Command and E makes a page out of a Markdown file, and the source again: same pl
 |---|---|
 | Signs such as `**` and `#` | hidden, but for those where your caret is |
 | Checkbox | a click checks it; Command and Enter does it for the line |
+| Table | columns in line. Tab goes from cell to cell, Enter down; at the end both make a new row |
 | Link | the status bar shows its address. Command and a click opens it, or Command and Enter |
 | Bold, italic, link | Command and B, I, K, in the source too |
 
