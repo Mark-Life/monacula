@@ -142,3 +142,113 @@ test "two texts with one path come back each into its own window" {
         assert quit(mut s2, move x2)
     }
 }
+
+/// All orders of 0, 1 up to `n`.
+priv fn orders(n: u64) -> Vec<Vec<u64>> {
+    if n == 0 { return [[]] }
+    let out: Vec<Vec<u64>> = []
+    for o in orders(n - 1) { for at in 0..n { let x = o.clone(); let _ = try x.insert(at, n - 1); out.push(move x) } }
+    out
+}
+
+/// An app at its start that knows these windows. Its files come when the test asks for them. `slow`: the tab that was seen stands there without its text.
+priv fn knows(rows: Vec<Row>, slow: bool) -> (State, Store) {
+    let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+    let seen = rows[0].tabs[rows[0].shown].path.clone()
+    for r in rows { for t in r.tabs { s.past.asked.push(t.path.clone()) } }
+    s.past.rows = .Some(rows.clone())
+    s.past.all = true
+    if slow { s.expect(seen) } else { let _ = s.put(Doc.blank()) }
+    (move s, move x)
+}
+
+/// Asks for this file, and waits for the answer.
+priv fn answers(mut s: State, mut x: Store, path: str) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    let left = s.past.asked.len() - 1
+    s.asks.push(.Open { path: path.clone() })
+    until(mut s, mut x, { s => s.past.asked.len() == left })
+}
+
+test "one window of before is one window, whatever the disk answers first" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, dir) = (t.join("drafts")?, std.sys.Fs.resolve(t.path())?)
+        for n in ["a", "b", "c"] { put_file(join(dir, n), n) }
+        let (s, x) = start_as([join(dir, "c")], drafts, "", "tab")
+        kind(mut s, s.front, "my ")
+        let key = s.docs[0].guard[0].key.clone()
+        assert quit(mut s, move x)
+
+        // `b` has another name on the disk than in the list, `c` has a draft, and 3 stands for the drafts.
+        let names = ["a", "./b", "c"]
+        for gone in [3u64, 0, 1] {
+            if gone < 3 { lose_file(join(dir, names[gone])) }
+            for shown_then in 0..3 { for slow in [false, true] { for order in orders(4) {
+                let row = row_of(dir, names, shown_then)
+                row.tabs[2].draft = key.clone()
+                let (s, x) = knows([move row], slow)
+                for n in order {
+                    if n < 3 { assert answers(mut s, mut x, join(dir, names[n])) } else { x.start(drafts); assert until(mut s, mut x, { s => s.past.whole }) }
+                    assert wrong_windows(s).is_empty()
+                }
+                let want: Vec<str> = []
+                let seen = if shown_then == gone { gone + 1 } else if gone == 0 && shown_then == 1 { 1 } else { shown_then }
+                for n in 0..3 { if n != gone { let name = ["a", "b", "• c"][n]; want.push(if n == seen { "[$name]" } else { name.clone() }) } }
+                let found = "gone $gone, seen $shown_then, slow $slow, order $order: ${shown(s)}"
+                assert found == "gone $gone, seen $shown_then, slow $slow, order $order: ${std.text.join(want, " ")}"
+                assert s.docs.any({ d => text_of(d) == "my c" })
+                s.shut(move x)
+            } } }
+            if gone < 3 { put_file(join(dir, names[gone]), "again") }
+        }
+    }
+}
+
+test "the window that was in front is in front again, whatever the disk answers first" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        for n in ["a", "b", "c"] { put_file(join(dir, n), n) }
+        for slow in [false, true] { for order in orders(4) {
+            let (s, x) = knows([row_of(dir, ["a", "gone", "b"], 1), row_of(dir, ["c"], 0)], slow)
+            for n in order { assert answers(mut s, mut x, join(dir, ["a", "gone", "b", "c"][n])) }
+            let front = s.at_front() ?? 0
+            assert "slow $slow, order $order: ${s.docs[front].title()}, ${s.wins.len()} windows" == "slow $slow, order $order: b, 2 windows"
+            assert wrong_windows(s).is_empty()
+            s.shut(move x)
+        } }
+    }
+}
+
+test "a tab that the user has picked stays in front when others come" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        for n in ["a", "b", "c"] { put_file(join(dir, n), n) }
+        let (s, x) = knows([row_of(dir, ["a", "b", "c"], 2)], false)
+        for n in ["a", "b"] { assert answers(mut s, mut x, join(dir, n)) }
+        does(mut s, .Tab(s.front, .Down(s.wins[0].tabs[0])))
+        assert answers(mut s, mut x, join(dir, "c")) && shown(s) == "[a] b c"
+        s.shut(move x)
+    }
+}
+
+test "a text saved under a path that the disk writes in another way comes back into its window" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, dir) = (t.join("drafts")?, t.join("recent.json")?, std.sys.Fs.resolve(t.path())?)
+        put_file(join(dir, "a"), "a")
+        put_file(join(dir, "b"), "b")
+        let (s, x) = start_as([join(dir, "a"), join(dir, "b")], drafts, recent, "tab")
+        s.save_as(s.at_front() ?? 0, join(dir, "./new"), false)
+        assert until(mut s, mut x, { s => s.docs.any({ d => name_in(d.path) == "new" }) })
+        assert quit(mut s, move x)
+        let (s2, x2) = start_as([], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.docs.len() == 2 }) && shown(s2) == "a [new]"
+        assert quit(mut s2, move x2)
+    }
+}
