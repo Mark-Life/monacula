@@ -2,6 +2,12 @@
 /// It gives the parts of the body one after the other to the lexer by hand of the language, if that needs nothing but the text.
 namespace monacula.colors
 
+/// Blanks at the start of a part: they belong to the token in front of it.
+priv const FRONT: u8 = 254
+
+/// Pierre's limit for Markdown in Markdown: the body is plain text there.
+priv const NESTED: u32 = 8
+
 struct Body {
     /// For the reference: the translated lexers take all bodies.
     off: bool = false
@@ -20,20 +26,25 @@ priv fn stands_alone(hand: Hand) -> bool {
     }
 }
 
-/// Lexes the part from `from` to `to`. `resume` 0: the first one. False: this is for a translated lexer.
+/// Lexes the part from `from` to `to`. `resume` 0: the first one.
+fn code_range<L: Lexer>(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32, from: u32, to: u32, resume: u32) {
+    if !takes_body(mut m, mut g, lang, from, to, resume) { monacula.colors.gen.markdownCodeRange<L>(mut m, mut g, lang, from, to, resume) }
+}
+
+/// False: this is for a translated lexer.
 @inline(never)
-fn takes_body(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32, from: u32, to: u32, resume: u32) -> bool {
+priv fn takes_body(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32, from: u32, to: u32, resume: u32) -> bool {
     let first = resume == 0
     if first { g.body.image.clear() }
-    let (lang, start, n) = (Lang { id: lang }, from.to_u64(), (to - from).to_u64())
+    let (lang, start, n) = (Lang { id: lang }, from.to_u64(), to.saturating_sub(from).to_u64())
     let hand = Hand.of(lang)
-    if g.body.off || !stands_alone(hand) { return false }
+    if g.body.off || !stands_alone(hand) || from >= to || g.markdownDepth >= NESTED { return false }
     if first { monacula.colors.gen.sigReset(mut m, mut g) }
     let behind = std.simd.u8x32.load(m, start + n)
     std.simd.u8x32.store(std.simd.u8x32.splat(0), mut m, start + n)
     g.body.own.hand = hand
     g.body.own.load(lang, g.body.image, first)
-    g.body.own.pen = Pen { kind: last_kind(m, g), ink: ink_of(m[start..start + n]) }
+    g.body.own.pen = Pen { kind: FRONT, ink: ink_of(m[start..start + n]) }
     let out = std.mem.replace(mut g.body.out, [])
     out.clear()
     let _ = g.body.own.run(m[start..start + n + AFTER], std.u64.MAX, mut g.fuel, mut out)
@@ -41,20 +52,16 @@ fn takes_body(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32, from: u32, t
     let at = from
     for t in out {
         let end = at + t.len().to_u32()
-        monacula.colors.gen.emitTok(mut m, mut g, t.kind().id.to_u32(), at, end)
+        let kind = t.kind().id
+        if kind == FRONT { monacula.colors.gen.emitGap(mut m, mut g, at, end) } else { monacula.colors.gen.emitTok(mut m, mut g, kind.to_u32(), at, end) }
         at = end
     }
     g.body.out = move out
     g.body.image.clear()
     g.body.own.save(mut g.body.image)
+    g.markdownBodyRan = 1
+    g.ptr = to
     true
-}
-
-/// The kind of the token in front: blanks at the start of the part belong to it.
-priv fn last_kind(m: [u8], g: monacula.colors.gen.G) -> u8 {
-    let (start, at) = (std.bytes.load_u32_le(m, 6), g.out)
-    while at > start && std.bytes.load_u16_le(m, at.to_u64() - 2) == GAP { at -= 6 }
-    if at > start { m[at.to_u64() - 2] } else { 0 }
 }
 
 /// The body of an open fence has a state to keep.

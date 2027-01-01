@@ -295,8 +295,6 @@ function unstick([name, fix]: [string, (n: Node[]) => Node[] | undefined]) {
   funcs.set(name, body);
 }
 
-const replaceOnce = (s: string, a: string, b: string) => { if (s.split(a).length !== 2) throw Error(`expected one ${a}`); return s.replace(a, b); };
-
 /** Replaced by a function of the same name in runtime.blood: the original grows memory and traps. */
 const REPLACED = ['$ensureCap'];
 
@@ -369,8 +367,10 @@ const open = new Set(['dispatch']);
 for (let before = 0; before !== open.size;) { before = open.size; for (const [n, s] of written) if ([...s.matchAll(/\b(\w+)\(mut m, mut g/g)].some(x => open.has(x[1]))) open.add(name(n)); }
 const openNames = new RegExp(`\\b(${[...open].join('|')})\\(mut m`, 'g');
 for (const p of written) p[1] = p[1].replace(new RegExp(`fn (${[...open].join('|')})\\(mut m`), 'fn $1<L: monacula.colors.Lexer>(mut m').replace(openNames, '$1<L>(mut m');
-const bodies = written.find(([n]) => n === '$markdownCodeRange')!;
-bodies[1] = replaceOnce(bodies[1], '    g.markdownBodyRan = 1\n', `    g.markdownBodyRan = 1\n    if monacula.colors.takes_body(mut m, mut g, lang, from, to, resume) {\n        g.ptr = to\n        return\n    }\n`);
+// The two places where Markdown itself has a part of the body of a fence. Lexers of the add-on keep such a body in their own way.
+let taken = 0;
+for (const p of written) if (/^\$markdown/.test(p[0])) p[1] = p[1].replace(/\bmarkdownCodeRange<L>\(mut m, mut g, lang, /g, m => { taken++; return m.replace('markdownCodeRange', 'monacula.colors.code_range'); });
+if (taken !== 2) throw Error(`${taken} places with the body of a fence, expected 2: has the source changed?`);
 const ours = [...inCore].filter(n => funcs.has(n)).map(name);
 const own = new RegExp(`\\b(${[...ours, 'dispatch', 'copy', 'fill', 'ensureCap', ...[...imports].map(name)].join('|')})(<L>)?\\(mut m`, 'g');
 const g = [...globals].filter(([n]) => usedG.has(n));
