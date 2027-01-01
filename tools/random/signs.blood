@@ -7,7 +7,7 @@ fn Leaf.signs_are_wrong(s: Leaf) -> Option<str> needs { monacula.markdown.Letter
     for x in s.pane.shown(s.c, s.look) {
         if x.k > 0 { continue }
         let Option.Some(p) = s.page.sheet(x.line) else { continue }
-        if p.shape.line.kind.in_cells() || p.draft { continue }
+        if p.shape.line.in_cells() || p.draft { continue }
         let (edges, b, drawn) = (s.edges(x.line), std.bytes.of_str(p.text), Vec.filled<u64>(p.text.len(), 0))
         for w in p.words { for i in w.from..w.to { drawn[i] += 1 } }
         // A style of a sign, and no part that it belongs to: blanks at the end, or the signs of the line itself.
@@ -20,11 +20,14 @@ fn Leaf.signs_are_wrong(s: Leaf) -> Option<str> needs { monacula.markdown.Letter
         }
         let from: u64 = 0
         for z in p.shape.spans { for i in from..z.to { if hidden[i] && z.style & monacula.markdown.MARK == 0 { return .Some("byte $i of line ${x.line} is hidden and no sign: ${p.text}") } }; from = z.to }
+        // Behind a `…`, or left of the window.
+        for w in p.words { if w.role == .Cut { for i in w.from..w.to { drawn[i] = 1; hidden[i] = false } } }
+        if p.shape.line.kind == .Table { for r in s.pane.rows.laid(x.line) { if r.stops[0].x < 0.0 { for i in 0..if p.words.is_empty() { b.len() } else { p.words[0].from } { drawn[i] = 1; hidden[i] = false } } } }
         for i in 0..b.len() {
             // The `#` beside a heading are there for the one who draws.
             let margin = std.slice.any(p.words.view_of()) { w => w.role == .Head && i >= w.from && i < w.to }
             let want: u64 = if hidden[i] && !margin { 0 } else { 1 }
-            if !(b[i] is ' ' | '\t') && drawn[i] != want { return .Some("byte $i of line ${x.line} is drawn ${drawn[i]} times, not $want: ${p.text}") }
+            if !(b[i] is ' ' | '\t') && drawn[i] != want { return .Some("byte $i of line ${x.line} is drawn ${drawn[i]} times, not $want: ${p.text}${spots(s, x.line, p)}") }
         }
         for g in p.gaps { for e in edges { if e >= g.from && e <= g.to { return .Some("a caret at $e beside hidden bytes ${g.from} to ${g.to} of line ${x.line}: ${p.text}") } } }
         for i in 0..b.len() { if hidden[i] && !(std.slice.any(p.gaps.view_of()) { g => i >= g.from && i < g.to }) && p.words.is_empty() { return .Some("byte $i of line ${x.line} has no place") } }
@@ -52,7 +55,7 @@ fn Leaf.walk(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
         let one: Vec<u8> = []
         t.read(monacula.text.Range { from, to: want }, mut one)
         // Blanks over the edge of a row stand at one place.
-        if want > from && one[0] > ' ' && s.face() == was { return .Some("Right from $from to $want cannot be seen") }
+        if want > from && one[0] > ' ' && s.face() == was { return .Some("Right from $from to $want cannot be seen: ${s.chosen_line()}${if s.page.sheet(t.line_of(from)) is .Some(p) { spots(s, t.line_of(from), p) } else { "" }}") }
         if monacula.view.left_of(t, want) != from { continue }
         s.does(.Do { act: .Left, extend: false })
         if s.fill() is .Some(w) { return .Some(w) }
@@ -64,16 +67,18 @@ fn Leaf.walk(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
     .None
 }
 
-/// What one sees of the caret: its row, its place, and the signs in its line.
+/// What one sees of the caret: its row, its place, and the letters and signs in its line.
 priv fn Leaf.face(s: Leaf) -> str {
     let (at, out) = (s.pane.caret_at(s.c, s.look), "")
     out.push("${at.row.line} ${at.row.k} ${at.x}")
+    // In a row without room the letters move.
+    if s.page.sheet(at.row.line) is .Some(p) { if p.tight { for w in p.words { out.push(" ${w.x}") } } }
     if s.page.sheet(at.row.line) is .Some(p) { for g in p.gaps { out.push(" ${g.from}-${g.to}") } }
     out
 }
 
 /// Each line as its kind, and what is around it.
-priv struct Outline { kind: monacula.markdown.Kind, boxes: u64, quotes: u64, item: bool, lazy: bool, indent: u64, letters: str }
+priv struct Outline { kind: monacula.markdown.Kind, boxes: u64, quotes: u64, item: bool, lazy: bool, cells: bool, indent: u64, letters: str }
 
 priv fn Leaf.outline(s: Leaf) -> Vec<Outline> needs { monacula.markdown.Letters } {
     let (out, x): (Vec<Outline>, monacula.markdown.Shape) = ([], monacula.markdown.Shape {})
@@ -84,7 +89,7 @@ priv fn Leaf.outline(s: Leaf) -> Vec<Outline> needs { monacula.markdown.Letters 
         m.book.shape(t, n, std.bytes.of_str(text), false, mut x)
         let (quotes, at, item, lazy) = (0u64, 0u64, false, false)
         for q in x.boxes { if q.quote { quotes += 1 }; at = q.to; lazy = q.from == q.to; item = !q.quote && q.mark.to > 0 }
-        out.push(Outline { kind: x.line.kind, boxes: x.boxes.len(), quotes, item, lazy, indent: blanks_at(text), letters: text[std.num.max(at, std.num.min(x.line.at, text.len()))..text.len()].trim().clone() })
+        out.push(Outline { kind: x.line.kind, boxes: x.boxes.len(), quotes, item, lazy, cells: x.line.in_cells() || x.line.kind == .Table, indent: blanks_at(text), letters: text[std.num.max(at, std.num.min(x.line.at, text.len()))..text.len()].trim().clone() })
     }
     out
 }
@@ -110,7 +115,7 @@ fn Leaf.tab(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown
     s.does(.Do { act: .Indent, extend: false })
     if s.fill() is .Some(w) { return .Some(w) }
     let now = s.outline()
-    if now.len() != was.len() || now[n].boxes == deep || !was[n].item || was[n].kind.in_cells() { return .None }
+    if now.len() != was.len() || now[n].boxes == deep || !was[n].item || was[n].cells { return .None }
     let inside = true
     for i in 0..was.len() {
         if was[i].kind == .Blank && i != n { continue }
@@ -142,7 +147,10 @@ priv fn Leaf.worn(s: Leaf, r: monacula.text.Range, style: u8) -> Option<bool> ne
     t.read(monacula.text.Range { from: l.from, to: l.to }, mut raw)
     if raw != b || !text.is_char_boundary(r.from - l.from) || !text.is_char_boundary(r.to - l.from) { return .None }
     m.book.shape(t, n, b, false, mut x)
-    if x.line.kind.in_cells() { return .None }
+    // The head of a table is bold by itself.
+    if x.line.in_cells() || x.line.kind == .Table && style == monacula.markdown.BOLD && !x.line.goes_on { return .None }
+    // Of more than one cell some can take the signs and others not.
+    if x.line.kind == .Table && text[r.from - l.from..r.to - l.from].contains("|") { return .None }
     let (at, some) = (0u64, false)
     for z in x.spans {
         for i in std.num.max(at, r.from - l.from)..std.num.min(z.to, r.to - l.from) { if !(b[i] is ' ' | '\t' | '\r') && z.style & monacula.markdown.MARK == 0 { some = true; if z.style & style == 0 { return .Some(false) } } }
@@ -233,7 +241,8 @@ fn Leaf.rubs(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
     s.does(.Do { act, extend: false })
     if s.fill() is .Some(w) { return .Some(w) }
     let (gone, from) = (text.len() - s.c.text().len(), s.pane.caret())
-    if gone == 0 { return if at > l.from && at < l.to { .Some("$act at $at did nothing in line $n: $face") } else { .None } }
+    // In a table the caret goes to the next cell.
+    if gone == 0 { return if at > l.from && at < l.to && !s.page.book.in_table(s.c.text(), n) { .Some("$act at $at did nothing in line $n: $face") } else { .None } }
     if s.c.text().len() == 0 || s.c.text().line_of(from) != n || from + gone > l.to { s.does(.Do { act: .Undo, extend: false }); return s.fill() }
     let to = from + gone
     for x in parts {
@@ -249,4 +258,12 @@ fn Leaf.rubs(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
 /// Which ends of the signs of a part are in these bytes: both of the first sign, both of the last one.
 priv fn ends_in(x: monacula.markdown.Piece, from: u64, to: u64) -> (bool, bool, bool, bool) {
     (x.from >= from && x.from < to, x.text_from > from && x.text_from <= to, x.text_to >= from && x.text_to < to, x.to > from && x.to <= to)
+}
+
+priv fn spots(s: Leaf, n: u64, p: monacula.markdown.Sheet) -> str {
+    let out = "\nwords"
+    for w in p.words { out.push(" ${w.from}-${w.to}@${w.x}+${w.w}") }
+    out.push("\nstops")
+    for r in s.pane.rows.laid(n) { for q in r.stops { out.push(" ${q.at}:${q.x}") } }
+    out
 }

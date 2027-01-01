@@ -1,0 +1,170 @@
+/// Text that goes into cells or out of them. A `|` between cells is never taken or made by accident.
+///
+///     typed or pasted     in the text
+///     |                   \|        behind the text of a row without a `|` at its end: |
+///     a line break        <br>      rows of a table: new rows below this one
+namespace monacula.markdown
+
+/// Is the letter at `i` behind a `\` that makes it a letter and no sign?
+priv fn is_escaped(b: [u8], i: u64) -> bool { let n: u64 = 0; while n < i && b[i - 1 - n] == '\\' { n += 1 }; n % 2 == 1 }
+
+/// Does a `\` right before byte `i` belong to what is behind it, up to a `|`? Nothing can come between them.
+priv fn is_bound(b: [u8], i: u64) -> bool { let k = i; while k < b.len && b[k] == '\\' { k += 1 }; k < b.len && b[k] == '|' && is_escaped(b, i) }
+
+/// `r` with the whole of each `\|` that it has a half of. A caret goes before it.
+fn bound(b: [u8], r: monacula.text.Range) -> monacula.text.Range {
+    let from = if is_bound(b, r.from) { r.from - 1 } else { r.from }
+    monacula.text.Range { from, to: if r.from == r.to { from } else if is_bound(b, r.to) { r.to + 1 } else { r.to } }
+}
+
+/// `s` as it stands between the bytes `[from, to)` of a row, and how far into it the caret goes.
+priv fn cleaned(s: [u8], b: [u8], from: u64, to: u64, mut out: Vec<u8>) -> u64 {
+    let (i, end, odd, first) = (0u64, s.len, is_escaped(b, from), out.len())
+    if end > 0 && s[end - 1] == '\n' { end -= if end > 1 && s[end - 2] == '\r' { 2 } else { 1 } }
+    while i < end {
+        let c = s[i]
+        if c == '\n' || c == '\r' { if c == '\n' || i + 1 == end || s[i + 1] != '\n' { out.push_bytes(b"<br>") }; odd = false } else {
+            if c == '|' && !odd { out.push('\\') }
+            out.push(c)
+            odd = c == '\\' && !odd
+        }
+        i += 1
+    }
+    let caret = out.len() - first
+    // The `|` behind it has to stay what it is.
+    let next = to
+    while next < b.len && b[next] == '\\' { next += 1 }
+    if odd && next < b.len && b[next] == '|' { out.push(' ') }
+    caret
+}
+
+/// The parts of a selection between the `|`. One that has only blanks and a `|` means that sign.
+priv fn Seat.parts(s: Seat, from: u64, to: u64) -> Vec<monacula.text.Range> {
+    let (out, some) = (Vec.new<monacula.text.Range>(), false)
+    for c in s.cells {
+        if c.to < from || c.from > to { continue }
+        let (a, z) = (std.num.max(from, c.from), std.num.min(to, c.to))
+        out.push(monacula.text.Range { from: a, to: z })
+        some = some || a < c.end && z > c.at
+    }
+    if (some || out.len() == 1) && from >= s.cells[0].from && to <= s.cells[s.cells.len() - 1].to { out } else { [] }
+}
+
+/// Puts text at all carets, where it has to be written in another way in a cell. None if nothing is special. An empty text deletes what is selected.
+fn Page.writes(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, text: str, pasted: bool) -> Option<monacula.editor.Reply> {
+    let (t, all, b) = (c.text(), pane.carets(), std.bytes.of_str(text))
+    let plain = !(std.slice.any(b.view_of()) { x => x is '|' | '\\' | '\n' | '\r' })
+    // Most letters with many carets.
+    if plain && all.list.len() > 1 && !(std.slice.any(all.list.view_of()) { x => !x.is_empty() }) { return .None }
+    let lines = std.text.lines(text)
+    let (cuts, bytes, now, special): (Vec<monacula.text.Cut>, Vec<u8>, monacula.view.Carets, bool) = ([], [], monacula.view.Carets { main: all.main }, false)
+    let (put, gone) = (0u64, 0u64)
+    for i in 0..all.list.len() {
+        let x = all.list[i].at
+        let own = if pasted && all.list.len() > 1 && lines.len() == all.list.len() { std.bytes.of_str(lines[i]) } else { b.clone() }
+        let (from, parts, caret) = (bytes.len(), Vec.new<monacula.text.Range>(), own.len())
+        if p.book.seat(t, x.from) is .Some(s) {
+            if x.from < x.to && x.to <= s.l.to && !s.line.rule { parts = s.parts(x.from - s.l.from, x.to - s.l.from) }
+            let end = s.cells[s.cells.len() - 1]
+            let opens = own.view_of() == b"|" && x.from == x.to && end.to == s.text.len() && s.at >= end.end && !is_escaped(s.text, s.at)
+            if x.from == x.to && s.inside && !s.line.rule && !opens { parts = [monacula.text.Range { from: s.at, to: s.at }] }
+            if !parts.is_empty() {
+                for r in mut parts { let whole = bound(s.text, r); special = special || whole != r; r = whole }
+                caret = cleaned(own, s.text, parts[0].from, parts[0].to, mut bytes)
+                special = special || parts.len() > 1 || bytes.view_of()[from..bytes.len()] != own.view_of()
+                for r in mut parts { r = monacula.text.Range { from: r.from + s.l.from, to: r.to + s.l.from } }
+            }
+        }
+        if parts.is_empty() { bytes.push_bytes(own); parts.push(x) }
+        for k in 0..parts.len() {
+            if k > 0 { from = bytes.len() }
+            if k == 0 { let at = parts[0].from + put - gone + caret; now.list.push(monacula.view.Caret.of(at, at)) }
+            if parts[k].from == parts[k].to && from == bytes.len() { continue }
+            cuts.push(monacula.text.Cut { at: parts[k], from, to: bytes.len() })
+            put += bytes.len() - from
+            gone += parts[k].to - parts[k].from
+        }
+    }
+    if special { .Some(e.rewrite(mut c, mut pane, look, move cuts, move bytes, now)) } else { .None }
+}
+
+/// Keys that delete beside a `|` step over it. An empty row goes as a whole.
+fn Page.rubs(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act, now: u64) -> Option<monacula.editor.Reply> {
+    let (t, r) = (c.text(), pane.select)
+    if !(std.slice.any(pane.carets().list.view_of()) { x => x.is_empty() }) { return p.writes(mut e, mut c, mut pane, look, "", false) }
+    if pane.count_carets() > 1 { return .None }
+    let s = p.book.seat(t, r.from)?
+    if s.line.rule { return .None }
+    let (all, x) = (p.book.table(t, s.n, s.line), s.cell())
+    if act is .DeleteLeft | .DeleteWordLeft | .DeleteToLineStart {
+        if s.is_behind() { return .Some(p.stands(mut e, mut c, mut pane, look, s.l.from + x.end, now)) }
+        if s.inside && s.at > x.at { return .None }
+        if s.k > 0 { return .Some(p.stands(mut e, mut c, mut pane, look, s.l.from + s.cells[s.k - 1].end, now)) }
+        if s.n == all.from { return if s.at <= s.line.at { .None } else { .Some(p.stands(mut e, mut c, mut pane, look, s.l.from + s.line.at, now)) } }
+        let above = if s.n == all.from + 2 { all.from } else { s.n - 1 }
+        if !s.is_empty() { return .Some(p.to_last(mut e, mut c, mut pane, look, above, now)) }
+        let to = p.book.seat(t, t.line(above).from)?
+        let (at, cut) = (to.l.from + to.cells[to.cells.len() - 1].end, monacula.text.Cut { at: monacula.text.Range { from: t.line(s.n - 1).to, to: s.l.to }, from: 0, to: 0 })
+        return .Some(e.rewrite(mut c, mut pane, look, [cut], [], monacula.view.Carets { list: [monacula.view.Caret.of(at, at)] }))
+    }
+    if s.is_before() { return .Some(p.stands(mut e, mut c, mut pane, look, s.l.from + x.at, now)) }
+    if s.inside && s.at < x.end { return .None }
+    if s.inside && s.k + 1 < s.cells.len() { return .Some(p.stands(mut e, mut c, mut pane, look, s.l.from + s.cells[s.k + 1].at, now)) }
+    let below = std.num.max(s.n + 1, all.from + 2)
+    if below >= all.to { return if s.is_behind() && s.n + 1 == below { .None } else { .Some(monacula.editor.Reply {}) } }
+    let to = p.book.seat(t, t.line(below).from)?
+    .Some(p.stands(mut e, mut c, mut pane, look, to.l.from + to.cells[0].at, now))
+}
+
+/// What a key deletes, without what is not in the cell of its caret. A `\|` goes as one.
+fn Seat.kept(s: Seat, r: monacula.text.Range) -> monacula.text.Range {
+    if s.line.rule || !s.inside { return if s.line.rule { r } else { monacula.text.Range { from: s.at, to: s.at } } }
+    let c = s.cell()
+    let (from, to) = (std.num.max(r.from, std.num.min(c.at, s.at)), std.num.min(r.to, std.num.max(c.end, s.at)))
+    if from >= to { return monacula.text.Range { from, to } }
+    let r = bound(s.text, monacula.text.Range { from, to })
+    // A `\` that would come to stand before the `|` goes too.
+    let next = r.to
+    while next < s.text.len() && s.text[next] == '\\' { next += 1 }
+    if next < s.text.len() && s.text[next] == '|' && is_escaped(s.text, r.from) { r.from -= 1 }
+    r
+}
+
+/// The rows of a table in a text, without its line of `-`. None if a line has no `|` at one of its ends, or for one line with other cells than `columns`: `||` and `|x|` are text.
+priv fn rows_in(text: str, columns: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in std.text.lines(text) { let s = l.trim(); if s.len() < 2 || !s.starts_with("|") || !s.ends_with("|") { return [] }; out.push(s) }
+    if out.len() == 1 && (columns < 2 || cells_of(std.bytes.of_str(out[0]), 0).len() != columns) { return [] }
+    if out.len() > 1 && is_head_of_table(State {}, std.bytes.of_str(out[0]), 0, std.bytes.of_str(out[1])) { let _ = out.remove(1) catch { _ => "" } }
+    out
+}
+
+/// Text from the clipboard, in place of `Editor.paste`. In a cell a `|` comes in as `\|` and a line break as `<br>`, so nothing is lost and the row stays one. Rows of a table become rows below this one.
+/// As after `Editor.paste`, the changes go to `Page.heard`.
+pub fn Page.paste(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, text: str) -> monacula.editor.Reply {
+    if e.read_only || text.is_empty() { return monacula.editor.Reply {} }
+    let t = c.text()
+    if p.rev != t.rev() { return e.paste(mut c, mut pane, look, text) }
+    if pane.count_carets() == 1 && pane.select.from == pane.select.to {
+        if p.book.seat(t, pane.caret()) is .Some(s) {
+            let head = p.book.table(t, s.n, s.line).from
+            let rows = if s.inside { rows_in(text, if p.book.seat(t, t.line(head).from) is .Some(h) { h.cells.len() } else { 0 }) } else { [] }
+            if !rows.is_empty() {
+                let after = t.line(std.num.max(s.n, head + 1)).to
+                let (out, ends) = (Vec.new<u8>(), std.bytes.of_str(monacula.editor.line_break(t) ?? "\n"))
+                for l in rows { out.push_bytes(ends); out.push_bytes(s.start()); out.push_str(l) }
+                let at = after + out.len()
+                let n = out.len()
+                return e.rewrite(mut c, mut pane, look, [monacula.text.Cut { at: monacula.text.Range { from: after, to: after }, from: 0, to: n }], move out, monacula.view.Carets { list: [monacula.view.Caret.of(at, at)] })
+            }
+        }
+    }
+    p.writes(mut e, mut c, mut pane, look, text, true) ?? e.paste(mut c, mut pane, look, text)
+}
+
+/// What is selected goes, in place of `Editor.cut`: the `|` between cells stay.
+pub fn Page.cut(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) -> monacula.editor.Reply {
+    if e.read_only { return monacula.editor.Reply {} }
+    if p.rev == c.text().rev() { if p.writes(mut e, mut c, mut pane, look, "", false) is .Some(r) { return r } }
+    e.cut(mut c, mut pane, look)
+}

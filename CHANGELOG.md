@@ -19,5 +19,6 @@ Not released yet. For Blood 0.0.28.
 - `diff_view.Review` below 600 points has its buttons in a bar below the changes, so they cover no code. With it: undo, and the change before or after.
 - `text.Text.line_start`: the first byte of a line, without its end.
 - On that page signs hide where no caret is, links and checkboxes can be clicked, and keys make text bold, italic or a link: `Type.signs`, `Page.act`, `take_open`, `pointed`, `is_over`, `heading`, `Book.link`, `Book.style`. For it `view` has `Event.Visit`, `Pane.edges`, `letter_at`, `pointer`, `pin_caret`, `drags_words` and `Laid.home`, and `editor` has `Editor.rewrite`, `takes` and `erase`. A `match` over `view.Event` needs a case for `Visit`.
+- Tables on that page stand in columns, and keys go from cell to cell. An app pastes and cuts with `Page.paste` and `Page.cut`, in place of those of `Editor`. `Editor.killed_text` is what `Act.Yank` puts in.
 - The app shows Markdown files as a page: Command and E, settings `markdown`, `page_width`, `page_font`.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

@@ -11,7 +11,7 @@ const LOST: f64 = -2.0
 struct Strip { line: u64, k: u64, top: u64, high: u64, above: u64, below: u64, ends: bool, stops: Vec<monacula.view.Stop> }
 
 /// Lays out a line from nothing, with a new reader for the whole text: no edit can have left something behind.
-struct Model { book: monacula.markdown.Book, words: monacula.markdown.Words, setter: monacula.markdown.Setter = monacula.markdown.Setter {} }
+struct Model { book: monacula.markdown.Book, words: monacula.markdown.Words, setter: monacula.markdown.Setter = monacula.markdown.Setter {}, tables: Vec<Grid> = [] }
 
 fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
     let m = Model { book: monacula.markdown.Book.of(s.c.text()), words: monacula.markdown.Words.new(s.page.kind(), 0) }
@@ -23,6 +23,7 @@ priv fn Model.lay(mut m: Model, s: Leaf, n: u64, text: str, draft: bool) -> Vec<
     let sheet = monacula.markdown.Sheet { line: n, text: text.clone(), draft }
     if s.pane.rows.laid(n).len > 0 { sheet.edges = s.edges(n) }
     m.book.shape(s.c.text(), n, std.bytes.of_str(text), draft, mut sheet.shape)
+    if sheet.shape.line.kind == .Table && !sheet.shape.line.raw { sheet.columns = m.columns(s, n); sheet.caret = s.caret_in(n, sheet.edges) }
     m.setter.lay(s.page.kind(), mut sheet, s.pane.room(s.c, s.look), s.pane.gutter(s.c, s.look), mut m.words)
 }
 
@@ -94,7 +95,7 @@ priv fn nearest_stop(r: Strip, x: f64, past: bool) -> u64 {
 priv fn away(s: monacula.view.Stop, x: f64) -> f64 { let d = s.x.to_f64() - x; if d < 0.0 { 0.0 - d } else { d } }
 
 /// The row and the stop of a byte.
-priv fn Leaf.find(s: Leaf, all: Vec<Strip>, at: u64) -> Option<(u64, u64)> {
+fn Leaf.find(s: Leaf, all: Vec<Strip>, at: u64) -> Option<(u64, u64)> {
     let t = s.c.text()
     let n = t.line_of(at)
     let found: Option<(u64, u64)> = .None
@@ -106,10 +107,9 @@ priv fn Leaf.find(s: Leaf, all: Vec<Strip>, at: u64) -> Option<(u64, u64)> {
 }
 
 /// Where Up and Down go: row by row, as long as the nearest letter there is not on the right side of the caret.
-priv fn Leaf.after(s: Leaf, all: Vec<Strip>, up: bool, page: bool) -> Option<u64> {
-    let at = s.pane.caret()
+fn Leaf.after(s: Leaf, all: Vec<Strip>, at: u64, goal: f64, up: bool, page: bool) -> Option<u64> {
     let .Some((i, k)) = s.find(all, at) else { return .None }
-    let x = if s.goal < 0.0 { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { s.goal }
+    let x = if goal < 0.0 { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { goal }
     let by = if page { std.num.max(whole_rows(s), 2 * s.look.high()) - s.look.high() } else { 1 }
     let to = i
     if up { let y = all[i].top.saturating_sub(by); while to > 0 && all[to].top > y { to -= 1 } } else { let y = all[i].top + std.num.max(by, all[i].high); while to + 1 < all.len() && all[to].top + all[to].high <= y { to += 1 } }
@@ -139,7 +139,7 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     for step in 0..20 + next(mut seed, 100) {
         steps += 1
         s.now += 400_000_000
-        let what = next(mut seed, 15)
+        let what = next(mut seed, 18)
         let wrong = s.turn(what, mut e, mut seed)
         if wrong is .None { wrong = s.is_wrong(mut seed) }
         if wrong is .None { wrong = s.signs_are_wrong() }
@@ -169,6 +169,7 @@ priv fn page_text(mut seed: u64, lines: u64) -> Vec<u8> {
     let b: Vec<u8> = []
     if one_in(mut seed, 8) { b.push_str("---\na: b\n---\n") }
     if one_in(mut seed, 4) { let quote = one_in(mut seed, 4); for _ in 0..lines { if quote { b.push_str("> ") }; b.push_str(ITEMS[next(mut seed, ITEMS.len)]); b.push('\n') }; return b }
+    if one_in(mut seed, 3) { return table_text(mut seed, lines) }
     for _ in 0..lines {
         b.push_str(OPENERS[next(mut seed, OPENERS.len)])
         b.push_bytes(bits(mut seed, next(mut seed, if one_in(mut seed, 5) { 80 } else { 9 }), true))
@@ -184,18 +185,18 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
     match what {
         0 | 1 | 2 | 3 => {
             let alone = s.pane.count_carets() == 1 && s.pane.select.from == s.pane.select.to && s.pane.draft is .None
-            let moves = act is .Up | .Down | .PageUp | .PageDown
-            let want: Option<u64> = if alone && s.goal != LOST && act is .Up | .Down | .PageUp | .PageDown { s.after(all, act is .Up | .PageUp, act is .PageUp | .PageDown) } else if alone && act is .LineStart | .LineEnd { s.end_of_row(all, act is .LineEnd) } else { .None }
+            let (moves, extend) = (act is .Up | .Down | .PageUp | .PageDown, one_in(mut seed, 4))
+            let want: Option<u64> = if alone && s.goal != LOST && act is .Up | .Down | .PageUp | .PageDown { s.goes(all, act, extend) } else if alone && act is .LineStart | .LineEnd { let a = s.end_of_cell(act is .LineEnd); if !extend && a is .Some(_) { a } else { s.end_of_row(all, act is .LineEnd) } } else { .None }
             let x = if s.goal >= 0.0 || s.goal == LOST { s.goal } else if s.find(all, s.pane.caret()) is .Some((i, k)) { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { LOST }
             s.last = "$act"
-            s.does(.Do { act, extend: one_in(mut seed, 4) })
+            s.does(.Do { act, extend })
             s.goal = if !moves { -1.0 } else if alone { x } else { LOST }
             if s.fill() is .Some(w) { return .Some(w) }
             if want is .Some(at) { if s.pane.caret() != at { return .Some("$act went to byte ${s.pane.caret()}, not $at, goal $x: ${s.line_text(s.c.text().line_of(at))}") } }
             return s.caret_hides()
         }
         4 => {
-            let text: str = ["x", " ", "word ", "# ", "`", "\u{65e5}", "*", "**", "- ", "> ", "[", "]"][next(mut seed, 12)].clone()
+            let text: str = ["x", " ", "word ", "# ", "`", "\u{65e5}", "*", "**", "- ", "> ", "[", "]", "|", "\\"][next(mut seed, 14)].clone()
             s.does(.Type(text))
             if s.fill() is .Some(w) { return .Some(w) }
             return s.caret_hides()
@@ -232,7 +233,7 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             if s.page.kind().signs != signs { return .None }
             let first = s.pane.shown(s.c, s.look)[0]
             let l = s.c.text().line(first.line)
-            return if s.at_end() || was_free || s.pane.draft is .Some(_) || l.from + first.slot.from.at <= at && (first.ends || at < l.from + first.slot.to) { .None } else { .Some("byte $at is not at the top edge any more, but ${l.from + first.slot.from.at} to ${first.slot.to} at ${first.y}, ${first.high} high") }
+            return if s.at_end() || was_free || s.pane.draft is .Some(_) || l.from + first.slot.from.at <= at && (first.ends || at < l.from + first.slot.to) { .None } else { .Some("byte $at is not at the top edge any more, but ${l.from + first.slot.from.at} to ${first.slot.to} at ${first.y}, ${first.high} high ${s.c.text().line_of(at)} ${first.line} caret ${s.c.text().line_of(s.pane.caret())} ${s.caret_y()} size ${s.pane.size.h} ${s.line_text(s.c.text().line_of(at))}") }
         }
         8 => {
             let (x, y) = (next(mut seed, 400).to_f32(), next(mut seed, 300).to_f32())
@@ -256,6 +257,8 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
         12 => return s.style(mut seed)
         13 => return s.tab(mut seed)
         14 => return s.rubs(mut seed)
+        15 | 16 => return s.cells(mut seed)
+        17 => return s.cell_parts(mut seed)
         10 => { let text: str = ["", "n", "ni hao ", "\u{65e5}\u{672c}"][next(mut seed, 4)].clone(); s.does(.Compose { text, caret: 0 }); return s.fill() }
         _ => {
             let t = s.c.text()
@@ -350,7 +353,7 @@ priv fn Leaf.caret_hides(s: Leaf) -> Option<str> needs { monacula.markdown.Lette
 }
 
 /// Rows on screen, a click, and the place of the caret.
-priv fn Leaf.is_wrong(s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+fn Leaf.is_wrong(s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
     let (all, shown, t) = (s.strips(), s.pane.shown(s.c, s.look), s.c.text())
     let sum: u64 = 0
     for r in all { sum += r.high }

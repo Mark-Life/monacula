@@ -1,0 +1,123 @@
+/// The columns of the tables on screen. Each keeps how wide the cells of all its rows are, so a key measures its own row, and looks through numbers for the longest one.
+namespace monacula.markdown
+
+/// `at`: its lines. `rows`: the widths of their cells; empty: to be measured. `stale`: something in it was read again.
+struct Table { at: monacula.text.Range, rows: Vec<Vec<f32>> = [], columns: Columns = Columns {}, raw: bool = false, stale: bool = true }
+
+/// The table with this line.
+fn Page.table_at(p: Page, line: u64) -> Option<view Table> from { p } {
+    let k = std.slice.partition_point(p.tables.view_of()) { x => x.at.to <= line }
+    if k < p.tables.len() && p.tables[k].at.from <= line { .Some(p.tables[k]) } else { .None }
+}
+
+/// The tables move along with a change of the text. Its lines are measured again.
+@overflow(wrap)
+fn Page.move_tables(mut p: Page, x: monacula.text.Change) {
+    let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
+    p.tables.retain() { y => y.at.from < x.line || y.at.to > end || by == 0 }
+    for y in mut p.tables {
+        if y.at.from >= end { y.at = monacula.text.Range { from: y.at.from + by, to: y.at.to + by }; continue }
+        if y.at.to <= x.line { continue }
+        y.stale = true
+        // Rows without their head: `freshen` lays them out again, and they can have got another one.
+        if y.at.from >= x.line && by != 0 { y.at = monacula.text.Range { from: end + by, to: y.at.to + by }; y.rows.clear(); continue }
+        if y.raw || y.rows.is_empty() { y.at.to = std.num.max(y.at.to + by, y.at.from + 1); continue }
+        let (from, to) = (std.num.max(x.line, y.at.from) - y.at.from, std.num.min(end, y.at.to) - y.at.from)
+        if by == 0 { for k in from..std.num.min(to, y.rows.len()) { y.rows[k].clear() }; continue }
+        let rows = std.mem.take(mut y.rows)
+        let out: Vec<Vec<f32>> = Vec.with_capacity(rows.len() + x.new_lines)
+        let k: u64 = 0
+        for r in move rows {
+            if k == from { for _ in 0..x.new_lines { out.push([]) } }
+            if k < from || k >= to { out.push(move r) }
+            k += 1
+        }
+        y.rows = move out
+        y.at.to = y.at.from + y.rows.len()
+    }
+}
+
+/// Lines were read again. Gives the first line that can have another height by that: a table that gets too large changes as a whole.
+fn Page.reread(mut p: Page, t: monacula.text.Text, r: monacula.text.Range) -> u64 {
+    for y in mut p.tables {
+        if y.at.from > r.to || y.at.to < r.from { continue }
+        y.stale = true
+        if y.rows.is_empty() { continue }
+        for n in std.num.max(r.from, y.at.from)..std.num.min(r.to, y.at.to) { y.rows[n - y.at.from].clear() }
+    }
+    if p.book.state(r.from).leaf() != TABLE { return r.from }
+    std.num.min(p.book.table(t, r.from, Line { goes_on: true, rule: p.book.state(r.from).more() == 1 }).from, r.from)
+}
+
+/// Brings the columns of all tables in line with the text, and lays out again those that have changed.
+fn Page.even_tables(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) needs { Letters } {
+    let k: u64 = 0
+    while k < p.tables.len() { if !p.tables[k].stale || p.freshen(k, c, mut pane, look) { k += 1 } }
+}
+
+/// The table of a line that is to be laid out.
+fn Page.table_for(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, line: u64) needs { Letters } {
+    let t = c.text()
+    if !p.book.in_table(t, line) || p.table_at(line) is .Some(_) { return }
+    let boxes: Vec<Box> = []
+    let next: Vec<u8> = if line + 1 < t.lines() { bytes_of(t, line + 1) } else { [] }
+    let l = read(p.book.state(line), bytes_of(t, line), next, mut boxes).0
+    if l.kind != .Table { return }
+    let at = p.book.table(t, line, l)
+    let k = std.slice.partition_point(p.tables.view_of()) { x => x.at.from < at.from }
+    // An old one can have lost its last rows to this one.
+    if k < p.tables.len() && p.tables[k].at.from == at.from { p.tables[k].stale = true } else { p.tables.insert(k, Table { at: monacula.text.Range { from: at.from, to: at.from } }) catch { _ => return } }
+    let _ = p.freshen(k, c, mut pane, look)
+}
+
+/// False if it is no table any more.
+priv fn Page.freshen(mut p: Page, k: u64, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) -> bool needs { Letters } {
+    let (t, head, last) = (c.text(), p.tables[k].at.from, p.tables[k].at.to)
+    let at = monacula.text.Range {}
+    loop {
+        let ends = head + 1 < t.lines() && p.book.state(head + 1).leaf() == TABLE && p.book.state(head + 1).more() == 1
+        at = p.book.table(t, head, Line {})
+        // Read to its end first, so that its columns do not change while the rest is read.
+        if p.book.unread() is .Some(n) { if n >= head && n <= at.to && at.to - head <= MOST_ROWS + 2 { let _ = p.read(c, mut pane, look, STEP); continue } }
+        if !ends { let _ = p.tables.try_remove(k); pane.lay_again(c, look, monacula.text.Range { from: head, to: std.num.max(last, head) }); return false }
+        break
+    }
+    // Rows that are not in it any more can belong to another one.
+    if last > at.to { pane.lay_again(c, look, monacula.text.Range { from: at.to, to: last }) }
+    let x = std.mem.replace(mut p.tables[k], Table { at })
+    let (was, raw) = (std.mem.take(mut x.columns), is_large(t, at))
+    x.rows.truncate(at.to - at.from)
+    while x.rows.len() < at.to - at.from { x.rows.push([]) }
+    if raw { x.rows.clear() } else { p.measure(t, at.from, mut x) }
+    x.at = at
+    x.stale = false
+    // Of a new one no row is laid out yet, and the place of the page must not hang on it.
+    if (!was.wide.is_empty() || x.raw) && (was != x.columns || raw != x.raw) {
+        if raw != x.raw { p.counted = std.num.min(p.counted, at.from) }
+        pane.lay_again(c, look, at)
+    }
+    x.raw = raw
+    p.tables[k] = move x
+    true
+}
+
+/// Measures the rows that are not, and finds the longest cell of each column.
+priv fn Page.measure(mut p: Page, t: monacula.text.Text, head: u64, mut x: Table) needs { Letters } {
+    for i in 0..x.rows.len() {
+        if !x.rows[i].is_empty() || i == 1 { continue }
+        let text = monacula.view.lossy(bytes_of(t, head + i))
+        p.book.shape(t, head + i, std.bytes.of_str(text), false, mut p.shape)
+        x.rows[i] = p.setter.widths(p.t, std.bytes.of_str(text), p.shape, mut p.w)
+    }
+    x.columns = columns_of(x.rows, bytes_of(t, head + 1), p.book.start_of_line(t, head + 1))
+}
+
+/// `rule`: the line of `-`, whose cells start at `from`.
+fn columns_of(rows: [Vec<f32>], rule: [u8], from: u64) -> Columns {
+    let wide: Vec<f32> = []
+    for r in rows { for k in 0..r.len() { if k == wide.len() { wide.push(r[k]) } else if r[k] > wide[k] { wide[k] = r[k] } } }
+    Columns { wide: move wide, sides: sides_of(rule, cells_of(rule, from)) }
+}
+
+/// Where the text of a line starts, behind quotes, items and blanks.
+fn Book.start_of_line(mut b: Book, t: monacula.text.Text, n: u64) -> u64 { read(b.state(n), bytes_of(t, n), [], mut b.boxes).0.at }

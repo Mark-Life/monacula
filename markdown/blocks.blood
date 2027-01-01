@@ -14,6 +14,7 @@ pub struct Box { pub quote: bool, pub from: u64, pub to: u64, pub mark: monacula
 
 /// `level`: of a heading. `at`, `end`: the text behind all signs, and before those that close a heading.
 /// `goes_on`: belongs to the block of the line before: a paragraph, a table, HTML, or what a fence has opened. `task`: where `[ ]` or `[x]` stands.
+/// Of a table: `rule` is the line of `-` below its head, and `raw` says that it is too large for columns.
 @derive(Copy, Eq)
 pub struct Line {
     pub kind: Kind = .Blank
@@ -22,6 +23,8 @@ pub struct Line {
     pub end: u64 = 0
     pub goes_on: bool = false
     pub task: monacula.text.Range = monacula.text.Range {}
+    pub rule: bool = false
+    pub raw: bool = false
 }
 
 /// A place in a line. A tab can be used up in part: then `col` is in the middle of it.
@@ -93,7 +96,7 @@ pub fn read(s: State, b: [u8], next: [u8], mut boxes: Vec<Box>) -> (Line, State)
         return (Line { kind: .Html, at: c.at, end: b.len, goes_on: true }, if html_ends(s.more(), b, c.at) { now } else { s })
     }
     // The line below the head of a table was looked at before.
-    if whole && leaf == TABLE && s.more() == 1 { return (Line { kind: .Table, at, end: b.len, goes_on: true }, now.with(TABLE, 2)) }
+    if whole && leaf == TABLE && s.more() == 1 { return (Line { kind: .Table, at, end: b.len, goes_on: true, rule: true }, now.with(TABLE, 2)) }
     // No box was opened in this line yet: it can still belong to the paragraph before it.
     let same = true
     let task = monacula.text.Range {}
@@ -144,8 +147,9 @@ pub fn read(s: State, b: [u8], next: [u8], mut boxes: Vec<Box>) -> (Line, State)
         now = s
         text.goes_on = leaf == TEXT && s.more() < MOST_LINES
     }
-    if whole && same && leaf == TABLE { return (Line { kind: .Table, goes_on: true, ..text }, now.with(TABLE, 2)) }
-    if (whole || !open || !same) && is_head_of_table(now, b, at, next) { return (Line { kind: .Table, goes_on: false, ..text }, now.with(TABLE, 1)) }
+    let row = Line { kind: .Table, at, end: b.len }
+    if whole && same && leaf == TABLE { return (Line { goes_on: true, ..row }, now.with(TABLE, 2)) }
+    if (whole || !open || !same) && is_head_of_table(now, b, at, next) { return (row, now.with(TABLE, 1)) }
     if !(leaf == TEXT && same) && definition(b, at) is .Some(_) { return (Line { kind: .Define, ..text }, now.with(DEFINED, 0)) }
     (text, now.with(TEXT, if text.goes_on { s.more() + 1 } else { 1 }))
 }
@@ -207,7 +211,7 @@ priv fn task_at(b: [u8], from: u64) -> monacula.text.Range {
 }
 
 /// The line below has only `-`, `:` and `|`, and as many cells. `now`: the boxes that it must go on with.
-priv fn is_head_of_table(now: State, b: [u8], at: u64, next: [u8]) -> bool {
+fn is_head_of_table(now: State, b: [u8], at: u64, next: [u8]) -> bool {
     let plain = true
     for x in next { if !(is_blank(x) || x == '-' || x == ':' || x == '|' || x == '>') { plain = false; break } }
     if !plain || std.bytes.find_byte(next, 0, next.len, '-') == next.len { return false }
@@ -215,26 +219,33 @@ priv fn is_head_of_table(now: State, b: [u8], at: u64, next: [u8]) -> bool {
     let (k, c) = enter(now, next, mut boxes)
     let (columns, from) = c.blanks(next)
     if k != now.depth() || columns > 3 || from >= next.len { return false }
-    let n = cells(next, from, true)
-    n > 0 && n == cells(b, at, false) && std.bytes.find_byte(b, at, b.len, '|') < b.len
+    let under = cells_of(next, from)
+    !(std.slice.any(under.view_of()) { c => !is_under(next[c.at..c.end]) }) && under.len() == cells_of(b, at).len() && std.bytes.find_byte(b, at, b.len, '|') < b.len
 }
 
-/// The cells of a row. `under`: of the line below the head, 0 if it is none.
-priv fn cells(b: [u8], from: u64, under: bool) -> u64 {
-    let end = b.len
-    while end > from && is_blank(b[end - 1]) { end -= 1 }
-    let i = if from < end && b[from] == '|' { from + 1 } else { from }
-    if end > i && b[end - 1] == '|' && (end < 2 || b[end - 2] != '\\') { end -= 1 }
-    let (n, first) = (1u64, i)
+/// A cell of a row: its text `at..end`, and all bytes between the two `|`, or up to an end of the line.
+@derive(Copy, Eq)
+pub struct Cell { pub from: u64, pub at: u64, pub end: u64, pub to: u64 }
+
+/// The cells of a row that starts at `from`, one at least. `\|` is a letter. An empty one has its text behind its first blank.
+fn cells_of(b: [u8], from: u64) -> Vec<Cell> {
+    let i = if from < b.len && b[from] == '|' { from + 1 } else { from }
+    let (first, out) = (i, Vec.new<Cell>())
     loop {
-        if i >= end || b[i] == '|' {
-            if under && !is_under(b[first..std.num.min(i, end)]) { return 0 }
-            if i >= end { return n }
-            n += 1
-            first = i + 1
-        } else if b[i] == '\\' { i += 1 }
+        if i < b.len && b[i] != '|' { i += if b[i] == '\\' { 2 } else { 1 }; continue }
+        let to = std.num.min(i, b.len)
+        let at = past_blanks(b[0..to], first)
+        // Behind the last `|` there is no cell.
+        if at == to && to == b.len && !out.is_empty() { return out }
+        let end = to
+        while end > at && is_blank(b[end - 1]) { end -= 1 }
+        if at == end { at = std.num.min(first + 1, to); end = at }
+        out.push(Cell { from: first, at, end, to })
+        if to == b.len { return out }
         i += 1
+        first = i
     }
+    out
 }
 
 priv fn is_under(cell: [u8]) -> bool {

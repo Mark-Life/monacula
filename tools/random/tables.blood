@@ -1,0 +1,250 @@
+/// Tables of a page: a model of how wide their columns are, and random work in their cells.
+namespace monacula.random
+
+/// The columns of the table that starts at a line.
+struct Grid { head: u64, columns: monacula.markdown.Columns }
+
+/// Measured from all rows of the table, each time anew.
+fn Model.columns(mut m: Model, s: Leaf, n: u64) -> monacula.markdown.Columns needs { monacula.markdown.Letters } {
+    let (t, x) = (s.c.text(), monacula.markdown.Shape {})
+    let head = n
+    while head > 0 { m.book.shape(t, head, bytes_in(t, head), false, mut x); if !x.line.goes_on { break }; head -= 1 }
+    for g in m.tables { if g.head == head { return monacula.markdown.Columns { wide: g.columns.wide.clone(), sides: g.columns.sides.clone() } } }
+    let (rows, k): (Vec<Vec<f32>>, u64) = ([], head)
+    while k < t.lines() {
+        let text = monacula.view.lossy(bytes_in(t, k))
+        m.book.shape(t, k, std.bytes.of_str(text), false, mut x)
+        if x.line.kind != .Table || k > head && !x.line.goes_on { break }
+        rows.push(m.setter.widths(s.page.kind(), std.bytes.of_str(text), x, mut m.words))
+        k += 1
+    }
+    // Only text that is being composed makes it a table.
+    if rows.is_empty() { return monacula.markdown.Columns {} }
+    let rule = bytes_in(t, head + 1)
+    let out = monacula.markdown.columns_of(rows, rule, m.book.start_of_line(t, head + 1))
+    m.tables.push(Grid { head, columns: monacula.markdown.Columns { wide: out.wide.clone(), sides: out.sides.clone() } })
+    out
+}
+
+priv fn bytes_in(t: monacula.text.Text, n: u64) -> Vec<u8> { let (b, l) = (Vec.new<u8>(), t.line(n)); t.read(monacula.text.Range { from: l.from, to: l.to }, mut b); b }
+
+/// The caret of the screen in a line.
+fn Leaf.caret_in(s: Leaf, n: u64, edges: Vec<u64>) -> Option<u64> {
+    let (t, at) = (s.c.text(), s.pane.caret())
+    if edges.is_empty() { return .None }
+    if s.pane.composed(t) is .Some(_) { return .Some(edges[edges.len() - 1]) }
+    if t.line_of(at) == n { .Some(std.num.min(at, t.line(n).to) - t.line(n).from) } else { .None }
+}
+
+priv struct CellRow { cells: Vec<monacula.markdown.Cell>, rule: bool, from: u64 }
+
+/// The row of a table at a byte, by a reader for the whole text. None for other lines and tables that are too large.
+priv fn Leaf.row_at(s: Leaf, mut m: Model, n: u64) -> Option<CellRow> {
+    let (t, x) = (s.c.text(), monacula.markdown.Shape {})
+    m.book.shape(t, n, bytes_in(t, n), false, mut x)
+    if x.line.kind != .Table || x.line.raw { .None } else { .Some(CellRow { cells: x.cells.clone(), rule: x.line.rule, from: t.line(n).from }) }
+}
+
+/// Where Up, Down and the keys for a page go: Up and Down without Shift never stand in the line of `-`, nor beside the text of a cell.
+fn Leaf.goes(s: Leaf, all: Vec<Strip>, act: monacula.view.Act, extend: bool) -> Option<u64> needs { monacula.markdown.Letters } {
+    let (m, up, at) = (Model.of(s), act is .Up | .PageUp, s.pane.caret())
+    let x = if s.goal >= 0.0 { s.goal } else if s.find(all, at) is .Some((i, k)) { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { return .None }
+    let to = s.after(all, at, x, up, act is .PageUp | .PageDown)?
+    if extend || act is .PageUp | .PageDown { return .Some(to) }
+    if s.row_at(mut m, s.c.text().line_of(to)) is .Some(r) { if r.rule { to = s.after(all, to, x, up, false)? } }
+    let .Some(r) = s.row_at(mut m, s.c.text().line_of(to)) else { return .Some(to) }
+    if r.rule { return .Some(to) }
+    for c in r.cells { if to >= r.from + c.from && to <= r.from + c.to { return .Some(std.num.clamp(to, r.from + c.at, r.from + c.end)) } }
+    .Some(to)
+}
+
+/// Home and End go to the end of the text in the cell first.
+fn Leaf.end_of_cell(s: Leaf, end: bool) -> Option<u64> needs { monacula.markdown.Letters } {
+    let (m, at) = (Model.of(s), s.pane.caret())
+    let r = s.row_at(mut m, s.c.text().line_of(at))?
+    for c in r.cells {
+        if at < r.from + c.from || at > r.from + c.to { continue }
+        let to = r.from + if end { c.end } else { c.at }
+        return if to != at && (to > at) == end { .Some(to) } else { .None }
+    }
+    .None
+}
+
+priv const CELLS: [str; 24] = ["a", "", "", "word", "two words", "**bold**", "`x \\| y`", "a \\| b", "[a](b.md)", "\u{65e5}\u{672c}", "\u{1f468}\u{200d}\u{1f469}", "\u{5e9}\u{5dc}\u{5d5}\u{5dd} a", "1", "1,200", "*i", "**", "`", "\\", "<br>", "a cell with many more words in it than the others have", "~~no~~ `c`", "![p](q.png)", "\t", "e\u{301}"]
+
+priv const RULES: [str; 9] = ["---", ":--", "--:", ":-:", "-", " --- ", " :---: ", " ---: ", "-------------------------------"]
+
+priv fn row_text(mut seed: u64, rule: bool, count: u64, mut b: Vec<u8>) {
+    let (open, close, wide) = (!one_in(mut seed, 6), !one_in(mut seed, 6), !one_in(mut seed, 4))
+    if open { b.push('|') }
+    for k in 0..count {
+        if k > 0 { b.push('|') }
+        let s = if rule { RULES[next(mut seed, RULES.len)] } else { CELLS[next(mut seed, CELLS.len)] }
+        if wide { b.push(' ') }
+        b.push_str(s)
+        if wide { b.push(' ') }
+    }
+    if close || count == 1 { b.push('|') }
+    if one_in(mut seed, 10) { b.push_str("  ") }
+}
+
+/// Some tables, whole and broken ones, in quotes and lists too.
+fn table_text(mut seed: u64, lines: u64) -> Vec<u8> {
+    let (b, n) = (Vec.new<u8>(), 0u64)
+    while n < lines {
+        let (first, more) = [("", ""), ("", ""), ("", ""), ("> ", "> "), ("- ", "  "), ("> 1. ", ">    "), ("  ", " "), ("text\n", "")][next(mut seed, 8)]
+        let (count, rows) = (1 + next(mut seed, 4), 1 + next(mut seed, 8))
+        for i in 0..rows + 1 {
+            b.push_str(if i == 0 { first } else { more })
+            row_text(mut seed, i == 1, if one_in(mut seed, 5) { 1 + next(mut seed, 5) } else { count }, mut b)
+            b.push('\n')
+        }
+        if !one_in(mut seed, 4) { b.push('\n') }
+        n += rows + 2
+    }
+    if one_in(mut seed, 4) { std.bytes.of_str(std.text.from_utf8_lossy(b).replace("\n", "\r\n")) } else { b }
+}
+
+/// The count of cells in each row of the table around a line, and the first line of it.
+priv fn Leaf.counts(s: Leaf, n: u64) -> (u64, Vec<u64>) needs { monacula.markdown.Letters } {
+    let (m, t, x) = (Model.of(s), s.c.text(), monacula.markdown.Shape {})
+    m.book.shape(t, n, bytes_in(t, n), false, mut x)
+    let (at, out) = (m.book.table(t, n, x.line), Vec.new<u64>())
+    for k in at.from..at.to { m.book.shape(t, k, bytes_in(t, k), false, mut x); out.push(x.cells.len()) }
+    (at.from, out)
+}
+
+/// What was put in, as it was before it got into a cell.
+priv fn plain(s: str) -> str { s.replace("<br>", "\n").replace("\\|", "|") }
+
+/// One key, a paste or a letter in a cell. No row gets other cells by that but where the key says so, nothing is lost, and one Undo brings all back.
+fn Leaf.cells(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    if !s.pane.rows.folds.is_empty() { return .None }
+    s.pane.drop_draft(s.c, s.look)
+    let (count, m, lines) = (s.c.text().lines(), Model.of(s), Vec.new<u64>())
+    for n in 0..count { if s.row_at(mut m, n) is .Some(r) { if !r.rule { lines.push(n) } } }
+    if lines.is_empty() { return s.fill() }
+    let n = lines[next(mut seed, lines.len())]
+    let Option.Some(r) = s.row_at(mut m, n) else { return .None }
+    let k = next(mut seed, r.cells.len())
+    let (c, len) = (r.cells[k], s_len(s.c.text(), n))
+    let at = r.from + c.from + next(mut seed, c.to - c.from + 1)
+    s.pane.go(at, at)
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (was, text, face, what) = (s.counts(n), monacula.view.whole_text(s.c), s.chosen_line(), next(mut seed, 10))
+    // A step of undo of its own.
+    s.now += 2_000_000_000
+    let putting: str = match what { 0 | 1 => "|", 2 => "a|b\\", 3 => "x\ny|\r\nz\n", 4 => "| n | m |\n| o |\n", _ => "" }
+    let wide = was.1[0]
+    let (look, rows) = (s.look, was.1.clone())
+    s.last = "what $what at $at, cell $k of $face"
+    match what {
+        0 => s.does(.Type("|".clone()))
+        1 | 2 | 3 | 4 => { let r = s.page.paste(mut s.editor, mut s.c, mut s.pane, look, putting); s.goal = LOST; s.page.heard(s.c, mut s.pane, look, r.changes) }
+        5 => s.does(.Do { act: .Indent, extend: false })
+        6 => s.does(.Do { act: .OutdentLines, extend: false })
+        7 => s.does(.Do { act: .Enter, extend: false })
+        _ => s.does(.Do { act: [monacula.view.Act.DeleteLeft, .DeleteRight, .DeleteWordLeft, .DeleteWordRight, .DeleteToLineStart, .DeleteToLineEnd, .Kill][next(mut seed, 7)], extend: false })
+    }
+    if s.fill() is .Some(w) { return .Some(w) }
+    let now = monacula.view.whole_text(s.c)
+    if now == text { return if what < 5 { .Some("nothing was put in") } else { .None } }
+    if s.is_wrong(mut seed) is .Some(w) { return .Some(w) }
+    let more = now.len() > text.len()
+    let by = if more { now.len() - text.len() } else { text.len() - now.len() }
+    // What was there before is there still.
+    let empty = !(std.slice.any(r.cells.view_of()) { z => z.at < z.end })
+    if what < 8 && !more && !(what == 7 && empty) { return .Some("text is lost in row $n: $face") }
+    let i = n - was.0
+    let opens = what == 0 && c.to == len && at >= r.from + c.end
+    // Not in a text with broken letters.
+    if what < 4 && !opens && s.is_whole(now) {
+        let from: u64 = 0
+        while from < text.len() && now.byte(from) == text.byte(from) { from += 1 }
+        while !now.is_char_boundary(from) || !now.is_char_boundary(from + by) { from -= 1 }
+        let seen = false
+        // The same bytes before and behind it leave more than one place for it.
+        for a in from.saturating_sub(6)..from + 1 { if now.is_char_boundary(a) && now.is_char_boundary(a + by) && now[0..a] == text[0..a] && now[a + by..now.len()] == text[a..text.len()] { let p = plain(now[a..a + by].clone()); seen = seen || p == putting || p == "x\ny|\nz" || p == "$putting " } }
+        if !seen { return .Some("$putting came into row $n as another text: $face now ${s.chosen_line()}") }
+    }
+    // Without a `|` at its start a row can become an item or a quote.
+    let first = r.from + r.cells[0].from
+    if !opens && first > 0 && text.byte(first - 1) == '|' {
+        let after = s.counts(s.c.text().line_of(s.pane.caret())).1
+        let line = s.c.text().line_of(s.pane.caret())
+        let less = now.len() < text.len() && s.c.text().lines() < count
+        if what < 4 || what >= 8 && !less && c.to < len { if s.counts(n).1 != rows { return .Some("other cells in row $i of the table: $face now ${s.chosen_line()}") } }
+        if what == 5 || what == 7 && s.c.text().lines() > count && after.len() > rows.len() {
+            let want = if after.len() > rows.len() { wide } else { std.num.max(rows[i], k + 2) }
+            if after[line - s.counts(line).0] < std.num.min(want, k + 1) { return .Some("a row with ${after[line - s.counts(line).0]} cells, not $want: $face now ${s.chosen_line()}") }
+        }
+        if what == 4 && after.len() != rows.len() + 2 { return .Some("${after.len()} rows, not 2 more than ${rows.len()}: $face") }
+    }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text { return .Some("Undo gives another text") }
+    if s.pane.caret() != at { return .Some("Undo leaves the caret at ${s.pane.caret()}, not at $at") }
+    .None
+}
+
+/// One of the ways in which text comes in or goes.
+priv fn Leaf.puts(mut s: Leaf, what: u64, put: str) -> Option<str> needs { monacula.markdown.Letters } {
+    let look = s.look
+    if what == 5 {
+        s.does(.Compose { text: "ni", caret: 2 })
+        if s.fill() is .Some(w) { return .Some(w) }
+    }
+    match what {
+        0 | 1 => if !put.is_empty() { s.does(.Type(put.clone())) }
+        2 | 3 => { let x = s.page.paste(mut s.editor, mut s.c, mut s.pane, look, put); s.goal = LOST; s.page.heard(s.c, mut s.pane, look, x.changes) }
+        4 => { let x = s.page.cut(mut s.editor, mut s.c, mut s.pane, look); s.goal = LOST; s.page.heard(s.c, mut s.pane, look, x.changes) }
+        5 => s.does(.Type("\u{4f60}$put"))
+        6 => s.does(.Do { act: .Transpose, extend: false })
+        _ => s.does(.Do { act: if what == 7 { .DeleteLeft } else { .DeleteRight }, extend: false })
+    }
+    .None
+}
+
+/// A selection in one cell or over some, and what takes its place. All rows keep their cells, the text beside it stays, and one Undo brings all back.
+fn Leaf.cell_parts(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    if !s.pane.rows.folds.is_empty() { return .None }
+    s.pane.drop_draft(s.c, s.look)
+    let (m, lines) = (Model.of(s), Vec.new<u64>())
+    for n in 0..s.c.text().lines() { if s.row_at(mut m, n) is .Some(r) { if !r.rule && r.cells[0].from > 0 { lines.push(n) } } }
+    if lines.is_empty() { return s.fill() }
+    let n = lines[next(mut seed, lines.len())]
+    let Option.Some(r) = s.row_at(mut m, n) else { return .None }
+    let k = next(mut seed, r.cells.len())
+    let j = if one_in(mut seed, 3) { k + next(mut seed, r.cells.len() - k) } else { k }
+    let from = r.cells[k].from + next(mut seed, r.cells[k].to - r.cells[k].from + 1)
+    let to = std.num.max(r.cells[j].from + next(mut seed, r.cells[j].to - r.cells[j].from + 1), from)
+    // Only blanks and a `|`: then that sign is meant.
+    if k != j && !(std.slice.any(r.cells.view_of()) { z => std.num.max(from, z.at) < std.num.min(to, z.end) }) { return s.fill() }
+    s.pane.go(r.from + from, r.from + to)
+    s.goal = LOST
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (was, text, face) = (s.counts(n), monacula.view.whole_text(s.c), s.chosen_line())
+    if text.byte(r.from + r.cells[0].from - 1) != '|' { return .None }
+    s.now += 2_000_000_000
+    // The last cell of a row that is not closed goes with its text, or gets a `|` by hand.
+    let open = j + 1 == r.cells.len() && r.cells[j].to == s_len(s.c.text(), n)
+    let what = next(mut seed, 9)
+    let put: str = ["x", "|", "\\", "", "||", "|x|", "a\\|b\\\\", "\\\n", "|"][next(mut seed, 9)].clone()
+    s.last = "selection $what of ${put}: $from to $to of $face"
+    if s.puts(what, put) is .Some(w) { return .Some(w) }
+    if s.fill() is .Some(w) { return .Some(w) }
+    let now = monacula.view.whole_text(s.c)
+    if now == text { return .None }
+    if s.is_wrong(mut seed) is .Some(w) { return .Some(w) }
+    // Backspace takes an empty row away.
+    let gone = from == to && what == 7 && !(std.slice.any(r.cells.view_of()) { z => z.at < z.end })
+    if !open && !gone && s.counts(n).1 != was.1 { return .Some("other cells: $face now ${s.chosen_line()}") }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text { .Some("Undo gives another text") } else { .None }
+}
+
+priv fn s_len(t: monacula.text.Text, n: u64) -> u64 { t.line(n).to - t.line(n).from }
+
+/// Has the text no broken letters?
+priv fn Leaf.is_whole(s: Leaf, text: str) -> bool { let (b, t) = (Vec.new<u8>(), s.c.text()); t.read(monacula.text.Range { from: 0, to: t.len() }, mut b); b == std.bytes.of_str(text) }
