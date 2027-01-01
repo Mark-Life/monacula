@@ -21,6 +21,8 @@ k.finish()                                              // waits until all is wr
 - Latin-1 and Windows-1252 only when picked: `Wish { encoding: .Some(.Latin1) }`. The limit is 1 GB: `most`.
 - To run out of memory ends the app. Tell `Wish` how much is `free`, and a file over 16 MB that would take more is not read: `Trouble.NoMemory`.
 
+**When a draft cannot be kept,** the guard tries again: after 1 s, then each time after twice as long, 32 s at most. A change is tried as soon as ever.
+
 **Without threads,** as in a browser: `Keeper.by_post` in place of `Keeper.start`, all else the same. Each turn send what `k.letter()` gives to the program that keeps the drafts, a `Desk`, and give its answers to `k.heard`. `files/web` has both sides for a page and a worker. Drafts only, no saves yet. [What a browser can promise](browser.md).
 
 What a kill or a power cut can do: [DESIGN.md](../DESIGN.md#files). Try it, with files of its own:

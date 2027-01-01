@@ -12,10 +12,17 @@ export type App = {
   isOpen(): boolean
 }
 
+/** So long the worker may take for a letter, in ms. */
+const PATIENCE = 10_000
+
 export function drafts(app: App, script: string | URL) {
-  let worker: Worker | undefined, elsewhere = false, asked = false
-  const post = (l: Letter) => { if (!worker) start(); worker?.postMessage(l, [l.head.buffer, l.body.buffer]) }
-  const fail = (why: string) => { worker?.terminate(); worker = undefined; app.unheard(why) }
+  let worker: Worker | undefined, asked = false, busy = 0, patience = PATIENCE, rest = 0, watch: ReturnType<typeof setTimeout> | undefined
+  const post = (l: Letter) => { if (!worker) start(); if (!worker) return; worker.postMessage(l, [l.head.buffer, l.body.buffer]); if (!busy++) expect() }
+  const fail = (why: string) => { worker?.terminate(); worker = undefined; busy = 0; expect(); app.unheard(why); again() }
+  /** Soon, also when nothing is typed: without a worker nobody holds our drafts, and another tab could take them. */
+  const again = () => { setTimeout(() => { if (!worker) start() }, rest); rest = Math.min(rest * 2 || 1000, 32_000) }
+  /** A worker can hang without a word. Each time it gets longer, for a disk can just be slow. */
+  const expect = () => { clearTimeout(watch); if (busy) watch = setTimeout(() => { patience *= 2; fail('the worker does not answer') }, patience) }
   /** The first draft is there, so now there is something to protect. Chrome and Safari decide alone, Firefox asks the user. */
   const ask = async () => { asked = true; if (navigator.storage?.persist && !await navigator.storage.persisted()) await navigator.storage.persist() }
 
@@ -26,7 +33,9 @@ export function drafts(app: App, script: string | URL) {
     w.onmessage = ({ data }) => {
       if (w !== worker) return
       if (data.broken) return fail(data.broken)
-      for (const l of data.letters) if (l.head[0] === ELSEWHERE) elsewhere = l.head[1] > 0
+      rest = 0
+      if (data.done) busy--
+      expect()
       app.heard(data.letters)
       if (data.drafts && !asked) ask().catch(() => {})
     }
@@ -36,7 +45,10 @@ export function drafts(app: App, script: string | URL) {
 
   // A hidden tab can be frozen or thrown away without another word.
   const save = () => app.keep(true)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) save(); else if (elsewhere) worker?.postMessage('find') })
+  /** Another tab may have opened or closed since. */
+  const find = () => worker?.postMessage('find')
+  document.addEventListener('visibilitychange', () => document.hidden ? save() : find())
+  addEventListener('focus', find)
   addEventListener('beforeunload', x => { save(); if (app.isOpen()) x.preventDefault() })
   // The next page must find the drafts free, also when the browser keeps this one for the way back.
   addEventListener('pagehide', () => { save(); worker?.postMessage('bye') })
@@ -44,5 +56,3 @@ export function drafts(app: App, script: string | URL) {
   start()
   return { post }
 }
-/** `News.Elsewhere` as a letter: see post.blood. */
-const ELSEWHERE = 6

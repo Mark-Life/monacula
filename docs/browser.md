@@ -11,8 +11,8 @@ The app does not run in a browser yet. What keeps its unsaved text there is done
 | The browser crashes or is killed | there at the next visit |
 | You close or reload the tab | there. If the last keys are not written yet, the browser asks before it closes |
 | The browser freezes a tab in the background, or throws it away | there: it is written as soon as the tab is hidden |
-| The same page in two tabs | each tab has its own text. The other tab says that there is one more, and never writes over it. When you close one, its text goes to the other, at the moment you look at that tab |
-| The disk is full, or the browser gives no more room | stays in the window, and the page says so. Written as soon as there is room |
+| The same page in two tabs | each tab has its own text. When you look at a tab, it says how many texts are open in others, and it never writes over them. When you close one, its text goes to the other, at the moment you go to that tab |
+| The disk is full, or the browser gives no more room | stays in the window, and the page says so. Written when there is room: with your next change, or within about half a minute |
 | A private window | Chrome: kept until you close the window. Firefox and Safari's engine keep nothing, and the page says so |
 | You clear the data of the site, with the page open | stays in the window, and is written again within about 11 s |
 | You clear the data of the site, with the page closed | **gone** |
@@ -22,6 +22,7 @@ The app does not run in a browser yet. What keeps its unsaved text there is done
 
 - **We ask the browser to keep the data** when the first draft is written. Then a full disk does not delete it. Chrome and Safari decide alone, Firefox asks you.
 - **Safari, one case more.** The first change after a start makes a new file, and WebKit makes none while a page goes away. Type into a text that has just come back, close the tab in the same second and say yes to the question: that change is lost.
+- **A page that is very busy** writes a little later. The oldest change lost in 189 kills was 4.8 s old, in WebKit on a loaded machine.
 - The text lies on your computer, in the store of this site, not encrypted. Nothing is sent anywhere.
 
 Tried with the browsers of Playwright 1.66: Chromium 161, Firefox 162, WebKit 27.2, on Linux, without a window. Not tried: Safari itself, a phone, macOS, Windows. What browsers delete by themselves is from their documentation: [limits and cleaning](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), [the 7 days of Safari](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).

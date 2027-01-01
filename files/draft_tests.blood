@@ -75,6 +75,7 @@ fn session(mut tape: std.Tape, by_post: bool) needs { Drawer, Power, std.test.As
         let .Some(j) = move g.next(t, now, false) else { continue }
         let n = answer(mut s, move j, by_post)
         g.heard(n, now)
+        if tape.pick(2) == 0 { Power.sweep() }
         if n is .Kept { .. } { kept = .Some(all_of(t)) } else { break .Some(all_of(t)) }
         if now > 400 * SECOND { break .None }
     }
@@ -125,6 +126,29 @@ test "when it is time" {
     g.heard(.NotKept { key: "k", trouble: .Full }, 92 * SECOND)
     assert g.is_open() && g.next(t, 92 * SECOND, false) is .None
     let .Some(.Keep { piece: .Whole { .. }, .. }) = g.next(t, 93 * SECOND, false) else { assert false; return }
+}
+
+test "nothing can be kept: each try waits longer, but a change does not" {
+    let t = monacula.text.Text.new()
+    let g = guard_for(t)
+    let now = 10 * SECOND
+    put_in(mut t, mut g, "a", now)
+    for pause in [1u64, 1, 2, 4, 8, 16, 32, 32, 32] {
+        now += pause * SECOND
+        assert g.next(t, now - 1, false) is .None && g.next(t, now, false) is .Some(.Keep { piece: .Whole { .. }, .. })
+        g.heard(.NotKept { key: "k", trouble: .Denied }, now)
+        assert g.is_open()
+    }
+    // Keys without a pause: after 4 seconds, as always.
+    for i in 1..9 { put_in(mut t, mut g, "b", now + i * SECOND / 2) }
+    assert g.due() == .Some(now + 4 * SECOND + SECOND / 2)
+    // Hidden: at once.
+    assert g.next(t, now + 4 * SECOND, true) is .Some(.Keep { .. })
+    g.heard(.Kept { key: "k", rev: 9, long: false }, now + 5 * SECOND)
+    put_in(mut t, mut g, "c", now + 6 * SECOND)
+    assert g.next(t, now + 7 * SECOND, false) is .Some(.Keep { .. })
+    g.heard(.NotKept { key: "k", trouble: .Full }, now + 8 * SECOND)
+    assert g.due() == .Some(now + 9 * SECOND)
 }
 
 test "a change that nobody told is kept all the same" {

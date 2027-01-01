@@ -43,6 +43,42 @@ test "one owner for each draft" {
     provide { Pages } { one_owner() }
 }
 
+test "another tab has read the names before a new draft was made, and opens after it" {
+    provide { Pages } {
+        let (a, b) = (Shelf.new(DRAFTS), Shelf.new(DRAFTS))
+        let (t, g) = typed("old")
+        g.heard(a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0)
+        let names = Drawer.names(DRAFTS)
+        put_in(mut t, mut g, ", new", 0)
+        g.whole = true
+        assert a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. })
+        let out: Vec<News> = []
+        for x in names { if split_name(x) is .Some((key, gen)) { b.recover_one(key, [gen], mut out) } }
+        assert names.len() == 1 && out.is_empty() && b.recover().is_empty()
+        // Dropped by its user, and the name is still there.
+        a.drop("mine")
+        assert b.recover().is_empty()
+        b.close()
+        a.close()
+    }
+}
+
+test "a new worker that could not open the draft of the one before makes a later one" {
+    provide { Pages } {
+        let (a, b) = (Shelf.new(DRAFTS), Shelf.new(DRAFTS))
+        let (t, g) = typed("old")
+        for _ in 0..4 { g.whole = true; put_in(mut t, mut g, ".", 0); g.heard(a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0) }
+        Power.sweep()
+        assert b.recover().is_empty()
+        put_in(mut t, mut g, " new", 0)
+        g.whole = true
+        assert b.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. })
+        a.close()
+        b.close()
+        assert matches(come_back(), b"old.... new")
+    }
+}
+
 test "a worker hangs, another one goes on: the old draft goes away" {
     provide { Pages } {
         let (a, b) = (Shelf.new(DRAFTS), Shelf.new(DRAFTS))
@@ -52,8 +88,12 @@ test "a worker hangs, another one goes on: the old draft goes away" {
         g.whole = true
         assert b.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. })
         assert Drawer.names(DRAFTS).len() == 2
+        Power.sweep()
+        assert Drawer.names(DRAFTS).len() == 2
         a.close()
-        assert b.recover().is_empty() && Drawer.names(DRAFTS).len() == 1
+        assert b.recover().is_empty()
+        Power.sweep()
+        assert Drawer.names(DRAFTS).len() == 1
         b.close()
         assert matches(come_back(), b"old, new")
     }
@@ -85,6 +125,7 @@ test "by post: type, start the other side again, go on, drop" {
         deliver(mut k, mut d2)
         for n in k.news() { g.heard(n, 0) }
         assert !g.is_open()
+        Power.sweep()
         // Its file is deleted from outside.
         let path = Drawer.names(DRAFTS)
         assert path.len() == 1

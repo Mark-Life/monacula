@@ -2,7 +2,8 @@
 /// Only the folder of the drafts is touched here. A file of the user may be on a disk that hangs: that is for `saver.blood`.
 namespace monacula.files
 
-linear struct Shelf { dir: str, drafts: Vec<Draft> }
+/// `seen`: the highest number that was there for each key, also of drafts that somebody holds.
+linear struct Shelf { dir: str, drafts: Vec<Draft>, seen: Map<str, u64> = Map.new() }
 
 @derive(Eq)
 enum Job {
@@ -103,7 +104,7 @@ fn Shelf.keep(mut s: Shelf, key: str, rev: u64, p: Piece) -> Result<bool, Troubl
 
 fn Shelf.next_gen(s: Shelf, key: str) -> u64 {
     for d in s.drafts.view_linear() { if d.key == key { return d.gen + 1 } }
-    0
+    match s.seen.lookup(key) { .Some(n) => n + 1, .None => 0 }
 }
 
 /// At the start: finds the drafts that no living process holds.
@@ -115,6 +116,7 @@ fn Shelf.recover(mut s: Shelf) -> Vec<News> needs { Drawer } {
         let .Some((key, gen)) = split_name(x) else { continue }
         let list = gens.lookup(key) ?? []
         list.push(gen)
+        s.seen.insert(key.clone(), std.num.max(gen, s.seen.lookup(key) ?? 0))
         gens.insert(key, move list)
     }
     for key in gens.keys_view() { s.recover_one(key, gens.lookup(key) ?? [], mut out) }
@@ -144,9 +146,9 @@ fn Shelf.recover_one(mut s: Shelf, key: str, gens: Vec<u64>, mut out: Vec<News>)
         }
     }
     // We have a later one of the same text: these are left from a worker that died.
-    let ours = s.next_gen(key)
-    if ours > 0 {
-        held.drain_with() { move d => if d.gen < ours { d.drop() } else { d.close() } }
+    for ours in s.drafts.view_linear() {
+        if ours.key != key { continue }
+        held.drain_with() { move d => if d.gen < ours.gen { d.drop() } else { d.close() } }
         return
     }
     let found = !free

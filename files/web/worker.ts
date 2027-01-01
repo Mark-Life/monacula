@@ -2,7 +2,7 @@
 // each job opens what it needs first, then the program runs without a break, then names are removed.
 import { memory, type Letter } from './memory.ts'
 
-type Access = { read(b: Uint8Array, o: { at: number }): number, write(b: Uint8Array, o: { at: number }): number, flush(): void, getSize(): number, close(): void }
+type Access = { truncate(n: number): void, read(b: Uint8Array, o: { at: number }): number, write(b: Uint8Array, o: { at: number }): number, flush(): void, getSize(): number, close(): void }
 type Open = { path: string, access: Access, at: number, written: number }
 const DIR = 'drafts', EXISTS = 1, FULL = 2, DENIED = 3, MISSING = 4, OTHER = 5
 /** So often we look if somebody has deleted our drafts: nobody tells us. */
@@ -13,17 +13,19 @@ const TRIES = 12, TRY_EACH = 120
 const open = new Map<number, Open>()
 /** What is open for the next call of the program, by path. */
 const ready = new Map<string, number>()
-let dropped: string[] = [], out: Letter[] = [], last = 0, e: any, desk: bigint
+/** What the program lets go of. `drop`: the draft goes away too. */
+let leaving: (Open & { drop: boolean })[] = [], out: Letter[] = [], last = 0, looks = 0, e: any, desk: bigint
 const wait = (ms: number) => new Promise(done => setTimeout(done, ms))
 
 // A draft that another tab holds is an `InvalidStateError` in WebKit.
 const trouble = (x: unknown) => ({ NoModificationAllowedError: EXISTS, InvalidStateError: EXISTS, QuotaExceededError: FULL, NotFoundError: MISSING, SecurityError: DENIED, NotAllowedError: DENIED } as Record<string, number>)[(x as Error)?.name] ?? OTHER
 const unless = (act: () => void) => { try { act(); return 0 } catch (x) { return trouble(x) } }
 
+let known: FileSystemDirectoryHandle | undefined
 /** Each time anew: the folder may have been deleted since. */
 const folder = async () => {
   try {
-    return await (await navigator.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })
+    return known = await (await navigator.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })
   } catch (x) {
     // There may be no store, as in a private window, and each browser has other words for that.
     throw trouble(x) === FULL ? x : new DOMException('', 'NotAllowedError')
@@ -33,23 +35,41 @@ const nameOf = (path: string) => path.slice(DIR.length + 1)
 const isThere = async (path: string) => { try { await (await folder()).getFileHandle(nameOf(path)); return true } catch (x) { return trouble(x) !== MISSING } }
 const hold = (path: string, access: Access, written: number) => { open.set(++last, { path, access, written, at: access.getSize() }); ready.set(path, last) }
 
+/** In as few steps as it goes: each waits for the page in WebKit, and a page that draws a large text is slow to answer. */
 const create = async (path: string) => {
   try {
-    const dir = await folder()
-    if (await isThere(path)) return ready.set(path, -EXISTS)
-    const file: any = await dir.getFileHandle(nameOf(path), { create: true })
+    const make = (dir: FileSystemDirectoryHandle) => dir.getFileHandle(nameOf(path), { create: true })
+    // If the folder is not that one any more, this fails, or `look` finds no file.
+    const file: any = known ? await make(known).catch(async () => make(await folder())) : await make(await folder())
     hold(path, await file.createSyncAccessHandle(), 0)
+    // The name was taken. An empty one is nobody's.
+    if (open.get(last)!.at) { letGo(last, false); ready.set(path, -EXISTS) }
   } catch (x) { ready.set(path, -trouble(x)) }
 }
 
+/** Chromium 161 never comes back from `close` of a file whose site was cleared, so that one is left as it is. */
+const leave = async ({ path, access, drop }: Open & { drop: boolean }) => {
+  if (!await isThere(path)) return
+  // Between the close and the end of its name another tab can open it. It must not find the old text there.
+  if (drop) unless(() => { access.truncate(0); access.flush() })
+  unless(() => access.close())
+  if (drop) await remove(path)
+}
+
+/** We have emptied it. If it has text again, another tab has opened it for a draft of its own. */
 const remove = async (path: string) => {
   for (let i = 0; i < TRIES; i++) {
-    try { return await (await folder()).removeEntry(nameOf(path)) } catch (x) { if (trouble(x) !== EXISTS) return }
+    try {
+      const dir = await folder()
+      if ((await (await dir.getFileHandle(nameOf(path))).getFile()).size) return
+      return await dir.removeEntry(nameOf(path))
+    } catch (x) { if (trouble(x) !== EXISTS) return }
     // Another tab looks at it just now.
     await wait(TRY_EACH)
   }
 }
 
+const letGo = (n: number, drop: boolean) => { const f = open.get(n); open.delete(n); if (f) leaving.push({ ...f, drop }) }
 const bytes = memory(() => e)
 const encoder = new TextEncoder()
 let names = new Uint8Array()
@@ -69,22 +89,23 @@ const store = {
     return bad || (got < size ? FULL : 0)
   },
   store_settle: (n: number) => unless(() => open.get(n)!.access.flush()),
-  store_close: (n: number) => { const f = open.get(n); open.delete(n); if (f) unless(() => f.access.close()) },
-  store_drop: (n: number) => { const f = open.get(n); store.store_close(n); if (f) dropped.push(f.path) },
+  store_close: (n: number) => letGo(n, false),
+  store_drop: (n: number) => letGo(n, true),
 }
 
-/** What the program did not take goes back, and what it has dropped goes away. */
+/** What the program did not take goes back, and what it has let go of is closed. */
 const tidy = () => {
-  for (const n of ready.values()) if (n > 0) store.store_close(n)
+  for (const n of ready.values()) if (n > 0) letGo(n, false)
   ready.clear()
-  const gone = dropped.map(remove)
-  dropped = []
-  return Promise.all(gone)
+  const all = leaving
+  leaving = []
+  return Promise.all(all.map(leave))
 }
-const send = () => {
+/** `done`: one letter of the page is dealt with, also when there is no answer to it. */
+const send = (done = false) => {
   const letters = out
   out = []
-  if (letters.length) postMessage({ letters, drafts: open.size }, { transfer: letters.flatMap(l => [l.head.buffer, l.body.buffer]) })
+  if (letters.length || done) postMessage({ letters, drafts: open.size, done }, { transfer: letters.flatMap(l => [l.head.buffer, l.body.buffer]) })
 }
 
 /** All drafts that no other tab holds. Gives the number of those that one holds. */
@@ -103,10 +124,11 @@ const find = async () => {
   await tidy()
   return held.size
 }
-/** Letters go in between: none waits for a tab that is going away. */
-const findAll = async (left = TRIES) => {
+/** Letters go in between: none waits for a tab that is going away. A later look takes over from an earlier one. */
+const findAll = async (left = TRIES, look = ++looks) => {
+  if (look !== looks) return
   const held = await find()
-  if (held && left) setTimeout(() => then(() => findAll(left - 1)), TRY_EACH)
+  if (held && left) setTimeout(() => then(() => findAll(left - 1, look)), TRY_EACH)
   else e.desk_elsewhere(held)
   send()
 }
@@ -114,10 +136,8 @@ const findAll = async (left = TRIES) => {
 /** A write into a file that was deleted meanwhile is no error, at least in Chromium. */
 const look = async (all: [number, Open][]) => {
   for (const [n, f] of all) if (!await isThere(f.path)) {
-    // Chromium 161 never comes back from `close` of a file whose site was cleared.
-    f.access.close = () => {}
-    bytes.lend([encoder.encode(f.path)], (at, size) => e.desk_lost(desk, at, size))
     open.delete(n)
+    bytes.lend([encoder.encode(f.path)], (at, size) => e.desk_lost(desk, at, size))
   }
 }
 
@@ -136,6 +156,7 @@ const act = async ({ head, body }: Letter) => {
   await look([...open].filter(([n, f]) => before.get(n) !== f.at))
   send()
   await tidy()
+  send(true)
 }
 
 /** One after the other. A program that broke is of no use any more: the page starts another worker. */
@@ -148,5 +169,5 @@ let line: Promise<unknown> = (async () => {
 const then = (f: () => Promise<unknown>) => { line = line.then(f).catch(x => { postMessage({ broken: String(x) }); self.close() }) }
 
 onmessage = ({ data }: MessageEvent<Letter | 'find' | 'bye'>) => then(
-  data === 'find' ? () => findAll() : data === 'bye' ? async () => { e.desk_close(desk); self.close() } : () => act(data))
+  data === 'find' ? () => findAll() : data === 'bye' ? async () => { e.desk_close(desk); await tidy(); self.close() } : () => act(data))
 setInterval(() => { if (open.size) then(async () => { await look([...open]); send() }) }, LOOK_EACH)

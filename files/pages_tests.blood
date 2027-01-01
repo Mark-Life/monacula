@@ -7,6 +7,8 @@ service Power {
     fn cut(at: u64, before: bool) fails { std.sys.IoError }
     /// What was not settled may be there, or a part of it, or nothing.
     fn back(seed: u64) fails { std.sys.IoError }
+    /// What comes after a job: names of dropped drafts go.
+    fn sweep()
 }
 
 layer Power.Disk: Power needs { std.sim.Disk, std.sys.Fs } {
@@ -19,10 +21,11 @@ layer Power.Disk: Power needs { std.sim.Disk, std.sys.Fs } {
         let _ = std.sim.Disk.run(.Cut { at, before })?
     }
     fn back(seed: u64) fails { std.sys.IoError } { let _ = std.sim.Disk.run(.CutCrash { seed })? }
+    fn sweep() {}
 }
 
-/// `safe`: so many bytes are settled. `named`: its name is. `gone`: it was dropped.
-struct Sheet { path: str, n: u32, bytes: Vec<u8>, safe: u64 = 0, named: bool = false, gone: bool = false, held: bool = true }
+/// `safe`: so many bytes are settled. `named`: its name is. `gone`: it was dropped: empty, and free for others until `sweep` takes its name.
+struct Sheet { path: str, n: u32, bytes: Vec<u8>, safe: u64 = 0, named: bool = false, gone: bool = false, held: bool = true, old: Vec<u8> = [] }
 
 struct Store { sheets: Vec<Sheet>, left: u64, before: bool, next: u32 }
 
@@ -42,6 +45,8 @@ fn Store.crash(mut s: Store, seed: u64) {
         // The name of a dropped one may come back. One that is new and not settled may have none.
         if (x.gone || !x.named) && r.below(2) == 0 { continue }
         let y = x.clone()
+        // Emptied, but that may not have got there.
+        if x.gone && r.below(2) == 0 { y.bytes = x.old.clone(); y.held = false; y.gone = false; rest.push(move y); continue }
         let to = x.safe + r.below(x.bytes.len() - x.safe + 1)
         y.bytes.truncate(to)
         // The length got there, the bytes did not.
@@ -54,21 +59,24 @@ fn Store.crash(mut s: Store, seed: u64) {
     s.left = std.u64.MAX
 }
 
+fn Store.sweep(mut s: Store) { let rest: Vec<Sheet> = []; for x in s.sheets { if !x.gone || x.held { rest.push(x.clone()) } }; s.sheets = move rest }
+
 layer Pages: Drawer, Power {
     let all: std.sync.Shared<std.sync.Mutex<Store>> = std.sync.Shared.new_mutex<Store>(Store { sheets: [], left: std.u64.MAX, before: false, next: 0 });
     fn cut(at: u64, before: bool) { std.sync.Shared.with_mutex(all) { mut s => s = Store { sheets: [], left: at, before, next: 0 } } }
     fn back(seed: u64) { std.sync.Shared.with_mutex(all) { mut s => s.crash(seed) } }
+    fn sweep() { std.sync.Shared.with_mutex(all) { mut s => s.sweep() } }
     fn ready(_dir: str) -> Result<(), Trouble> { .Ok(()) }
     fn names(dir: str) -> Vec<str> {
         std.sync.Shared.with_mutex(all) { mut s =>
             let out: Vec<str> = []
-            for x in s.sheets { if !x.gone && x.path.starts_with(dir) { out.push(x.path[dir.len() + 1..x.path.len()].clone()) } }
+            for x in s.sheets { if x.path.starts_with(dir) { out.push(x.path[dir.len() + 1..x.path.len()].clone()) } }
             out
         }
     }
     fn make(path: str) -> Result<Hold, Trouble> {
         std.sync.Shared.with_mutex(all) { mut s =>
-            for x in s.sheets { if x.path == path && !x.gone { return .Err(.Exists) } }
+            for x in s.sheets { if x.path == path { return .Err(.Exists) } }
             if !s.may() { return .Err(.Full) }
             s.next += 1
             s.sheets.push(Sheet { path: path.clone(), n: s.next, bytes: [] })
@@ -77,7 +85,7 @@ layer Pages: Drawer, Power {
     }
     fn take(path: str) -> Option<Hold> {
         std.sync.Shared.with_mutex(all) { mut s =>
-            for i in 0..s.sheets.len() { if s.sheets[i].path == path && !s.sheets[i].held && !s.sheets[i].gone { s.sheets[i].held = true; return .Some(.Page { n: s.sheets[i].n }) } }
+            for i in 0..s.sheets.len() { if s.sheets[i].path == path && !s.sheets[i].held { s.sheets[i].held = true; return .Some(.Page { n: s.sheets[i].n }) } }
             .None
         }
     }
@@ -114,7 +122,7 @@ layer Pages: Drawer, Power {
         h.forget()
     }
     fn drop(move h: Hold, _path: str) {
-        std.sync.Shared.with_mutex(all) { mut s => let i = s.at(h); if i < s.sheets.len() && s.may() { s.sheets[i].gone = true } }
+        std.sync.Shared.with_mutex(all) { mut s => let i = s.at(h); if i < s.sheets.len() && s.may() { let x = s.sheets[i].clone(); s.sheets[i] = Sheet { path: x.path.clone(), n: x.n, bytes: [], old: if x.gone { x.old.clone() } else { x.bytes.clone() }, gone: true, held: false } } }
         h.forget()
     }
 }

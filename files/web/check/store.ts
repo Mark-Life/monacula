@@ -36,13 +36,18 @@ export async function torn(kind: Kind, server: Server, profiles: string) {
   await b.close()
 }
 
+/** As the user does it in the settings of the browser. */
+const clear = async (kind: Kind, server: Server, context: Parameters<typeof tab>[0], t: Awaited<ReturnType<typeof tab>>) => {
+  if (kind === 'chromium') await (await context.newCDPSession(t.page)).send('Storage.clearDataForOrigin', { origin: server.url.slice(0, -1), storageTypes: 'all' })
+  else await t.run(`fetch('clear').then(r => r.text())`)
+}
+
 /** The user or the browser deletes all while the text is open. */
 export async function cleared(kind: Kind, server: Server, profiles: string) {
   const b = await launch(kind, `${profiles}/cleared`), t = await tab(b.context, server.url)
   await t.ready(); await t.add('still here'); await t.kept()
   const count = () => inStore(b.context, server.url, 'return names.length')
-  if (kind === 'chromium') await (await b.context.newCDPSession(t.page)).send('Storage.clearDataForOrigin', { origin: server.url.slice(0, -1), storageTypes: 'all' })
-  else await t.run(`fetch('clear').then(r => r.text())`)
+  await clear(kind, server, b.context, t)
   await wait(300)
   const left = await count()
   if (left) console.log(`      this browser did not delete a draft that is open: ${left} left`)
@@ -55,6 +60,41 @@ export async function cleared(kind: Kind, server: Server, profiles: string) {
   await b.kill()
   const c = await launch(kind, `${profiles}/cleared`)
   want('deleted while open: the draft is made again', 'still here, and more', await comesBack(c.context, server.url))
+  await c.close()
+}
+
+/** Deleted, and a new draft is made or an old one thrown away before the worker has looked again. */
+export async function clearedThenTyped(kind: Kind, server: Server, profiles: string) {
+  const b = await launch(kind, `${profiles}/typed`), first = await tab(b.context, server.url)
+  await first.ready(); await first.add('one'); await first.kept(); await first.page.close()
+  const t = await tab(b.context, server.url)
+  await t.ready()
+  await clear(kind, server, b.context, t)
+  await t.add(' two')
+  want('deleted, then the first change of a text that came back: kept', true, await t.kept())
+  await clear(kind, server, b.context, t)
+  await t.run('trial.drop(0)'); await t.run('trial.state().docs || trial.add()')
+  await t.add('important')
+  want('deleted, one text thrown away, another one typed: kept', true, await t.kept())
+  want('without another worker', '', await t.run('trial.broken()'))
+  await b.kill()
+  const c = await launch(kind, `${profiles}/typed`)
+  want('and it is there after a kill', 'important', await comesBack(c.context, server.url))
+  await c.close()
+}
+
+/** The worker never comes back from a call. */
+export async function hangs(kind: Kind, server: Server, profiles: string) {
+  const b = await launch(kind, `${profiles}/hangs`)
+  server.own.before = `{ const p = FileSystemSyncAccessHandle.prototype, real = p.flush; let n = 0; p.flush = function () { if (++n > 1) for (;;); return real.call(this) } };`
+  const t = await tab(b.context, server.url)
+  await t.ready(); await t.add('one'); await t.kept()
+  server.own.before = ''
+  await t.add(' two')
+  want('the worker hangs: another one goes on', true, await t.until('/does not answer/.test(trial.broken()) && !trial.state().open', 25_000))
+  await b.kill()
+  const c = await launch(kind, `${profiles}/hangs`)
+  want('and the newest text is there', 'one two', await comesBack(c.context, server.url))
   await c.close()
 }
 
@@ -72,7 +112,15 @@ export async function refused(kind: Kind, server: Server, profiles: string) {
     return t
   }
   server.own.before = `Object.defineProperty(navigator, 'storage', { value: undefined });`
-  await (await goesOn('no store')).page.close()
+  const none = await goesOn('no store', `{ const p = Worker.prototype, real = p.postMessage; globalThis.sent = 0; p.postMessage = function (x, ...a) { if (x.head) sent++; return real.call(this, x, ...a) } }`)
+  await wait(3000)
+  const sent = await none.run<number>('sent')
+  await wait(10_000)
+  const more = await none.run<number>('sent') - sent
+  want(`no store: the text is not copied each second (${more} times in 10 s)`, true, more <= 3)
+  await none.add('.')
+  want('no store: a change is tried soon', true, await none.until(`sent > ${sent + more}`, 3000))
+  await none.page.close()
   server.own.before = ''
   await (await goesOn('no workers', 'delete globalThis.Worker')).page.close()
   server.own.missing = 'drafts.wasm'

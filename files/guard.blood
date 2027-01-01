@@ -35,6 +35,8 @@ pub struct Guard {
     asked: u64 = 0
     /// The revision that the file holds for sure.
     filed: Option<u64> = .None
+    /// So many times in a row nothing could be kept.
+    refused: u64 = 0
 }
 
 /// For a text that is as in its file, or new and empty.
@@ -69,11 +71,17 @@ pub fn Guard.changed(mut g: Guard, c: monacula.text.Change, now: u64) {
     g.touch(now)
 }
 
-fn Guard.touch(mut g: Guard, now: u64) { g.dirty = match g.dirty { .Some((first, _)) => .Some((first, now)), .None => .Some((now, now)) } }
+fn Guard.touch(mut g: Guard, now: u64) { g.dirty = match g.dirty { .Some((first, _)) => .Some((std.num.min(first, now), now)), .None => .Some((now, now)) } }
 
 fn Span.with(s: Span, c: monacula.text.Change) -> Span {
     let to = std.num.max(s.new_to, c.old_to)
     Span { from: std.num.min(s.from, c.from), old_to: s.old_to + (to - s.new_to), new_to: to - (c.old_to - c.from) + (c.new_to - c.from) }
+}
+
+/// Nothing could be kept, and each try copies the whole text: so the next one waits twice as long, 32 s at most. A change is tried as soon as ever.
+fn Guard.rest(mut g: Guard, now: u64) {
+    if g.dirty is .None { let at = now + (g.pace.quiet << std.num.min(g.refused, 5)) - g.pace.quiet; g.dirty = .Some((at, at)) }
+    g.refused += 1
 }
 
 /// When it wants to be asked again. None: not before the next change.
@@ -114,8 +122,8 @@ fn Guard.save(mut g: Guard, t: monacula.text.Text, move order: Order, now: u64) 
 /// Each piece of news with the key of this guard. News of a save may come before that of a draft that was sent earlier.
 pub fn Guard.heard(mut g: Guard, n: News, now: u64) {
     match n {
-        .Kept { long, .. } => { g.busy -= 1; g.asked = now; if long { g.whole = true } }
-        .NotKept { .. } => { g.busy -= 1; g.asked = now; g.whole = true; if !g.is_filed() { g.touch(now) } }
+        .Kept { long, .. } => { g.busy -= 1; g.asked = now; g.refused = 0; if long { g.whole = true } }
+        .NotKept { .. } => { g.busy -= 1; g.asked = now; g.whole = true; if !g.is_filed() { g.rest(now) } }
         .Saved { saved, path, form, rev, .. } => {
             g.header = Header { path: .Some(path.clone()), form, was: .Some(saved.was.clone()) }
             g.whole = true
