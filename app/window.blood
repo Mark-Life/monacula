@@ -2,7 +2,7 @@
 namespace monacula.app
 
 
-fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC, Slots } {
+fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, monacula.letters.Fonts, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC, Slots } {
     // On a Mac the system names files after the start, and the app stays when its last window closes.
     let asked = Files.start() == 1
     if asked && s.update.tried { s.come_back(mut x) }
@@ -78,7 +78,7 @@ priv fn leave_clipboard(r: ui.app.Runner<u64, Msg>, from: u64, to: u64, text: st
     old.ask(.Paste) == .Text(text.clone()) && new.ask(.Copy(text.clone())) != .Refused
 }
 
-priv fn State.ready_pages(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.User } {
+priv fn State.ready_pages(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { monacula.letters.Fonts, ui.WindowHost, monacula.markdown.Letters, monacula.host.User } {
     for i in 0..s.wins.len() { let id = s.wins[i].id; s.wins[i].host = if r.is_open(id) { r.window_handle(id) } else { 0 } }
     let code = s.font.clone()
     let turned = s.turn_pages() { page => r.set_fonts(font_set(monacula.host.faces_of(code), .Some(page.clone()))) }
@@ -124,7 +124,7 @@ priv fn State.take_names(mut s: State, mut x: Store) needs { Files, Times, std.s
 }
 
 /// Work that needs the window or the system.
-priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, monacula.host.User, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels, Menus, Dress, Build, OpenWithC, std.sys.Env } {
+priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { monacula.letters.Fonts, ui.WindowHost, monacula.host.User, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels, Menus, Dress, Build, OpenWithC, std.sys.Env } {
     let now = std.perf.now_ns()
     match move t {
         .Fonts => s.wear_fonts(mut r)
@@ -147,7 +147,7 @@ priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, 
 fn State.window_of(s: State, doc: u64) -> u64 { match s.home_of(doc) { .Some(w) => s.wins[w].id, .None => 0 } }
 
 /// The font of the settings, or the usual one if this machine does not know it.
-priv fn State.wear_fonts(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, monacula.host.User } {
+priv fn State.wear_fonts(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { monacula.letters.Fonts, ui.WindowHost, monacula.host.User } {
     r.set_fonts(font_set(monacula.host.faces_of(s.font), if s.page_fonts { .Some(s.page_font.clone()) } else { .None }))
     for i in 0..s.docs.len() { s.docs[i].measured_in = 0 }
     let _ = r.with_window(s.front) { mut sh => s.set_look(monacula.host.with_faces(s.look, sh)) }
@@ -155,12 +155,15 @@ priv fn State.wear_fonts(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { u
 }
 
 /// `page`: the name of the font for pages, when there is one.
-priv fn font_set(faces: Option<Vec<ui.app.FontSpec>>, page: Option<str>) -> ui.app.FontSet needs { monacula.host.User } {
+priv fn font_set(move faces: Option<Vec<ui.app.FontSpec>>, page: Option<str>) -> ui.app.FontSet needs { monacula.host.User, monacula.letters.Fonts } {
+    let all = match move faces { .Some(x) => x, .None => monacula.host.faces() }
+    if page is .Some(name) {
+        let (usual, own) = (monacula.markdown.faces(), if name.is_empty() { Option<Vec<ui.app.FontSpec>>.None } else { monacula.host.faces_of(name) })
+        for i in 0..usual.len() { let f = if own is .Some(x) { x[i] } else { usual[i] }; all.push(ui.app.FontSpec { face: usual[i].face, spec: f.spec.clone(), weight: f.weight }) }
+    }
+    let _ = monacula.letters.known(all)
     let fonts = ui.app.FontSet.new()
-    match faces { .Some(all) => { for f in all { fonts.add(f.face, f.spec, f.weight) } }, .None => { for f in monacula.host.faces() { fonts.add(f.0, f.1) } } }
-    let .Some(name) = page else { return fonts }
-    let (usual, own) = (monacula.markdown.faces(), if name.is_empty() { Option<Vec<ui.app.FontSpec>>.None } else { monacula.host.faces_of(name) })
-    for i in 0..usual.len() { if own is .Some(all) && i < 4 { fonts.add(usual[i].0, all[i].spec, all[i].weight) } else { fonts.add(usual[i].0, usual[i].1) } }
+    for f in all { fonts.add(f.face, f.spec, f.weight) }
     fonts
 }
 

@@ -1,0 +1,184 @@
+/// Letters that the font of a text lacks. `ui` 0.0.28 on Linux looks into one other font only, and draws no color.
+/// A program draws as ever. `pictures` gives each emoji a place for its picture, `dress` puts both right before `ui` sees the frame.
+namespace monacula.letters
+
+/// The fonts of the system. `main` provides it.
+pub shareable extern service Fonts {
+    fn face(window: u64, face: u64, text: [u8]) -> u64 = "letters_face";
+    fn picture(window: u64, text: [u8], pixels: u64) -> u64 = "letters_picture";
+    fn known(face: u64, name: [u8], weight: u64, mut into: [u8]) -> u64 = "letters_known";
+    fn frame(window: u64) = "letters_frame";
+}
+
+pub const LINUX: bool = std.os.target_os() == 0
+
+/// `ui.TextAlign.Right` in a painted text.
+priv const END: u8 = 2
+
+/// How wide an emoji is in text, for its size.
+const WIDE: f32 = 1.25
+/// An image with this bit waits for its picture: the rest is the number of its text.
+priv const WAITS: u32 = 0x4000_0000
+
+/// Signs in the plane of emoji that are none.
+priv const PLAIN: [(u32, u32); 4] = [(0x1F100, 0x1F18E), (0x1F650, 0x1F680), (0x1F700, 0x1F7E0), (0x1F800, 0x1F900)]
+
+/// Fonts that a program gives numbers, for `ui.app.FontSet` or `ui.Window.font`. One that a Linux system does not have becomes its usual font in the same style.
+/// The number says the style, as in `monacula.host.faces`: odd ones are bold, 2 and 3 of four are italic.
+pub fn known(all: Vec<ui.app.FontSpec>) -> Vec<ui.app.FontSpec> needs { Fonts } {
+    let out: Vec<ui.app.FontSpec> = []
+    let b = Vec.filled<u8>(512, 0)
+    for f in all {
+        let got = Fonts.known(f.face.to_u64(), std.bytes.of_str(f.spec), f.weight.to_u64(), mut b.items.slice_mut(0, 512))
+        out.push(if got == 0 { ui.app.FontSpec { face: f.face, spec: f.spec.clone(), weight: f.weight } } else { ui.app.FontSpec { face: f.face, spec: std.text.from_utf8_lossy(b.view_of()[0..got >> 8]), weight: (got & 255).to_u8() } })
+    }
+    out
+}
+
+/// Is this one emoji, which has a picture on Linux?
+pub fn is_picture(s: [u8]) -> bool { LINUX && s.len >= 3 && s.len <= 64 && has_picture(s) && std.text.next_grapheme_bytes(s, 0) == s.len }
+
+priv fn has_picture(b: [u8]) -> bool {
+    if b.len >= 5 && std.bytes.find(b, 0, b.len, b"\xEF\xB8\x8F") < b.len { return true }
+    if b[0] == 0xF0u8 && b.len >= 4 {
+        let c = (b[1] & 63u8).to_u32() << 12 | (b[2] & 63u8).to_u32() << 6 | (b[3] & 63u8).to_u32()
+        return c >= 0x1F000 && c < 0x1FB00 && !(std.slice.any(PLAIN) { r => c >= r.0 && c < r.1 })
+    }
+    b[0] == 0xE2u8 && std.text.grapheme_width(std.text.from_utf8_lossy(b)) == 2
+}
+
+/// Can there be one in this text? Quick, and right when it says no.
+@inline
+pub fn has_pictures(s: [u8]) -> bool { LINUX && std.slice.any(s) { c => c == 0xE2u8 || c >= 0xEFu8 } }
+
+/// The width of a word. Call it instead of `measure_text`, which does not know the letters of other fonts.
+pub fn width(window: u64, s: [u8], size_pt: f32, face: u8) -> f32 needs { Fonts, ui.WindowHost } {
+    if is_picture(s) { return size_pt * WIDE }
+    let none: [u8] = []
+    ui.WindowHost.measure_text(window, s, size_pt, face_of(window, s, face).to_u64(), none)
+}
+
+priv fn face_of(window: u64, s: [u8], face: u8) -> u8 needs { Fonts } { if LINUX && !std.bytes.is_ascii(s) { Fonts.face(window, face.to_u64(), s).to_u8() } else { face } }
+
+/// Places for the pictures of all emoji that were painted into this node with `paint_text`, each as one text. The last step of a node that is a stack.
+pub fn pictures<Msg>(mut v: ui.View<Msg>) {
+    if !LINUX { return }
+    let n = v.decl.paint_texts.len()
+    if n == 0 { return }
+    let node = v.decl.paint_texts[n - 1].node
+    let first = n
+    while first > 0 && v.decl.paint_texts[first - 1].node == node { first -= 1 }
+    for i in first..n {
+        let t = v.decl.paint_texts[i]
+        if !is_picture(v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]) { continue }
+        let side = t.size_pt * WIDE
+        let (right, foot) = (t.x + side, t.y + (t.h + side) / 2.0)
+        if right <= 0.0 || foot <= 0.0 { continue }
+        // What stands left of the node or above it has no place of its own there, but the end of a row may have a wider child.
+        v.row("emoji$i", ui.Box { w: .Fixed(right), h: .Fixed(foot), align: .End, justify: .End }) { mut v => v.image("picture", ui.Size { w: side, h: side }, ui.ImageId { raw: WAITS | i.to_u32() }) }
+    }
+}
+
+/// `View.text` with its emoji as pictures. For one line, such as the name of a file, in a style without free space.
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, s: str, style: ui.StyleId) {
+    let all = if has_pictures(s) { parts(s) } else { [] }
+    if !(std.slice.any(all.view_of()) { x => is_picture(s[x.0..x.1]) }) { v.text(key, s, style); return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style }) { mut v =>
+        let look = v.decl.styles[v.decl.style[v.decl.style.len() - 1].to_u64()]
+        let (size, ink) = (look.font.size_pt, look.color ?? ui.Color.srgb(128u8, 128u8, 128u8, 1.0))
+        for x in all {
+            if !is_picture(s[x.0..x.1]) { v.text("${x.0}", s[x.0..x.1], style); continue }
+            v.stack("${x.0}", ui.Box { w: .Fixed(size * WIDE), h: .Fixed(size * WIDE) }) { mut v =>
+                let _ = v.paint_text(s[x.0..x.1], ui.PaintText { at: ui.Rect { x: 0.0, y: 0.0, w: 3.0 * size, h: size * WIDE }, color: ink, font: ui.Font.sized(size, look.font.face) })
+                pictures(mut v)
+            }
+        }
+    }
+}
+
+/// Each emoji, and what stands between them.
+priv fn parts(s: str) -> Vec<(u64, u64)> {
+    let b: [u8] = s
+    let (out, from, i): (Vec<(u64, u64)>, u64, u64) = ([], 0, 0)
+    while i < b.len {
+        let end = i + std.num.max(std.text.next_grapheme_bytes(b[i..b.len], 0), 1)
+        if is_picture(b[i..end]) {
+            if i > from { out.push((from, i)) }
+            out.push((i, end))
+            from = end
+        }
+        i = end
+    }
+    if b.len > from { out.push((from, b.len)) }
+    out
+}
+
+/// `View.measure_text` for a short text that may have wide letters of another font: those count as one size each.
+pub fn measure<Msg>(mut v: ui.View<Msg>, s: str, font: ui.Font) -> f32 {
+    let b: [u8] = s
+    if !LINUX || std.bytes.is_ascii(b) { return v.measure_text(s, font) }
+    let (wide, from, i) = (0.0f32, 0u64, 0u64)
+    while i < b.len {
+        let end = i + std.num.max(std.text.next_grapheme_bytes(b[i..b.len], 0), 1)
+        if b[i] >= 0xE1u8 && std.text.grapheme_width(s[i..end]) == 2 {
+            wide += v.measure_text(s[from..i], font) + font.size_pt * (if is_picture(b[i..end]) { WIDE } else { 1.0 })
+            from = end
+        }
+        i = end
+    }
+    wide + v.measure_text(s[from..b.len], font)
+}
+
+/// The last step of a frame, before `ui` measures and draws it: each text gets a font that has its letters, each emoji its picture.
+pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost } {
+    if !LINUX || std.bytes.is_ascii(v.decl.bytes) { return }
+    Fonts.frame(window)
+    let none: [u8] = []
+    for i in 0..v.decl.images.len() {
+        let raw = v.decl.images[i].image.raw
+        if raw & WAITS == 0 || raw >= 0x8000_0000 { continue }
+        let k = (raw & ~WAITS).to_u64()
+        let t = v.decl.paint_texts[k]
+        let image = Fonts.picture(window, v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()], std.f32.round(t.size_pt * WIDE * 2.0).to_u64())
+        if image == 0 { continue }
+        v.decl.images[i].image = ui.ImageId { raw: image.to_u32() }
+        v.decl.paint_texts[k].byte_len = 0
+    }
+    for i in 0..v.decl.paint_texts.len() {
+        let t = v.decl.paint_texts[i]
+        let s = v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]
+        let face = face_of(window, s, t.face)
+        if face == t.face { continue }
+        v.decl.paint_texts[i].face = face
+        let (room, wide) = (if t.align == END { t.w } else { room_of(s, t.w) }, ui.WindowHost.measure_text(window, s, t.size_pt, face.to_u64(), none))
+        let part: f32 = if wide > room { room / wide } else { 1.0 }
+        // A box much higher than its letters would be one of many lines.
+        v.decl.paint_texts[i].size_pt = t.size_pt * part
+        v.decl.paint_texts[i].h = t.h * part
+        v.decl.paint_texts[i].y = t.y + t.h * (1.0 - part) / 2.0 + middle(window, t.size_pt, t.face) - middle(window, t.size_pt * part, face)
+    }
+    for i in 0..v.decl.font.len() {
+        if v.decl.text_len[i] == 0 { continue }
+        let at = v.decl.text_at[i].to_u64()
+        let was = v.decl.font[i].face
+        let face = face_of(window, v.decl.bytes.view_of()[at..at + v.decl.text_len[i].to_u64()], was)
+        if face != was { v.decl.font[i].face = face }
+    }
+}
+
+/// The room of letters in cells. A box of code is two cells wider than they are.
+priv fn room_of(s: [u8], box: f32) -> f32 {
+    let (i, cells) = (0u64, 0u64)
+    while i < s.len {
+        let end = i + std.num.max(std.text.next_grapheme_bytes(s[i..s.len], 0), 1)
+        cells += std.num.max(std.text.grapheme_width(std.text.from_utf8_lossy(s[i..end])), 1)
+        i = end
+    }
+    box * cells.to_f32() / (cells + 2).to_f32()
+}
+
+/// How far the foot of the letters is below the middle of the line: `ui` puts the middle of a font there.
+priv fn middle(window: u64, size_pt: f32, face: u8) -> f32 needs { ui.WindowHost } {
+    let m: [f32; 4] = [0.0; 4]
+    if ui.WindowHost.font_metrics(window, size_pt, face.to_u64(), mut m) == ui.FONT_METRICS_LEN { (m[0] - m[1]) / 2.0 } else { 0.0 }
+}
