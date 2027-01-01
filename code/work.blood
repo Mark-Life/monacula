@@ -31,7 +31,7 @@ fn Window.reach(mut w: Window, t: monacula.text.Text, from: u64) -> Option<u64> 
 
 /// Lexes about `bytes` bytes: first in `lines`, the ones on screen, then from the top. True when nothing is left.
 /// Any order of calls and any sizes end in the same colors. The one exception: near the limit of the states,
-/// the order can decide whether the text is plain. See "What cannot stop the app" in DESIGN.md.
+/// the order can decide whether all of the text has colors. See "What cannot stop the app" in DESIGN.md.
 /// `e` is the engine of `monacula.colors`, or that of `monacula.languages` for the rarer languages.
 pub fn Code.work<E: monacula.colors.Lexer>(mut c: Code, mut e: E, lines: monacula.text.Range, bytes: u64) -> bool { c.work_on<E>(mut e, [lines], bytes) }
 
@@ -56,23 +56,28 @@ pub fn Code.color<E: monacula.colors.Lexer>(mut c: Code, mut e: E, parts: [monac
 /// Lines from `end` on are left alone.
 priv fn Code.work_in<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, seen: [monacula.text.Range], end: u64, bytes: u64) -> bool {
     let left = bytes
-    if c.fit == .Plain && c.gone > c.text.len() / 8 {
-        c.fit = .Enough
+    if c.edge != NO_EDGE && c.gone > c.text.len() / 8 {
+        c.tight = false
         c.start_over()
     }
     while c.todo.first() < end && left > 0 {
         let lines = monacula.text.Range { from: 0, to: end }
-        for x in seen { if c.todo.has(x) { lines = x; break } }
+        if !c.is_going_down() { for x in seen { if c.todo.has(x) { lines = x; break } } }
         let pass = c.todo.take(lines)
         pass.until = std.num.min(pass.until, end)
         left = c.lex<E>(mut e, pass, left)
         if e.memory() > BIG_ENGINE { e = e.fresh() }
     }
-    if c.todo.is_empty() && c.fit == .Tried { c.fit = .Enough }
+    if c.todo.is_empty() && c.edge == NO_EDGE { c.tight = false }
     c.todo.first() >= end
 }
 
-fn Code.lexed_as(c: Code) -> monacula.colors.Lang { if c.fit == .Plain { monacula.colors.PLAIN } else { c.lang } }
+@inline
+fn Code.lexed_as(c: Code, line: u64) -> monacula.colors.Lang { if line >= c.edge { monacula.colors.PLAIN } else { c.lang } }
+
+/// The place where the text turns plain is not known yet: it is found line by line.
+@inline
+priv fn Code.is_going_down(c: Code) -> bool { c.tight && c.edge == NO_EDGE }
 
 /// Works on one range. Gives the bytes of the budget that are left.
 priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.Engine, pass: Pass, budget: u64) -> u64 {
@@ -85,13 +90,24 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
     let w = Window {}
     let rows = Page {}
     loop {
+        if p.to < count && c.is_going_down() && c.states.is_ample() {
+            c.drop_from(p.from)
+            p.to = count
+        }
         if !c.forget() { return left }
+        if c.is_going_down() && c.states.is_ample() {
+            c.edge = p.from
+            c.pages.set_after(p.from - 1, monacula.colors.START)
+            before = monacula.colors.START
+            follows = false
+        }
         let room = c.pages.room(p.from)
         let first = p.from
         let done = false
         let halt = false
         rows.clear()
-        while p.from < room.to && left > 0 && !done && p.from < p.until && !c.states.is_full() {
+        let going_down = c.is_going_down()
+        while p.from < room.to && left > 0 && !done && p.from < p.until && !c.states.is_full() && !(going_down && c.states.is_ample()) {
             let i = p.from
             let near = w.reach(c.text, at)
             let next = near ?? c.text.line(i).next
@@ -121,7 +137,7 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
             }
             let resumed = c.resume(i, before, mut e, mut rows.tokens)
             if !resumed {
-                if follows { e.next(n) } else { e.open(c.states, c.lexed_as(), before, n) }
+                if follows { e.next(n) } else { e.open(c.states, c.lexed_as(i), before, n) }
                 if near.is_some() { e.put(w.bytes.view_of()[at - w.at..next - w.at]) } else { c.text.parts(monacula.text.Range { from: at, to: next }) { x => e.put(x); true } }
             }
             if !e.run_as<E>(std.num.max(left, SHORT), mut rows.tokens) {
@@ -166,6 +182,14 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
     }
 }
 
+/// After an edit above the place reached: the old states below would take the room of the new ones. So the search goes on from this line.
+priv fn Code.drop_from(mut c: Code, line: u64) {
+    let n = c.text.lines() - line
+    c.pages.change(line, n, n, [], [])
+    c.long.retain() { l => l.line < line }
+    if c.paused_line >= line { c.paused = .None }
+}
+
 /// This line waits with an engine of its own.
 fn Code.waits(c: Code, line: u64) -> bool { c.paused_line == line && c.paused.is_some() }
 
@@ -182,9 +206,9 @@ priv fn Code.resume(mut c: Code, line: u64, before: monacula.colors.StateId, mut
 
 /// Drops the states that no line needs any more, each time their number has doubled,
 /// the store is full or most of the text went.
-/// False if those in use do not fit: then the text starts over, once in colors, then plain.
+/// False if those in use do not fit: then the text starts over, from the top down.
 priv fn Code.forget(mut c: Code) -> bool {
-    let full = c.states.is_full()
+    let full = c.states.is_full() || (c.is_going_down() && c.states.is_ample())
     if !full && c.states.count() < c.crowd && c.gone <= c.text.len() + SHORT { return true }
     c.gone = 0
     let used = Vec.filled(c.states.bound(), false)
@@ -194,7 +218,7 @@ priv fn Code.forget(mut c: Code) -> bool {
     c.states.keep(used)
     c.crowd = std.num.max(CROWD, c.states.count() * 2)
     if !full || !c.states.is_crammed() { return true }
-    c.fit = if c.fit == .Enough { .Tried } else { .Plain }
+    c.tight = true
     c.start_over()
     false
 }

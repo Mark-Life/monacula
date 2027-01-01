@@ -55,7 +55,7 @@ fn review_edit_session(start: u64, mut e: monacula.languages.Engine, mixed: bool
         let at = std.perf.now_ns()
         let what = if mixed { MIXED_STEPS[next(mut seed, 28)] } else { next(mut seed, 26) }
         // Each of ten thousands of carets can be in the middle of a long wrapped line.
-        let most = SLOWEST + if k.p.r.writes_in() is .Some(f) { k.p.r.sheet(f).pane.count_carets() * 200_000 } else { 0 }
+        let most = SLOWEST + if k.p.r.writes_in() is .Some(f) { k.p.r.sheet(f).pane.count_carets() * 30_000 } else { 0 }
         let wrong = k.step(what, mut e, mut seed)
         if wrong is .None && std.perf.now_ns() - at > most { return .Some("edit in changes, step $step, kind $what, took ${(std.perf.now_ns() - at) / 1_000_000} ms") }
         if wrong is .None { wrong = k.is_wrong(one_in(mut seed, 8)) }
@@ -284,36 +284,45 @@ priv fn Table.decide(mut k: Table, f: u64, mut seed: u64) -> Option<str> {
 priv fn ends_with_cr(b: Vec<u8>) -> bool { b.len() > 0 && b[b.len() - 1] == '\r' }
 priv fn cut_cr(mut b: Vec<u8>) { if ends_with_cr(b) { b.truncate(b.len() - 1) } }
 
+/// A line of a text after a decision. `own`: of the text that changed. `end`: the last one of its text, so it has no break.
+/// `at`: the place on the other side of the first block right behind it.
+priv struct Went { line: Vec<u8>, own: bool, end: bool, at: Option<u64> = .None }
+
 /// The lines of one side are those of the other in the places that the decision names, and only there.
+/// Only at the end of the text a break comes or goes.
 priv fn Table.decided(mut k: Table, move x: monacula.diff_view.Reply) -> Option<str> {
     let accept = x.decisions[0].accept
     let g = x.file
     let (old, new) = (lines_of(k.p.old[g]), lines_of(k.p.new[g]))
-    let (from, to) = if accept { (new.clone(), old) } else { (old.clone(), new) }
-    // The later ones first, so that the numbers of the others stay.
-    for i in 0..x.decisions.len() {
-        let d = x.decisions[x.decisions.len() - 1 - i]
+    let (from, goal) = if accept { (new, old) } else { (old, new) }
+    let (all, at): (Vec<Went>, u64) = ([], 0)
+    for d in x.decisions {
         if !d.applied || d.file != g || d.accept != accept { return .Some("a decision about file ${d.file}") }
         let c = d.change
         let (a, n, b, m) = if accept { (c.new, c.new_len, c.old, c.old_len) } else { (c.old, c.old_len, c.new, c.new_len) }
-        if b + m > to.len() || a + n > from.len() { return .Some("lines $a $n of ${from.len()}, $b $m of ${to.len()}, accept $accept: ${told_of(x.decisions)}") }
-        let next: Vec<Vec<u8>> = to.slice(0, b)
-        for y in from.slice(a, a + n) { next.push(y.clone()) }
-        for y in to.slice(b + m, to.len()) { next.push(y.clone()) }
-        // The last line has no break, so no CR of one. A CR that ends the other text is a letter.
-        let k = next.len()
-        if b + m == to.len() && n == 0 && k > 0 && !(a == from.len() && a > 0 && ends_with_cr(from[a - 1])) { cut_cr(mut next[k - 1]) }
-        if m == 0 && b == to.len() && n > 0 && a > 0 && b > 0 && ends_with_cr(from[a - 1]) && !ends_with_cr(next[b - 1]) { next[b - 1].push('\r') }
-        to = move next
+        if b < at || b + m > goal.len() || a + n > from.len() { return .Some("lines $a $n of ${from.len()}, $b $m of ${goal.len()}, accept $accept: ${told_of(x.decisions)}") }
+        for i in at..b { all.push(Went { line: goal[i].clone(), own: true, end: i + 1 == goal.len() }) }
+        if all.len() > 0 && all[all.len() - 1].at is .None { all[all.len() - 1].at = .Some(a) }
+        for i in a..a + n { all.push(Went { line: from[i].clone(), own: false, end: i + 1 == from.len() }) }
+        at = b + m
+    }
+    for i in at..goal.len() { all.push(Went { line: goal[i].clone(), own: true, end: i + 1 == goal.len() }) }
+    let to: Vec<Vec<u8>> = []
+    for i in 0..all.len() {
+        let y = all[i].clone()
+        let beside = if y.own && y.at is .Some(a) && a > 0 { Option.Some(a - 1) } else { Option<u64>.None }
+        if i + 1 < all.len() {
+            // It gets a break like the line that stands there on the other side.
+            if y.end && beside is .Some(b) && ends_with_cr(from[b]) && !ends_with_cr(y.line) { y.line.push('\r') }
+        } else if !y.end && !(beside is .Some(b) && b + 1 == from.len() && ends_with_cr(from[b])) { cut_cr(mut y.line) }
+        to.push(y.line.clone())
     }
     // Without lines a text still has one, which is empty.
     if to.is_empty() { to.push([]) }
     let (a, b) = (all_of(k.p.r.sheet(g).code(.Old).text()), all_of(k.p.r.sheet(g).code(.New).text()))
     let (still, moved) = if accept { (b == k.p.new[g], lines_of(a)) } else { (a == k.p.old[g], lines_of(b)) }
     if !still { return .Some("the other side changed too") }
-    // Lines picked from several places go to the end of a text: which of the breaks between them has a CR is open.
-    if x.decisions.len() > 1 && moved != to { for y in mut moved { cut_cr(mut y) }; for y in mut to { cut_cr(mut y) } }
-    if moved != to { return .Some("the text after a decision, accept $accept, of ${x.decisions.len()} changes, the first ${x.decisions[0].change.old} ${x.decisions[0].change.old_len} ${x.decisions[0].change.new} ${x.decisions[0].change.new_len}: ${moved.len()} lines, not ${to.len()}${first_other(moved, to)}") }
+    if moved != to { return .Some("the text after a decision, accept $accept, from ${from.len()} lines, changes ${told_of(x.decisions)}: ${moved.len()} lines, not ${to.len()}${first_other(moved, to)}") }
     k.p.old[g] = move a
     k.p.new[g] = move b
     k.move_cards(g, if accept { .Old } else { .New }, if accept { [] } else { x.changes }, false)

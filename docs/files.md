@@ -19,6 +19,7 @@ k.finish()                                              // waits until all is wr
 - `Trouble.Letter`: the encoding has no such letter. It says where.
 - `k.drop(g)`: the user throws the text away.
 - Latin-1 and Windows-1252 only when picked: `Wish { encoding: .Some(.Latin1) }`. The limit is 1 GB: `most`.
+- To run out of memory ends the app. Tell `Wish` how much is `free`, and a file over 16 MB that would take more is not read: `Trouble.NoMemory`.
 
 What a kill or a power cut can do: [DESIGN.md](../DESIGN.md#files). Try it, with files of its own:
 
