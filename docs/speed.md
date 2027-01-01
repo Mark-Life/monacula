@@ -68,7 +68,28 @@ The next seven, the same way, but each version in four builds with its functions
 | YAML: 5 files, 2 to 300 KB | 184 to 487 | 389 to 1,064 | 2.1 to 2.3 |
 | SQL: 3 files, 50 to 122 KB | 134 to 213 | 286 to 423 | 2.0 to 2.1 |
 
-"Before" and "Now" in millions of bytes a second. The page of 1 KB takes 1 to 3 µs now, so its 2.7 is rough. The files are those of `colors/tools/real.sh` and a few more of the same projects. In the same runs TypeScript, JSON, CSS, Python, shell, Rust, Go, Blood and Markdown were 1.00 to 1.05 times as fast as before. Vue, PHP, Kotlin and TOML, all translated: 0.97 to 1.04. Not measured on the M4 yet.
+"Before" and "Now" in millions of bytes a second. The page of 1 KB takes 1 to 3 µs now, so its 2.7 is rough. The files are those of `colors/tools/real.sh` and a few more of the same projects. In the same runs TypeScript, JSON, CSS, Python, shell, Rust, Go, Blood and Markdown were 1.00 to 1.05 times as fast as before. Vue, PHP, Kotlin and TOML, all translated at that time: 0.97 to 1.04.
+
+On the M4, 1 Jan 2027, nine rounds in turns, the fastest pass: C 1.8 to 2.0, C++ and Java 2.2 to 2.3, C# 2.1 to 2.4, YAML 2.2, SQL 2.0 to 2.1, HTML 2.0 to 2.1, a page that is mostly script 1.1. All others 0.95 to 1.09.
+
+Twelve more, both machines. EPYC: four builds each, three rounds, the middle build. M4: one build each, nine rounds, the fastest pass. Millions of bytes a second:
+
+| Real files | EPYC before | EPYC now | Times as fast | M4 before | M4 now | Times as fast |
+|---|---:|---:|---:|---:|---:|---:|
+| Vue: 3 files, 6 to 20 KB, no EPYC for the smallest | 136 to 159 | 151 to 199 | 1.1 to 1.3 | 229 to 271 | 252 to 338 | 1.1 to 1.3 |
+| Svelte: 2 files, 14 and 18 KB | 145 to 152 | 194 to 202 | 1.3 | 248 to 257 | 339 to 344 | 1.3 to 1.4 |
+| Astro: 2 KB | 120 | 190 | 1.6 | 207 | 326 | 1.6 |
+| PHP: 2 files, 64 and 70 KB | 224 to 226 | 421 to 422 | 1.9 | 323 to 326 | 643 to 674 | 2.0 to 2.1 |
+| Kotlin: 2 files, 44 and 152 KB | 280 to 298 | 603 to 614 | 2.1 to 2.2 | 396 to 439 | 917 to 960 | 2.2 to 2.3 |
+| Swift: 2 files, 10 and 76 KB | 159 to 333 | 359 to 689 | 2.1 to 2.3 | 230 to 471 | 569 to 1,068 | 2.3 to 2.5 |
+| Ruby: 2 files, 67 and 72 KB | 188 to 189 | 433 to 449 | 2.3 to 2.4 | 278 to 287 | 680 to 688 | 2.4 |
+| TOML: 2 files, 3 and 8 KB | 241 to 275 | 406 to 528 | 1.7 to 1.9 | 351 to 396 | 643 to 791 | 1.8 to 2.0 |
+| Lua: 79 KB | 182 | 375 | 2.1 | 284 | 587 | 2.1 |
+| Dockerfile: 17 KB | 185 | 385 | 2.1 | 299 | 559 | 1.9 |
+| XML: 29 KB | 318 | 513 | 1.6 | 446 | 805 | 1.8 |
+| A patch: 21 KB | 486 | 733 | 1.5 | 773 | 1,305 | 1.7 |
+
+In Vue and Svelte the scripts and styles were by hand before. The older lexers did not change: 0.96 to 1.02 on the EPYC, 0.94 to 1.05 on the M4. Without `@inline(never)` on `long_space_end` the M4 takes the same time, also for Blood: middle ones of 20 rounds differ by at most 1 µs in 44.
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
@@ -395,7 +416,14 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
 
-The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 174 KB to a program with the whole core (one checker with the old and the new `colors`, Linux x86-64: 2,197,208 to 2,370,840 bytes). The translated ones stay in it: a quote in Markdown, tags and templates still use them.
+The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 174 KB to a program with the whole core (one checker with the old and the new `colors`, Linux x86-64: 2,197,208 to 2,370,840 bytes). 
+Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML, Lua, Dockerfile, XML, patches). In the same change a program with only the core lost the translated lexers that one by hand stands in for. Linux x86-64, built on the EPYC without the headers for a window:
+
+| Program | Before | Now | More |
+|---|---:|---:|---:|
+| [print](../examples/print/README.md): colors only | 1,394,024 bytes | 1,556,032 bytes | 12% |
+| [show](../examples/show/README.md): a window with a file | 3,426,384 | 3,586,472 | 5% |
+| The demo, with all languages and the translated lexers | 6,639,224 | 6,992,352 | 5% |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
@@ -427,4 +455,4 @@ On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 
 - **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
 - **Delays in a window differ by up to one refresh from one set of runs to the next.** One old build gave 41, 50 and 58 ms for steady scroll on the same day. We do not know why.
-- **Languages without a lexer by hand** use translated ones: Vue, Svelte, MDX, PHP and all others that are not in the table of lexers, JavaScript, SCSS or Less. In Markdown the tags of HTML, front matter and fences in a quote use them too.
+- **Languages without a lexer by hand** use translated ones: MDX, patterns and the 152 of the add-on. In Markdown the tags of HTML, front matter and the marks of a quote with a fence use them too.
