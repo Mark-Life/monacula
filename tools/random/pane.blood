@@ -1,13 +1,6 @@
 /// The pane against places counted from the start of each line.
 namespace monacula.random
 
-/// The height of each row of a line. In a session of uneven lines the length of the line decides.
-fn height(d: Doc, line: u64) -> f64 {
-    if d.pane.rows.form == .Even { return d.look.row().to_f64() }
-    let l = d.c.text().line(line)
-    (7 + (l.to - l.from) * 11 % 40).to_f64()
-}
-
 fn column(d: Doc, at: u64) -> u64 {
     let t = d.c.text()
     let l = t.line(t.line_of(at))
@@ -31,6 +24,8 @@ fn pane_is_wrong(d: Doc, mut seed: u64) -> Option<str> {
     let from = std.f64.ceil(std.num.max(r.slot.left, 0.0) / cell).to_u64() + next(mut seed, 60)
     let s = monacula.view.seek(t, l, d.look.tab, std.u64.MAX, from)
     let x = s.column.to_f64() * cell - r.slot.left
+    // The left edge of a letter from right to left is its end: `right_to_left` clicks there.
+    if std.slice.any(monacula.view.turns_in(t, l, d.look, r.slot.from, r.slot.to).view_of(), { x => x.from <= s.column && s.column < x.to }) { return .None }
     // Above the text a click counts for the first row.
     if x < 0.0 || s.at < r.slot.from.at || s.at >= r.slot.to || r.y + r.high / 2.0 < 0.0 { return .None }
     let hit = d.pane.at(d.c, d.look, d.pane.gutter(d.c, d.look) + x.to_f32() + 0.01, r.y + r.high / 2.0)
@@ -72,16 +67,16 @@ fn look_of(mut seed: u64) -> monacula.view.Look { monacula.view.Look { cell: [7.
 /// After a key the caret is on screen.
 fn caret_is_hidden(d: Doc) -> Option<str> {
     let t = d.c.text()
-    if d.look.wrap || d.folds.len() > 0 || d.pane.rows.form == .Uneven {
+    if d.look.wrap || d.folds.len() > 0 {
         let line = t.line_of(d.pane.caret())
         let at = d.pane.caret() - t.line(line).from
         for x in d.pane.shown(d.c, d.look) { if x.line == line && x.slot.from.at <= at && (at < x.slot.to || x.ends) && x.y >= -0.01 && (x.y + x.high <= d.size.h + 0.01) { return .None } }
         // A pane can be lower than a high row with its free space.
-        if d.size.h.to_f64() < height(d, line) + 2.0 * d.look.pad_y.to_f64() { return .None }
+        if d.size.h.to_f64() < d.look.row().to_f64() + 2.0 * d.look.pad_y.to_f64() { return .None }
         return .Some("the caret at byte ${d.pane.caret()}, line $line, is not on screen${told(d)}")
     }
-    let y = t.line_of(d.pane.caret()).to_f64() * height(d, 0) + d.look.pad_y.to_f64()
-    if y < d.pane.top || y + height(d, 0) > d.pane.top + d.size.h.to_f64() + 0.01 { return .Some("the caret is above or below the screen") }
+    let y = t.line_of(d.pane.caret()).to_f64() * d.look.row().to_f64() + d.look.pad_y.to_f64()
+    if y < d.pane.top || y + d.look.row().to_f64() > d.pane.top + d.size.h.to_f64() + 0.01 { return .Some("the caret is above or below the screen") }
     let x = column(d, d.pane.caret()).to_f64() * d.look.cell.to_f64()
     if x < d.pane.left - 0.01 || x > d.pane.left + (d.size.w - d.pane.gutter(d.c, d.look)).to_f64() { return .Some("the caret is left or right of the screen") }
     .None
@@ -158,7 +153,7 @@ fn block_turn(mut d: Doc, mut e: monacula.languages.Engine, mut seed: u64) -> Op
     let high = d.pane.height_for(d.c, d.look, d.size.w)
     while !d.work(mut e, 1 + next(mut seed, 60_000)) {}
     high = d.pane.height_for(d.c, d.look, d.size.w)
-    if high != all_high(all_rows(d)) + 2.0 * d.look.pad_y.to_f64() { return .Some("a block that is $high high") }
+    if high != high_of(d, all_rows(d).len()) + 2.0 * d.look.pad_y.to_f64() { return .Some("a block that is $high high") }
     let from = next(mut seed, high.to_u64().saturating_sub(60) + 1).to_f64()
     d.size.h = std.num.min(high - from, 60.0 + next(mut seed, 700).to_f64()).to_f32()
     d.pane.show_part(d.c, d.look, from, d.size.h)

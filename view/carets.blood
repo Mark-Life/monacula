@@ -7,8 +7,8 @@ namespace monacula.view
 pub struct Caret {
     pub at: monacula.text.Range = monacula.text.Range {}
     pub back: bool = false
-    /// The column that Up and Down keep.
-    goal: u64 = std.u64.MAX
+    /// See `NO_GOAL`.
+    goal: f64 = NO_GOAL
 }
 
 /// A selection from `anchor` to `head`.
@@ -115,7 +115,7 @@ fn Pane.add_rows(mut p: Pane, c: monacula.code.Code, look: Look, up: bool) {
     for i in 0..all.list.len() {
         let x = all.list[i]
         let (head, goal) = p.shifted_row(c, look, x.head(), x.goal, 1, up) ?? continue
-        let anchor = if x.is_empty() { head } else { (p.shifted_row(c, look, x.anchor(), std.u64.MAX, 1, up) ?? continue).0 }
+        let anchor = if x.is_empty() { head } else { (p.shifted_row(c, look, x.anchor(), NO_GOAL, 1, up) ?? continue).0 }
         if i == all.main { more.main = all.list.len() + more.list.len() }
         more.list.push(Caret { goal, ..Caret.of(anchor, head) })
     }
@@ -151,18 +151,18 @@ fn Pane.hold_and(mut p: Pane, x: Caret) {
     p.set_carets(Carets { main: list.len() - 1, list: move list })
 }
 
-/// Where a drag over columns began: a byte in its row, and the column, which may be behind the end of the row.
+/// Where a drag over columns began: a byte in its row, and the place, as in `NO_GOAL`, which may be behind the end of the row.
 @derive(Copy)
-struct Corner { at: u64, column: u64 }
+struct Corner { at: u64, goal: f64 }
 
 /// Selects the same columns in all rows between the corner and a point. Rows that end before them are left out, unless all do.
 fn Pane.select_columns(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) {
     let .Some(corner) = p.corner else { return }
     let t = c.text()
-    let (at, column) = p.row_under(c, look, x, y)
+    let (at, x) = p.row_under(c, look, x, y)
     let start = std.num.min(corner.at, t.len())
     p.count_at(t, look, start)
-    let here = p.spot(c, look, start).row
+    let here = p.spot(t, look, start).row
     // Only rows that can get a caret are measured. A line that is not has at least the one row it counts for, so `far` is far enough.
     let most = (MOST_CARETS - 1) * look.high()
     if at.line < here.line {
@@ -171,9 +171,9 @@ fn Pane.select_columns(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y
         p.survey(t, look, here.line, std.num.min(at.line, p.rows.at(t, look, here.top + most).line) + 1)
     }
     let to = p.rows.row(t, look, at.line, at.k)
-    let row = p.spot(c, look, start).row
+    let row = p.spot(t, look, start).row
     let up = to.top < row.top
-    let (a, b) = (corner.column, whole(column + 0.5))
+    let (a, b) = (corner.goal, At { row: at, x }.goal(look))
     let (low, high) = (std.num.min(a, b), std.num.max(a, b))
     let list: Vec<Caret> = []
     let short: Vec<Caret> = []
@@ -182,9 +182,9 @@ fn Pane.select_columns(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y
             if if up { row.top <= to.top } else { row.top >= to.top } { break }
             row = p.rows.at(t, look, if up { row.top - 1 } else { row.top + row.high })
         }
-        let (start, reached) = p.in_row_to(c, look, row, low)
-        if reached < low { short.push(Caret.of(start, start)); continue }
-        let end = if high == low { start } else { p.in_row_to(c, look, row, high).0 }
+        let (start, reached) = p.cross(t, look, row, low)
+        if !reached { short.push(Caret.of(start, start)); continue }
+        let end = p.cross(t, look, row, high).0
         list.push(if b < a { Caret.of(end, start) } else { Caret.of(start, end) })
     }
     if list.is_empty() { list = move short }
