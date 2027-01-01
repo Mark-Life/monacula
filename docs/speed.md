@@ -189,7 +189,9 @@ One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a br
 | One step of it, with the frame | 0.22 / 1.1 | 0.55 / 2.9 |
 | To the next hit, with the frame | 0.12 / 0.22 | 0.33 / 0.68 |
 
-Many carets where long lines wrap: 30,000 carets in 20 MB with lines of 31 KB, Down in one call, EPYC 9645, middle of 3: 0.10 s in code (0.30 s before), 0.18 s with Japanese in it (0.60 s), 0.50 s with joined emoji (5.4 s). End: 0.10 s (0.60 s). `times FOLDER crowd`.
+Many carets where long lines wrap: 30,000 carets in 20 MB with lines of 31 KB, Down in one call, EPYC 9645, middle of 3: 0.10 s in code (0.30 s before), 0.18 s with Japanese in it (0.60 s), 0.50 s with joined emoji (5.4 s). End: 0.10 s (0.60 s). On the M4 Down takes 0.08, 0.15 and 0.31 s. `times FOLDER crowd`.
+
+A letter in one wrapped line of 1 MB, M4, charging, 1 Jan 2027, medians of 5 runs in turns: 36.7 µs before places were points, 39.0 µs since then, 38.9 µs now. The 2.4 µs are paid once after another width or place, when the rows are laid out anew. 200,000 letters one after the other at one width: 26.3 and 26.8 µs. Left as it is.
 
 A frame three lines on, against the version without edits, 10 rounds in turns, medians in µs:
 
