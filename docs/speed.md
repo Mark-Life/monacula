@@ -76,20 +76,20 @@ Twelve more, both machines. EPYC: four builds each, three rounds, the middle bui
 
 | Real files | EPYC before | EPYC now | Times as fast | M4 before | M4 now | Times as fast |
 |---|---:|---:|---:|---:|---:|---:|
-| Vue: 3 files, 6 to 20 KB, no EPYC for the smallest | 136 to 159 | 151 to 199 | 1.1 to 1.3 | 229 to 271 | 252 to 338 | 1.1 to 1.3 |
-| Svelte: 2 files, 14 and 18 KB | 145 to 152 | 194 to 202 | 1.3 | 248 to 257 | 339 to 344 | 1.3 to 1.4 |
-| Astro: 2 KB | 120 | 190 | 1.6 | 207 | 326 | 1.6 |
-| PHP: 2 files, 64 and 70 KB | 224 to 226 | 421 to 422 | 1.9 | 323 to 326 | 643 to 674 | 2.0 to 2.1 |
-| Kotlin: 2 files, 44 and 152 KB | 280 to 298 | 603 to 614 | 2.1 to 2.2 | 396 to 439 | 917 to 960 | 2.2 to 2.3 |
-| Swift: 2 files, 10 and 76 KB | 159 to 333 | 359 to 689 | 2.1 to 2.3 | 230 to 471 | 569 to 1,068 | 2.3 to 2.5 |
-| Ruby: 2 files, 67 and 72 KB | 188 to 189 | 433 to 449 | 2.3 to 2.4 | 278 to 287 | 680 to 688 | 2.4 |
-| TOML: 2 files, 3 and 8 KB | 241 to 275 | 406 to 528 | 1.7 to 1.9 | 351 to 396 | 643 to 791 | 1.8 to 2.0 |
-| Lua: 79 KB | 182 | 375 | 2.1 | 284 | 587 | 2.1 |
-| Dockerfile: 17 KB | 185 | 385 | 2.1 | 299 | 559 | 1.9 |
-| XML: 29 KB | 318 | 513 | 1.6 | 446 | 805 | 1.8 |
-| A patch: 21 KB | 486 | 733 | 1.5 | 773 | 1,305 | 1.7 |
+| Vue: 4 files, 11 to 93 KB | 138 to 186 | 148 to 206 | 1.0 to 1.2 | 223 to 305 | 244 to 338 | 1.1 to 1.25 |
+| Svelte: 4 files, 14 to 186 KB | 155 to 189 | 201 to 226 | 1.2 to 1.3 | 252 to 319 | 331 to 384 | 1.15 to 1.3 |
+| Astro: 2 KB | 134 | 207 | 1.5 | 207 | 326 | 1.6 |
+| PHP: 2 files, 64 and 70 KB | 233 to 238 | 436 to 439 | 1.8 to 1.9 | 336 to 339 | 677 to 681 | 2.0 |
+| Kotlin: 2 files, 44 and 152 KB | 294 to 314 | 629 to 647 | 2.1 | 419 to 449 | 917 to 967 | 2.2 |
+| Swift: 2 files, 10 and 76 KB | 165 to 350 | 365 to 712 | 2.0 to 2.2 | 230 to 499 | 569 to 1,099 | 2.2 to 2.5 |
+| Ruby: 2 files, 67 and 72 KB | 193 to 202 | 464 to 465 | 2.3 to 2.4 | 285 to 293 | 695 to 714 | 2.4 to 2.5 |
+| TOML: 8 KB | 257 | 429 | 1.7 | 351 | 643 | 1.8 |
+| Lua: 79 KB | 189 | 399 | 2.1 | 282 | 583 | 2.1 |
+| Dockerfile: 17 KB | 190 | 385 | 2.0 | 299 | 559 | 1.9 |
+| XML: 29 KB | 329 | 532 | 1.6 | 460 | 783 | 1.7 |
+| A patch: 21 KB | 480 | 720 | 1.5 | 773 | 1,305 | 1.7 |
 
-In Vue and Svelte the scripts and styles were by hand before. The older lexers did not change: 0.96 to 1.02 on the EPYC, 0.94 to 1.05 on the M4. Without `@inline(never)` on `long_space_end` the M4 takes the same time, also for Blood: middle ones of 20 rounds differ by at most 1 µs in 44.
+In Vue and Svelte the scripts and styles were by hand before, so a file that is mostly script gains least: a Vue file with 1,860 lines of script in 2,200 is 1.04 to 1.06 times as fast. The older lexers did not change: 0.95 to 1.01 on the EPYC, 0.96 to 1.02 on the M4. Without `@inline(never)` on `long_space_end` the M4 takes the same time, also for Blood: middle ones of 20 rounds differ by at most 1 µs in 44.
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
@@ -422,8 +422,8 @@ Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML,
 | Program | Before | Now | More |
 |---|---:|---:|---:|
 | [print](../examples/print/README.md): colors only | 1,394,024 bytes | 1,556,352 bytes | 12% |
-| [show](../examples/show/README.md): a window with a file | 3,426,384 | 3,586,664 | 5% |
-| The demo, with all languages and the translated lexers | 6,639,224 | 6,992,704 | 5% |
+| [show](../examples/show/README.md): a window with a file | 3,438,864 | 3,599,976 | 5% |
+| The demo, with all languages and the translated lexers | 6,663,112 | 7,014,912 | 5% |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
