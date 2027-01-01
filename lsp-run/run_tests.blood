@@ -1,7 +1,7 @@
 /// Real processes that behave badly: `fake.sh`. They need a shell, so these tests do nothing on Windows.
 namespace monacula.lsp_run.tests
 
-struct Seen { ready: u64 = 0, ends: Vec<str> = [], tail: str = "", answers: u64 = 0, again: bool = true, slowest: u64 = 0, turns: u64 = 0 }
+struct Seen { ready: u64 = 0, ends: Vec<str> = [], tail: str = "", answers: u64 = 0, again: bool = true, slowest: u64 = 0, turns: u64 = 0, said: u64 = 0 }
 
 /// The tests run in the root of the repo or in this folder.
 fn script() -> str needs { std.sys.Fs } {
@@ -13,8 +13,11 @@ const QUICK: monacula.lsp_run.Options = monacula.lsp_run.Options { most_fails: 3
 
 const TEXT: str = "abc"
 
-/// Runs the fake server until `enough`, or for ten seconds.
-fn run(how: str, patience: u64, options: monacula.lsp_run.Options, enough: |Seen| -> bool) -> Seen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
+/// What the bell tells of: that there are messages, or an end, where there were none. A layer for it cannot hold a flag.
+fn rung(s: monacula.lsp_run.Server) -> (bool, bool) { match s.line { .Some(l) => std.sync.Shared.with_mutex(l.got) { mut g => (!g.messages.is_empty(), g.over.is_some()) }, .None => (false, false) } }
+
+/// Runs the fake server until `enough`, or for ten seconds. `busy`: each turn of the app takes so long, and then it sleeps until it is due or the bell rings.
+fn run(how: str, patience: u64, options: monacula.lsp_run.Options, enough: |Seen| -> bool, busy: u64 = 0) -> Seen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
     let s = monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program: "/bin/sh", args: ["-c", script(), "fake", how.clone()], folder: "/etc" }, options, std.perf.now_ns())
     let c = monacula.lsp.Client.new(monacula.lsp.Options { start_patience: patience }, std.perf.now_ns())
     let t = monacula.text.Text.of(std.bytes.of_str(if options.most_waiting < 1_000_000 { std.text.repeat(TEXT, 1_000_000) } else { TEXT }))
@@ -28,8 +31,10 @@ fn run(how: str, patience: u64, options: monacula.lsp_run.Options, enough: |Seen
         seen.turns += 1
         if x is .Ended { why, tail, again } { seen.ends.push(why.clone()); seen.tail = tail.clone(); seen.again = again } else { seen.slowest = std.num.max(seen.slowest, std.perf.now_ns() - from) }
         c.sync(doc, t, from)
-        for n in c.take_news() { match n { .Ready => { seen.ready += 1; let _ = c.ask(doc, t, .Hover { at: 0 }, from) }, .Answer { .. } => seen.answers += 1, _ => () } }
-        let _ = pause.wait_timeout(500_000)
+        for n in c.take_news() { match n { .Ready => { seen.ready += 1; let _ = c.ask(doc, t, .Hover { at: 0 }, from) }, .Answer { .. } => seen.answers += 1, .Said { .. } => seen.said += 1, _ => () } }
+        let (was, due) = (rung(s), from.saturating_add(s.due(c, from)))
+        let _ = pause.wait_timeout(std.num.max(busy, 500_000))
+        while busy > 0 && std.perf.now_ns() < std.num.min(end, due) && !((!was.0 && rung(s).0) || (!was.1 && rung(s).1)) { let _ = pause.wait_timeout(500_000) }
     }
     std.sync.WaitFlag.close(move pause)
     s.close()
@@ -67,6 +72,20 @@ test "a long text is no reason to stop a server that reads, only one that does n
         let deaf = run("deaf", 5_000_000_000, small) { s => !s.again }
         assert deaf.ends.len() == 3 && deaf.ends[0] == "it does not read what it is told"
     }
+}
+
+test "an app that sleeps hears the last words of a server, its end, and what comes while it is busy" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, monacula.lsp_run.Bell.Silent } {
+        let last = run("last", 5_000_000_000, QUICK, { s => s.ends.len() > 0 }, 300_000_000)
+        assert last.said == 1 && last.ends == ["it ended with 7"]
+        assert run("more", 5_000_000_000, QUICK, { s => s.said == 34 }, 300_000_000).said == 34
+    }
+}
+
+test "a long log after a long silence does not hold the server back" {
+    if std.path.host_flavor() == .Windows { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Threads.Live, monacula.lsp_run.Bell.Silent } { assert run("late", 5_000_000_000, QUICK, { s => s.said > 0 }, 1_000_000).said == 1 }
 }
 
 test "a program is never taken from the project" {

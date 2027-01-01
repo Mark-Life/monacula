@@ -23,6 +23,8 @@ const sep = windows ? ";" : ":";
 const env = { ...process.env, PATH: `${join(dir, "go/bin")}${sep}${process.env.PATH}`, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GOPROXY: "off", GOCACHE: join(dir, "gocache"), PYTHONDONTWRITEBYTECODE: "1",
   // What they want to keep for the next time stays here too.
   HOME: join(dir, "home"), XDG_CACHE_HOME: join(dir, "home/.cache"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"), CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
+  // A wrapper in the cargo settings of the user may leave a process behind.
+  RUSTC_WRAPPER: "",
 } as Record<string, string>;
 
 const CAN = {

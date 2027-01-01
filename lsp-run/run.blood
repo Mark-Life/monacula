@@ -8,6 +8,8 @@ pub linear struct Server {
     line: Option<Line> = .None
     /// Messages that were taken from the thread, the first one last.
     heard: Vec<monacula.lsp.Message> = []
+    /// The thread has more, for which the bell has rung already.
+    more: bool = false
     /// Ends in a row, each soon after a start.
     fails: u64 = 0
     since: u64 = 0
@@ -108,10 +110,12 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
     }
     for _ in 0..SOME { let .Some(m) = heard.try_pop() else { break }; c.hear(move m) }
     s.heard = move heard
+    s.more = s.line is .Some(l) && std.sync.Shared.with_mutex(l.got) { mut g => !g.messages.is_empty() || g.over.is_some() }
     let useless = c.tick(now)
     let .Some(why) = (if over.is_some() { move over } else { move useless }) else { return .Fine }
     let tail = s.hang_up()
     s.behind = false
+    s.more = false
     s.heard = []
     let asked = c.state() == .Stopping
     c.ended()
@@ -125,7 +129,7 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
 pub fn Server.due(s: Server, c: monacula.lsp.Client, now: u64) -> u64 {
     if s.again is .Some(at) { return at.saturating_sub(now) }
     if s.line is .None { return std.u64.MAX }
-    if !s.heard.is_empty() { 0 } else if s.behind { 100_000_000 } else { c.due(now) }
+    if s.more || !s.heard.is_empty() { 0 } else if s.behind { 100_000_000 } else { c.due(now) }
 }
 
 /// Gives the last it said at the side.
@@ -138,6 +142,6 @@ priv fn Server.hang_up(mut s: Server) -> str {
 
 /// Stops it at once, with all that it has started. To let it end by itself call `Client.stop` and take turns until `Client.is_over`.
 pub fn Server.close(move s: Server) {
-    let Server { spec: _, options: _, line, heard: _, fails: _, since: _, again: _, behind: _ } = move s
+    let Server { spec: _, options: _, line, heard: _, more: _, fails: _, since: _, again: _, behind: _ } = move s
     match move line { .Some(l) => l.close(), .None => () }
 }

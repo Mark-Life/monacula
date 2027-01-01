@@ -42,6 +42,8 @@ server.close()
 
 Your window can sleep: `server.due(client, now)` says for how long, and the layer that you give for `monacula.lsp_run.Bell` is called from the thread of the server when there is news. Without one provide `monacula.lsp_run.Bell.Silent` and look now and then.
 
+If you change the text because of news, such as the answer to `Format`, take it with `while client.take_one() is .Some(n)` instead: what came behind it then still fits.
+
 Colors for names, when you want them: `Options { names: true }`, then before each frame
 
 ```blood

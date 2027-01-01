@@ -68,15 +68,18 @@ priv fn talk(move child: std.sys.IoChild, options: Options, out: std.sync.Channe
         if late != behind.is_some() { std.sync.Shared.with_mutex(got) { mut g => g.behind = late }; Bell.ring() }
         behind = if late { .Some(behind ?? now) } else { .None }
         if behind is .Some(from) && now >= from.saturating_add(options.read_patience) { break "it does not read what it is told" }
+        let noise: u64 = 0
         while side {
             match read_some(mut c, mut b, true, 0) {
-                .Bytes => std.sync.Shared.with_mutex(got) { mut g => keep_tail(mut g.tail, b.view_of()) }
+                .Bytes => { noise += b.len(); std.sync.Shared.with_mutex(got) { mut g => keep_tail(mut g.tail, b.view_of()) } }
                 .Nothing => break
                 .End => side = false
             }
             // A flood at the side must not hold back the rest.
             if std.perf.now_ns() > now + SHORT { break }
         }
+        // A full pipe at the side would stop the server. A line now and then does not.
+        if noise > TAIL { active = now }
         std.sync.Shared.with_mutex(got) { mut g => full = g.bytes > HELD; awaited = g.awaited }
         if full { continue }
         match read_some(mut c, mut b, false, if idle || out.len() > 0 { 0 } else { SHORT }) {

@@ -597,10 +597,10 @@ Problems without a version are taken for the last one. So a slow server that lea
 | Comment, string, number, keyword, sign | Anything | The lexer's |
 
 - **No wait, no flicker.** The lexer colors at once as always. Names stand in a tree of gaps as the notes do, so an edit moves those behind it in one step. They stay until the next answer, also while the server starts again. A whole word has one color, so a letter typed into a name has the color of the name.
-- **Asked** after a rest in typing, one question for the whole text at a time. A server that sends only what has changed is asked for that. From any other the part on screen is asked first. Refused three times in a row: not before the next change. No answer in 10 s: from then on only the part on screen.
+- **Asked** after a rest in typing, one question for the whole text at a time. A server that sends only what has changed is asked for that. From any other the part on screen is asked first. Refused three times in a row: not before the next change. No answer in 10 s: from then on only the part on screen. A server that cannot give a part is asked for all again after the next change, with twice the time, 80 s at most.
 - **Laid over** by `Code.name`, before each frame, for the lines on screen. It writes into the same tokens that the lexer wrote, so the view knows nothing of it, and a program that does not call it does not hold it. A line over 4 KB keeps the colors of the lexer.
 
-**Changes that a server wants** come from a fix, a new name or the format. The demo makes all of them as one step of undo or none: not when the text has changed since, not when they overlap, and not when they touch another file, as it has one. A new name first shows each place with its line.
+**Changes that a server wants** come from a fix, a new name or the format. The demo makes all of them as one step of undo or none: not when the text has changed since, not when they overlap, and not when they touch another file, as it has one. A new name first shows each place with its line, and whatever closes that box ends it: Enter changes only what is on screen. News comes one by one (`Client.take_one`), so what came together with a change moves with it.
 
 **What a bad server can do.**
 
@@ -617,11 +617,13 @@ Problems without a version are taken for the last one. So a slow server that lea
 | Writes without end at the side | Read and thrown away but for the last 4 KB |
 | Sends wrong places, turned around or far behind the end | Cut to the text |
 | Sends edits that overlap | None is made |
+| Wants files made, renamed or deleted too | None of its edits is given to the app, and such a fix is not in the list. The client has said that it cannot do that |
+| Calls for new questions after each answer | It gets one a second, and after a change one as always |
 
 **Safety.** `Spec` names the program. A bare name is looked up in the folders of `PATH` outside of the project, a relative path never. A folder that holds the home of the user is not taken for a project, else no program of the user would be found. The demo takes the nearest folder with `.git` as the root, else the highest one below the home with a file such as `package.json`. The server gets a `PATH` without folders of the project too. Edits of other files and commands are handed to the app, which decides.
 
-- Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens. When nothing has for three seconds, it looks 50 times a second as long as an answer is awaited, else after an eighth of the time that the server was silent, each second at least. Something to send wakes it at once.
-- The app need not look for news: the thread rings `lsp_run.Bell`, and `Client.due` with `Server.due` say how long the app can sleep. The demo rings `host.Doorbell`.
+- Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens. When nothing has for three seconds, it looks 50 times a second as long as an answer is awaited, else after an eighth of the time that the server was silent, each second at least. Something to send wakes it at once, and so do more than 4 KB at the side, else a long log would fill that pipe and stop the server.
+- The app need not look for news: the thread rings `lsp_run.Bell`, and `Client.due` with `Server.due` say how long the app can sleep. The bell rings when there is something where there was nothing, so after each turn `due` is 0 as long as the thread has more. The demo rings `host.Doorbell`.
 - Not built: work with several folders, files that the server wants to watch, progress, kinds of names that only one server has, the modifiers of names such as `readonly`.
 
 ## Diff

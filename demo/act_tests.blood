@@ -132,3 +132,31 @@ test "names of the server have their color, and keep it while they are typed and
     while !s.color() {}
     assert kind(s, 0, 4) == plain
 }
+
+test "Enter gives a new name only while its box is on screen" {
+    for way in [0u64, 1, 2] {
+        let s = open_able("let old = 1\nold + 2\n")
+        s.pane.go(5, 5)
+        // The pointer has just come to rest over a word.
+        s.over = .Some(1)
+        s.over_since = NOW
+        rename(mut s, "new")
+        let _ = s.heed_server(NOW + 1_000_000_000)
+        say(mut s, "{\"id\":${s.tickets.rename},\"result\":${edit("a.ts", BOTH)}}")
+        let _ = s.heed_server(NOW + 2_000_000_000)
+        assert s.said.len() == 2 && s.naming is .Some(.Shown { .. })
+        match way { 0 => (), 1 => key(mut s, .Down), _ => s.close_box() }
+        assert s.said.is_empty() == (way > 0)
+        key(mut s, .Enter)
+        assert text(s).contains("new") == (way == 0) && s.naming is .None
+    }
+}
+
+test "problems that come together with a format are not laid over the new text" {
+    let s = open("a  b  c  wrong")
+    key(mut s, .Char { ch: 'f' }, ui.Mods { cmd: true, shift: true })
+    s.client.hear(monacula.lsp.read(std.bytes.of_str("{\"id\":${s.tickets.format},\"result\":[{${span(0, 0, 9)},\"newText\":\"a b c \"}]}")))
+    say(mut s, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\",\"diagnostics\":[{${span(0, 9, 14)},\"message\":\"no\"}]}}")
+    assert text(s) == "a b c wrong"
+    s.code.notes().each(monacula.text.Range { from: 0, to: 99 }) { x => assert x.at == monacula.text.Range { from: 6, to: 11 }; true }
+}
