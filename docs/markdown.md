@@ -62,10 +62,10 @@ On Linux and Windows it is Ctrl in place of Command.
 |---|---|
 | `\|`, typed or pasted | `\\|`, which is a letter. Behind a row that has no `\|` at its end yet, a typed one is the sign, so a table can be written by hand |
 | A line break, pasted | `<br>`. One at the very end is left out |
-| Lines that all start and end with `\|` | New rows below this one, as they are |
+| Lines that all start and end with `\|`. One line only if it has as many cells as the table, and two at least | New rows below this one. The line `\|---\|` of a whole table is left out |
 | `\\` right before a `\|` | Gets a blank behind it, so that the `\|` stays a sign. Is that blank deleted, the `\\` goes too |
 
-Each of them is one step of undo. Nothing of a paste is ever lost. With many carets, or a selection over lines, Tab and Enter do what they do in code.
+Each of them is one step of undo. Nothing else of a paste is ever lost. If one end of a selection is between a `\` and its `\|`, both of them go. Control and T on the Mac swaps letters only inside of the text of a cell. With many carets, or a selection over lines, Tab and Enter do what they do in code.
 
 ## In your app
 
@@ -153,6 +153,7 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 
 - Images are not drawn yet: they are seen as they are written. Styles in HTML keep their signs.
 - A table with more than 1,000 rows or 256 KB stands as it is written, in letters of one width. Keys do what they do in code there.
+- Text of an input method that is ended by a click or a key, not by the input method, goes into a cell as it is, also a `|`.
 - Cells do not wrap. `<br>` is seen as it is written.
 - The line `|---|` is a thin line. Its signs are seen with a caret in it: Left, Right and a click get there, Up and Down go past it.
 - A row without a `|` at its start can become something else, as in Markdown: `* |` is an item.
