@@ -4,6 +4,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 sh tools/pierre.sh
+# Blood refuses a build cache inside the checkout: one outside it, for each checkout.
+export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
 sh colors/tools/real.sh
 mkdir -p .deps/cases
 bun colors/tools/cases.ts .deps/pierre/packages/highlights samples .deps/cases/samples.cases
