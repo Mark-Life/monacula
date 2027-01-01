@@ -2,7 +2,7 @@
 import { EV, FLAG_ANIMATING, FLAG_HAS_DEADLINE } from './ui/abi.js'
 import { fieldOf } from './field.ts'
 import { keyOf, mac } from './keys.ts'
-import { paint } from './paint.ts'
+import { paint, traceOf } from './paint.ts'
 import { program, type Name, type Program } from './program.ts'
 import { showWords } from './speech.ts'
 import { touch } from './touch.ts'
@@ -29,7 +29,9 @@ function run(ink: CanvasRenderingContext2D) {
   let width = canvas.clientWidth, height = canvas.clientHeight, scale = devicePixelRatio
   let asked = 0, again = false, due = 0, telling = 0
   /** A finger was the last to press. */
-  let finger = false
+  let byFinger = false
+  /** The last picture of a text that runs out: with the same one again it stands at its end. */
+  let trace = 0
   let wheel: [number, number] = [0, 0], moved: [number, number] | undefined
   /** The part on screen, and the size its letters were measured at. */
   let now: Program | undefined
@@ -84,8 +86,10 @@ function run(ink: CanvasRenderingContext2D) {
     const from = performance.now()
     const planes = now.planes()
     const caret = paint(ink, now.memory(), planes, width, height, scale)
+    if (scrolled) { const all = finger.flies() ? traceOf(now.memory(), planes) : 0; if (all && all === trace) finger.rest(); trace = all }
     if (caret) typed.style.transform = draft.style.transform = `translate(${caret[0]}px,${caret[1]}px)`
-    hand.at(caret, scrolled)
+    if (scrolled) hand.scrolled()
+    hand.at(caret)
     const at = performance.now()
     log.first ||= at
     log.frames.push({ at, step: log.work, paint: at - from, tell: 0 })
@@ -103,7 +107,8 @@ function run(ink: CanvasRenderingContext2D) {
     now?.resize(width, height)
     step(EV.resize, 0, point(width), point(height))
     // The keyboard of a phone has come. What is selected gets selected again, and the program scrolls there.
-    const told = finger && height < was ? now?.field() : undefined
+    hand.scrolled()
+    const told = byFinger && height < was ? now?.field() : undefined
     if (told && now!.select(0, told.to - told.from)) step()
   }
 
@@ -126,12 +131,13 @@ function run(ink: CanvasRenderingContext2D) {
   const to = (id: bigint, what: number) => act(EV.a11yAction, what, Number(BigInt.asIntN(32, id)), Number(BigInt.asIntN(32, id >> 32n)))
 
   function text(s: string, typed: boolean) {
+    hand.typing()
     waiting()
     if (now && timed(() => now!.write(s, typed))) step()
   }
   const field = fieldOf(typed, draft, {
     write: s => text(s, true),
-    erase: () => act(EV.key, 0, 127),
+    erase: () => { hand.typing(); act(EV.key, 0, 127) },
     select(from, to) { waiting(); const did = !!now?.select(from, to); if (did) step(); return did },
   })
 
@@ -171,13 +177,14 @@ function run(ink: CanvasRenderingContext2D) {
     // A copy or a cut that comes: the field needs the selection of now.
     if (!key) { if (ev.ctrlKey || ev.metaKey || ev.shiftKey && ev.key === 'Delete') tell(); return }
     ev.preventDefault()
+    hand.typing()
     act(EV.key, key.mods, key.code)
   })
   typed.addEventListener('copy', clip)
   typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
   typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
-  const press = (x: number, y: number, mods = 0, by: 'mouse' | 'finger' = 'mouse') => { finger = by === 'finger'; if (!finger) hand.hide(); leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
+  const press = (x: number, y: number, mods = 0, by: 'mouse' | 'finger' = 'mouse') => { byFinger = by === 'finger'; if (!byFinger) hand.hide(); leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
   const mouse = (ev: PointerEvent) => ev.pointerType !== 'touch'
   canvas.addEventListener('pointerdown', ev => {
     if (!mouse(ev) || ev.button !== 0) return
@@ -221,8 +228,9 @@ function run(ink: CanvasRenderingContext2D) {
   function lift(x: number, y: number) { moved = undefined; act(EV.up, 0, point(x), point(Math.min(y, height))) }
   let last = { x: 0, y: 0, time: 0 }, lean = 0
   const click = (x: number, y: number) => { act(EV.move, 0, point(x), point(y)); press(x, y, 0, 'finger') }
-  touch(canvas, {
+  const finger = touch(canvas, {
     scroll,
+    fixed: (x, y) => now?.under(x, y) === 'fixed',
     drag: (x, y) => drag(x + lean, y),
     tap(x, y) {
       // A finger hits no place twice: near the last tap is the same place.
@@ -235,10 +243,12 @@ function run(ink: CanvasRenderingContext2D) {
       if (near && ms < 400) hand.show(x, y); else if (near && !shown) hand.show(x, y, true)
     },
     hold(x, y) {
+      if (now?.under(x, y) !== 'text') return false
       hand.hide()
       last.time = 0
       // Between two words: the one beside it.
-      for (lean of [0, -7, 7]) { click(x + lean, y); lift(x + lean, y); press(x + lean, y, 0, 'finger'); if (now?.selected().trim()) break }
+      for (lean of [0, -7, 7]) if (now.under(x + lean, y) === 'text') { click(x + lean, y); lift(x + lean, y); press(x + lean, y, 0, 'finger'); if (now.selected().trim()) break }
+      return true
     },
     drop(x, y) { lift(x + lean, y); hand.show(x, y, true) },
   })
@@ -274,6 +284,8 @@ function run(ink: CanvasRenderingContext2D) {
       if (message.textContent !== LOST) message.hidden = true
       log.ready ||= p.ready
       if (!sizes.has(p)) sizes.set(p, SIZE)
+      hand.hide()
+      finger.rest()
       now = p
       log.part = name
       resize()

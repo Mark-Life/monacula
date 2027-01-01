@@ -34,43 +34,59 @@ fn Review.knobs(r: Review) -> Vec<Knob> {
     out
 }
 
-/// The change that the bar is about: the current one or that of the caret, and when it cannot be seen the first on screen.
-fn Review.aim(r: Review) -> Option<(u64, monacula.text.Range)> {
+/// What Accept and Reject act on, which the mark at the left edge shows, and if it is only the selected lines there. Always something that can be seen:
+/// a change with selected lines, else the current one or that of the caret, else the first on screen.
+fn Review.aims(r: Review) -> (Option<(u64, monacula.text.Range)>, bool) {
     let here = r.here_rows()
     if r.writes is .Some(f) {
         here = .None
         if r.sheets[f].file.diff.change_at(r.sheets[f].caret_row()) is .Some(c) { here = .Some((f, c)) }
     }
-    let first: Option<(u64, monacula.text.Range)> = .None
+    let (seen, first): (bool, Option<(u64, monacula.text.Range)>) = (false, .None)
+    let picked: Option<(u64, Vec<monacula.text.Range>)> = if r.selects() { r.meant() } else { .None }
     for x in r.lines(0.0) {
         if !(x.row.kind is .Old | .New | .Both) || x.y + x.high <= r.head_end(x) + 1.0 { continue }
-        if here is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to { return here } }
-        if first is .None { if r.sheets[x.file].file.diff.change_at(x.n) is .Some(c) { first = .Some((x.file, c)) } }
+        let .Some(c) = r.sheets[x.file].file.diff.change_at(x.n) else { continue }
+        if picked is .Some(p) { if p.0 == x.file { for rows in p.1 { if x.n >= rows.from && x.n < rows.to { return (.Some((x.file, c)), true) } } } }
+        if here is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to { seen = true } }
+        if first is .None { first = .Some((x.file, c)) }
     }
-    first
+    (if seen { here } else { first }, false)
 }
 
-/// What a button does now. None: nothing.
-priv fn Review.goal_of(r: Review, act: Act) -> Option<Chip> {
-    let .Some(a) = r.aim() else { return .None }
-    .Some(Chip { file: a.0, row: a.1.from, accept: act == .Accept, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } })
+fn Review.aim(r: Review) -> Option<(u64, monacula.text.Range)> { r.aims().0 }
+
+priv fn Review.selects(r: Review) -> bool {
+    let .Some(f) = r.writes else { return r.select.anchor != r.select.caret }
+    for x in r.sheets[f].pane.carets().list { if x.at.from < x.at.to { return true } }
+    false
 }
 
-/// Selected lines go alone, as with the keys.
+priv fn chip_of(a: (u64, monacula.text.Range), act: Act) -> Chip { Chip { file: a.0, row: a.1.from, accept: act == .Accept, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } }
+
+/// Undo goes through the steps of all files, as a finger has no other way to them.
 fn Review.press_knob(mut r: Review, act: Act, now: u64, mut out: Reply) {
-    if act == .Accept || act == .Reject { if r.selected().is_empty() { if r.goal_of(act) is .Some(c) { r.decide_at(c, mut out) }; return } }
-    r.obey(act, now, mut out)
+    match act {
+        .Accept | .Reject => {
+            let (aim, picked) = r.aims()
+            if picked { r.decide(act == .Accept, false, mut out) } else if aim is .Some(a) { r.decide_at(chip_of(a, act), mut out) }
+        }
+        .Undo => if r.turns_next(false) is .Some(f) { r.turn(f, false, now, mut out) }
+        _ => r.obey(act, now, mut out)
+    }
 }
 
 fn Review.knob_words(r: Review, k: Knob) -> str {
-    if k.act is .Accept | .Reject { if r.goal_of(k.act) is .Some(c) { return r.chip_words(c) } }
-    face_of(k.act).1
+    let words = face_of(k.act).1
+    if !(k.act is .Accept | .Reject) { return words }
+    let (aim, picked) = r.aims()
+    if picked { "$words selected lines" } else if aim is .Some(a) { r.chip_words(chip_of(a, k.act)) } else { words }
 }
 
 fn foot<Msg>(mut v: ui.View<Msg>, r: Review, p: Paints) {
     if r.bar == 0.0 { return }
     monacula.view.rect(mut v, 0.0, r.size.h, r.size.w, r.bar, p.head, 0.0)
-    let (aims, back) = (r.aim() is .Some(_), r.writes is .Some(_) || r.last is .Some(_))
+    let (aims, back) = (r.aim() is .Some(_), r.turns_next(false) is .Some(_))
     for k in r.knobs() {
         let words = face_of(k.act).0
         // Large letters get smaller, so that the words fit.

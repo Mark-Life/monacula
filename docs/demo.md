@@ -129,12 +129,12 @@ On a narrow screen the three panes of `#code` lie below each other, and `#change
 
 | Finger | |
 |---|---|
-| Move | Scrolls, and runs out after a fast one. A touch stops it |
+| Move | Scrolls, and runs out after a fast one. A touch stops it, and only the bar of `#changes` hears that touch as a tap too |
 | Tap | Places the caret, presses a button |
 | Two taps | Select the word |
-| Hold for half a second | Selects the word; go on without letting go to select more |
+| Hold for half a second | Selects the word; go on without letting go to select more. On a button or a link it is a tap |
 | The blue dot | Moves the end of the selection, letter by letter |
-| Copy, Cut, Paste, All | Come with a selection. A second tap at the caret shows Paste and All. If the browser does not give the clipboard to the page, a message says so |
+| Copy, Cut, Paste, All | Come with a selection. They go while the text scrolls, and come back when it rests with the caret in sight. A second tap at the caret shows Paste and All, until the next key. If the browser does not give the clipboard to the page, a message says so |
 
 The keyboard of a phone makes the demo smaller, so that the caret stays in sight. All this was tried with an imitated finger only, never on a real phone.
 

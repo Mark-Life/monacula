@@ -49,6 +49,87 @@ test "what is not on screen is not touched" {
     assert tap(mut r, .Reject).decisions.len() == 1 && r.sheet(0).diff().blocks().len() == 1
 }
 
+test "a selection out of sight is not touched: the bar acts where the mark is" {
+    for writes in [true, false] {
+        let r = narrow(144.0)
+        r.edits = writes || r.edits
+        let t = r.sheet(0).code(.New).text()
+        let second = r.sheet(0).diff().blocks()[1]
+        let l = t.line(r.sheet(0).diff().blocks()[0].new)
+        if writes { assert r.edit_at(0, l.from, l.to) } else { r.select = monacula.diff_view.Select { file: 0, side: .New, anchor: l.from, caret: l.to }; r.apply(.Scroll { dx: 0.0, dy: 40.0 }) }
+        assert r.aims().1
+        r.apply(.Scroll { dx: 0.0, dy: 1000.0 })
+        let (aim, picked) = r.aims()
+        assert !picked && aim is .Some(_)
+        let x = tap(mut r, .Accept)
+        assert x.decisions.len() == 1 && x.decisions[0].change == second
+    }
+}
+
+test "a selection without a change does not stop the bar" {
+    let r = narrow(600.0)
+    let l = r.sheet(0).code(.New).text().line(0)
+    assert r.edit_at(0, l.from, l.to) && !r.aims().1
+    assert tap(mut r, .Accept).decisions.len() == 1
+}
+
+/// Changes that are left in each file.
+priv fn steps(r: monacula.diff_view.Review) -> Vec<u64> { [r.sheet(i).diff().blocks().len() for i in 0..r.files()] }
+
+test "undo in the bar goes back through all files, and redo the same way" {
+    let r = monacula.diff_view.tests.review(3, .One)
+    r.edits = true
+    r.buttons = true
+    r.apply(.Size(ui.Size { w: 390.0, h: 200.0 }))
+    let order: Vec<u64> = []
+    for act in [monacula.diff_view.Act.Accept, .Reject, .Accept, .Accept, .Reject, .Accept] {
+        if r.aim() is .None { let _ = tap(mut r, .NextChange) }
+        let x = tap(mut r, act)
+        assert x.decisions.len() == 1
+        order.push(x.file)
+    }
+    assert order[0] == 0 && order[5] == 2
+    let (all, end) = (Vec.new<Vec<u64>>(), steps(r))
+    for i in 0..6u64 {
+        let x = tap(mut r, .Undo)
+        assert x.file == order[5 - i]
+        // What came back is in sight, and the mark is at it.
+        let .Some(a) = r.aim() else { assert false; return }
+        assert a.0 == x.file && r.here_rows() == .Some(a)
+        all.push(steps(r))
+    }
+    for i in 0..3u64 { assert monacula.diff_view.writes.old_text(r, i) == OLD && monacula.diff_view.writes.new_text(r, i) == NEW }
+    assert r.turns_next(false) is .None && tap(mut r, .Undo).changes.is_empty()
+    for i in 0..6u64 {
+        assert r.command(.Redo, 1).file == order[i]
+        assert steps(r) == if i == 5 { end.clone() } else { all[4 - i].clone() }
+    }
+    assert r.turns_next(true) is .None
+}
+
+test "text typed between two decisions is a step too, and a new step ends the redo of its file" {
+    let r = monacula.diff_view.tests.review(2, .One)
+    r.edits = true
+    r.buttons = true
+    r.apply(.Size(ui.Size { w: 390.0, h: 600.0 }))
+    let _ = tap(mut r, .Accept)
+    assert r.edit_at(1, 0, 0)
+    let _ = r.on(.Type("x"), 1)
+    assert tap(mut r, .Undo).file == 1 && tap(mut r, .Undo).file == 0
+    assert monacula.diff_view.writes.old_text(r, 0) == OLD && monacula.diff_view.writes.new_text(r, 1) == NEW
+    assert r.writes_in() == .Some(1) && r.turns_next(true) == .Some(0)
+    let _ = r.on(.Type("y"), 1)
+    assert r.turns_next(false) == .Some(1) && r.turns_next(true) == .Some(0)
+}
+
+test "a finger knows text, buttons and the bar before it presses" {
+    let r = narrow(360.0)
+    let h = r.half_of(.New)
+    let y = monacula.diff_view.tests.y_of(r, 0, 4) + 5.0
+    assert r.under(h.x + h.gutter + 20.0, y) == .Text && r.under(4.0, y) == .Button
+    assert r.under(20.0, 4.0) == .Button && r.under(20.0, 330.0) == .Fixed
+}
+
 test "with the caret in a change the bar means that one, and selected lines go alone" {
     let r = narrow(600.0)
     let l = r.sheet(0).code(.New).text().line(4)

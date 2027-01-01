@@ -2,7 +2,10 @@
 export type Act = {
   scroll: (x: number, y: number, dx: number, dy: number) => void
   tap: (x: number, y: number) => void
-  hold: (x: number, y: number) => void
+  /** False: nothing to select there, so it stays a tap. */
+  hold: (x: number, y: number) => boolean
+  /** A button that no scroll moves. */
+  fixed: (x: number, y: number) => boolean
   drag: (x: number, y: number) => void
   drop: (x: number, y: number) => void
 }
@@ -10,7 +13,7 @@ export type Act = {
 const STILL = 8
 const HOLD = 450
 
-export function touch(canvas: HTMLCanvasElement, { scroll, tap, hold, drag, drop }: Act) {
+export function touch(canvas: HTMLCanvasElement, { scroll, tap, hold, fixed, drag, drop }: Act) {
   let at: { x: number, y: number, time: number } | undefined, moved = false, held = false, stopped = false
   let speed = [0, 0], along = [1, 1], flight = 0, timer = 0
   const place = (ev: PointerEvent) => ({ x: ev.offsetX, y: ev.offsetY, time: ev.timeStamp })
@@ -23,15 +26,16 @@ export function touch(canvas: HTMLCanvasElement, { scroll, tap, hold, drag, drop
       fly(x, y, now)
     })
   }
+  /** The text stands: nothing goes on. */
+  const rest = () => { cancelAnimationFrame(flight); flight = 0 }
   const end = () => { clearTimeout(timer); at = undefined; held = false }
   const down = (ev: PointerEvent) => {
     // A finger that stops the text means no tap.
-    stopped = flight !== 0
-    cancelAnimationFrame(flight)
-    flight = 0
+    stopped = flight !== 0 && !fixed(ev.offsetX, ev.offsetY)
+    rest()
     end()
     ;[at, moved, speed] = [place(ev), false, [0, 0]]
-    timer = window.setTimeout(() => { if (at && !moved) { held = true; hold(at.x, at.y) } }, HOLD)
+    timer = window.setTimeout(() => { if (at && !moved) held = hold(at.x, at.y) }, HOLD)
   }
   const move = (ev: PointerEvent) => {
     if (!at) return
@@ -66,4 +70,5 @@ export function touch(canvas: HTMLCanvasElement, { scroll, tap, hold, drag, drop
   // While the finger selects, the page around it stays.
   canvas.addEventListener('touchmove', ev => { if (held && ev.cancelable) ev.preventDefault() }, { passive: false })
   canvas.addEventListener('contextmenu', ev => { if (at) ev.preventDefault() })
+  return { rest, flies: () => flight !== 0 }
 }

@@ -39,6 +39,10 @@ function cut([x, y, w, h]: Box, [cx, cy, cw, ch]: Box): Box {
   return [left, top, Math.min(x + w, cx + cw) - left, Math.min(y + h, cy + ch) - top]
 }
 
+/** A number for what is drawn and where. */
+export const traceOf = (memory: ArrayBuffer, { quads, runs }: Planes) =>
+  [new Uint32Array(memory, quads.at, quads.n * STRIDE.quad / 4), new Uint32Array(memory, runs.at, runs.n * STRIDE.run / 4)].reduce((sum, part) => part.reduce((n, x) => Math.imul(n ^ x, 16777619), sum), 0)
+
 /** Gives the box of the caret, if it is a bar: an input method opens its window there. */
 export function paint(ink: CanvasRenderingContext2D, memory: ArrayBuffer, p: Planes, w: number, h: number, scale: number): Box | undefined {
   let caret: Box | undefined

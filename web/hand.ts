@@ -19,7 +19,9 @@ export function handOf(main: HTMLElement, { state, copy, paste, all, refused, gr
   let caret: Box | undefined, off: [number, number] | undefined, bare = false
   const buttons = Object.fromEntries([...bar.querySelectorAll('button')].map(b => [b.name, b])) as Record<'copy' | 'cut' | 'paste' | 'all', HTMLButtonElement>
 
-  const hide = () => { bar.hidden = grip.hidden = true }
+  /** The text has scrolled, and the bar waits for it to rest: `quiet` is a timer. */
+  let away = false, quiet = 0
+  const hide = () => { clearTimeout(quiet); away = false; quiet = 0; bar.hidden = grip.hidden = true }
   const fill = () => {
     const { some, writes } = state()
     buttons.copy.hidden = !some
@@ -36,15 +38,29 @@ export function handOf(main: HTMLElement, { state, copy, paste, all, refused, gr
     const { offsetWidth: w, offsetHeight: h } = bar, top = y - h - 24
     bar.style.transform = `translate(${Math.max(4, Math.min(x - w / 2, main.clientWidth - w - 4))}px,${Math.max(4, Math.min(top < 4 ? y + 44 : top, main.clientHeight - h - 4))}px)`
   }
-  /** After each picture: the bar goes with its selection. */
-  const follow = () => { if (!bar.hidden && !bare && !off && !fill()) hide() }
-  /** `moves`: the text has scrolled. Else a caret that is not there only blinks. */
-  const at = (box: Box | undefined, moves: boolean) => {
+  /** After each picture: without its selection the bar goes. */
+  const follow = () => { if ((away || !bar.hidden && !bare) && !off && !fill()) hide() }
+  /** A bar without a selection belongs to a caret that has just been tapped. */
+  const typing = () => { if (bare) hide() }
+  /** Comes back beside the end of the selection, as soon as that is in sight. */
+  const back = () => { if (away && !quiet && caret) { away = false; show(caret[0], caret[1] + caret[3] / 2) } }
+  /** The text has scrolled, or the page has another size. */
+  const scrolled = () => {
+    if (off) return
+    caret = undefined
+    typing()
+    if (bar.hidden && !away) return
+    hide()
+    away = true
+    quiet = window.setTimeout(() => { quiet = 0; back() }, 250)
+  }
+  /** A caret that is not there only blinks. */
+  const at = (box: Box | undefined) => {
     if (box) caret = box
-    if (bar.hidden || bare || buttons.cut.hidden) { grip.hidden = true; return }
-    if (!box) { if (moves) grip.hidden = true; return }
+    back()
+    if (!caret || !off && (bar.hidden || bare || buttons.cut.hidden)) { grip.hidden = true; return }
     grip.hidden = false
-    grip.style.transform = `translate(${box[0] + box[2] / 2 - grip.offsetWidth / 2}px,${box[1] + box[3]}px)`
+    grip.style.transform = `translate(${caret[0] + caret[2] / 2 - grip.offsetWidth / 2}px,${caret[1] + caret[3]}px)`
   }
 
   // The field keeps the focus, and with it the keyboard.
@@ -74,5 +90,5 @@ export function handOf(main: HTMLElement, { state, copy, paste, all, refused, gr
     drop(x, y)
     show(x, y)
   })
-  return { show, hide, follow, at, shown: () => !bar.hidden }
+  return { show, hide, follow, typing, scrolled, at, shown: () => !bar.hidden }
 }

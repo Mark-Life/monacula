@@ -1,0 +1,65 @@
+/// Undo over all files. Each file has its steps in its own `Editor`; here is their order.
+namespace monacula.diff_view
+
+/// The file of each step that can be taken back, and of each that can be made again. The newest stand last.
+/// An `Editor` may forget old steps or those that others have changed: their places here mean nothing then.
+struct Steps { done: Vec<u64> = [], undone: Vec<u64> = [] }
+
+/// How many steps an `Editor` can take back, and make again.
+@derive(Copy, Eq)
+struct Count { done: u64 = 0, undone: u64 = 0 }
+
+/// The file whose step is next. `again`: for a redo.
+fn Review.turns_next(r: Review, again: bool) -> Option<u64> {
+    let n = if again { r.steps.undone.len() } else { r.steps.done.len() }
+    for i in 0..n {
+        let f = if again { r.steps.undone[n - 1 - i] } else { r.steps.done[n - 1 - i] }
+        if if again { r.sheets[f].editor.can_redo() } else { r.sheets[f].editor.can_undo() } { return .Some(f) }
+    }
+    .None
+}
+
+/// Call after all that can make a step in a file, take one back, or make one again.
+fn Review.count_steps(mut r: Review, f: u64) {
+    let (was, (done, undone)) = (r.sheets[f].steps, r.sheets[f].editor.steps())
+    let now = Count { done, undone }
+    if was == now { return }
+    r.sheets[f].steps = now
+    if now.undone > was.undone {
+        forget(mut r.steps.done, f, was.done.saturating_sub(now.done))
+        r.steps.undone.push(f)
+        return
+    }
+    forget(mut r.steps.undone, f, was.undone - now.undone)
+    if now.done != was.done { r.steps.done.push(f) }
+}
+
+/// Takes the last `n` places of a file out.
+priv fn forget(mut list: Vec<u64>, f: u64, n: u64) {
+    let (left, i) = (n, list.len())
+    while left > 0 && i > 0 {
+        i -= 1
+        if list[i] == f { let _ = list.try_remove(i); left -= 1 }
+    }
+}
+
+/// Undo or redo in one file, and the place of it comes into sight.
+fn Review.turn(mut r: Review, f: u64, again: bool, now: u64, mut out: Reply) {
+    let .Some((side, line)) = r.give(f, .Do { act: if again { .Redo } else { .Undo }, extend: false }, now, mut out) else { return }
+    if !r.sheets[f].open { r.open_file(f, true) }
+    let at = r.line_start(f, side, line)
+    r.show_line(f, side, at.0)
+    let d = r.sheets[f].file.diff
+    let row = rows_of(d, r.sheets[f].code(side).text(), monacula.text.Range { from: at.1, to: at.1 }, side).from
+    if row >= d.rows() { return }
+    if r.writes is .None && d.change_at(row) is .Some(_) { let x = d.row(row); r.here = .Some(Stop { file: f, old: x.old, new: x.new }) }
+    r.follow = false
+    r.bring(f, row, 0)
+}
+
+/// A line that is there, and its first byte.
+priv fn Review.line_start(r: Review, f: u64, side: Side, line: u64) -> (u64, u64) {
+    let t = r.sheets[f].code(side).text()
+    let n = std.num.min(line, t.lines() - 1)
+    (n, t.line(n).from)
+}
