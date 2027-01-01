@@ -30,7 +30,7 @@ priv const HANG: u64 = 2
 /// Rows are not narrower than this, however small the window is.
 const NARROW: u64 = 10
 
-/// `starts` are those of the second row and the next ones; a long line has only their number.
+/// `starts` are those of the second row and the next ones; a long line has only their number, or has them too after `fill`.
 pub struct Cuts { wrap: Wrap, hang: u64 = 0, starts: Vec<Spot> = [], long: bool = false, pub rows: u64 = 1 }
 
 priv fn blanks(b: [u8]) -> u64 {
@@ -128,8 +128,24 @@ priv fn Cuts.row_at(c: Cuts, column: u64) -> u64 { if column < c.wrap.cols { 0 }
 
 /// The row that shows the character at a place of the line; the end of the line is in the last row.
 fn Cuts.holds(c: Cuts, at: Spot) -> u64 {
-    if c.long { return std.num.min(c.row_at(at.column), c.rows - 1) }
+    if !c.has_starts() { return std.num.min(c.row_at(at.column), c.rows - 1) }
     std.slice.partition_point(c.starts.view_of()) { s => s.at <= at.at }
+}
+
+priv fn Cuts.has_starts(c: Cuts) -> bool { !c.long || c.starts.len() > 0 }
+
+/// Finds the starts of all rows of a long line in one pass. It costs its length, and then each place in it only a row.
+fn Cuts.fill(mut c: Cuts, t: monacula.text.Text, l: monacula.text.Line, tab: u64) {
+    c.starts.reserve(c.rows)
+    let p = Spot {}
+    for k in 1..c.rows { p = past(t, l, tab, p, c.edge(k).0); c.starts.push(p) }
+}
+
+/// Where byte `at` of the line stands. Goes from the start of its row, if that is known.
+fn Cuts.seek(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, at: u64) -> Spot {
+    if !c.has_starts() || c.rows == 1 { return seek_in(rulers, t, n, l, look, at, std.u64.MAX) }
+    let k = c.holds(Spot { at })
+    seek_from(t, l, look.stop(), if k == 0 { Spot {} } else { c.starts[k - 1] }, at, std.u64.MAX)
 }
 
 /// The column at which row `k` starts, and the cells left of it.
@@ -141,7 +157,7 @@ fn Cuts.edge(c: Cuts, k: u64) -> (u64, u64) {
 fn Cuts.piece(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, row: u64) -> Piece {
     let k = std.num.min(row, c.rows - 1)
     let (base, hang) = c.edge(k)
-    if !c.long {
+    if c.has_starts() {
         let from = if k == 0 { Spot {} } else { c.starts[k - 1] }
         return Piece { k, from, to: if k + 1 == c.rows { std.u64.MAX } else { c.starts[k].at }, base, hang }
     }
@@ -153,10 +169,13 @@ fn Cuts.piece(c: Cuts, t: monacula.text.Text, n: u64, l: monacula.text.Line, rul
 }
 
 /// The first place in a line that is not before column `column`.
-priv fn seek_past(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, column: u64) -> Spot {
-    let p = seek_in(rulers, t, n, l, look, std.u64.MAX, column)
+priv fn seek_past(t: monacula.text.Text, n: u64, l: monacula.text.Line, rulers: Vec<Ruler>, look: Look, column: u64) -> Spot { past(t, l, look.stop(), seek_in(rulers, t, n, l, look, std.u64.MAX, column), column) }
+
+/// The same from a place that is known and not behind it.
+priv fn past(t: monacula.text.Text, l: monacula.text.Line, tab: u64, from: Spot, column: u64) -> Spot {
+    let p = seek_from(t, l, tab, from, std.u64.MAX, column)
     if p.column >= column || p.at >= l.to - l.from { return p }
     let next = p
-    cells(read_line(t, l, p.at, p.at + LONGEST_CELL), p, look.stop()) { x => next = Spot { at: x.at + x.len, column: x.column + x.width }; false }
+    cells(read_line(t, l, p.at, p.at + LONGEST_CELL), p, tab) { x => next = Spot { at: x.at + x.len, column: x.column + x.width }; false }
     next
 }

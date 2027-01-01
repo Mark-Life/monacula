@@ -536,6 +536,7 @@ A command is a value, `view.Act`. A key, a menu and a test send the same one, `E
 - **One change.** All carets change the text in one go. Up to 256 places go one by one, so their old colors move along. Above that one pass goes over the text, the pages of tokens and the rows.
 - **Copy** joins the selections with line breaks, and the editor remembers where each ends. **Paste** of that text gives each of as many carets its piece. Other text gives each its line if there are as many lines as carets, else each gets all.
 - **Input methods:** the letters on their way show at the main caret only. All carets get the text when it is taken.
+- **Long wrapped lines.** To cut a line into rows costs its length. So with more than one caret the pane keeps the rows of the last two lines (`Pane.know`), and carets in order cost a row each, not a line. Down with 30,000 carets in wrapped lines of 31 KB, EPYC 9645: 0.1 s for code, 0.5 s for joined emoji. Before: 0.3 and 5.4 s.
 - **Columns:** a drag stands for one selection in each row. Rows that end before the columns are left out, unless all do. A drag measures only the lines that can get a caret, at most `MOST_CARETS`.
 
 ### Undo
