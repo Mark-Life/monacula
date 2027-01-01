@@ -1,6 +1,7 @@
 // bun bench/frames.ts FILM WIDTH HEIGHT [still]: does text that is complete ever change or jump? FILM: raw frames, 4 bytes a pixel.
-// Between two frames the picture may only move up as a whole. All above the last line has to be the same pixels then. `still`: nothing at all may change.
-// Not compared: the scroll thumb, the column of the copy buttons and, at the top edge, the name of a file, which stay where they are; shades less than 8 of 255 apart.
+// Between two frames the picture may only move up as a whole. All above the last line has to be the same pixels then, and the text may not end higher up. `still`: nothing at all may change.
+// Not compared, as buttons, the thumb and the name of a file do not go along with the text: the 90 points at the right and the 44 at the top, with `still` the 14 at the right.
+// Nor what changes inside of the last line, and shades less than 8 of 255 apart. bench/film.sh makes the film.
 const [film, w, h, mode] = process.argv.slice(2)
 const [W, H] = [Number(w), Number(h)]
 const RIGHT = mode === 'still' ? 14 : 90
@@ -42,6 +43,11 @@ for (let i = 1; i < count; i++) {
     faults++
     const x = bad.flatMap(y => differs(was, y, now, y - by)).toSorted((p, q) => p - q)
     console.log(`frame ${i}: moved by ${by}, rows ${bad[0]} to ${bad.at(-1)} are not the same (${bad.length}), from ${x[0]} to ${x.at(-1)}, text ended at ${end + LINE}`)
+  }
+  const [before, after] = [was.ink.lastIndexOf(true) - by, now.ink.lastIndexOf(true)]
+  if (!bad.length && mode !== 'still' && after < before - 4) {
+    faults++
+    console.log(`frame ${i}: moved by ${by}, the text ends at ${after}, before at ${before}`)
   }
   was = now
 }

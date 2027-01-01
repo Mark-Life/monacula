@@ -49,11 +49,37 @@ priv const HEAD: u64 = 24
 @derive(Copy, Eq)
 priv enum Verdict { Unknown, Plain, Blank, Fence }
 
-/// Blanks at the start, as columns and bytes.
-priv fn indent_of(d: [u8]) -> (u64, u64) {
-    let (columns, k): (u64, u64) = (0, 0)
-    while k < d.len && (d[k] == ' ' || d[k] == '\t') { columns += if d[k] == '\t' { 4 - columns % 4 } else { 1 }; k += 1 }
-    (columns, k)
+/// The column behind the blanks at the start of `d`, which begins at column `from`, and their bytes.
+priv fn blanks(d: [u8], from: u64) -> (u64, u64) {
+    let (to, k) = (from, 0u64)
+    while k < d.len && (d[k] == ' ' || d[k] == '\t') { to += if d[k] == '\t' { 4 - to % 4 } else { 1 }; k += 1 }
+    (to, k)
+}
+
+/// Where the text of a line begins: its column and byte, behind the signs of `items` items, as in `1. - text`. `at` is the end when it may still go on.
+@derive(Copy)
+priv struct Begin { column: u64, at: u64, items: u64 = 0 }
+
+/// `limit`: a sign further to the right is text.
+priv fn begin_of(d: [u8], limit: u64) -> Begin {
+    let (column, at) = blanks(d, 0)
+    let (b, most) = (Begin { column, at }, limit)
+    while b.column <= most {
+        let k = b.at
+        while k < d.len && k < b.at + 9 && d[k] >= '0' && d[k] <= '9' { k += 1 }
+        if k == d.len { b.at = k; return b }
+        if !(if k > b.at { d[k] == '.' || d[k] == ')' } else { d[k] == '-' || d[k] == '*' || d[k] == '+' }) { return b }
+        k += 1
+        let behind = b.column + k - b.at
+        let (to, n) = blanks(d[k..], behind)
+        if k + n == d.len { return Begin { column: if n == 0 { behind + 1 } else { to }, at: d.len, items: b.items + 1 } }
+        if n == 0 { return b }
+        // More than 4 blanks: all but the first belong to the text.
+        if to > behind + 4 { return Begin { column: behind + 1, at: k + 1, items: b.items + 1 } }
+        b = Begin { column: to, at: k + n, items: b.items + 1 }
+        most = to
+    }
+    b
 }
 
 priv fn run_of(d: [u8], from: u64) -> u64 {
@@ -64,39 +90,36 @@ priv fn run_of(d: [u8], from: u64) -> u64 {
 
 /// `d`: the line so far, without its line break. `whole`: that is all of it.
 priv fn Split.judge(s: Split, d: [u8], whole: bool) -> Verdict {
-    let (columns, at) = indent_of(d)
+    let (columns, at) = blanks(d, 0)
     if at == d.len { return if whole { .Blank } else { .Unknown } }
-    let sign = d[at]
-    let n = run_of(d, at)
-    let rest = d[at + n..]
     if s.fence is .Some(f) {
-        if sign != f.sign || columns > f.indent + 3 || (n < f.count && (rest.len > 0 || whole)) { return .Plain }
+        let n = run_of(d, at)
+        let rest = d[at + n..]
+        if d[at] != f.sign || columns > f.indent + 3 || (n < f.count && (rest.len > 0 || whole)) { return .Plain }
         if n < f.count { return .Unknown }
-        return if indent_of(rest).1 < rest.len { .Plain } else if whole { .Fence } else { .Unknown }
+        return if blanks(rest, 0).1 < rest.len { .Plain } else if whole { .Fence } else { .Unknown }
     }
-    if (sign != '`' && sign != '~') || columns > s.column + 3 || (n < 3 && (rest.len > 0 || whole)) { return .Plain }
+    let b = begin_of(d, s.column + 3)
+    if b.at == d.len { return if whole { .Plain } else { .Unknown } }
+    let sign = d[b.at]
+    let n = run_of(d, b.at)
+    let rest = d[b.at + n..]
+    if (sign != '`' && sign != '~') || (b.column > s.column + 3 && b.items == 0) || (n < 3 && (rest.len > 0 || whole)) { return .Plain }
     if sign == '`' && std.bytes.count_byte(rest, '`') > 0 { return .Plain }
     if n >= 3 && whole { .Fence } else { .Unknown }
-}
-
-/// The column of the text behind the sign of an item, if the line is one.
-priv fn item(d: [u8]) -> Option<u64> {
-    let (columns, at) = indent_of(d)
-    let k = at
-    while k < d.len && k < at + 9 && d[k] >= '0' && d[k] <= '9' { k += 1 }
-    if k == d.len || !(if k > at { d[k] == '.' || d[k] == ')' } else { d[k] == '-' || d[k] == '*' || d[k] == '+' }) { return .None }
-    k += 1
-    let blanks = indent_of(d[k..]).0
-    if blanks == 0 { .None } else { .Some(columns + k - at + if blanks > 4 { 1 } else { blanks }) }
 }
 
 priv fn Split.take_breaks(mut s: Split) -> str { lossy(std.mem.take(mut s.breaks)) }
 
 fn lossy(move b: Vec<u8>) -> str { std.text.from_utf8_lossy(b) }
 
-/// A line of text has ended: does a list go on below it?
-priv fn Split.note_line(mut s: Split) {
-    if item(s.head) is .Some(column) { s.column = column } else if s.head.len() > 0 && indent_of(s.head).0 == 0 { s.column = 0 }
+/// A line has ended. After one of text: does a list go on below it?
+priv fn Split.end_line(mut s: Split) {
+    s.inside = false
+    s.breaks.push('\n')
+    if s.fence.is_some() || s.head.is_empty() { return }
+    let b = begin_of(s.head, s.column + 3)
+    if b.items > 0 { s.column = b.column } else if blanks(s.head, 0).1 == 0 { s.column = 0 }
     s.head.clear()
 }
 
@@ -136,9 +159,19 @@ priv fn Split.fence_line(mut s: Split, end: str, mut out: Vec<Step>) {
         s.close("$b$line$end", mut out)
         return
     }
+    let b = begin_of(line, s.column + 3)
+    if b.items > 0 {
+        // The sign of the item is text in front of the block.
+        s.line = std.bytes.of_str(line[0..b.at])
+        s.begin_line(mut out)
+        s.inside = false
+        s.head.clear()
+        s.column = b.column
+        line = line[b.at..line.len()].clone()
+    }
     s.close("", mut out)
-    let (columns, at) = indent_of(line)
-    s.fence = .Some(Fence { sign: line.byte(at), count: run_of(line, at), indent: columns })
+    let at = blanks(line, 0).1
+    s.fence = .Some(Fence { sign: line.byte(at), count: run_of(line, at), indent: b.column })
     out.push(.Open { block: true, lead: s.take_breaks(), fence: "$line$end" })
     s.open = true
 }
@@ -152,21 +185,20 @@ fn Split.push(mut s: Split, bytes: [u8]) -> Vec<Step> {
     let d = if clean.is_empty() && std.bytes.count_byte(bytes, '\r') == 0 { bytes } else { clean.view_of() }
     let at: u64 = 0
     while at < d.len {
+        let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
+        let (bytes, whole) = (d[at..end], end < d.len)
+        at = end + 1
         if s.inside {
-            let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
-            s.emit(d[at..end], mut out)
-            if end < d.len { s.inside = false; if s.fence is .None { s.note_line() }; s.breaks.push('\n') }
-            at = end + 1
+            s.emit(bytes, mut out)
+            if whole { s.end_line() }
             continue
         }
-        let whole = d[at] == '\n'
-        if !whole { s.line.push(d[at]) }
-        at += 1
+        s.line.push_bytes(bytes)
         match s.judge(s.line, whole) {
             .Unknown => ()
             .Blank => { let l = std.mem.take(mut s.line); s.breaks.push_bytes(l); s.breaks.push('\n') }
             .Fence => s.fence_line("\n", mut out)
-            .Plain => { s.begin_line(mut out); if whole { s.inside = false; if s.fence is .None { s.note_line() }; s.breaks.push('\n') } }
+            .Plain => { s.begin_line(mut out); if whole { s.end_line() } }
         }
     }
     out

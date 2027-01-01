@@ -17,11 +17,11 @@ fn Chat.width(c: Chat) -> f32 { std.num.max(c.size.w - 2.0 * c.side, 1.0) }
 fn Chat.measure(mut c: Chat, k: Key) {
     if c.is_apps(c.answers[k.answer].parts[k.part]) || c.size.w <= 0.0 { return }
     let (look, width, limit) = (c.look_of(c.answers[k.answer].parts[k.part].kind), c.width(), c.limit)
-    let was = c.answers[k.answer].parts[k.part].pane.top
+    let (was, other) = (c.answers[k.answer].parts[k.part].top(), c.answers[k.answer].parts[k.part].wide != width)
     let by = c.answers[k.answer].parts[k.part].measure(look, width, limit)
     c.answers[k.answer].high += by
-    // Another width: the pane keeps the row at its top edge.
-    if k == c.at && c.off > 0.0 && !(c.answers[k.answer].parts[k.part].kind is .Diff) { c.off += c.answers[k.answer].parts[k.part].pane.top - was }
+    // Another width: the part keeps the row at its top edge.
+    if other && k == c.at && c.off > 0.0 { c.off += c.answers[k.answer].parts[k.part].top() - was }
 }
 
 priv fn Chat.high(mut c: Chat, k: Key) -> f64 {
@@ -82,9 +82,11 @@ pub fn Chat.settle<E: monacula.colors.Lexer>(mut c: Chat, mut e: E) -> bool {
     let .Some(last) = c.ahead(Key { answer: c.answers.len() }) else { return true }
     // The list was empty: the top edge is at its first part.
     if c.at.part >= c.answers[c.at.answer].parts.len() { c.at = c.after(c.at) ?? last; c.off = 0.0 - SPACE }
-    if c.follow { c.at = last; c.off = c.high(last) + SPACE - c.size.h.to_f64() }
+    // While the button is down the text under it stays.
+    let follows = c.follow && !c.drag.on
+    if follows { c.at = last; c.off = c.high(last) + SPACE - c.size.h.to_f64() }
     let free = c.find_seats()
-    if free > 0.0 && !c.follow { c.off -= free; free = c.find_seats() }
+    if free > 0.0 && !follows { c.off -= free; free = c.find_seats() }
     if std.mem.replace(mut c.down, false) && free >= 0.0 { c.follow = true }
     c.fits = free >= 0.0 && c.off <= 0.0 && c.ahead(c.at).is_none()
     let seats = c.seats.clone()
@@ -150,6 +152,8 @@ priv fn Chat.measure_some(mut c: Chat) -> bool {
 
 /// Scrolls down by so many points, or up.
 pub fn Chat.scroll(mut c: Chat, by: f64) {
+    // A trackpad says so when a finger comes or goes.
+    if by == 0.0 { return }
     c.down = by > 0.0 || (c.follow && c.fits)
     c.follow = false
     c.off += by

@@ -1,69 +1,110 @@
 /// Patches as people and models write them, with `Options.loose`: without file names or numbers, with wrong counts, or with equal lines that have lost their blank.
-/// A part goes on until a line begins that can only be a head, so the counts do not matter.
+/// A part goes on until a line begins that can only be a head. The counts decide only what both can be: `--- x` is a removed line `-- x` too.
 namespace monacula.diff
 
-/// Lines that are no part of a text when no part has begun.
+/// Lines that are no part of a text when no part has begun, or when one has all its lines.
 priv const HEADS: [str; 17] = [
-    "diff ", "index ", "Index: ", "===", "--- ", "@@", "\\ ", "old mode ", "new mode ", "new file mode ", "deleted file mode ",
-    "rename ", "copy ", "similarity index ", "dissimilarity index ", "Binary files ", "GIT binary patch",
+    "diff ", "index ", "Index: ", "===", "@@", "\\ ", "old mode ", "new mode ", "new file mode ", "deleted file mode ",
+    "rename ", "copy ", "similarity index ", "dissimilarity index ", "Binary files ", "GIT binary patch", "Only in ",
 ]
-/// The same in the middle of a part, where `--- x` is a removed line `-- x`.
-priv const BREAKS: [str; 7] = ["@@", "diff --git ", "--- a/", "--- \"a/", "--- /dev/null", "--- old/", "\\ No newline"]
+/// The same in the middle of a part.
+priv const BREAKS: [str; 4] = ["@@", "diff -", "Index: ", "\\ "]
 
+/// What the first line of those that wait is.
 @derive(Copy, Eq)
 priv enum Line { Unknown, Body, Head }
 
 /// More lines than a part has.
 priv const ENDLESS: u64 = 1 << 40
 
+/// `d`: the line and all after it. `whole`: nothing more comes.
 priv fn judge(words: [str], d: [u8], whole: bool) -> Line {
     let more = false
     for w in words {
         if std.bytes.starts_with(d, w) { return .Head }
-        more = more || std.bytes.starts_with(std.bytes.of_str(w), std.text.from_utf8_lossy(d))
+        more = more || std.bytes.starts_with(std.bytes.of_str(w), d)
     }
     if more && !whole { .Unknown } else { .Body }
 }
 
+/// What is behind the first line. None: it has not ended.
+priv fn behind(d: [u8]) -> Option<[u8]> from { d } { let end = std.bytes.find_byte(d, 0, d.len, '\n'); if end < d.len { .Some(d[end + 1..]) } else { .None } }
+
 priv fn Reader.in_part(r: Reader) -> bool { r.old_left > 0 }
 
-priv fn Reader.kind_of_line(r: Reader, whole: bool) -> Line {
-    let d = r.part.view_of()
-    if r.in_part() { return judge(BREAKS, d, whole) }
-    // Blank lines in front of a part are not its own.
-    if d.len == 0 { return .Head }
-    if !r.from.is_empty() { let k = judge(["+++ "], d, whole); if k != .Body { return k } }
-    judge(HEADS, d, whole)
+/// The lines that are still to come by the numbers of the part. None: it has no numbers.
+priv fn Reader.to_come(r: Reader) -> Option<(u64, u64)> {
+    let told = r.told ?? return .None
+    let f = r.files[r.files.len() - 1]
+    let h = f.hunks[f.hunks.len() - 1]
+    .Some((told.0.saturating_sub(f.old_lines - h.old_at), told.1.saturating_sub(f.new_lines - h.new_at)))
 }
+
+/// `--- x`: a name when `+++ y` follows. If the part wants more lines than these two, `@@` has to come then.
+priv fn Reader.judge_name(r: Reader, d: [u8], whole: bool) -> Line {
+    let left: Option<(u64, u64)> = if r.in_part() { r.to_come() } else { .None }
+    if left == .Some((1, 1)) { return .Body }
+    let .Some(next) = behind(d) else { return if whole { .Body } else { .Unknown } }
+    let k = judge(["+++ "], next, whole)
+    if k != .Head && !r.in_part() { let other = judge(["@@"], next, whole); if other != .Body { k = other } }
+    let .Some(n) = left else { return k }
+    if k != .Head || n.0 == 0 || n.1 == 0 { return k }
+    let .Some(third) = behind(next) else { return if whole { .Body } else { .Unknown } }
+    judge(["@@"], third, whole)
+}
+
+priv fn Reader.kind_of_line(r: Reader, d: [u8], whole: bool) -> Line {
+    let name = judge(["--- "], d, whole)
+    if name == .Head { return r.judge_name(d, whole) }
+    if r.in_part() && r.to_come() != .Some((0, 0)) { return if d[0] == '\n' { .Body } else if name == .Unknown { name } else { judge(BREAKS, d, whole) } }
+    if d[0] == '\n' {
+        // Blank lines in front of a part are not its own, nor those between two.
+        if !r.in_part() { return .Head }
+        if d.len == 1 { return if whole { .Head } else { .Unknown } }
+        return if d[1] == '\n' { .Body } else { r.kind_of_line(d[1..], whole) }
+    }
+    if name == .Unknown { return name }
+    if !r.in_part() && !r.from.is_empty() { let k = judge(["+++ "], d, whole); if k != .Body { return k } }
+    let k = judge(HEADS, d, whole)
+    // The bytes of a file that is not text, and merges.
+    if k == .Body && !r.in_part() && r.skips() { .Head } else { k }
+}
+
+/// The file at hand has no lines that are read.
+priv fn Reader.skips(r: Reader) -> bool { r.files.len() > 0 && !(r.files[r.files.len() - 1].body is .Lines) }
 
 fn Reader.push_loose(mut r: Reader, d: [u8]) {
     let at: u64 = 0
     while at < d.len {
+        let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
         if r.sign != 0 {
-            let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
             r.text(d[at..end])
             if end < d.len { r.sign = 0 }
-            at = end + 1
-            continue
+        } else {
+            r.part.push_bytes(d[at..std.num.min(end + 1, d.len)])
+            r.decide(false)
         }
-        let whole = d[at] == '\n'
-        if !whole { r.part.push(d[at]) }
-        at += 1
-        r.decide(whole)
+        at = end + 1
     }
     r.flush()
 }
 
-priv fn Reader.decide(mut r: Reader, whole: bool) {
-    match r.kind_of_line(whole) {
-        .Unknown => ()
-        .Body => r.line(whole)
-        .Head => if whole { r.head_line() }
+/// Reads the lines that wait, as far as it is known what they are.
+priv fn Reader.decide(mut r: Reader, ends: bool) {
+    while !r.part.is_empty() {
+        let kind = r.kind_of_line(r.part, ends)
+        let end = std.bytes.find_byte(r.part, 0, r.part.len(), '\n')
+        let whole = end < r.part.len() || ends
+        if kind == .Unknown || (kind == .Head && !whole) { return }
+        let rest = r.part.view_of()[std.num.min(end + 1, r.part.len())..].to_vec()
+        r.part = r.part.view_of()[0..std.num.min(end, r.part.len())].to_vec()
+        if kind == .Head { r.head_line() } else { r.line(whole) }
+        r.part = move rest
     }
 }
 
 fn Reader.finish_loose(mut r: Reader) {
-    if !r.part.is_empty() { r.decide(true) }
+    r.decide(true)
     r.end_part()
     r.close()
     r.flush()
@@ -83,6 +124,7 @@ priv fn Reader.line(mut r: Reader, whole: bool) {
 priv fn Reader.begin_part(mut r: Reader, title: [u8]) {
     if r.files.is_empty() || !(r.files[r.files.len() - 1].body is .Lines) { r.add(Head {}) }
     r.in_head = false
+    r.told = .None
     r.last_sign = 0
     let k = r.files.len() - 1
     if r.files[k].hunks.len() > 0 { r.items.push(monacula.text.tree.Item { c: 1, d: GAP }) }
@@ -105,10 +147,9 @@ priv fn Reader.end_part(mut r: Reader) {
 
 priv fn Reader.head_line(mut r: Reader) {
     let line = r.part.view_of()
-    if !std.bytes.starts_with(line, "@@") {
+    if !std.bytes.starts_with(line, "@@") || r.skips() {
         // A note about the last line leaves the part open.
-        if std.bytes.starts_with(line, "\\") && r.in_part() { r.part.clear(); return }
-        r.end_part()
+        if !std.bytes.starts_with(line, "\\") { r.end_part() }
         r.header()
         return
     }
@@ -122,6 +163,7 @@ priv fn Reader.head_line(mut r: Reader) {
     if fits {
         if r.files.is_empty() { r.close(); r.add(Head {}) }
         r.header()
+        r.told = .Some((old.count, new.count))
         r.old_left = ENDLESS
         r.new_left = ENDLESS
     } else {

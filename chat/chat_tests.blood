@@ -75,6 +75,110 @@ test "a high block is cut, its bar shows all of it, and nothing above moves" {
     assert high(c) == cut + 26.0 && c.bar_of(monacula.chat.Key { answer: 0, part: 1 }) == .Some("Show less")
 }
 
+fn settled(mut c: monacula.chat.Chat, mut e: monacula.colors.Engine) { while !c.settle(mut e) {} }
+
+fn top_of(c: monacula.chat.Chat, part: u64) -> f64 { for s in c.seats { if s.key.part == part { return s.y } }; 1.0e9 }
+
+/// Text, a block of 500 lines, and 300 lines of text after it.
+fn long(ends: bool) -> (monacula.chat.Chat, monacula.colors.Engine) {
+    let (c, e) = chat("${std.text.repeat("word\n\n", 40)}${T}ts\n${std.text.repeat("let a = 1\n", 500)}${T}\n${if ends { "" } else { std.text.repeat("word\n\n", 300) }}", 600.0, 400.0)
+    c.limit = 10
+    c.restyle()
+    settled(mut c, mut e)
+    (move c, move e)
+}
+
+const BLOCK: monacula.chat.Key = monacula.chat.Key { answer: 0, part: 1 }
+
+test "show all at the end keeps the rows on screen, show less the bar" {
+    let (c, e) = long(true)
+    let was = top_of(c, 1)
+    assert c.follows()
+    c.on(mut e, .All(BLOCK))
+    assert top_of(c, 1) == was && !c.follows()
+    c.to_end()
+    settled(mut c, mut e)
+    c.on(mut e, .All(BLOCK))
+    assert c.follows() && top_of(c, 1) == was
+}
+
+test "show less far down in a block keeps what is below it" {
+    let (c, e) = long(false)
+    c.on(mut e, .All(BLOCK))
+    settled(mut c, mut e)
+    c.scroll(-1.0e6)
+    settled(mut c, mut e)
+    c.scroll(80.0 * 18.0 + 500.0 * 18.0 - 200.0)
+    settled(mut c, mut e)
+    let (block, text) = (top_of(c, 1), top_of(c, 2))
+    assert block < -8_000.0 && text < 400.0
+    c.on(mut e, .All(BLOCK))
+    assert top_of(c, 2) == text && top_of(c, 1) > -400.0
+}
+
+test "a trackpad that is touched or let go changes nothing" {
+    let (c, e) = long(true)
+    c.on(mut e, .Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: 0.0 })
+    assert c.follows()
+    c.on(mut e, .Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: -40.0 })
+    c.on(mut e, .Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: 2000.0 })
+    c.on(mut e, .Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: 0.0 })
+    assert c.follows()
+}
+
+test "the list holds its place while the button is down, and follows after that" {
+    let (c, e) = chat(std.text.repeat("word one\n", 60), 600.0, 200.0)
+    let a = c.begin()
+    c.push(mut e, a, std.bytes.of_str("first line\n"))
+    c.on(mut e, .At(.Down { x: 24.0, y: 60.0, clicks: 1, extend: false }))
+    c.on(mut e, .At(.Drag { x: 60.0, y: 60.0 }))
+    let (was, text) = (c.seats.clone(), c.selected())
+    c.push(mut e, a, std.bytes.of_str(std.text.repeat("more\n", 40)))
+    c.on(mut e, .At(.Drag { x: 60.0, y: 61.0 }))
+    assert c.selected() == text && c.seats[0] == was[0] && !text.is_empty()
+    c.on(mut e, .At(.Up))
+    assert c.selected() == text && c.seats[0] != was[0]
+}
+
+test "another width keeps the line at the top, in a block and in a diff" {
+    for kind in ["ts", "diff"] {
+        let lines = ""
+        for i in 0..600u64 { lines.push("+let name$i = ${i % 7} + some_more(words, that, go, on, and, on)\n") }
+        let (c, e) = chat("${T}$kind\n$lines${T}\n", 600.0, 400.0)
+        c.wrap = true
+        c.restyle()
+        settled(mut c, mut e)
+        c.scroll(-5000.0)
+        settled(mut c, mut e)
+        let (was, off) = (top_line(c), c.off)
+        for w in [300.0f32, 450.0, 600.0] { c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w, h: 400.0 }); settled(mut c, mut e); assert top_line(c) == was }
+        assert c.off == off
+    }
+}
+
+/// The line at the top edge, of the first part.
+fn top_line(c: monacula.chat.Chat) -> u64 {
+    let p = c.part(monacula.chat.Key {})
+    for d in p.diff { return d.lines(0.0)[0].row.new }
+    p.pane.shown(p.code, c.look_of(p.kind))[0].line
+}
+
+test "all is selected also when the first answer is empty" {
+    let (c, e) = chat("", 600.0, 400.0)
+    let a = c.begin()
+    c.push(mut e, a, std.bytes.of_str("one\n\n${T}\nb\n${T}\n"))
+    c.finish(mut e, a)
+    c.select_all()
+    assert c.selected() == "one\n\n${T}\nb\n${T}\n" && c.rich(mut e) is .Some(_)
+}
+
+test "the first word behind a fence is its language, or a name of a file" {
+    for x in [("ts", "typescript"), ("{.python #id}", "python"), ("{#id .python}", "python"), ("output of c", "plain"), ("error java", "plain"), ("title=\"x\" src/a.ts", "typescript"), ("12:20:src/a.ts", "typescript")] {
+        let (c, _) = chat("${T}${x.0}\na\n${T}\n", 600.0, 400.0)
+        assert c.parts(0)[0].code().lang().name() == x.1
+    }
+}
+
 fn high(c: monacula.chat.Chat) -> f64 { c.parts(0)[1].high() }
 
 test "a row of the app has the height it said, and one that grows above the screen moves nothing" {
