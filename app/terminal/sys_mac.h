@@ -32,6 +32,7 @@ static void show(const char *state) {
     pid_t p;
     if (posix_spawn(&p, "/usr/bin/open", NULL, NULL, state ? with : plain, environ) == 0) waitpid(p, &(int){ 0 }, 0);
 }
-static void sys_start(void) { show(state_env); }
+static bool no_place;
+static void sys_start(void) { if (!(no_place = !line_fits())) show(state_env); }
 static void sys_front(void) { show(NULL); }
-static int sys_failed(void) { return 0; }
+static int sys_failed(void) { return no_place ? LINE_NO_DOOR : 0; }
