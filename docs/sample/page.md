@@ -1,13 +1,13 @@
 # A page you can edit
 
-Monacula shows Markdown as a page, and the page is still the text. Each letter of the file is there, the signs in a quiet ink. Type anywhere: carets, undo, search and the clipboard work as they do in code.
+Monacula shows Markdown as a page, and the page is still the text. The signs of Markdown hide, and come back where your caret is. Type anywhere: carets, undo, search and the clipboard work as they do in code.
 
 ## What you can write
 
-Some words are **bold**, some are *italic*, some are ~~gone~~, and `code` stands on its own ground. A [link](https://example.com/page) keeps its address.
+Some words are **bold**, some are *italic*, some are ~~gone~~, and `code` stands on its own ground. A [link](https://example.com/page) opens with a click while you hold Command.
 
 - A list has its signs in front of the text, so that a long item goes on below its first letter and not below the sign.
-- [x] Checkboxes are text for now
+- [x] Click a box to check it
 - [ ] This one is still open
   1. Lists go in each other
   2. Enter writes the next number

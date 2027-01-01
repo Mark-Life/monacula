@@ -1,0 +1,265 @@
+/// Bold, italic and links on and off, and what hidden signs do to carets, clicks and the clipboard. `|` is a caret, or the two ends of a selection.
+namespace monacula.markdown
+
+/// The text with its `|`, and a page for the text without them. Two in one line are a selection; `¦` is a caret more.
+fn marked(s: str) -> Desk needs { Letters } {
+    let (b, text, at, more): (str, str, Vec<u64>, Vec<u64>) = (s.replace("¦", "\u{1}"), "", [], [])
+    for c in std.bytes.of_str(b) { if c == '|' { at.push(text.len()) } else if c == 1 { more.push(text.len()) } else { text.push(std.text.from_utf8_lossy([c])) } }
+    let d = desk(text)
+    d.pane.go(at[0], at[at.len() - 1])
+    let all = d.pane.carets()
+    for m in more { all.list.push(monacula.view.Caret.of(m, m)) }
+    all.list.sort_by_key() { x => x.at.from }
+    d.pane.set_carets(move all)
+    d.settle()
+    d
+}
+
+fn Desk.settle(mut d: Desk) needs { Letters } { let look = d.look; d.page.heard(d.c, mut d.pane, look, []) }
+
+/// The text with a `|` at each end of a selection, and one for a caret.
+fn Desk.show(d: Desk) -> str {
+    let (out, s) = ("", d.text())
+    let at: Vec<u64> = []
+    for x in d.pane.carets().list { at.push(x.at.from); if x.at.to > x.at.from { at.push(x.at.to) } }
+    let from: u64 = 0
+    for k in at { out.push(s[from..k]); out.push("|"); from = k }
+    out.push(s[from..s.len()])
+    out
+}
+
+fn Desk.press(mut d: Desk, ch: u32) needs { Letters } { let _ = d.does(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }) }
+
+/// On, and back with one undo.
+fn pressed(s: str, ch: u32) -> str needs { Letters } {
+    let d = marked(s)
+    let was = d.show()
+    d.press(ch)
+    let now = d.show()
+    if now != was { d.act(.Undo); assert d.show() == was }
+    now
+}
+
+test "Command and B, I: the word or the selection, on and off" {
+    provide { Letters.Fake } {
+        assert pressed("a wo|rd b", 'b') == "a **wo|rd** b"
+        assert pressed("a **wo|rd** b", 'b') == "a wo|rd b"
+        assert pressed("a word| b", 'i') == "a *word|* b"
+        assert pressed("a |word| b", 'b') == "a **|word|** b"
+        assert pressed("a **|word|** b", 'b') == "a |word| b"
+        assert pressed("a |**word**| b", 'b') == "a |word| b"
+        assert pressed("a| word |b", 'b') == "a| **word** |b"
+        assert pressed("a | b", 'b') == "a **|** b"
+        assert pressed("|x **b** y|", 'b') == "**|x b y|**"
+        assert pressed("x **a |b** y| z", 'b') == "x **a |b y|** z"
+        assert pressed("**|word|**", 'i') == "***|word|***"
+        assert pressed("***|word|***", 'b') == "*|word|*"
+        assert pressed("***|word|***", 'i') == "**|word|**"
+        assert pressed("# he|ad #", 'b') == "# **he|ad** #"
+        assert pressed("# a |", 'b') == "# a **|**" && pressed("# a | #", 'b') == "# a | #"
+        assert pressed("- [ ] |a b|", 'b') == "- [ ] **|a b|**"
+        assert pressed("x `co|de` y", 'b') == "x **`co|de`** y"
+        assert pressed("a |b [c| d](e)", 'b') == "a **|b [c| d](e)**"
+        assert pressed("[a |b| c](d)", 'b') == "[a **|b|** c](d)"
+        assert pressed("- [| ] a| b", 'b') == "- [| ] **a|** b"
+        assert pressed("- [| ] a", 'b') == "- [| ] a" && pressed("- [ ]| a", 'i') == "- [ ]| a" && pressed("- [ ] | a", 'i') == "- [ ] *|* a"
+        assert pressed("~~~\na |b|\n~~~", 'b') == "~~~\na |b|\n~~~"
+        assert pressed("> a |b\n> c| d", 'b') == "> a **|b\n> c|** d"
+        assert pressed("- |a\n- b|", 'b') == "- **|a**\n- **b|**"
+    }
+}
+
+/// The same key so many times.
+fn again(s: str, ch: u32, times: u64) -> str needs { Letters } { let d = marked(s); for _ in 0..times { d.press(ch) }; d.show() }
+
+test "the same key a second time takes away what it made" {
+    provide { Letters.Fake } {
+        for s in ["a | b", "|", "a wo|rd b", "a |b c| d", "|x\n\n- y|", "a |b [c| d](e)", "x(|a|)y", "a `b|` c", "|", "a\n|\nb"] {
+            for ch in [98u32, 105] { assert again(s, ch, 2) == s || s.contains("[") || s.contains("`"); assert again(s, ch, 3) == again(s, ch, 1) }
+        }
+        for s in ["a | b", "|"] { assert again(s, 'k', 2) == s }
+        // In a cell of a table, but not over two.
+        for (from, to, want) in [(2u64, 3u64, "| **a** | b |\n| - | - |"), (2, 7, "| a | b |\n| - | - |")] {
+            let d = desk("| a | b |\n| - | - |")
+            d.pane.go(from, to)
+            d.press('b')
+            assert d.text() == want
+            if to == 3 { d.press('b') }
+            assert d.text() == "| a | b |\n| - | - |"
+        }
+        for s in ["<div>\n|b|", "[a]: |b|", "| (a)", "a\n | (b)"] { assert again(s, 'b', 1) == marked(s).show() }
+        // Both are on, and each goes by itself.
+        let d = marked("a | b")
+        for (ch, want) in [(98u32, "a **|** b"), (105, "a ***|*** b"), (98, "a *|* b"), (98, "a ***|*** b"), (105, "a **|** b"), (98, "a | b")] { d.press(ch); assert d.show() == want }
+    }
+}
+
+test "a loose star that becomes a sign goes at the next key" {
+    provide { Letters.Fake } {
+        assert again("**|a|*/ b /*<", 105, 1) == "*|a|/ b /*<"
+        assert again("**|a|*/ b /*<", 105, 2) == "|a|/ b /<"
+    }
+}
+
+test "what Markdown could not read as a style is not made" {
+    provide { Letters.Fake } {
+        for s in ["x|(a)|y", "don|'|t", "a\\|word| b", "|end /*|"] { for ch in [98u32, 105] { assert pressed(s, ch) == s } }
+        // The other places get it, and the key takes it from them again.
+        assert pressed("x|(a)|y b¦c", 'b') == "x|(a)|y **b|c**"
+        assert again("x|(a)|y b¦c", 'b', 2) == "x|(a)|y b|c"
+    }
+}
+
+test "Command and K: a link, its address, and off again" {
+    provide { Letters.Fake } {
+        assert pressed("a |word| b", 'k') == "a [word](|) b"
+        assert pressed("a wo|rd b", 'k') == "a [word](|) b"
+        assert pressed("a |https://x.y/z| b", 'k') == "a [|](https://x.y/z) b"
+        assert pressed("a [wo|rd](x) b", 'k') == "a wo|rd b"
+        assert pressed("a | b", 'k') == "a [|]() b"
+    }
+}
+
+test "many carets get a style in one step" {
+    provide { Letters.Fake } {
+        assert pressed("a|a b¦b cc", 'b') == "**a|a** **b|b** cc"
+        assert pressed("a|a  ¦  cc", 'b') == "**a|a**  **|**  cc"
+        assert pressed("**|** a¦a", 'b') == "**|** **a|a**"
+        assert pressed("**a|a** b¦b cc", 'b') == "**a|a** **b|b** cc"
+        assert pressed("**a|a** **b¦b** cc", 'b') == "a|a b|b cc"
+    }
+}
+
+/// The letters on screen of the first lines, with what is hidden left out.
+fn Desk.sees(d: Desk, n: u64) -> str {
+    let Option.Some(s) = d.page.sheet(n) else { return "?" }
+    let out = ""
+    for w in s.words { if !(w.role == .Head && s.edges.is_empty()) { out.push(s.text[w.from..w.to]); out.push(" ") } }
+    out.trim().clone()
+}
+
+test "only the signs of the part with the caret are shown" {
+    provide { Letters.Fake } {
+        let d = marked("|a **b** *c* [d](e)\n## f ##")
+        assert d.sees(0) == "a b c d" && d.sees(1) == "f"
+        for (at, want) in [(1u64, "a b c d"), (2, "a ** b ** c d"), (7, "a ** b ** c d"), (8, "a b * c * d"), (12, "a b c [ d ](e)"), (20, "a b c d")] {
+            d.pane.go(at, at)
+            d.settle()
+            assert d.sees(0) == want
+        }
+        assert d.sees(1) == "## f ##"
+        // The whole part is selected: its ends show the signs.
+        d.pane.go(2, 7)
+        d.settle()
+        assert d.sees(0) == "a ** b ** c d"
+        d.page.set_type(Type { signs: true }, 0)
+        d.pane.go(0, 0)
+        d.pane.restyle(d.c, d.look, d.look)
+        d.pane.lay_again(d.c, d.look, monacula.text.Range { from: 0, to: 2 })
+        d.settle()
+        assert d.sees(0) == "a ** b ** * c * [ d ](e)"
+    }
+}
+
+/// Where a byte of line 0 stands in the window.
+fn Desk.x(d: Desk, at: u64) -> f32 { d.pane.rect_of(d.c, d.look, at).x }
+
+test "nothing moves while the mouse is held, and a selection takes the signs at both ends or none" {
+    provide { Letters.Fake } {
+        let d = marked("|one **two** three")
+        let (y, from, to, end) = (d.pane.rect_of(d.c, d.look, 0).y + 5.0, d.x(6), d.x(9), d.x(d.c.text().len()))
+        for (a, b, want) in [(from, to, "one **|two|** three"), (from, end, "one |**two** three|"), (0.0f32, to, "|one **two**| three"), (to, from, "one **|two|** three")] {
+            let _ = d.does(.Down { x: a, y, clicks: 1u32, extend: false })
+            assert d.sees(0) == "one two three"
+            let _ = d.does(.Drag { x: b, y })
+            assert d.sees(0) == "one two three"
+            let _ = d.does(.Up)
+            assert d.show() == want
+            d.pane.go(0, 0)
+            d.settle()
+        }
+        // The signs that come with the first click move the letters. The second one still means its word.
+        for clicks in [1u32, 2] { let _ = d.does(.Down { x: to - 1.0, y, clicks, extend: false }); let _ = d.does(.Up) }
+        assert d.show() == "one **|two|** three"
+        assert d.does(.Do { act: .Copy, extend: false }).need is .Copy("two")
+    }
+}
+
+test "a link gives its address, whatever form it has" {
+    provide { Letters.Fake } {
+        for (s, want) in [("[a](b.md)", "b.md"), ("[a](<b c.md> 'd')", "b c.md"), ("[a][x]", "/y"), ("[x]", "/y"), ("[x][]", "/y"), ("<http://a.b>", "http://a.b"), ("<a@b.c>", "mailto:a@b.c"), ("see www.a.b/c.", "https://www.a.b/c"), ("# [a](\\(b)", "(b"), ("> - **[a](#b)**", "#b"), ("![a](i.png)", "i.png"), ("[![a](i.png)](b)", "b"), ("[a]()", ""), ("a b", "")] {
+            let d = desk("$s\n\n[x]: /y")
+            let at = if s.contains("a](") { std.bytes.find(std.bytes.of_str(s), 0, s.len(), b"a](") } else { std.num.min(s.len() - 2, 5) }
+            if s.starts_with("[x") || s.starts_with("[a][") { at = 1 }
+            assert (d.page.book.link(d.c.text(), at) ?? "") == want
+        }
+    }
+}
+
+test "a click with Command, or a key, gives the address once, and a click on a checkbox changes one letter" {
+    provide { Letters.Fake } {
+        let d = marked("x [link](a.md) y\n- [ ] to do\n- [x] done|")
+        let y = d.pane.rect_of(d.c, d.look, 0).y + 5.0
+        let _ = d.does(.Visit { x: d.x(5), y })
+        assert d.page.take_open() == .Some("a.md") && d.page.take_open() is .None && d.pane.caret() == d.c.text().len()
+        let _ = d.does(.Visit { x: d.x(0) + 1.0, y })
+        assert d.page.take_open() is .None && d.pane.caret() < 2
+        d.pane.go(5, 5)
+        let enter = monacula.view.Event.Key { key: .Enter, mods: ui.Mods { cmd: true } }
+        let _ = d.does(enter.clone())
+        assert d.page.take_open() == .Some("a.md")
+        d.pane.go(0, 0)
+        d.settle()
+        let r = d.pane.rect_of(d.c, d.look, 20)
+        for want in ["x", " "] {
+            let _ = d.does(.Down { x: r.x + 1.0, y: r.y + 5.0, clicks: 1u32, extend: false })
+            let _ = d.does(.Up)
+            assert d.text()[20..21] == want && d.pane.caret() == 0
+        }
+        d.act(.Undo)
+        assert d.text()[20..21] == "x"
+        // All lines of a selection: first all are done, then none.
+        d.pane.go(18, d.c.text().len())
+        for want in ["  ", "xx"] { let _ = d.does(enter.clone()); let s = d.text(); assert "${s[20..21]}${s[32..33]}" == want }
+    }
+}
+
+test "Home goes to the text, then to its signs" {
+    provide { Letters.Fake } {
+        for (s, first) in [("## ab|", 3u64), ("- [ ] ab|", 6), ("> - ab|", 4), ("1. [x] ab|", 7)] {
+            let d = marked(s)
+            for want in [first, 0, first] { d.act(.LineStart); assert d.pane.caret() == want }
+        }
+    }
+}
+
+test "a sign beside the caret is seen, and Delete takes that one, as in the source" {
+    provide { Letters.Fake } {
+        for (s, act, want, seen) in [("**ab**| c", monacula.view.Act.DeleteLeft, "**ab*| c", "**ab** c"), ("**|ab** c", .DeleteLeft, "*|ab** c", "**ab** c"), ("x |**ab**", .DeleteRight, "x |*ab**", "x **ab**"), ("# |ab", .DeleteLeft, "#|ab", "# ab")] {
+            let d = marked(s)
+            assert d.sees(0).replace(" ", "") == seen.replace(" ", "")
+            d.act(act)
+            assert d.show() == want
+            d.act(.Undo)
+            assert d.show() == s
+        }
+    }
+}
+
+test "what a search finds has its signs" {
+    provide { Letters.Fake } {
+        let d = marked("|one **two** [three](a)")
+        assert d.sees(0) == "one two three"
+        d.pane.show_range(d.c, d.look, monacula.text.Range { from: 6, to: 9 })
+        d.settle()
+        assert d.sees(0).replace(" ", "") == "one**two**three"
+    }
+}
+
+test "a heading by the name that links have for it" {
+    provide { Letters.Fake } {
+        let d = desk("# One\n\n```\n# two words\n```\n\n## Two `words`, 3-4_é!\n")
+        let t = d.c.text()
+        assert d.page.heading(t, "one") == .Some(0) && d.page.heading(t, "two-words-3-4_é") == .Some(6) && d.page.heading(t, "two-words") is .None
+    }
+}

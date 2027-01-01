@@ -305,33 +305,40 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 
 ## A page of Markdown
 
-`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw.
+`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw. All of it is from before the review of the hidden signs. After it only the EPYC was measured, old and new in turns, 3 runs each: no clear difference.
 
 | What | M4, whole frame, 1 MB | M4, whole frame, 10 MB | EPYC, our part, 1 MB |
 |---|---:|---:|---:|
-| Scroll by 3 rows | 1.14 / 1.9 | 1.15 / 1.5 | 0.10 / 0.28 |
-| Scroll by a page | 1.28 / 2.0 | 1.34 / 2.7 | 0.18 / 1.0 |
-| First page, fonts known | 2.2 / 3.2 | 2.0 / 4.4 | 0.9 / 1.2 |
-| First page, the first time | 13 | 14 | 15 |
+| Scroll by 3 rows | 1.14 / 1.5 | 1.16 / 1.5 | 0.14 / 0.32 |
+| Scroll by a page | 1.30 / 2.0 | 1.34 / 3.0 | 0.15 / 0.81 |
+| A letter in a paragraph | 1.34 / 1.4 | | |
+| The caret a word to the right: signs come and go | 1.19 / 1.3 | | |
+| From source to page | 1.5 / 6.0 | | 0.73 / 2.7 |
+| First page, fonts known | 3.5 / 4.0 | 2.0 / 4.4 | 0.79 / 1.2 |
+| First page, the first time | 13 | 14 | 12 |
 
-"First page" leaves out reading the file and opening a window. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them: none took more than 81 ms on the EPYC. The single slowest frame of a scroll took 4.0 ms in three runs.
+"First page" leaves out reading the file and opening a window. It changes most from run to run: with known fonts 1.8 to 3.9 ms, the first time 13 to 22 ms. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them. The slowest took 97 to 152 ms on the EPYC, busy with other work, the same as before signs were hidden, and a quarter of it for a quarter of the text.
 
 | A key: text, reading and layout, without the frame | M4 | EPYC |
 |---|---:|---:|
-| In a paragraph of about 320 bytes | 0.13 / 0.14 | 0.18 / 0.32 |
-| In a paragraph of 10 KB | 0.27 / 0.32 | 0.49 / 0.91 |
-| In a paragraph of 100 KB | 1.7 / 1.8 | 3.6 / 4.5 |
-| A fence that comes or goes: what is on screen | 0.19 / 0.73 | 0.57 / 2.1 |
-| The same, all lines below, in spare time | 7.4 | 16 |
+| In a paragraph of about 320 bytes | 0.14 / 0.16 | 0.18 / 0.37 |
+| In a heading | 0.13 / 0.13 | 0.18 / 0.37 |
+| The caret a word to the right | 0.058 / 0.10 | 0.036 / 0.15 |
+| In a paragraph of 10 KB | 0.28 / 0.30 | 0.44 / 0.75 |
+| In a paragraph of 100 KB | 2.1 / 2.2 | 5.2 / 7.8 |
+| A fence that comes or goes: what is on screen | 0.15 / 0.63 | 0.44 / 1.9 |
+| The same, all lines below, in spare time | 7.7 | 17 |
 | In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
 
 | 1 MB | M4 | EPYC |
 |---|---:|---:|
-| All lines read, counted and colored, in spare time | 46 ms in 9 steps | 71 ms |
+| All lines read, counted and colored, in spare time | 46 ms in 9 steps | 70 ms |
 | Memory of the page | 4.1 MB | 4.1 MB |
 | Memory of the text and its colors | 1.4 MB | 1.4 MB |
-| 40 far jumps and back by points, the same line at the top: before all is counted | 31 | 29 |
+| 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 22 |
 | The same, after it | 40 | 40 |
+
+Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the M4, and 31 of 40 jumps. Of 2,010 steps of the caret a word to the right none changed the height of the page; in the file of 10 MB 4 of 2,010 did, where a line wrapped anew.
 
 ## In a real window
 
@@ -423,6 +430,8 @@ M4, 60 Hz, each way 20 starts in one go, the program and the file already in mem
 
 Small file: three runs of 20 on the same Mac, the lowest and the highest result. The program itself had medians of 149, 162 and 146 ms, so it is right at its goal of 150, not safely below.
 
+The page for Markdown did not make it slower: main and the page's branch in turns on the M4, 4 blocks of 5 starts each with a `.ts` file, 1 Jan 2027. Medians of the program itself 157 to 176 before, 154 to 174 after; through `open` 224 to 246 and 224 to 245. Fonts of the page are loaded with the first page. The program for macOS grew from 6.57 to 6.79 million bytes.
+
 Where the time goes, small file, first run:
 
 | Done after | The program itself | Through `open` |
@@ -509,7 +518,7 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 
 | First view | Before | Now |
 |---|---:|---:|
-| Program | 4,427,747 bytes, with gzip 1,619,452 | 3,399,917 bytes, with gzip 1,258,574 |
+| Program | 4,427,747 bytes, with gzip 1,619,452 | 3,402,387 bytes, with gzip 1,259,198 |
 | `page.js` | 11,998 bytes, with gzip 5,401 | 19,561 bytes, with gzip 8,823 |
 
 M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.

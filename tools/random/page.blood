@@ -13,7 +13,7 @@ struct Strip { line: u64, k: u64, top: u64, high: u64, above: u64, below: u64, e
 /// Lays out a line from nothing, with a new reader for the whole text: no edit can have left something behind.
 struct Model { book: monacula.markdown.Book, words: monacula.markdown.Words, setter: monacula.markdown.Setter = monacula.markdown.Setter {} }
 
-priv fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
+fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
     let m = Model { book: monacula.markdown.Book.of(s.c.text()), words: monacula.markdown.Words.new(s.page.kind(), 0) }
     while m.book.unread().is_some() { let _ = m.book.work(s.c.text(), 1_000_000) { _, _, _, _ => () } }
     m
@@ -21,12 +21,24 @@ priv fn Model.of(s: Leaf) -> Model needs { monacula.markdown.Letters } {
 
 priv fn Model.lay(mut m: Model, s: Leaf, n: u64, text: str, draft: bool) -> Vec<monacula.view.Laid> needs { monacula.markdown.Letters } {
     let sheet = monacula.markdown.Sheet { line: n, text: text.clone(), draft }
+    if s.pane.rows.laid(n).len > 0 { sheet.edges = s.edges(n) }
     m.book.shape(s.c.text(), n, std.bytes.of_str(text), draft, mut sheet.shape)
-    m.setter.lay(s.page.kind(), mut sheet, s.pane.room(s.c, s.look), mut m.words)
+    m.setter.lay(s.page.kind(), mut sheet, s.pane.room(s.c, s.look), s.pane.gutter(s.c, s.look), mut m.words)
+}
+
+/// Where carets and ends of selections stand in a line, with the draft in it.
+fn Leaf.edges(s: Leaf, n: u64) -> Vec<u64> {
+    let (t, out) = (s.c.text(), Vec.new<u64>())
+    let l = t.line(n)
+    let own = s.pane.composed(t) is .Some(d) && d.line == n
+    for x in s.pane.carets().list { for at in [x.at.from, x.at.to] { if t.line_of(at) == n { out.push(if s.pane.composed(t) is .Some(d) && own { d.at(std.num.min(at, l.to)) } else { std.num.min(at, l.to) - l.from }) } } }
+    if own { if s.pane.composed(t) is .Some(d) { for at in [d.from, d.caret, d.to] { out.push(at) } } }
+    out.sort()
+    out
 }
 
 /// What the pane asks for is laid out after each event.
-priv fn Leaf.fill(mut s: Leaf) -> Option<str> needs { monacula.markdown.Letters } {
+fn Leaf.fill(mut s: Leaf) -> Option<str> needs { monacula.markdown.Letters } {
     let look = s.look
     s.page.heard(s.c, mut s.pane, look, [])
     if s.pane.asks(s.c, look).is_empty() { .None } else { .Some("the pane lacks lines") }
@@ -56,7 +68,7 @@ priv fn Leaf.strips(s: Leaf) -> Vec<Strip> needs { monacula.markdown.Letters } {
 }
 
 /// With the draft in it.
-priv fn Leaf.line_text(s: Leaf, n: u64) -> str {
+fn Leaf.line_text(s: Leaf, n: u64) -> str {
     let t = s.c.text()
     let b: Vec<u8> = []
     let l = t.line(n)
@@ -97,7 +109,7 @@ priv fn Leaf.find(s: Leaf, all: Vec<Strip>, at: u64) -> Option<(u64, u64)> {
 priv fn Leaf.after(s: Leaf, all: Vec<Strip>, up: bool, page: bool) -> Option<u64> {
     let at = s.pane.caret()
     let .Some((i, k)) = s.find(all, at) else { return .None }
-    let x = if s.goal < 0.0 { all[i].stops[k].x.to_f64() } else { s.goal }
+    let x = if s.goal < 0.0 { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { s.goal }
     let by = if page { std.num.max(whole_rows(s), 2 * s.look.high()) - s.look.high() } else { 1 }
     let to = i
     if up { let y = all[i].top.saturating_sub(by); while to > 0 && all[to].top > y { to -= 1 } } else { let y = all[i].top + std.num.max(by, all[i].high); while to + 1 < all.len() && all[to].top + all[to].high <= y { to += 1 } }
@@ -127,9 +139,11 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     for step in 0..20 + next(mut seed, 100) {
         steps += 1
         s.now += 400_000_000
-        let what = next(mut seed, 12)
+        let what = next(mut seed, 15)
         let wrong = s.turn(what, mut e, mut seed)
         if wrong is .None { wrong = s.is_wrong(mut seed) }
+        if wrong is .None { wrong = s.signs_are_wrong() }
+        if wrong is .None && one_in(mut seed, 10) { wrong = s.walk(mut seed) }
         if wrong is .None && one_in(mut seed, 4) { wrong = s.boxes_are_wrong() }
         if wrong is .None && one_in(mut seed, 10) { wrong = s.there_and_back() }
         if wrong is .None && one_in(mut seed, 8) { wrong = s.heights_are_wrong() }
@@ -142,6 +156,8 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
 /// What makes a line of Markdown something else, or a part of it.
 priv const OPENERS: [str; 27] = ["- \n", "* ", "2. ", "", "", "", "", "# ", "### ", "```", "```", "~~~", "> ", "> ", "- ", "- ", "  - ", "1. ", "10) ", "- [ ] ", "| a | b |\n| - | - |\n| ", "    ", "---\n", "===\n", "<div>", "**", "[x]: /y\n"]
 
+priv const ITEMS: [str; 20] = ["- a", "- b", "  - c", "  - d", "    - e", "1. f", "2. g", "3. h", "9. i", "10. j", "   1. k", "   2. l", "   3. m", "- [ ] n", "", "  text", "   more", "text", "  ```", "\t- o"]
+
 priv fn type_of(mut seed: u64) -> monacula.markdown.Type {
     let code = monacula.view.Look { size_pt: [13.0f32, 10.0][next(mut seed, 2)], cell: [7.25f32, 10.5][next(mut seed, 2)] }
     monacula.markdown.Type { size_pt: [16.0f32, 11.0, 22.5][next(mut seed, 3)], letters: [70u64, 0, 30][next(mut seed, 3)], code }
@@ -152,6 +168,7 @@ priv fn page_size(mut seed: u64) -> ui.Size { ui.Size { w: 90.0 + next(mut seed,
 priv fn page_text(mut seed: u64, lines: u64) -> Vec<u8> {
     let b: Vec<u8> = []
     if one_in(mut seed, 8) { b.push_str("---\na: b\n---\n") }
+    if one_in(mut seed, 4) { let quote = one_in(mut seed, 4); for _ in 0..lines { if quote { b.push_str("> ") }; b.push_str(ITEMS[next(mut seed, ITEMS.len)]); b.push('\n') }; return b }
     for _ in 0..lines {
         b.push_str(OPENERS[next(mut seed, OPENERS.len)])
         b.push_bytes(bits(mut seed, next(mut seed, if one_in(mut seed, 5) { 80 } else { 9 }), true))
@@ -169,12 +186,12 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             let alone = s.pane.count_carets() == 1 && s.pane.select.from == s.pane.select.to && s.pane.draft is .None
             let moves = act is .Up | .Down | .PageUp | .PageDown
             let want: Option<u64> = if alone && s.goal != LOST && act is .Up | .Down | .PageUp | .PageDown { s.after(all, act is .Up | .PageUp, act is .PageUp | .PageDown) } else if alone && act is .LineStart | .LineEnd { s.end_of_row(all, act is .LineEnd) } else { .None }
-            let x = if s.goal >= 0.0 || s.goal == LOST { s.goal } else if s.find(all, s.pane.caret()) is .Some((i, k)) { all[i].stops[k].x.to_f64() } else { LOST }
+            let x = if s.goal >= 0.0 || s.goal == LOST { s.goal } else if s.find(all, s.pane.caret()) is .Some((i, k)) { std.num.max(all[i].stops[k].x.to_f64(), 0.0) } else { LOST }
             s.last = "$act"
             s.does(.Do { act, extend: one_in(mut seed, 4) })
             s.goal = if !moves { -1.0 } else if alone { x } else { LOST }
             if s.fill() is .Some(w) { return .Some(w) }
-            if want is .Some(at) { if s.pane.caret() != at { return .Some("$act went to byte ${s.pane.caret()}, not $at, goal $x") } }
+            if want is .Some(at) { if s.pane.caret() != at { return .Some("$act went to byte ${s.pane.caret()}, not $at, goal $x: ${s.line_text(s.c.text().line_of(at))}") } }
             return s.caret_hides()
         }
         4 => {
@@ -208,9 +225,11 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
         }
         7 => {
             // Then the first row stays, whatever is in it.
-            let was_free = s.pane.top <= s.look.above()
+            let (was_free, signs) = (s.pane.top <= s.look.above(), s.page.kind().signs)
             if one_in(mut seed, 3) { s.page.set_type(type_of(mut seed), 0); let now = s.page.look(s.pane.size.w); s.pane.restyle(s.c, s.look, now); s.look = now } else { let size = page_size(mut seed); if one_in(mut seed, 2) { size.w = s.pane.size.w }; s.look = s.page.look(size.w); s.pane.apply(s.c, s.look, .Size(size)) }
             if s.fill() is .Some(w) { return .Some(w) }
+            // The line of the caret is another one with its signs, and the caret stays in view.
+            if s.page.kind().signs != signs { return .None }
             let first = s.pane.shown(s.c, s.look)[0]
             let l = s.c.text().line(first.line)
             return if s.at_end() || was_free || s.pane.draft is .Some(_) || l.from + first.slot.from.at <= at && (first.ends || at < l.from + first.slot.to) { .None } else { .Some("byte $at is not at the top edge any more, but ${l.from + first.slot.from.at} to ${first.slot.to} at ${first.y}, ${first.high} high") }
@@ -219,8 +238,13 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             let (x, y) = (next(mut seed, 400).to_f32(), next(mut seed, 300).to_f32())
             s.does(if one_in(mut seed, 4) { .Column { x, y } } else { .Down { x, y, clicks: 1 + next(mut seed, 3).to_u32(), extend: one_in(mut seed, 4) } })
             s.does(.Drag { x: next(mut seed, 400).to_f32(), y: next(mut seed, 300).to_f32() })
+            if s.fill() is .Some(w) { return .Some(w) }
+            let (was, at) = (s.caret_y(), s.pane.caret())
             s.does(.Up)
-            return s.fill()
+            if s.fill() is .Some(w) { return .Some(w) }
+            // Signs come and go now, also in lines above.
+            let now = s.caret_y()
+            return if s.at_end() || s.pane.draft is .Some(_) || s.pane.caret() != at || was < 0.0 || was > s.pane.size.h.to_f64() - 200.0 || now - was < 0.01 && was - now < 0.01 { .None } else { .Some("the row of the caret went from $was to $now when the mouse was let go: ${s.chosen_line()}") }
         }
         9 => {
             s.does(.Scroll { dx: 0.0, dy: (next(mut seed, 3000).to_f32() - 1500.0) * (if one_in(mut seed, 4) { 5.0 } else { 0.1 }) })
@@ -228,6 +252,9 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             if s.fill() is .Some(w) { return .Some(w) }
             return s.stays(top)
         }
+        12 => return s.style(mut seed)
+        13 => return s.tab(mut seed)
+        14 => return s.rubs(mut seed)
         10 => { let text: str = ["", "n", "ni hao ", "\u{65e5}\u{672c}"][next(mut seed, 4)].clone(); s.does(.Compose { text, caret: 0 }); return s.fill() }
         _ => {
             let t = s.c.text()
@@ -251,7 +278,7 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
     .None
 }
 
-priv fn Leaf.does(mut s: Leaf, x: monacula.view.Event) needs { monacula.markdown.Letters } {
+fn Leaf.does(mut s: Leaf, x: monacula.view.Event) needs { monacula.markdown.Letters } {
     if !(x is .Scroll { .. } | .Up) { s.goal = LOST }
     let look = s.look
     if s.page.on(mut s.editor, mut s.c, mut s.pane, look, x, s.now).changes.len() > 0 { s.goal = LOST }
@@ -301,6 +328,9 @@ priv fn Leaf.end_of_row(s: Leaf, all: Vec<Strip>, end: bool) -> Option<u64> {
 
 /// The byte at the top edge, and how far its row is scrolled.
 priv fn Leaf.top_line(s: Leaf) -> (u64, f64) { let p = s.pane.hold(s.c.text(), s.look); (p.at, p.off) }
+
+/// Points from the top edge to the row of the caret.
+priv fn Leaf.caret_y(s: Leaf) -> f64 { s.pane.y_of(s.look, s.pane.caret_at(s.c, s.look).row) }
 
 priv fn Leaf.at_end(s: Leaf) -> bool { s.pane.top <= 0.0 || s.pane.top >= s.pane.lowest(s.c, s.look) - 0.01 }
 
@@ -352,7 +382,7 @@ priv fn Leaf.is_wrong(s: Leaf, mut seed: u64) -> Option<str> needs { monacula.ma
         // In the middle between two letters both are right.
         let (near_hit, near_want) = (1.0e9f64, 1.0e9f64)
         for q in r.stops { let at = t.line(r.line).from + q.at; if at == hit { near_hit = away(q, x0.to_f64()) }; if at == want { near_want = away(q, x0.to_f64()) } }
-        if hit != want && near_hit - near_want > 0.01 { return .Some("a click at $x0 in row ${r.k} of line ${r.line}: byte $hit, not $want") }
+        if hit != want && near_hit - near_want > 0.01 { return .Some("a click at $x0 in row ${r.k} of line ${r.line}: byte $hit, not $want: ${s.line_text(r.line)} ${places_of(r)}") }
     }
     let .Some((i, k)) = s.find(all, s.pane.caret()) else { return .None }
     let c = s.pane.caret_at(s.c, s.look)
@@ -367,7 +397,7 @@ priv fn Leaf.boxes_are_wrong(s: Leaf) -> Option<str> needs { ui.WindowHost, mona
     theme.select = .hex(0x12e456)
     let scene = ui.Scene.new<Msg>(s.pane.size.w, s.pane.size.h)
     let host = ui.Window.headless(ui.tokens.Theme.Dark)
-    let _ = scene.step_outline_with(s, mut host, ui.OutlineText {}, { s, mut v => monacula.view.edit(mut v, "page", s.c, s.pane, s.look, theme, { move _ => Msg {} }) })
+    let _ = scene.step_outline_with(s, mut host, ui.OutlineText {}, { s, mut v => monacula.markdown.edit(mut v, "page", s.c, s.page, s.pane, s.look, theme, monacula.markdown.Inks.of(theme), { move _ => Msg {} }) })
     let fb = ui.engine.FrameBuffers.new()
     fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
     ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
@@ -386,3 +416,5 @@ priv fn Leaf.boxes_are_wrong(s: Leaf) -> Option<str> needs { ui.WindowHost, mona
     .None
 }
 
+
+priv fn places_of(r: Strip) -> str { let out = ""; for z in r.stops { out.push(" ${z.at}:${z.x}") }; out }

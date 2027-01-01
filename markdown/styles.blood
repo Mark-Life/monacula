@@ -1,0 +1,277 @@
+/// Bold, italic and links on and off, for the selections or for the words with a caret. It works on the text alone, so it is for the source too.
+namespace monacula.markdown
+
+/// A text with styles in it: a paragraph or a heading, with the place in the whole text for each of its bytes.
+priv struct Prose { text: Vec<u8> = [], spans: Vec<Span> = [], pieces: Vec<Piece> = [], starts: Vec<u64> = [], places: Vec<u64> = [], last: u64 = 0, box: u64 = 0, in_cells: bool = false }
+
+/// The place in the whole text of byte `i`.
+priv fn Prose.place(u: Prose, i: u64) -> u64 { let k = std.slice.partition_point(u.starts.view_of()) { x => x <= i }.saturating_sub(1); u.places[k] + i - u.starts[k] }
+
+/// The byte for a place in the whole text, or the next one in it.
+priv fn Prose.byte(u: Prose, at: u64) -> u64 {
+    let k = std.slice.partition_point(u.places.view_of()) { x => x <= at }
+    if k == 0 { return 0 }
+    std.num.min(u.starts[k - 1] + at - u.places[k - 1], if k < u.starts.len() { u.starts[k] - 1 } else { u.text.len() })
+}
+
+/// What line `n` is a part of. None where no style is read: in code and HTML.
+priv fn Book.prose(mut b: Book, t: monacula.text.Text, n: u64) -> Option<Prose> {
+    let l = t.line(n)
+    if l.to - l.from > WIDE { return .None }
+    let (x, text) = (Shape {}, bytes_of(t, n))
+    b.shape(t, n, text, false, mut x)
+    match x.line.kind {
+        .Under => .None
+        .Rule if text[x.line.at] != '*' => .None
+        .Code | .Indented | .Fence | .Html | .Define => .None
+        .Text if b.part.first <= n && n - b.part.first < b.part.starts.len() => {
+            let p = Prose { text: b.part.text.clone(), spans: b.part.spans.clone(), pieces: b.part.pieces.clone(), starts: b.part.starts.clone(), box: b.part.box, last: b.part.first + b.part.starts.len() - 1 }
+            for k in 0..p.starts.len() { p.places.push(t.line(b.part.first + k).from + b.part.ats[k]) }
+            .Some(move p)
+        }
+        .Head => {
+            // A caret can stand in the blanks at its end.
+            let (at, end) = (x.line.at, if (std.slice.any(text.view_of()[x.line.end..text.len()]) { c => !is_space(c) }) { x.line.end } else { text.len() })
+            .Some(Prose { text: text.slice(at, end), spans: b.styles(text.view_of()[at..end]), pieces: b.reader.pieces.clone(), starts: [0], places: [l.from + at], last: n })
+        }
+        _ => {
+            let at = std.num.min(x.line.at, text.len())
+            .Some(Prose { text: text.slice(at, text.len()), spans: b.styles(text.view_of()[at..text.len()]), pieces: b.reader.pieces.clone(), starts: [0], places: [l.from + at], last: n, in_cells: x.line.kind == .Table })
+        }
+    }
+}
+
+/// `put` comes in the place of bytes `[at, to)`: first of a paragraph, then, `placed`, of the whole text. `stand`: a caret goes behind so many bytes of it.
+priv struct Turn { at: u64, to: u64, put: str, stand: Option<u64> = .None }
+
+/// Bytes `[from, to)` of a paragraph that get a style or lose it.
+@derive(Copy)
+priv struct Reach { from: u64, to: u64 }
+
+fn is_letter(c: u8) -> bool { c >= 0x80u8 || std.text.is_ascii_alnum(c) }
+
+/// What one caret means in this paragraph: its selection without the blanks at its ends, or the word around it. No style goes over cells of a table.
+priv fn Prose.reach(u: Prose, r: monacula.text.Range) -> Option<Reach> {
+    let (from, to, b) = (u.byte(r.from), u.byte(r.to), u.text.view_of())
+    // Not in a checkbox, nor right behind it, as then it would be none.
+    if u.box > 0 && to <= u.box { return .None }
+    from = std.num.max(from, u.box)
+    if r.from == r.to {
+        // In the blanks before a line the signs would not stand around the caret.
+        if u.place(from) != r.from { return .None }
+        while from > 0 && is_letter(b[from - 1]) { from -= 1 }
+        while to < b.len && is_letter(b[to]) { to += 1 }
+        return .Some(Reach { from, to })
+    }
+    while from < to && is_space(b[from]) { from += 1 }
+    while to > from && is_space(b[to - 1]) { to -= 1 }
+    if from < to && !(u.in_cells && std.bytes.find_byte(b, from, to, '|') < to) { .Some(Reach { from, to }) } else { .None }
+}
+
+/// So many `*` stand on each side of a caret that has no word: pairs around nothing, 2 for bold, 1 for italic, 3 for both.
+priv fn Prose.around(u: Prose, r: Reach) -> u64 {
+    let (b, n) = (u.text.view_of(), 0u64)
+    while r.from == r.to && n < 3 && r.from > n && r.to + n < b.len && b[r.from - 1 - n] == '*' && b[r.to + n] == '*' { n += 1 }
+    n
+}
+
+priv fn Prose.holds_empty(u: Prose, r: Reach, style: u8) -> bool { let n = u.around(r); style == BOLD && n >= 2 || style == ITALIC && n & 1 == 1 }
+
+/// Have all letters of it this style already? For a link: is one in it?
+priv fn Prose.has(u: Prose, r: Reach, style: u8) -> bool {
+    if u.holds_empty(r, style) { return true }
+    if style == LINK || r.from == r.to {
+        for x in u.pieces {
+            if x.from > r.to { break }
+            if x.style == style && x.text_from > x.from && (x.to >= r.to && x.from <= r.from || style == LINK && x.from < r.to && x.to > r.from) { return true }
+        }
+        return false
+    }
+    let (k, some) = (std.slice.partition_point(u.spans.view_of()) { x => x.to <= r.from }, false)
+    let at = r.from
+    while at < r.to && k < u.spans.len() {
+        let (x, end) = (u.spans[k], std.num.min(u.spans[k].to, r.to))
+        if x.style & MARK == 0 { for i in at..end { if !is_space(u.text[i]) { some = true; if x.style & style == 0 { return false } } } }
+        at = end
+        k += 1
+    }
+    some
+}
+
+/// As far as the signs must go around it: over code and links that it crosses, and over parts that have the style.
+priv fn Prose.grown(u: Prose, r: Reach, style: u8) -> Reach {
+    let out = r
+    loop {
+        let was = out
+        for x in u.pieces {
+            if x.from > out.to { break }
+            let crosses = x.from < out.to && x.to > out.from
+            let touches = x.style == style && style != LINK && x.from <= out.to && x.to >= out.from
+            let inside = out.from >= x.text_from && out.to <= x.text_to && x.text_from > x.from && !(x.style is MONO | 0)
+            if touches || crosses && !inside { out = Reach { from: std.num.min(out.from, x.from), to: std.num.max(out.to, x.to) } }
+        }
+        if out.from == was.from && out.to == was.to { return out }
+    }
+    out
+}
+
+priv fn is_address(b: [u8]) -> bool {
+    for c in b { if is_space(c) { return false } }
+    has(b, 0, b"www.") || has(b, 0, b"mailto:") || std.bytes.find(b, 0, b.len, b"://") < b.len
+}
+
+priv fn Prose.turns(u: Prose, r: Reach, style: u8, off: bool, mut out: Vec<Turn>) {
+    let (own, sign) = (if off { r } else { u.grown(r, style) }, if style == BOLD { "**" } else { "*" })
+    if u.holds_empty(r, style) {
+        if off { out.push(Turn { at: r.from - sign.len(), to: r.from, put: "" }); out.push(Turn { at: r.to, to: r.to + sign.len(), put: "" }) } else { out.push(Turn { at: r.from, to: r.from, put: "", stand: .Some(0) }) }
+        return
+    }
+    for x in u.pieces {
+        if x.from > own.to { break }
+        if x.style != style || x.text_from == x.from || x.to < own.from || off && r.from < r.to && (x.from >= own.to || x.to <= own.from) { continue }
+        if style == LINK && !off { continue }
+        out.push(Turn { at: x.from, to: x.text_from, put: "" })
+        out.push(Turn { at: x.text_to, to: x.to, put: "" })
+    }
+    if off { return }
+    let (from, to) = (own.from, own.to)
+    if style != LINK {
+        if from == to { out.push(Turn { at: from, to: from, put: "$sign$sign", stand: .Some(sign.len()) }); return }
+        out.push(Turn { at: from, to: from, put: sign.clone() })
+        out.push(Turn { at: to, to, put: sign.clone() })
+    } else if from == to { out.push(Turn { at: from, to: from, put: "[]()", stand: .Some(1) }) } else if is_address(u.text.view_of()[from..to]) {
+        out.push(Turn { at: from, to: from, put: "[](", stand: .Some(1) })
+        out.push(Turn { at: to, to, put: ")" })
+    } else {
+        out.push(Turn { at: from, to: from, put: "[" })
+        out.push(Turn { at: to, to, put: "]()", stand: .Some(2) })
+    }
+}
+
+priv fn placed(u: Prose, move x: Turn) -> Turn { Turn { at: u.place(x.at), to: if x.to > x.at { u.place(x.to - 1) + 1 } else { u.place(x.at) }, ..x } }
+
+/// Turns in order, and how far the text runs ahead before each of them.
+priv struct Turned { turns: Vec<Turn>, by: Vec<u64> }
+
+@overflow(wrap)
+priv fn Turned.of(move turns: Vec<Turn>) -> Turned {
+    turns.sort_by_key() { x => x.at * 2 + (if x.to > x.at { 1 } else { 0 }) }
+    let (by, sum) = (Vec.with_capacity<u64>(turns.len()), 0u64)
+    for x in turns { by.push(sum); sum += x.put.len() - (x.to - x.at) }
+    Turned { turns: move turns, by: move by }
+}
+
+/// Where a place of the old text is now. `before`: in front of what comes in there.
+@overflow(wrap)
+priv fn Turned.after(z: Turned, at: u64, before: bool) -> u64 {
+    let k = std.slice.partition_point(z.turns.view_of()) { x => x.at < at }
+    let by: u64 = 0
+    if k > 0 {
+        let x = z.turns[k - 1]
+        if x.to > at { return x.at + z.by[k - 1] + x.put.len() }
+        by = z.by[k - 1] + x.put.len() - (x.to - x.at)
+    }
+    while !before && k < z.turns.len() && z.turns[k].at == at && z.turns[k].to == at { by += z.turns[k].put.len(); k += 1 }
+    at + by
+}
+
+/// Where a caret goes that stood there without a word: between the new signs.
+priv fn Turned.stand(z: Turned, at: u64) -> Option<u64> {
+    let k = std.slice.partition_point(z.turns.view_of()) { x => x.at < at }
+    while k < z.turns.len() && z.turns[k].at == at { if z.turns[k].stand is .Some(n) { return .Some(z.after(at, true) + n) }; k += 1 }
+    .None
+}
+
+/// Can what the turns make be read again? For each reach, with the new signs: has it the style then? `((a))` in the middle of a word cannot be bold. None: the text is the same as before.
+priv fn Book.reads(mut b: Book, u: Prose, z: Turned, list: [Reach], style: u8) -> Option<Vec<bool>> {
+    let (text, at) = (Vec.with_capacity<u8>(u.text.len() + 4 * z.turns.len()), 0u64)
+    for x in z.turns { if x.at > at { text.push_bytes(u.text.view_of()[at..x.at]) }; text.push_str(x.put); at = std.num.max(at, x.to) }
+    text.push_bytes(u.text.view_of()[at..u.text.len()])
+    if text == u.text { return .None }
+    let spans = b.styles(text)
+    let now = Prose { text: move text, spans: move spans, pieces: b.reader.pieces.clone() }
+    let out: Vec<bool> = []
+    for r in list { out.push(r.from == r.to || now.has(Reach { from: z.after(r.from, true), to: z.after(r.to, false) }, style)) }
+    .Some(move out)
+}
+
+/// Two selections in one part of the text become one.
+priv fn grown(parts: [Prose], all: [(u64, Reach)], style: u8) -> Vec<(u64, Reach)> {
+    let list: Vec<(u64, Reach)> = []
+    for x in all {
+        let (r, k) = (parts[x.0].grown(x.1, style), list.len())
+        if k > 0 && list[k - 1].0 == x.0 && r.from <= list[k - 1].1.to { list[k - 1].1 = Reach { from: std.num.min(r.from, list[k - 1].1.from), to: std.num.max(list[k - 1].1.to, r.to) } } else { list.push((x.0, r)) }
+    }
+    list
+}
+
+/// Gives all selections this style, `BOLD`, `ITALIC` or `LINK`, or takes it away if all have it. A caret without a selection means the word around it; without a word the signs come with the caret between them.
+/// Where Markdown could not read the signs nothing is put in. One step of undo. `b` has to know the text up to there. The pane may show the source or the page.
+pub fn Book.style(mut b: Book, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, style: u8) -> monacula.editor.Reply {
+    let (t, carets, all, next) = (c.text(), pane.carets(), Vec.new<(u64, Reach)>(), 0u64)
+    let parts: Vec<Prose> = []
+    for x in carets.list {
+        let last = t.line_of(x.at.to)
+        let n = t.line_of(x.at.from)
+        while n <= last {
+            // Carets come in order, so the one before can be in the same paragraph.
+            if parts.is_empty() || n >= next { let Option.Some(u) = b.prose(t, n) else { n += 1; continue }; next = u.last + 1; parts.push(move u) }
+            let u = parts[parts.len() - 1]
+            if u.reach(x.at) is .Some(r) { all.push((parts.len() - 1, r)) }
+            n = u.last + 1
+        }
+    }
+    // Without those that cannot be read the others can be read in another way: so again, but not for ever.
+    for _ in 0..4u64 {
+        if all.is_empty() { break }
+        let off = true
+        for x in all { if !parts[x.0].has(x.1, style) { off = false; break } }
+        let (list, turns, bad, k) = (if off { all.clone() } else { grown(parts, all, style) }, Vec.new<Turn>(), Vec.new<(u64, Reach)>(), 0u64)
+        while k < list.len() {
+            let (part, own, mine): (u64, Vec<Turn>, Vec<Reach>) = (list[k].0, [], [])
+            while k < list.len() && list[k].0 == part { parts[part].turns(list[k].1, style, off, mut own); mine.push(list[k].1); k += 1 }
+            let z = Turned.of(move own)
+            if !off {
+                let .Some(good) = b.reads(parts[part], z, mine, style) else {
+                    for x in z.turns { if x.stand.is_some() { turns.push(placed(parts[part], x.clone())) } }
+                    continue
+                }
+                for i in 0..mine.len() { if !good[i] { bad.push((part, mine[i])) } }
+            }
+            for x in z.turns { turns.push(placed(parts[part], x.clone())) }
+        }
+        if bad.is_empty() { return carry_out(mut e, mut c, mut pane, look, Turned.of(move turns), carets, style == LINK) }
+        let i: u64 = 0
+        all.retain() { x => while i < bad.len() && (bad[i].0 < x.0 || bad[i].0 == x.0 && bad[i].1.to < x.1.from) { i += 1 }; i == bad.len() || bad[i].0 != x.0 || bad[i].1.from > x.1.to }
+    }
+    monacula.editor.Reply {}
+}
+
+priv fn carry_out(mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, z: Turned, carets: monacula.view.Carets, link: bool) -> monacula.editor.Reply {
+    let (cuts, bytes, now): (Vec<monacula.text.Cut>, Vec<u8>, monacula.view.Carets) = ([], [], monacula.view.Carets { main: carets.main })
+    for x in z.turns {
+        let (k, from) = (cuts.len(), bytes.len())
+        bytes.push_str(x.put)
+        if link && x.stand is .Some(n) { let at = z.after(x.at, true) + n; now.list.push(monacula.view.Caret.of(at, at)) }
+        if x.at == x.to && x.put.is_empty() || k > 0 && x.at < cuts[k - 1].at.to { continue }
+        if k > 0 && x.at == cuts[k - 1].at.to { cuts[k - 1] = monacula.text.Cut { at: monacula.text.Range { from: cuts[k - 1].at.from, to: x.to }, from: cuts[k - 1].from, to: bytes.len() } } else { cuts.push(monacula.text.Cut { at: monacula.text.Range { from: x.at, to: x.to }, from, to: bytes.len() }) }
+    }
+    if now.list.len() > 0 { now.main = std.num.min(carets.main, now.list.len() - 1) } else {
+        for x in carets.list {
+            let empty = x.at.from == x.at.to
+            if empty && z.stand(x.at.from) is .Some(at) { now.list.push(monacula.view.Caret.of(at, at)); continue }
+            // A caret at the end of its word stays in it.
+            let ends = empty && at_end_of_word(c.text(), x.at.from)
+            let (from, to) = (z.after(x.at.from, ends), z.after(x.at.to, !empty || ends))
+            now.list.push(if x.back { monacula.view.Caret.of(to, from) } else { monacula.view.Caret.of(from, to) })
+        }
+    }
+    e.rewrite(mut c, mut pane, look, move cuts, move bytes, now)
+}
+
+priv fn at_end_of_word(t: monacula.text.Text, at: u64) -> bool {
+    if at == 0 { return false }
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: at - 1, to: std.num.min(at + 1, t.len()) }, mut b)
+    is_letter(b[0]) && !(b.len() > 1 && is_letter(b[1]))
+}

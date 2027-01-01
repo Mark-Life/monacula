@@ -42,11 +42,17 @@ export async function markdown(h: Hands) {
   const { key, type, copied, all, page, calm, wheel, fresh } = h
   await to(h, 'page')
   want('markdown: the whole text', true, (await all()).startsWith('# A page you can edit\n\nMonacula'))
-  await page.mouse.click(500, 300); await key('Home', CTRL); await key('End'); await type('!'); await key('Home', SHIFT)
+  await page.mouse.click(500, 300); await key('Home', CTRL); await key('End'); await type('!')
+  // First to the text, then to its signs.
+  await key('Home', SHIFT); await key('Home', SHIFT)
   want('markdown: a letter in the title', '# A page you can edit!', await copied())
   await key('e', ALT); await calm(); want('markdown: the source, with the same selection', '# A page you can edit!', await copied())
   await key('e', ALT); await calm(); await wheel(700, 400, 300)
   await fresh(); await type('- one'); await key('Enter'); await type('two'); want('markdown: Enter goes on with a list', '- one\n- two', await all())
+  await fresh(); await type('[a](https://example.com/b)')
+  await page.evaluate(`void (window.open = (...x) => { globalThis.opened = x })`)
+  await key('Home'); await key('ArrowRight'); await key('Enter', CTRL); await calm()
+  want('markdown: Enter with Control opens a link', 'https://example.com/b', await h.run('globalThis.opened?.[0]'))
   await to(h, 'code')
   want('back to the code: the editor is as it was', 'small', (await all()).slice(0, 5))
 }

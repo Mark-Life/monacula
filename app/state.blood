@@ -28,6 +28,8 @@ pub enum Todo {
     /// Other fonts for all windows.
     Fonts
     Install, Site, OpenWith(bool), About
+    /// The system shows this address.
+    Visit(str)
 }
 
 pub struct State {
@@ -85,6 +87,9 @@ pub struct State {
     zoom: f64 = 0.0
     /// The font that the windows have.
     pub font: str = ""
+    pub page_font: str = ""
+    /// The windows have the fonts of pages too: from the first page on, for they take time.
+    page_fonts: bool = false
     openings: u64 = 0
     /// The window in front, as it was last.
     pub frame: Option<Frame> = .None
@@ -96,7 +101,7 @@ pub struct State {
     reopening: Vec<Shut> = []
     past: Past = Past {}
     next: u64 = FIRST
-    priv working: bool = false
+    working: bool = false
 }
 
 pub const FIRST: u64 = 1
@@ -222,7 +227,7 @@ pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
 priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> monacula.editor.Need {
     let now = std.perf.now_ns()
     if !d.compare.is_empty() { return d.compare[0].on(e, now).need.clone() }
-    let r = d.editor.on(mut d.code, mut d.pane, look, e, now)
+    let r = if d.is_page() { d.page[0].act(mut d.editor, mut d.code, mut d.pane, look, e, now) } else { d.styles(look, e) ?? d.editor.on(mut d.code, mut d.pane, look, e, now) }
     d.told(r, now)
 }
 
@@ -298,6 +303,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.ed
         let look = s.look_at(i)
         s.settle(i, look, board)
         s.seat(w)
+        look = s.look_at(i)
         let front = s.wins[w].id == s.front
         // The next key can be in the same batch.
         if !s.docs[i].keyed && (s.docs[i].aimed == .Text || s.docs[i].aimed == .Box) { cmds.focus(s.docs[i].target()) }
@@ -360,7 +366,10 @@ priv fn State.input(mut s: State, i: u64, look: monacula.view.Look, from: Aim, e
         }
     }
     s.need = if to == .Text { event(mut s.docs[i], look, e) } else { enter(mut s.docs[i], look, to, e, now) }
+    if s.docs[i].is_page() && take_open(mut s.docs[i]) is .Some(address) { s.follow(i, address) }
 }
+
+priv fn take_open(mut d: Doc) -> Option<str> { d.page[0].take_open() }
 
 fn enter(mut d: Doc, look: monacula.view.Look, a: Aim, e: monacula.view.Event, now: u64) -> monacula.editor.Need {
     let .Some(k) = d.field_at(a) else { return .Nothing }

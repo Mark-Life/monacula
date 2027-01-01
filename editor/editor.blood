@@ -139,7 +139,7 @@ priv fn Editor.plan(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.P
         .DeleteLines => delete_lines(c.text(), all, p.carets().main)
         .TrimBlanks => trim_blanks(c.text(), all)
         .EndWithBreak => end_with_break(c.text(), all)
-        _ => e.erase(c, mut p, look, all, act)
+        _ => { let parts = e.takes(c, look, all, act); e.without(c, mut p, parts, act) }
     }
 }
 
@@ -234,6 +234,26 @@ pub fn Editor.replace(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.
     let plan = Plan { cuts: move cuts, bytes: move bytes }
     plan.carry(p.carets().list)
     e.make(mut c, mut p, look, move plan, .Alone, [], 0, mut out)
+    out
+}
+
+/// The same with carets of the caller's choice, as places in the new text.
+pub fn Editor.rewrite(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, move cuts: Vec<monacula.text.Cut>, move bytes: Vec<u8>, carets: monacula.view.Carets) -> Reply {
+    let out = Reply {}
+    if e.read_only || cuts.is_empty() { return out }
+    e.make(mut c, mut p, look, Plan { cuts: move cuts, bytes: move bytes, carets: carets.list.clone(), main: .Some(carets.main) }, .Alone, [], 0, mut out)
+    p.reveal(c, look)
+    out
+}
+
+/// The key `act`, one of those that delete, with other parts than it takes by itself: one for each caret, in order. For a view that knows more of the text, such as a page.
+pub fn Editor.erase(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act, parts: [monacula.text.Range], now: u64) -> Reply {
+    let out = Reply {}
+    if e.read_only || parts.len != p.count_carets() { return out }
+    e.whole = false
+    let plan = e.without(c, mut p, parts, act)
+    e.make(mut c, mut p, look, move plan, .Erase, [], now, mut out)
+    p.reveal(c, look)
     out
 }
 
