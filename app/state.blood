@@ -6,8 +6,8 @@ pub enum Msg {
     Act(u64, Do)
     /// An answer of the box, or of the strip above the text.
     Pick(u64, Does), PickStrip(u64, Does), Cancel(u64), Enter(u64), Step(u64, bool)
-    /// The words of a field: that of the box, of the search, and of the replacement.
-    Words(u64, str), Seek(u64, str), With(u64, str)
+    /// The user does this in a field.
+    In(u64, Aim, monacula.view.Event)
     /// The same, with the path of the answer.
     PickNamed(u64, Does, str)
 }
@@ -244,52 +244,24 @@ pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
 }
 
 /// What the user does with the text, or beside that of the file.
-priv fn event(mut d: Doc, look: monacula.view.Look, move e: monacula.view.Event) -> monacula.editor.Need {
+priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> monacula.editor.Need {
     let now = std.perf.now_ns()
     if !d.compare.is_empty() { return d.compare[0].on(e, now).need.clone() }
-    // Its field is not there yet, but the letters are for it.
-    if e is .Type(letters) && !d.keyed && d.aimed != .Text { d.add_words(letters); return .Nothing }
     let r = d.editor.on(mut d.code, mut d.pane, look, e, now)
     d.told(r, now)
 }
 
-priv fn Doc.add_words(mut d: Doc, letters: str) { let words = "${d.field()}$letters"; d.fill(move words) }
-
-priv fn Doc.cut_letter(mut d: Doc) {
-    let words = d.field()
-    let end = words.len()
-    while end > 0 { end -= 1; if words.is_char_boundary(end) { break } }
-    d.fill(move words[0..end].clone())
-}
-
-/// What is in the field that has the keys.
-priv fn Doc.field(d: Doc) -> str {
-    match d.aimed {
-        .Find => d.search.query().text
-        .With => d.search.with.clone()
-        _ => if d.box.is_empty() { "" } else { d.box[0].words.clone() }
-    }
-}
-
-priv fn Doc.fill(mut d: Doc, move words: str) {
-    match d.aimed {
-        .Find => { let q = d.search.query(); q.text = move words; d.look_for(move q) }
-        .With => d.search.with = move words
-        _ => if !d.box.is_empty() && !d.box[0].label.is_empty() { type_on(mut d.box[0], move words) }
-    }
-}
-
-priv fn type_on(mut b: Box, move words: str) { b.type_on(move words) }
-
 /// Text of an input method goes in before a command.
-priv fn settle(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) {
+priv fn settle(mut d: Doc, look: monacula.view.Look, at: Aim, e: monacula.view.Event) {
     let now = std.perf.now_ns()
+    if d.field_at(at) is .Some(k) { d.fields[k].settle(look_of_fields(look), e, now); d.filled(k); return }
     let r = d.editor.settle(mut d.code, mut d.pane, look, e, now)
     let _ = d.told(r, now)
 }
 
 /// Bars come and go.
 fn fit(mut d: Doc, look: monacula.view.Look) {
+    for k in 0..d.fields.len() { d.fields[k].fit(look_of_fields(look), if k == 2 { d.box_width() } else { FIND_WIDTH }) }
     let room = d.room()
     if room == d.fitted { return }
     d.fitted = room
@@ -299,32 +271,45 @@ fn fit(mut d: Doc, look: monacula.view.Look) {
 
 /// What has to go on by itself: a drag held outside, the caret of the window in front. `ui` draws all windows for each message, so the others stay still.
 priv fn tick(mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
-    let pulls = if d.compare.is_empty() { d.pane.pulls(d.code, look) } else { d.compare[0].pulls() }
+    let field = d.field_at(d.aimed)
+    let pulls = if field is .Some(k) { d.fields[k].pane.pulls(d.fields[k].code, look_of_fields(look)) } else if d.compare.is_empty() { d.pane.pulls(d.code, look) } else { d.compare[0].pulls() }
     if !d.pulling && pulls { d.pulling = true; cmds.after(std.time.millis(16), .Pull(d.id)) }
-    if front && !d.blinking && d.pane.beat(std.perf.now_ns(), beat) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
+    let now = std.perf.now_ns()
+    if front && !d.blinking && (if field is .Some(k) { d.fields[k].pane.beat(now, beat) } else { d.pane.beat(now, beat) }) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
 }
 
 priv fn pull(mut d: Doc, look: monacula.view.Look) {
     d.pulling = false
-    if d.compare.is_empty() { d.pane.pull(d.code, look, 0.016) } else { d.compare[0].pull(0.016) }
+    if d.field_at(d.aimed) is .Some(k) { d.fields[k].pull(look_of_fields(look), 0.016) } else if d.compare.is_empty() { d.pane.pull(d.code, look, 0.016) } else { d.compare[0].pull(0.016) }
 }
 
 /// Behind the message that asked for it, before the next key.
-priv fn State.settle(mut s: State, i: u64, look: monacula.view.Look, board: |monacula.editor.Need| -> Option<str>) {
-    if board(std.mem.replace(mut s.need, .Nothing)) is .Some(text) { paste(mut s.docs[i], look, text) }
+priv fn State.settle(mut s: State, i: u64, look: monacula.view.Look, board: |monacula.editor.Need| -> monacula.editor.Got) {
+    let need = std.mem.replace(mut s.need, .Nothing)
+    got(mut s.docs[i], look, board(need), need)
 }
 
-priv fn paste(mut d: Doc, look: monacula.view.Look, text: str) {
-    if !d.keyed && d.aimed != .Text { d.add_words(ui.field_single_line(text)); return }
-    let r = d.editor.paste(mut d.code, mut d.pane, look, text)
+priv fn got(mut d: Doc, look: monacula.view.Look, g: monacula.editor.Got, need: monacula.editor.Need) {
+    if g is .Refused { d.note = refusal(need); return }
+    if d.field_at(d.aimed) is .Some(k) { d.fields[k].got(look_of_fields(look), g); d.filled(k); return }
+    let r = match g {
+        .Text(text) => d.editor.paste(mut d.code, mut d.pane, look, text)
+        .Cut => d.editor.cut(mut d.code, mut d.pane, look)
+        _ => return
+    }
     let _ = d.told(r, std.perf.now_ns())
 }
 
-/// `board` does the work with the clipboard, and gives the text of a paste.
-pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> Option<str>) {
+priv fn refusal(need: monacula.editor.Need) -> str {
+    let (what, size, rest) = match need { .Cut(s) => ("cut", s.len(), " The text is still here."), .Copy(s) => ("copied", s.len(), ""), _ => return "" }
+    "Not $what: the clipboard does not take ${if size < 1_000_000 { "it" } else { "${(size + 500_000) / 1_000_000} MB" }}.$rest"
+}
+
+/// `board` does the work with the clipboard.
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> monacula.editor.Got) {
     let sizing = m is .Size(_, _)
     let of: Option<u64> = match m {
-        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .Words(id, _) | .Seek(id, _) | .With(id, _) | .PickNamed(id, _, _) => .Some(id)
+        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .In(id, _, _) | .PickNamed(id, _, _) => .Some(id)
         _ => .None
     }
     match move m {
@@ -361,21 +346,12 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
             s.docs[i].focused = w.focused
             s.docs[i].size = ui.Size { w: w.w, h: w.h }
         }
-        .At(_, e) => {
-            if !(e is .Focus(false)) { s.front = id }
-            if e is .Key { key, mods } {
-                if monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, e); s.act(id, a); return }
-                if key == .Escape && s.docs[i].box.is_empty() && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
-                if !s.docs[i].keyed && s.docs[i].aimed != .Text { s.early(i, key, mods); return }
-            }
-            s.need = event(mut s.docs[i], look, move e)
-        }
+        .At(_, e) => s.input(i, look, .Text, e)
+        .In(_, from, e) => s.input(i, look, from, e)
         .Pull(_) => pull(mut s.docs[i], look)
         .Blink(_) => s.docs[i].blinking = false
         .Fresh(_) => s.docs[i].keyed = true
         .Act(_, a) => s.act(id, a)
-        .Seek(_, words) => { let q = s.docs[i].search.query(); q.text = move words; seek(mut s.docs[i], move q) }
-        .With(_, words) => s.docs[i].search.with = move words
         .PickStrip(_, x) => {
             let b = s.docs[i].strip.try_pop()
             if b is .None && s.docs[i].notice.try_pop() is .Some(_) { let _ = try s.notices.remove(0) }
@@ -386,19 +362,35 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
     }
 }
 
-/// A key for a field that is not there yet.
-priv fn State.early(mut s: State, i: u64, key: ui.KeyIn, mods: ui.Mods) {
-    let id = s.docs[i].id
-    match key {
-        .Escape => s.on_box(i, .Cancel(id))
-        .Enter => if s.docs[i].box.is_empty() { s.act(id, .Next) } else { s.on_box(i, .Enter(id)) }
-        .Backspace => cut_letter(mut s.docs[i])
-        _ => if s.docs[i].pane.act(key, mods).0 == .Paste { s.need = .Paste }
+/// `from`: where the event was. Until the window has given the keys to another place, they still come from the one before.
+priv fn State.input(mut s: State, i: u64, look: monacula.view.Look, from: Aim, e: monacula.view.Event) {
+    let (id, now) = (s.docs[i].id, std.perf.now_ns())
+    if !(e is .Focus(false)) { s.front = id }
+    if e is .Focus(true) && s.docs[i].keyed { s.docs[i].aimed = from }
+    let to = if !s.docs[i].keyed && e is .Type(_) | .Key { .. } | .Do { .. } | .Compose { .. } { s.docs[i].aimed } else { from }
+    if e is .Key { key, mods } {
+        let free = s.docs[i].box.is_empty()
+        if free && monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, to, e); s.act(id, a); return }
+        if key == .Escape && free && s.docs[i].escapes() is .Some(a) { s.act(id, a); return }
+        if to != .Text {
+            match key {
+                .Enter if free => { s.act(id, if to == .With { .SwapOne } else if mods.shift { .Last } else { .Next }); return }
+                .Enter => { s.on_box(i, .Enter(id)); return }
+                .Escape => { s.on_box(i, .Cancel(id)); return }
+                .Up | .Down | .Tab if !free => { s.on_box(i, .Step(id, key == .Up || mods.shift)); return }
+                _ => ()
+            }
+        }
     }
+    s.need = if to == .Text { event(mut s.docs[i], look, e) } else { enter(mut s.docs[i], look, to, e, now) }
 }
-priv fn cut_letter(mut d: Doc) { d.cut_letter() }
 
-priv fn seek(mut d: Doc, move q: monacula.find.Query) { d.look_for(move q) }
+fn enter(mut d: Doc, look: monacula.view.Look, a: Aim, e: monacula.view.Event, now: u64) -> monacula.editor.Need {
+    let .Some(k) = d.field_at(a) else { return .Nothing }
+    let need = d.fields[k].on(look_of_fields(look), e, now)
+    d.filled(k)
+    need
+}
 
 /// What Escape ends, when nothing is asked.
 fn Doc.escapes(d: Doc) -> Option<Do> { if !d.compare.is_empty() { .Some(.EndCompare) } else if d.search.open && d.count() == 1 { .Some(.EndFind) } else { .None } }
@@ -410,7 +402,6 @@ fn State.on_box(mut s: State, i: u64, move m: Msg) {
     if s.docs[i].box.is_empty() { return }
     let path = ""
     let does: Option<Does> = match move m {
-        .Words(_, words) => { type_on(mut s.docs[i].box[0], move words); return }
         .Step(_, up) => { step(mut s.docs[i].box[0], up); return }
         .Pick(_, x) => .Some(x)
         .PickNamed(_, x, p) => { path = move p; .Some(x) }

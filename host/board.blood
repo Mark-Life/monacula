@@ -11,11 +11,17 @@ pub struct Board {
 /// `window`: `Runner.window_handle` or `Window.host_handle`.
 pub fn Board.of(window: u64) -> Board { Board { window } }
 
-/// Gives the text to paste. Another program that does not answer holds the window for a tenth of a second, so it is asked only once in a turn.
-pub fn Board.ask(mut b: Board, need: monacula.editor.Need) -> Option<str> needs { ui.WindowHost } {
+/// `ui` 0.0.28 pastes no more than this, so more is not cut. Under Linux it takes 4 MiB and refuses the rest.
+priv const MOST: u64 = 67_108_864
+
+/// Another program that does not answer holds the window for a tenth of a second, so it is asked only once in a turn.
+pub fn Board.ask(mut b: Board, need: monacula.editor.Need) -> monacula.editor.Got needs { ui.WindowHost } {
     match need {
-        .Copy(text) => { b.silent = false; let _ = ui.engine.host_clipboard_write(b.window, text); .None }
-        .Paste if !b.silent => { let got = ui.engine.host_clipboard_read(b.window); b.silent = got is .None; got }
-        _ => .None
+        .Copy(text) => if b.put(text) { .Nothing } else { .Refused }
+        .Cut(text) => if text.len() <= MOST && b.put(text) { .Cut } else { .Refused }
+        .Paste if !b.silent => match ui.engine.host_clipboard_read(b.window) { .Some(text) => .Text(text), .None => { b.silent = true; .Nothing } }
+        _ => .Nothing
     }
 }
+
+priv fn Board.put(mut b: Board, text: str) -> bool needs { ui.WindowHost } { b.silent = false; ui.engine.host_clipboard_write(b.window, text) }

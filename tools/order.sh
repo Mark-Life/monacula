@@ -86,11 +86,22 @@ if [ -n "$app_program" ]; then
     order app
     fresh 'a two'; put two
     burst ctrl+f ctrl+a ctrl+v Escape z; want 'app: paste into the field of find' 'a z' "$(all)"
+    fresh 'a two'
+    burst ctrl+f t w x BackSpace ctrl+a ctrl+x a ctrl+a ctrl+v o Escape z; want 'app: letters, cut and paste before the field of find is drawn' 'a z' "$(all)"
+    fresh 'a two'; silence; burst ctrl+f; from=$(date +%s%3N); wait=0 burst $many t w o Escape z
+    until [ "$(xdotool getwindowname "$id")" = '• a.txt' ] || [ $(($(date +%s%3N) - from)) -gt 9000 ]; do sleep 0.02; done; sleep 0.5; silent_end
+    want 'app: find, the clipboard is silent, no letter is lost' 'a z' "$(all)"
     fresh 'a'; keys ctrl+s; sleep 0.5; put OLD
     burst ctrl+v ctrl+s; sleep 0.5; want 'app: paste, then save' aOLD "$(cat "$work/a.txt")"
     silence; wait=0.2 burst $many; keys x; sleep 1; [ "$(xdotool getwindowname "$id")" = a.txt ] && now=still || now=typed
     silent_end; want 'app: a silent clipboard, the window goes on' typed $now; sleep 5; keys ctrl+z ctrl+s; sleep 0.5
     put MORE; burst ctrl+v ctrl+w x Escape; want 'app: paste, then close: it asks' aOLDMORE "$(all)"
+    stop; seq 1 700000 >"$work/a.txt"; cp "$work/a.txt" "$work/big.txt"; echo b >"$work/b.txt"; rm -rf "$work/state"
+    start a.txt "$app_program" "$work/a.txt" "$work/b.txt"
+    keys ctrl+a; burst ctrl+x ctrl+s; sleep 1; want 'app: the clipboard refuses 5 MB, so nothing is cut' same "$(cmp "$work/a.txt" "$work/big.txt" && echo same)"
+    keys ctrl+Home; burst shift+Down shift+Down ctrl+x ctrl+s; sleep 1; keys ctrl+w
+    id=$(xdotool search --onlyvisible --name 'b.txt$' | head -1); xdotool windowactivate --sync "$id"; sleep 0.3
+    keys ctrl+End ctrl+v ctrl+s; sleep 0.5; want 'app: cut in one window, close it, paste in the other' 'b|1|2|' "$(tr '\n' '|' <"$work/b.txt")"
     stop
 fi
 echo "$((steps - bad)) of $steps right"

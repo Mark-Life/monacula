@@ -26,13 +26,31 @@ fn Doc.above(d: Doc) -> f32 { HEAD + (if d.news().is_some() { ROW } else { 0.0 }
 
 fn Doc.room(d: Doc) -> ui.Size { ui.Size { w: d.size.w, h: std.num.max(d.size.h - d.above() - FOOT, 0.0) } }
 
+const FIND_WIDTH: f32 = 280.0
+const BOX: f32 = 520.0
+/// From the top of the window to the box.
+const DOWN: f32 = 90.0
+/// From the edge of the box, or of a field, to what is in it.
+const PAD: f32 = 17.0
+
+fn Doc.box_width(d: Doc) -> f32 { std.num.max(std.num.min(d.size.w, BOX) - 2.0 * PAD - 2.0, 0.0) }
+
+/// Where the field with the keys is in the window. That of a box: as near as an input method needs it for its list.
+fn Doc.field_place(d: Doc) -> ui.Rect {
+    let bar = HEAD + (if d.news().is_some() { ROW } else { 0.0 }) + (ROW - FIELD) / 2.0
+    match d.aimed {
+        .Box => ui.Rect { x: std.num.max((d.size.w - BOX) / 2.0, 0.0) + PAD + 1.0, y: DOWN + PAD + 26.0, w: d.box_width(), h: FIELD }
+        _ => ui.Rect { x: 13.0, y: if d.aimed == .With { bar + ROW } else { bar }, w: FIND_WIDTH, h: FIELD }
+    }
+}
+
 /// The node that should have the keys.
 fn Doc.target(d: Doc) -> ui.Id {
     let (root, page) = (ui.key("root"), ui.key("root").child("page"))
     match d.aimed {
-        .Find => page.child("find").child("words")
-        .With => page.child("with").child("words")
-        .Box => if !d.box.is_empty() && !d.box[0].label.is_empty() { root.child("over").child("mid").child("line").child("box").child("words") } else { root.child("over").child("mid").child("line").child("box") }
+        .Find => monacula.view.focus_id(page.child("find").child("words").child(PANE))
+        .With => monacula.view.focus_id(page.child("with").child("words").child(PANE))
+        .Box => if !d.box.is_empty() && !d.box[0].label.is_empty() { monacula.view.focus_id(root.child("over").child("mid").child("line").child("box").child("words").child(PANE)) } else { root.child("over").child("mid").child("line").child("box") }
         .Text => monacula.view.focus_id(page.child(if d.compare.is_empty() { PANE } else { COMPARE }))
     }
 }
@@ -52,7 +70,7 @@ priv fn paint(mut v: ui.View<Msg>, theme: monacula.colors.Theme) -> Paint {
         strong: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.85)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
         weak: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.6)), font: small })
         link: v.style(ui.Style { color: .Some(ui.Color.mix_srgb(ground, text, 0.75)), hover_color: .Some(ui.Color.mix_srgb(ground, text, 1.0)), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.mix_srgb(ground, text, 0.18)), font: small, radius: 4.0, pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 } })
-        field: v.style(ui.Style { bg: .Some(ground), color: .Some(ui.Color.mix_srgb(ground, text, 0.95)), border: .Some(ui.Color.mix_srgb(ground, text, 0.25)), border_w: 1.0, radius: 4.0, font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets { left: 8.0, right: 8.0, top: 3.0, bottom: 3.0 } })
+        field: v.style(ui.Style { bg: .Some(ground), color: .Some(ui.Color.mix_srgb(ground, text, 0.95)), border: .Some(ui.Color.mix_srgb(ground, text, 0.25)), border_w: 1.0, radius: 4.0, pad: ui.Insets.all(1.0), clip_children: true })
     }
 }
 
@@ -66,7 +84,7 @@ pub fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
         if s.place(id) is .Some(i) {
             v.col("page", ui.Box.fill()) { mut v => page(mut v, p, id, s, s.docs[i]) }
-            if !s.docs[i].box.is_empty() { over(mut v, p, id, s.docs[i].box[0]) }
+            if !s.docs[i].box.is_empty() { over(mut v, p, id, s, s.docs[i]) }
         }
     }
 }
@@ -78,7 +96,7 @@ priv fn page(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
     title(mut v, p, d, s.home)
     if d.news() is .Some(b) { strip(mut v, p, id, b) }
     if d.compare.is_empty() {
-        if d.search.open { search(mut v, p, id, d) }
+        if d.search.open { search(mut v, p, id, s, d) }
         monacula.view.edit(mut v, PANE, d.code, d.pane, d.seen(s.look), s.theme) { move e => .At(id, move e) }
     } else { monacula.diff_view.show(mut v, COMPARE, d.compare[0], s.theme) { move e => .At(id, move e) } }
     status(mut v, p, id, d)
@@ -104,14 +122,11 @@ priv fn strip(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
     }
 }
 
-priv fn search(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc) {
+priv fn search(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
     let q = d.search.find.query()
-    let spec = ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 26.0 }, style: p.field }
+    let look = look_of_fields(s.look)
     v.row("find", line(ROW, p.bar)) { mut v =>
-        v.field("words", "Find", q.text, spec) { move words => .Seek(id, move words) }
-        v.on_key(.Enter, ui.Mods {}, .Act(id, .Next))
-        v.on_key(.Enter, ui.Mods { shift: true }, .Act(id, .Last))
-        v.on_key(.Escape, ui.Mods {}, .Act(id, .EndFind))
+        d.fields[0].draw(mut v, "words", p, look, s.theme) { move e => .In(id, .Find, move e) }
         link(mut v, "last", "Back", p, .Act(id, .Last))
         link(mut v, "next", "Next", p, .Act(id, .Next))
         v.toggle_on_styled("case", "Aa", q.same_case, p.link) { _ => .Act(id, .SameCase) }
@@ -120,9 +135,7 @@ priv fn search(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc) {
         v.text("found", d.found(), p.weak)
     }
     v.row("with", line(ROW, p.bar)) { mut v =>
-        v.field("words", "Replace with", d.search.with, spec) { move words => .With(id, move words) }
-        v.on_key(.Enter, ui.Mods {}, .Act(id, .SwapOne))
-        v.on_key(.Escape, ui.Mods {}, .Act(id, .EndFind))
+        d.fields[1].draw(mut v, "words", p, look, s.theme) { move e => .In(id, .With, move e) }
         link(mut v, "one", "Replace", p, .Act(id, .SwapOne))
         link(mut v, "all", "Replace all", p, .Act(id, .SwapAll))
     }
@@ -181,15 +194,16 @@ fn Doc.show_spot(mut d: Doc, look: monacula.view.Look, s: Spot) {
 }
 
 /// The box over the text. Nothing behind it takes a click or a key.
-priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
+priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
+    let b = d.box[0]
     let veil = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45)) })
     let panel = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.08)), border_w: 1.0, border: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.3)), radius: 8.0, pad: ui.Insets.all(16.0) })
     let here = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.25)), color: .Some(ui.Color.mix_srgb(p.ground, p.text, 1.0)), radius: 4.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 } })
     v.stack("over", ui.Box { style: veil, w: .Fill, h: .Fill }) { mut v =>
         v.col("mid", ui.Box.fill()) { mut v =>
-            v.spacer("top", .Fixed { pt: 0.0 }, .Fixed { pt: 90.0 })
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fixed { pt: DOWN })
             v.row("line", ui.Box { h: .Hug, justify: .Center }) { mut v =>
-                v.col("box", ui.Box { style: panel, w: .Fill, max_w: 520.0, h: .Hug, gap: 10.0 }) { mut v =>
+                v.col("box", ui.Box { style: panel, w: .Fill, max_w: BOX, h: .Hug, gap: 10.0 }) { mut v =>
                     v.describe_dialog()
                     v.key(.Escape, ui.Mods {}, .Cancel(id))
                     v.key(.Enter, ui.Mods {}, .Enter(id))
@@ -198,10 +212,7 @@ priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, b: Box) {
                     v.key(.Tab, ui.Mods {}, .Step(id, false))
                     v.key(.Tab, ui.Mods { shift: true }, .Step(id, true))
                     v.text("title", b.title, p.strong)
-                    if !b.label.is_empty() {
-                        v.field("words", b.label, b.words, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: p.field }) { move words => .Words(id, move words) }
-                        for (key, m) in [(ui.KeyIn.Enter, Msg.Enter(id)), (.Escape, .Cancel(id)), (.Up, .Step(id, true)), (.Down, .Step(id, false))] { v.on_key(key, ui.Mods {}, m.clone()) }
-                    }
+                    if !b.label.is_empty() { d.fields[2].draw(mut v, "words", p, look_of_fields(s.look), s.theme) { move e => .In(id, .Box, move e) } }
                     let list = b.fits()
                     let (from, to) = b.shown(list.len())
                     for k in from..to {

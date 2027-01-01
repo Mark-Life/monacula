@@ -12,7 +12,9 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     let (pace, desk, first) = (monacula.host.Pace.new(), Desk {}, s.first_frame())
     // The first turn only makes the window. It must not wait for a key.
     r.wake_now()
+    let copied: Option<(u64, str)> = .None
     let code = loop {
+        if copied is .Some((id, text)) && s.place(id) is .None { leave_clipboard(r, id, s.front, text); copied = .None }
         s.place_new(first, r.open_count() > 0)
         // Linux takes the first title of a window for the name of the app.
         for i in 0..s.docs.len() { s.docs[i].titled = std.os.target_os() != 0 || r.is_open(s.docs[i].id) }
@@ -25,7 +27,7 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
         }
         let (front, seen) = (s.front, !s.docs.is_empty())
         let board = monacula.host.Board.of(r.window_handle(front))
-        let more = pace.next(mut r, front, mut s, { s, mut sh => declare(s, first, mut sh) }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) { x => board.ask(x) } })
+        let more = pace.next(mut r, front, mut s, { s, mut sh => declare(s, first, mut sh) }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) { x => if x is .Copy(t) | .Cut(t) { copied = .Some((front, t.clone())) }; board.ask(x) } })
         if !more { break if s.measured { 0u8 } else { 2 } }
         if !s.measured && r.open_count() == 0 { complain("$COMMAND: no window can be opened here"); break 2u8 }
         if !s.measured {
@@ -59,6 +61,13 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     if code == 0 && failed { 1 } else { code }
 }
 
+/// On Linux a clipboard goes with its window: another one of ours takes the text before. Not if somebody has copied something else since.
+priv fn leave_clipboard(r: ui.app.Runner<u64, Msg>, from: u64, to: u64, text: str) needs { ui.WindowHost } {
+    if std.os.target_os() != 0 || from == to || !r.is_open(from) || !r.is_open(to) { return }
+    let (old, new) = (monacula.host.Board.of(r.window_handle(from)), monacula.host.Board.of(r.window_handle(to)))
+    if old.ask(.Paste) == .Text(text.clone()) { let _ = new.ask(.Copy(text.clone())) }
+}
+
 priv fn declare(s: State, first: Frame, mut sh: ui.app.Shell<u64, Msg>) {
     if s.waiting { sh.window_with(FIRST, NAME, spec(s, first, false)) }
     for d in s.docs {
@@ -75,7 +84,7 @@ priv fn declare(s: State, first: Frame, mut sh: ui.app.Shell<u64, Msg>) {
 priv fn State.give_keys(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
     for (id, at) in s.fresh() {
         if !r.is_open(id) { continue }
-        r.send(mut s, id, .Fresh(id), { mut s, move m, mut c => { c.focus(at); on(mut s, move m, mut c) { _ => .None } } })
+        r.send(mut s, id, .Fresh(id), { mut s, move m, mut c => { c.focus(at); on(mut s, move m, mut c) { _ => .Nothing } } })
         r.invalidate(id)
     }
 }
@@ -187,6 +196,8 @@ fn State.ask_for_path(mut s: State, id: u64, saves: bool) {
     s.docs[i].box = [ask_path(saves, start)]
     s.docs[i].closing = closes
     aim(mut s.docs[i], .Box)
+    let look = s.look_at(i)
+    fit(mut s.docs[i], look)
 }
 
 /// The windows whose keys have to go to another place, and that place.
@@ -208,6 +219,6 @@ priv fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
 
 priv fn tell(mut d: Doc, look: monacula.view.Look, mut sh: ui.Window) needs { ui.WindowHost } {
     let place = ui.Rect { x: 0.0, y: d.above(), w: d.size.w, h: d.room().h }
-    if d.compare.is_empty() && d.aimed == .Text { d.pane.tell_host(d.code, look, place, mut sh) }
-    monacula.host.announce(sh, if d.compare.is_empty() { d.pane.take_words() } else { d.compare[0].take_words() })
+    if d.field_at(d.aimed) is .Some(k) { let at = d.field_place(); d.fields[k].tell_host(look_of_fields(look), at, mut sh) } else if d.compare.is_empty() && d.aimed == .Text { d.pane.tell_host(d.code, look, place, mut sh) }
+    monacula.host.announce(sh, if d.field_at(d.aimed) is .Some(k) { d.fields[k].pane.take_words() } else if d.compare.is_empty() { d.pane.take_words() } else { d.compare[0].take_words() })
 }
