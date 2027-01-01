@@ -96,7 +96,7 @@ The package of the folder `diff-view` is `monacula.diff_view`, and so on. A pack
 | `rich` | Code with its colors as HTML and as RTF |
 | `rich-copy` | Puts that on the clipboard of macOS and Windows |
 
-Not for use as packages: `demo` has all parts in one program ([how](docs/demo.md)), [app](app/README.md) is a light text editor, `web` is the demo in a browser, `bench` takes the times.
+Not for use as packages: `demo` has all parts in one program ([how](docs/demo.md)), [app](app/README.md) is a light text editor, `web` is the demo in a browser, [site](site/README.md) is the public site, `bench` takes the times.
 
 ## Limits
 

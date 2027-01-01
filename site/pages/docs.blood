@@ -1,0 +1,194 @@
+/// The docs of the repo as pages. The Markdown files there are the only source: this fills in addresses, pictures and colors.
+namespace site.docs
+
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+priv struct Doc { slug: str, file: str, nav: str, about: str }
+
+/// The order of the sidebar. A Markdown file that is not here stays on GitHub, and links to it lead there.
+priv const GROUPS: [str; 5] = ["Start", "Examples", "More parts", "The app", "How it is made"]
+priv const DOCS: [(u64, Doc); 20] = [
+    (0, Doc { slug: "index", file: "README.md", nav: "Start here", about: "What the packages do, and a first program." })
+    (0, Doc { slug: "demo", file: "docs/demo.md", nav: "The demo", about: "All parts in one program: its keys, and how to build it on each system." })
+    (0, Doc { slug: "systems", file: "docs/systems.md", nav: "What works where", about: "macOS, Linux, Windows and the browser: what is checked, and what is missing." })
+    (1, Doc { slug: "show", file: "examples/show/README.md", nav: "Show a file", about: "A window with one text that you can only read." })
+    (1, Doc { slug: "edit", file: "examples/edit/README.md", nav: "Edit text", about: "An editor, and the changes it tells you of." })
+    (1, Doc { slug: "changes", file: "examples/changes/README.md", nav: "Show changes", about: "A diff that can be edited, accepted and rejected." })
+    (1, Doc { slug: "chat", file: "examples/chat/README.md", nav: "Stream an answer", about: "Text, code and diffs while they arrive." })
+    (1, Doc { slug: "theme", file: "examples/theme/README.md", nav: "Use a theme", about: "Themes as values, fonts and sizes." })
+    (1, Doc { slug: "print", file: "examples/print/README.md", nav: "Only colors", about: "The highlighter without a window." })
+    (2, Doc { slug: "markdown", file: "docs/markdown.md", nav: "Markdown as a page", about: "A page to write on that stays plain text." })
+    (2, Doc { slug: "find", file: "docs/find.md", nav: "Find and replace", about: "Words and patterns, in small steps." })
+    (2, Doc { slug: "hints", file: "docs/hints.md", nav: "Errors and completion", about: "Marks on a text, lists, and language servers." })
+    (2, Doc { slug: "files", file: "docs/files.md", nav: "Files and drafts", about: "Open and save without damage, and keep what is not saved." })
+    (3, Doc { slug: "app", file: "app/README.md", nav: "The editor", about: "A light native text editor made of these packages." })
+    (3, Doc { slug: "windows-test", file: "docs/windows-test.md", nav: "Try it on Windows", about: "What to look at on a real PC, step by step." })
+    (4, Doc { slug: "design", file: "DESIGN.md", nav: "Design", about: "How each part works, and why it is so." })
+    (4, Doc { slug: "speed", file: "docs/speed.md", nav: "How fast it is", about: "All numbers, how they were measured, and where it is slow." })
+    (4, Doc { slug: "checks", file: "docs/checks.md", nav: "Tests and times", about: "Run the tests and the timings yourself." })
+    (4, Doc { slug: "release", file: "docs/release.md", nav: "Releases", about: "How a version is made, and how to take one." })
+    (4, Doc { slug: "changelog", file: "CHANGELOG.md", nav: "Changes", about: "What is new in each version." })
+]
+
+pub const BASE: str = "/docs"
+pub const REPO: str = "https://github.com/Mark-Life/monacula"
+
+pub fn groups() -> Vec<web.docs.Group> {
+    let out: Vec<web.docs.Group> = []
+    for g in 0..GROUPS.len {
+        let slugs: Vec<str> = []
+        for (of, doc) in DOCS { if of == g { slugs.push(doc.slug.clone()) } }
+        out.push(web.docs.Group { title: GROUPS[g].clone(), slugs: move slugs })
+    }
+    out
+}
+
+/// The address of a file of the repo on the site, if it has one.
+fn page_of(file: str) -> Option<str> {
+    for (_, doc) in DOCS { if doc.file == file { return .Some(if doc.slug == "index" { "${BASE}/" } else { "${BASE}/${doc.slug}/" }) } }
+    .None
+}
+
+/// All pages as they are written, with addresses that work here. Pictures go to `out`.
+pub fn load(root: str, mut out: web.build.Site) -> Vec<web.docs.Page> needs { std.sys.Fs } fails { Wrong } {
+    let pages: Vec<web.docs.Page> = []
+    for (_, doc) in DOCS {
+        let found: Option<str> = try std.sys.Fs.read_text("${root}/${doc.file}")
+        let .Some(text) = found else { fail Wrong { why: "cannot read ${doc.file}" } }
+        let .Ok(rest) = try text.strip_prefix("# ") else { fail Wrong { why: "${doc.file}: no title in its first line" } }
+        let cut = rest.find("\n") ?? rest.len()
+        let (title, body) = (if doc.slug == "index" { "Start here" } else { rest[..cut].trim() }, rest[cut..].clone())
+        let linked = relink(root, doc.file.clone(), body, mut out)?
+        let source = "---\ntitle: ${title}\nnav: ${doc.nav}\ndescription: ${doc.about}\n---\n${linked}"
+        let page = web.docs.parse(doc.slug.clone(), source) catch { e => fail Wrong { why: "${doc.file}: ${e.why}" } }
+        page.markdown = page.markdown.replace("](diagram:", "](")
+        pages.push(move page)
+    }
+    pages
+}
+
+/// Each address in a Markdown text, as it has to be on the site. Code stays as it is.
+fn relink(root: str, file: str, text: str, mut pictures: web.build.Site) -> str needs { std.sys.Fs } fails { Wrong } {
+    let out = ""
+    let fence = false
+    for line in text.lines() {
+        if line.trim().starts_with("```") { fence = !fence }
+        if fence { out.push("${line}\n"); continue }
+        let (at, done, code): (u64, u64, u64) = (0, 0, 0)
+        while at < line.len() {
+            if line.byte(at) == '`' {
+                let n: u64 = 0
+                while at + n < line.len() && line.byte(at + n) == '`' { n += 1 }
+                code = if code == 0 { n } else if code == n { 0 } else { code }
+                at += n
+                continue
+            }
+            if code == 0 && line.byte(at) == ']' && at + 1 < line.len() && line.byte(at + 1) == '(' {
+                let end = line.find_from(")", at) ?? line.len()
+                let open = last_of(line, '[', at)
+                let picture = open > 0 && line.byte(open - 1) == '!'
+                if picture && (open != 1 || end + 1 != line.len()) { fail Wrong { why: "a picture needs a line of its own: ${line}" } }
+                out.push(line[done..at + 2])
+                let link = line[at + 2..end].clone()
+                out.push(if picture { put_picture(root, file, link, mut pictures)? } else { address(root, file, link)? })
+                done = end
+                at = end
+                continue
+            }
+            at += 1
+        }
+        out.push(line[done..])
+        out.push("\n")
+    }
+    out
+}
+
+priv fn last_of(line: str, b: u8, before: u64) -> u64 {
+    let at = before
+    while at > 0 && line.byte(at) != b { at -= 1 }
+    at
+}
+
+priv fn beside(file: str, move path: str) -> str { std.path.normalize(std.path.join(std.path.parent(file) ?? "", path)) }
+
+priv fn address(root: str, file: str, link: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    if link.starts_with("#") || link.starts_with("http") || link.starts_with("mailto:") { return link.clone() }
+    let cut = link.find("#") ?? link.len()
+    let to = beside(file, link[..cut].clone())
+    if page_of(to) is .Some(url) { return "${url}${link[cut..]}" }
+    if !(std.sys.Fs.exists("${root}/${to}") ?? false) { fail Wrong { why: "${file}: no file for the link ${link}" } }
+    let kind = if (try std.sys.Fs.list("${root}/${to}")) is .Ok(_) { "tree" } else { "blob" }
+    "${REPO}/${kind}/main/${to}${link[cut..]}"
+}
+
+/// `web.docs` draws a picture whose address begins with `diagram:` through the site. Its size goes along, so that nothing jumps when it arrives.
+priv fn put_picture(root: str, file: str, link: str, mut out: web.build.Site) -> str needs { std.sys.Fs } fails { Wrong } {
+    let path = beside(file, link.clone())
+    let .Ok(bytes) = try std.sys.Fs.read("${root}/${path}") else { fail Wrong { why: "${file}: no picture ${link}" } }
+    let size = png_size(bytes)?
+    let url = out.add_asset_bytes(path, move bytes)
+    "diagram:${url}?${size}"
+}
+
+fn png_size(b: [u8]) -> str fails { Wrong } {
+    if b.len < 24 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G' { fail Wrong { why: "a picture is not a PNG" } }
+    "${number(b, 16)}x${number(b, 20)}"
+}
+
+priv fn number(b: [u8], at: u64) -> u64 { b[at].to_u64() << 24 | b[at + 1].to_u64() << 16 | b[at + 2].to_u64() << 8 | b[at + 3].to_u64() }
+
+/// The same page with each block of code as a figure: these are drawn by `figure`, in our colors.
+pub fn painted(page: web.docs.Page) -> web.docs.Page {
+    let out = page.clone()
+    out.blocks = paint_all(page.blocks)
+    out
+}
+
+priv fn paint_all(blocks: [web.docs.Block]) -> Vec<web.docs.Block> {
+    let out: Vec<web.docs.Block> = []
+    for b in blocks {
+        out.push(match b {
+            .Code(listings) => .Figure { name: "${CODE}${listings[0].lang}\n${listings[0].text}", alt: "" },
+            .List { start, items } => .List { start, items: items.map { x => paint_all(x) } },
+            .Callout { tone, body } => .Callout { tone, body: paint_all(body) },
+            _ => b.clone(),
+        })
+    }
+    out
+}
+
+priv const CODE: str = "code:"
+
+pub fn figure(_site: web.docs.Site, f: web.docs.Figure, mut v: web.View<()>) {
+    if (try f.name.strip_prefix(CODE)) is .Ok(rest) {
+        let cut = rest.find("\n") ?? rest.len()
+        return site.paint.draw(rest[..cut].clone(), rest[cut + 1..].clone(), mut v)
+    }
+    let name = f.name["diagram:".len()..]
+    let cut = name.find("?") ?? name.len()
+    let size = name[cut + 1..].clone().split("x")
+    v.link(name[..cut], class: "picture") { v =>
+        v.el("img") { v =>
+            v.attr("src", name[..cut])
+            v.attr("alt", f.alt)
+            v.attr("width", size[0])
+            v.attr("height", size[1])
+            v.attr("loading", "lazy")
+        }
+    }
+}
+
+test "links find their page, their file on GitHub or stop the build, and code stays as it is" {
+    provide { std.sys.MemFs } {
+        for dir in ["r/docs", "r/tools"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write("r/docs/find.md", [])?
+        std.sys.Fs.write("r/tools/a.sh", [])?
+        let out = web.build.Site.new("out")
+        let text = "é [find](find.md#a), [it](../tools/a.sh) `[x](no.md)` [w](https://a.b)\n```sh\n[y](no.md)\n```\n"
+        let want = "é [find](/docs/find/#a), [it](${REPO}/blob/main/tools/a.sh) `[x](no.md)` [w](https://a.b)\n```sh\n[y](no.md)\n```\n"
+        assert relink("r", "docs/b.md", text, mut out)? == want
+        let gone: Option<str> = try relink("r", "docs/b.md", "[x](no.md)", mut out)
+        assert gone is .None
+    }
+}

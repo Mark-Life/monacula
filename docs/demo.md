@@ -117,7 +117,7 @@ sh web/check/get.sh chromium          # Playwright and its browser into .deps; a
 bun web/check.ts .deps/web chromium   # the check, in that browser without a window
 ```
 
-`index.html` says what there is, `demo.html` shows one part: `#code`, `#changes`, `#chat` or `#page`. Each part is a program of its own, and the page loads only the one it shows. The folder works under any address, also in a frame. In the bar you choose a theme and a style for Blood.
+`index.html` says what there is, `demo.html` shows one part: `#code`, `#changes`, `#chat` or `#page`. Each part is a program of its own, and the page loads only the one it shows. The folder works under any address, also in a frame: there the wheel and a finger move the page around it, until you press into the demo and for as long as the mouse stays in it. In the bar you choose a theme and a style for Blood.
 
 ![The four parts in Chromium](web.png)
 
