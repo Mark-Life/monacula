@@ -62,6 +62,8 @@ const was = (path: string) => asked.filter((a) => a.path === path).length
 
 // The app that the command starts would keep a pipe open.
 const open = (...files: string[]) => Bun.spawnSync([command, ...files], { env, cwd: work, timeout: 30_000, stdio: ['ignore', 'ignore', 'ignore'] }).exitCode
+// By its name: where the one that came between has its place depends on the system.
+const tab = async (file: string) => { open(file); await front(app); await nap(1000) }
 const version = () => Bun.spawnSync([command, '--version'], { env, cwd: work, timeout: 30_000 }).stdout.toString().split(' ')[1] ?? ''
 const stands = (v: string) => existsSync(program) && !existsSync(join(room, 'trial')) && isRunning(app) && version() === v
 const text = (name: string) => readFileSync(join(work, name), 'utf8')
@@ -93,7 +95,7 @@ const main_ = async () => {
   console.log(`      ${waited} ms after the command; the request says: ${asked[0]?.words}`)
 
   await type('mine '); await press('mod+1'); await nap(300)
-  await press('mod+g'); await nap(300); await type('200'); await press('enter'); await press('end'); await type(' mine'); await nap(500)
+  await press('mod+l'); await nap(300); await type('200'); await press('enter'); await press('end'); await type(' mine'); await nap(500)
   offer = { version: '9.0.2', archive: good }
   want('asked: it looks', 'yes', (await look()) ? 'yes' : 'no')
   await nap(1500); picture(join(folder, 'question.png'))
@@ -115,9 +117,9 @@ const main_ = async () => {
   await front(app); await nap(1500); picture(join(folder, 'after.png'))
   await press('mod+1'); await nap(500); await type('X'); await press('mod+s'); await has('one.txt', 'mineX')
   want('the text of the first tab, and its caret', 'line 200 mineX', text('one.txt').split('\n')[199] ?? '')
-  await press('mod+2'); await nap(500); await type('Y'); await press('mod+s'); await has('two.txt', 'Y')
+  await tab('two.txt'); await type('Y'); await press('mod+s'); await has('two.txt', 'Y')
   want('and of the second one', 'mine Ytwo\n', text('two.txt'))
-  await press('mod+3'); await nap(500); await type('Z'); await press('mod+s'); await has('three.txt', 'Z')
+  await tab('three.txt'); await type('Z'); await press('mod+s'); await has('three.txt', 'Z')
   want('and the one that came between', 'Zthree\n', text('three.txt'))
   want('the old version is gone from the disk', 'yes', (await soon(() => !existsSync(room), 20)) ? 'yes' : 'no')
 
