@@ -783,7 +783,7 @@ event ──> Review.on ──> Editor + Pane of the file ──> changes ──
 - **Rows without a new line** are passed over: the caret goes from new line to new line. Up and Down jump over a fold. A key, a hit or a caret in a fold shows that one line; the rest stays folded.
 - **Accept** puts the new lines into the old text, **reject** the old ones into the new text: one change, the selected lines, or a file. Each is one step of undo of the file, together with what was typed. `Reply.decisions` tells the app. In a patch the texts stay as they are, `applied` is false, and the app only hears of it.
 - **A deleted file** is read only, but reject puts it back: its text is there again, with colors, and can be edited. An undo deletes it again.
-- **The end of a text** has no line break. Lines that come behind it bring one, those that go take it along, CR and LF.
+- **The end of a text** has no line break. Lines that come behind it bring one, those that go take it along, CR and LF. All changes that reach the end in one step are one edit: each line keeps its bytes, also with mixed line breaks.
 - **Too large for a frame:** the rows are right at once, but show the lines as removed and added. `work` copies the texts in steps, `take_job` gives the comparison to the app, which runs it where it wants, and `took_job` puts the result in. The demo has one thread for it. A result for older texts is thrown away.
 - **Another writer,** such as an agent, uses `Review.change`: the steps of undo of the user stay, and so does the view.
 - **A draft** of an input method that a click in another file ends goes into its own file first: `Reply.settled` has that file and its changes. The click means what was on screen before.
