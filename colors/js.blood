@@ -25,6 +25,9 @@ struct Js {
     ahead: Lexeme = Lexeme {}
     has_ahead: bool = false
     hole: Hole = Hole {}
+    /// What ends this text, if it is an expression in another: 0, `ENDS_BRACE` or `ENDS_BRACES`; and how many braces are open in it.
+    closer: u8 = 0
+    open: i32 = 0
     // From here on: the state between two lines.
     /// The last two tokens read, and the token before the current one.
     seen: u8 = 0
@@ -51,9 +54,9 @@ struct Js {
 }
 
 /// Why `run` came back: the end of the line, a pause, a part for the translated lexers (HTML or CSS at `hole`, a tag in Markdown),
-/// or all that follows is for them.
+/// all that follows is for them, or the expression ends here.
 @derive(Copy, Eq)
-enum Stop { End, Pause, Hole, Leave }
+enum Stop { End, Pause, Hole, Leave, Closed }
 
 /// Lexes to the first token at or after `until`.
 @inline(never)
@@ -82,6 +85,7 @@ fn Js.run(mut s: Js, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: 
         s.has_ahead = false
         pen.to = x.from
         if x.t == T_EOF { break }
+        if s.closer != 0 && s.closes(b, n, x) { return .Closed }
         if mode == IN_BRACES && x.t == T_R_BRACE && s.depth <= s.markup_depth() {
             pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET, x.to, mut out)
             s.pop_tag()
@@ -112,6 +116,19 @@ fn Js.run(mut s: Js, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: 
     s.at = n
     pen.flush(b, mut out)
     .End
+}
+
+/// The outer brace that ends the expression is at `x`. Those around an expression in markup count at their end only, as in Pierre's lexer.
+priv fn Js.closes(mut s: Js, b: [u8], n: u64, x: Lexeme) -> bool {
+    if x.t == T_L_BRACE { s.open += 1 }
+    if x.t != T_R_BRACE { return false }
+    if s.open == 0 && s.tags.len() == 0 && (s.closer == ENDS_BRACE || (b[x.from + 1] == '}' && x.from + 2 <= n)) {
+        s.at = x.from
+        s.has_ahead = false
+        return true
+    }
+    if s.open > 0 { s.open -= 1 }
+    false
 }
 
 /// Tokens of several parts, and all that say what language a template holds.

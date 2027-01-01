@@ -1,0 +1,181 @@
+/// The strings of Swift with `\(`, those with hashes, and its patterns between slashes.
+namespace monacula.colors
+
+/// `Swift.raw` of an open `#/` pattern: this and its hashes.
+priv const SWIFT_PATTERN: u32 = 0x8000_0000
+/// Deeper `\(` are text.
+priv const SWIFT_DEEP: u32 = 0x0100_0000
+
+/// True if `\(` can be code here: `around` holds four of them.
+@inline(always)
+priv fn Swift.has_room(s: Swift) -> bool { s.around < SWIFT_DEEP && s.parens < 16 }
+
+/// Behind `\(` in a string, with `text` 1 or as in `Swift.raw`.
+priv fn Swift.enter(mut s: Swift, text: u32) {
+    s.around = (s.around << 8) | (text << 4) | s.parens
+    s.parens = 1
+}
+
+/// The `)` of a `\(`.
+@inline(never)
+fn Swift.leave(mut s: Swift, b: [u8], mut pen: Pen, mut out: Vec<Token>) {
+    s.parens = s.around & 15
+    let text = (s.around >> 4) & 15
+    s.around = s.around >> 8
+    if text == 1 { s.string = true } else { s.raw = text }
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+}
+
+/// Hashes and the quotes at `quote`: `raw` is one more than the hashes, times two, and one more for three quotes.
+fn Swift.open_raw(mut s: Swift, b: [u8], quote: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let triple = b[quote + 1] == '"' && b[quote + 2] == '"'
+    s.raw = ((quote - s.at + 1).to_u32() << 1) | if triple { 1 } else { 0 }
+    s.at = quote + if triple { 3 } else { 1 }
+    pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+}
+
+/// Goes on in a string with one quote from `from`; its token starts at `s.at`.
+@inline(never)
+fn Swift.text(mut s: Swift, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    s.string = false
+    while true {
+        at = find4(b, n, at, '"', '\\', '\n', '\r')
+        if at >= n || b[at] != '\\' { break }
+        pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+        if b[at + 1] == '(' && s.has_room() {
+            s.enter(1)
+            s.at = at + 2
+            return pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+        }
+        at = past_break(b, n, at)
+        start = at
+        pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
+        if at == n && ends_line(b, n) {
+            s.string = true
+            s.at = at
+            return
+        }
+    }
+    s.at = if at < n && b[at] == '"' { at + 1 } else { at }
+    pen.emit_some(b, monacula.colors.kind.STRING, start, s.at, mut out)
+}
+
+/// Goes on in a string with hashes or three quotes, or in an open pattern.
+@inline(never)
+fn Swift.raw_text(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.raw >= SWIFT_PATTERN { return s.pattern_lines(b, n, mut pen, mut out) }
+    let hashes = (s.raw >> 1) - 1
+    let (at, closed) = s.raw_stop(b, n, hashes)
+    pen.emit_some(b, monacula.colors.kind.STRING, s.at, at, mut out)
+    s.at = at
+    if closed { s.raw = 0 }
+    if closed || at >= n { return }
+    let code = s.has_room() && s.raw < 16
+    if code {
+        s.enter(s.raw)
+        s.raw = 0
+        s.member = false
+    }
+    s.sign(b, 2 + hashes.to_u64(), if code { monacula.colors.kind.PUNCTUATION_SPECIAL } else { monacula.colors.kind.STRING }, mut pen, mut out)
+}
+
+/// Past the quotes that close it, and true, or at the next `\(`, or `n`.
+priv fn Swift.raw_stop(s: Swift, b: [u8], n: u64, hashes: u32) -> (u64, bool) {
+    let (at, triple) = (s.at, s.raw & 1 != 0)
+    while true {
+        at = find4(b, n, at, '"', '\\', '"', '\\')
+        if at >= n { break }
+        let quote = b[at] == '"'
+        if quote && triple && !(b[at + 1] == '"' && b[at + 2] == '"') {
+            at += 1
+            continue
+        }
+        let marks = if quote && triple { at + 3 } else { at + 1 }
+        let to = hashes_end(b, n, marks, hashes)
+        if to - marks != hashes.to_u64() {
+            at += 1
+            continue
+        }
+        if quote { return (to, true) }
+        if b[to] == '(' { return (at, false) }
+        at = past_tail(b, to + 1, n)
+    }
+    (n, false)
+}
+
+/// Goes on in a `#/` pattern over more than one line.
+priv fn Swift.pattern_lines(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, hashes) = (s.at, s.raw - SWIFT_PATTERN)
+    while s.raw != 0 {
+        at = find_byte(b, n, at, '/')
+        if at >= n { break }
+        let to = hashes_end(b, n, at + 1, hashes)
+        if to - at - 1 == hashes.to_u64() { s.raw = 0 }
+        at = if s.raw == 0 { to } else { at + 1 }
+    }
+    s.at = at
+    pen.emit(b, monacula.colors.kind.STRING_REGEX, at, mut out)
+}
+
+/// A `/` opens a pattern if it cannot divide what stands before it.
+@inline(never)
+fn starts_pattern(b: [u8], from: u64, next: u8) -> bool {
+    if next == ' ' || next == '\t' { return false }
+    let (at, c) = (from, 0u8)
+    while at > 0 {
+        at -= 1
+        c = b[at]
+        if c != ' ' && c != '\t' { break }
+    }
+    if starts_name(c) {
+        let to = at + 1
+        while at > 0 && goes_on(b[at - 1]) { at -= 1 }
+        let kind = word_in(b, at, to, SWIFT_KEYS, SWIFT_ROWS, SWIFT_MIX).token
+        return kind == monacula.colors.kind.KEYWORD_CONTROL || kind == monacula.colors.kind.KEYWORD_OPERATOR
+    }
+    !(is_digit(c) || c == ')' || c == ']' || c == '}' || c == '"' || c == '`')
+}
+
+/// A pattern with `hashes` hashes at `s.at`, if it ends in this line.
+@inline(never)
+fn Swift.pattern(mut s: Swift, b: [u8], from: u64, hashes: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    if s.at < s.no_pattern { return false }
+    let at = from + 1
+    while true {
+        let c = b[at]
+        if c == 0 || c == '\n' || c == '\r' { break }
+        at += 1
+        if c == '\\' {
+            if !(b[at] == 0 || b[at] == '\n' || b[at] == '\r') { at += 1 }
+            continue
+        }
+        if c != '/' { continue }
+        if hashes == 0 && (b[at - 2] == ' ' || b[at - 2] == '\t') { break }
+        let to = hashes_end(b, b.len - AFTER, at, hashes)
+        if to - at != hashes.to_u64() { continue }
+        s.at = to
+        pen.emit(b, monacula.colors.kind.STRING_REGEX, to, mut out)
+        return true
+    }
+    s.no_pattern = at
+    false
+}
+
+/// Hashes in front of a string or a pattern, or for nothing.
+@inline(never)
+fn Swift.hashes(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = from + 1
+    while b[to] == '#' { to += 1 }
+    if b[to] == '"' { return s.open_raw(b, to, mut pen, mut out) }
+    if b[to] == '/' && from >= s.no_pattern {
+        let c = b[to + 1]
+        if c == 0 || c == '\n' || c == '\r' {
+            s.raw = SWIFT_PATTERN | (to - from).to_u32()
+            return s.sign(b, to + 1 - from, monacula.colors.kind.STRING_REGEX, mut pen, mut out)
+        }
+        if s.pattern(b, to, (to - from).to_u32(), mut pen, mut out) { return }
+    }
+    s.sign(b, to - from, monacula.colors.kind.NONE, mut pen, mut out)
+}

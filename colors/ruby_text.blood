@@ -1,0 +1,194 @@
+/// The strings, symbols and patterns of Ruby with `#{` in them, and the text of `<<`.
+/// Follows `ruby.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+/// How a text reads: with escapes and `#{`, as a pattern, as a symbol, up to the end of the line, or with `\` as text.
+const RUBY_CODE: u8 = 1
+const RUBY_REGEX: u8 = 2
+const RUBY_SYMBOL: u8 = 4
+const RUBY_ONE_LINE: u8 = 8
+const RUBY_RAW: u8 = 16
+
+/// An open text: what ends it, the bracket that nests in it, or 0, and how many are open.
+@derive(Copy)
+struct RubyText { close: u8 = 0, open: u8 = 0, flags: u8 = 0, depth: u32 = 0 }
+
+fn RubyText.image(l: RubyText) -> u64 { pair(l.close.to_u32() | (l.open.to_u32() << 8) | (l.flags.to_u32() << 16), l.depth) }
+
+@overflow(wrap)
+fn ruby_text_of(image: u64) -> RubyText { RubyText { close: (image & 255).to_u8(), open: (image >> 8 & 255).to_u8(), flags: (image >> 16 & 255).to_u8(), depth: (image >> 32).to_u32() } }
+
+priv fn RubyText.kind(l: RubyText) -> u8 { if l.flags & RUBY_REGEX != 0 { monacula.colors.kind.STRING_REGEX } else if l.flags & RUBY_SYMBOL != 0 { monacula.colors.kind.STRING_SPECIAL_SYMBOL } else { monacula.colors.kind.STRING } }
+
+/// A text opens with `len` bytes.
+fn Ruby.open(mut s: Ruby, b: [u8], len: u64, close: u8, open: u8, flags: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.text = RubyText { close, open, flags }
+    s.mode = RUBY_TEXT
+    s.sign(b, len, s.text.kind(), mut pen, mut out)
+}
+
+/// Goes on in the open text, to its end or to a `#{`.
+@inline(never)
+fn Ruby.body(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (t, kind) = (s.text, s.text.kind())
+    let (start, at) = (s.at, s.at)
+    let hash = if t.flags & RUBY_CODE != 0 { '#' } else { t.close }
+    let open = if t.open != 0 { t.open } else { t.close }
+    while true {
+        at = text_stop(b, n, at, t.close, hash, open)
+        if at >= n { break }
+        let c = b[at]
+        if c == t.close {
+            at += 1
+            if t.depth > 0 {
+                t.depth -= 1
+                continue
+            }
+            if t.flags & RUBY_REGEX != 0 { at = name_end(b, n, at, true) }
+            pen.emit_some(b, kind, start, at, mut out)
+            return s.close(at)
+        }
+        if c == t.open { t.depth += 1 }
+        if c == '\\' {
+            let to = past_break(b, n, at)
+            if t.flags & RUBY_RAW == 0 {
+                pen.emit_some(b, kind, start, at, mut out)
+                pen.emit(b, monacula.colors.kind.STRING_ESCAPE, to, mut out)
+                start = to
+            }
+            at = to
+            continue
+        }
+        if (c == '\n' || c == '\r') && t.flags & RUBY_ONE_LINE != 0 {
+            pen.emit_some(b, kind, start, at, mut out)
+            return s.close(at)
+        }
+        if c == '#' && hash == '#' && b[at + 1] == '{' && s.braces == 0 {
+            pen.emit_some(b, kind, start, at, mut out)
+            s.at = at + 2
+            s.around = t
+            s.text = RubyText {}
+            s.braces = 1
+            s.mode = 0
+            s.before = RUBY_VALUE
+            return pen.emit(b, monacula.colors.kind.PUNCTUATION_SPECIAL, s.at, mut out)
+        }
+        at += 1
+    }
+    pen.emit_some(b, kind, start, n, mut out)
+    s.text = t
+    s.at = n
+    if t.flags & RUBY_ONE_LINE != 0 && !ends_line(b, n) { s.close(n) }
+}
+
+priv fn Ruby.close(mut s: Ruby, at: u64) {
+    s.at = at
+    s.mode = 0
+    s.text = RubyText {}
+    s.before = RUBY_SIGN
+}
+
+/// `%w[a b]` and its like. False if this is a plain `%`.
+fn Ruby.percent(mut s: Ruby, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let raw = c == 'q' || c == 'w' || c == 'i' || c == 's'
+    let len: u64 = if raw || c == 'I' || c == 'Q' || c == 'W' || c == 'r' || c == 'x' { 2 } else { 1 }
+    let open = b[s.at + len]
+    if open <= 32 || goes_on(open) { return false }
+    let close = match open { '(' => ')', '[' => ']', '{' => '}', '<' => '>', _ => open }
+    let flags = if c == 'r' { RUBY_CODE | RUBY_REGEX } else if c == 'I' { RUBY_CODE | RUBY_SYMBOL } else if c == 's' || c == 'i' { RUBY_RAW | RUBY_SYMBOL } else if raw { RUBY_RAW } else { RUBY_CODE }
+    s.open(b, len + 1, close, if close == open { 0 } else { open }, flags, mut pen, mut out)
+    true
+}
+
+/// `:a`, `:"a"`, `:+` or a plain `:`
+fn Ruby.symbol(mut s: Ruby, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at + 1
+    if c == '"' || c == '\'' { return s.open(b, 2, c, 0, RUBY_SYMBOL | RUBY_ONE_LINE | if c == '"' { RUBY_CODE } else { RUBY_RAW }, mut pen, mut out) }
+    if starts_name(c) {
+        let to = name_end(b, n, from, true)
+        if b[to] == '?' || b[to] == '!' || b[to] == '=' { to += 1 }
+        return s.value(b, to, monacula.colors.kind.STRING_SPECIAL_SYMBOL, mut pen, mut out)
+    }
+    if is_ruby_sign(c) && s.before & 1 != 0 { return s.value(b, ruby_signs_end(b, n, from, c), monacula.colors.kind.STRING_SPECIAL_SYMBOL, mut pen, mut out) }
+    s.before = RUBY_VALUE
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+}
+
+/// `?a` and `?\n`. False if this is a plain `?`.
+fn Ruby.letter(mut s: Ruby, b: [u8], n: u64, c: u8, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let at = s.at + if c == '\\' { 2 } else { 1 }
+    if b[at] <= 32 { return false }
+    let to = past_tail(b, at + 1, n)
+    if c != '\\' && goes_on(b[at]) && goes_on(b[to]) { return false }
+    s.value(b, to, monacula.colors.kind.STRING, mut pen, mut out)
+    true
+}
+
+/// `<<A`, `<<~A`, `<<-"a b"`. False if this is a plain `<<`. The blanks in front of it start at `gap`.
+@inline(never)
+fn Ruby.heredoc(mut s: Ruby, b: [u8], n: u64, gap: u64, head: bool, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let c = b[s.at + 2]
+    s.loose = c == '~' || c == '-'
+    let at = s.at + if s.loose { 3 } else { 2 }
+    let quote = b[at]
+    let quoted = quote == '"' || quote == '\''
+    if !quoted && !is_upper(quote) && !(s.loose && starts_name(quote)) { return false }
+    // `puts <<A` is a text, but `1 <<A` and `a <<A | b` are none.
+    let apart = !head && s.at > gap && !is_digit(b[gap - 1])
+    if s.before & 1 == 0 && !s.loose && !(apart && (quoted || ends_argument(b, n, at))) { return false }
+    let from = if quoted { at + 1 } else { at }
+    let to = if quoted { find4(b, n, from, quote, '\n', '\r', quote) } else { name_end(b, n, from, true) }
+    s.label.clear()
+    if to - from <= 32 { s.label.push_bytes(b[from..to]) }
+    s.value(b, if quoted && to < n && b[to] == quote { to + 1 } else { to }, monacula.colors.kind.STRING, mut pen, mut out)
+    true
+}
+
+/// Nothing behind the name could take it as a number.
+priv fn ends_argument(b: [u8], n: u64, from: u64) -> bool {
+    let at = blanks_end(b, n, name_end(b, n, from, true))
+    if at >= n { return true }
+    match b[at] { '\n' | '\r' | ';' | ',' | ')' | '.' | '#' => true, _ => false }
+}
+
+/// The line with a `<<` ends here: its text starts. False if more stands in the line.
+@inline(never)
+fn Ruby.enter_heredoc(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    s.at = blanks_end(b, n, s.at)
+    if s.at >= n || (b[s.at] != '\n' && b[s.at] != '\r') { return false }
+    s.at = after_break(b, n, s.at)
+    pen.to = s.at
+    s.mode = RUBY_HEREDOC
+    s.lines(b, n, mut pen, mut out)
+    true
+}
+
+/// Goes on in the text of a `<<`, or behind `=begin`.
+fn Ruby.lines(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let remark = s.mode == RUBY_REMARK
+    let (to, closed) = if remark { label_end(b, n, s.at, b"=end", false, true) } else { label_end(b, n, s.at, s.label.view_of(), s.loose, false) }
+    pen.emit_some(b, if remark { monacula.colors.kind.COMMENT } else { monacula.colors.kind.STRING }, s.at, to, mut out)
+    s.at = to
+    s.head = true
+    s.before = RUBY_VALUE
+    if !closed { return }
+    s.mode = 0
+    if !remark { s.label.clear() }
+}
+
+/// `=begin`
+fn Ruby.remark(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let end = line_end(b, n, s.at)
+    s.at = if end < n { after_break(b, n, end) } else { n }
+    pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
+    s.mode = RUBY_REMARK
+    s.lines(b, n, mut pen, mut out)
+}
+
+/// `__END__` on a line of its own: all behind it is no code.
+fn Ruby.ends_code(mut s: Ruby, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    if b[s.at..s.at + 7] != b"__END__" || goes_on(b[s.at + 7]) { return false }
+    s.mode = RUBY_DATA
+    s.sign(b, n - s.at, monacula.colors.kind.COMMENT, mut pen, mut out)
+    true
+}

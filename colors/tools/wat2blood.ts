@@ -327,15 +327,16 @@ function lexers(head: string, parts: string[]): [string, string][] {
 }
 
 /** Which function lexes which of the languages, as arms of a `match`. */
-function arms(table: string[], lexes: (f: string) => boolean): string {
+function arms(table: string[], lexes: (f: string, lang: number) => boolean): string {
   const by = new Map<string, number[]>();
-  table.forEach((f, i) => { if (f !== table[0] && lexes(f)) (by.get(f) ?? by.set(f, []).get(f)!).push(i); });
+  table.forEach((f, i) => { if (f !== table[0] && lexes(f, i)) (by.get(f) ?? by.set(f, []).get(f)!).push(i); });
   return [...by].map(([f, is]) => `        ${is.join(' | ')} => ${name(f)}(mut m, mut g)`).join('\n');
 }
 
 /** The generated files of the core and of the add-on, by name. One call per process. `core` lists the numbers of the languages
- *  that must be in the core. A language whose lexer they need anyway is there too. */
-export function translate(src: TransformedWat, wanted: number[]): { core: Map<string, string>; more: Map<string, string> } {
+ *  that must be in the core. A language whose lexer they need anyway is there too.
+ *  `twins` are those that have a lexer by hand for every place: `dispatch` leaves them to the type of the engine. */
+export function translate(src: TransformedWat, wanted: number[], twins: number[]): { core: Map<string, string>; more: Map<string, string> } {
 forms = (fold(parse(src.code)) as Node[]).slice(1) as Node[][];
 const core = new Map<string, string>(), more = new Map<string, string>();
 let anon = 0; let inputPtr = 0;
@@ -366,18 +367,22 @@ const open = new Set(['dispatch']);
 for (let before = 0; before !== open.size;) { before = open.size; for (const [n, s] of written) if ([...s.matchAll(/\b(\w+)\(mut m, mut g/g)].some(x => open.has(x[1]))) open.add(name(n)); }
 const openNames = new RegExp(`\\b(${[...open].join('|')})\\(mut m`, 'g');
 for (const p of written) p[1] = p[1].replace(new RegExp(`fn (${[...open].join('|')})\\(mut m`), 'fn $1<L: monacula.colors.Lexer>(mut m').replace(openNames, '$1<L>(mut m');
+// The two places where Markdown itself has a part of the body of a fence. Lexers of the add-on keep such a body in their own way.
+let taken = 0;
+for (const p of written) if (/^\$markdown/.test(p[0])) p[1] = p[1].replace(/\bmarkdownCodeRange<L>\(mut m, mut g, lang, /g, m => { taken++; return m.replace('markdownCodeRange', 'monacula.colors.code_range'); });
+if (taken !== 2) throw Error(`${taken} places with the body of a fence, expected 2: has the source changed?`);
 const ours = [...inCore].filter(n => funcs.has(n)).map(name);
 const own = new RegExp(`\\b(${[...ours, 'dispatch', 'copy', 'fill', 'ensureCap', ...[...imports].map(name)].join('|')})(<L>)?\\(mut m`, 'g');
 const g = [...globals].filter(([n]) => usedG.has(n));
 lexers(`${HEAD}namespace monacula.colors.gen\n\n`, written.filter(([n]) => inCore.has(n)).map(p => p[1])).forEach(([n, t]) => core.set(n, t));
 lexers(`${HEAD}namespace monacula.languages.gen\n\n`, written.filter(([n]) => !inCore.has(n)).map(p => p[1].replaceAll('mut g: G', 'mut g: monacula.colors.gen.G').replace(own, 'monacula.colors.gen.$1$2(mut m'))).forEach(([n, t]) => more.set(n, t));
 core.set('saved.blood', saved());
-more.set('dispatch.blood', `${HEAD}namespace monacula.languages.gen\n\npub fn dispatch<L: monacula.colors.Lexer>(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) {\n    match lang {\n${arms(table, f => !inCore.has(f)).replace(openNames, '$1<L>(mut m')}\n        _ => ${'monacula.colors.gen.' + name(table[0])}(mut m, mut g)\n    }\n}\n`);
+more.set('dispatch.blood', `${HEAD}namespace monacula.languages.gen\n\npub fn dispatch<L: monacula.colors.Lexer>(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) {\n    match lang {\n${arms(table, f => !inCore.has(f)).replace(openNames, '$1<L>(mut m')}\n        _ => monacula.colors.gen.dispatch_twins(mut m, mut g, lang)\n    }\n}\n`);
 const mem = new Uint8Array(inputPtr); for (const [a, b] of data) mem.set(b, a);
 const segs: string[] = []; const hex = (b: Uint8Array) => [...b].map(x => '\\x' + x.toString(16).padStart(2, '0')).join('');
 for (let a = 0; a < mem.length; ) { if (!mem[a]) { a++; continue; } let e = a, z = 0; for (let i = a; i < mem.length && z < 16 && i - a < 1024; i++) { if (mem[i]) { e = i + 1; z = 0; } else z++; } segs.push(`    put(mut m, ${a}, b"${hex(mem.subarray(a, e))}")`); a = e; }
 const head = `${HEAD}namespace monacula.colors.gen\n\n`;
-core.set('state.blood', head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n    /// Rounds left for loops that could stand still. At 0 every such loop gives up: the caller must drop the answer.\n    pub fuel: u32 = ${0xffffffff}\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, int(v.init)) : u32(v.init)}`).join('\n')}\n}\n\npub fn dispatch<L: monacula.colors.Lexer>(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${arms(table, f => inCore.has(f)).replace(openNames, '$1<L>(mut m')}\n        _ => monacula.colors.Lexer.more<L>(mut m, mut g, lang)\n    }\n}\n`);
+core.set('state.blood', head + `pub const INPUT: u64 = ${inputPtr}\n\n/// Lexer state: Pierre's Wasm globals.\npub struct G {\n    /// Rounds left for loops that could stand still. At 0 every such loop gives up: the caller must drop the answer.\n    pub fuel: u32 = ${0xffffffff}\n${g.map(([n, v]) => `    pub ${name(n)}: ${v.t} = ${v.t === 'u64' ? BigInt.asUintN(64, int(v.init)) : u32(v.init)}`).join('\n')}\n    /// Written by hand, see colors/body.blood.\n    pub body: monacula.colors.Body = monacula.colors.Body {}\n}\n\npub fn dispatch<L: monacula.colors.Lexer>(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${arms(table, (f, i) => inCore.has(f) && !twins.includes(i)).replace(openNames, '$1<L>(mut m')}\n        _ => monacula.colors.Lexer.more<L>(mut m, mut g, lang)\n    }\n}\n\npub fn dispatch_twins(mut m: [u8], mut g: G, lang: u32) {\n    match lang {\n${arms(table, (_, i) => twins.includes(i))}\n        _ => ${name(table[0])}(mut m, mut g)\n    }\n}\n`);
 core.set('data.blood', head + `priv fn put(mut m: [u8], at: u64, xs: [u8]) {\n    let _ = std.slice.copy_from(mut m[at..at + xs.len()], xs)\n}\n\npub fn load_data(mut m: [u8]) {\n${segs.join('\n')}\n}\n`);
 return { core, more };
 }

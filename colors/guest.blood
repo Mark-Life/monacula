@@ -5,14 +5,16 @@ namespace monacula.colors
 
 priv const MDX: u32 = number_of("mdx")
 const IN_HTML: u32 = number_of("html")
-priv const VUE: u32 = number_of("vue")
-priv const SVELTE: u32 = number_of("svelte")
+const VUE: u32 = number_of("vue")
+const SVELTE: u32 = number_of("svelte")
+const ASTRO: u32 = number_of("astro")
+const PHP: u32 = number_of("php")
 
 priv const SASS: u32 = number_of("sass")
 priv const STYLUS: u32 = number_of("stylus")
 
 priv const GUEST_IMAGE: u32 = 0xf200_0000
-priv const GUEST_HEAD: u64 = 24
+priv const GUEST_HEAD: u64 = 32
 
 /// Whether a line ends the body of a fence: with a closing one, or because it has left the item of a list.
 @derive(Copy, Eq)
@@ -26,12 +28,12 @@ struct Guest {
     first: bool = false
     /// The body of an element in HTML by hand, which may itself be in a fence.
     element: bool = false
+    /// An expression in Vue, Svelte or Astro, which is an element too: what ends it, else 0.
+    closer: u8 = 0
     /// The byte that a closing fence is made of, its least length and the indent of the fence. 0: a script or style.
     fence: u32 = 0
     len: u32 = 0
     indent: u32 = 0
-    /// This line began in a script or style that the host lexes itself: it does so to its end.
-    hosted: bool = false
     /// The state of the host.
     host: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -41,14 +43,11 @@ fn Guest.is_on(s: Guest) -> bool { s.on }
 
 fn Guest.hand(s: Guest) -> Hand { if s.lang == PLAIN { .Literal } else if s.lang.id == SASS || s.lang.id == STYLUS { .Foreign } else { Hand.of(s.lang) } }
 
-/// The body of a text has begun, so the state after this line is that of the guest and the host. `e.image` holds that of the host.
+/// The body of a fence has begun, so the state after this line is that of the guest and the host. `e.image` holds that of the host.
 @inline
 fn Engine.invite(mut e: Engine) {
-    if e.only_translated { return }
-    let id = e.lang.id
-    let script = id != MARKDOWN && id != MDX
-    if script && id != IN_HTML && id != VUE && id != SVELTE { return }
-    let .Some(lang) = if script { e.element_language() } else { e.fence_language() } else { return }
+    if e.only_translated || (e.lang.id != MARKDOWN && e.lang.id != MDX) { return }
+    let .Some(lang) = e.fence_language() else { return }
     e.guest.lang = lang
     let hand = e.guest.hand()
     // Markdown in Markdown has a state that its lexer by hand cannot keep.
@@ -56,13 +55,13 @@ fn Engine.invite(mut e: Engine) {
     e.own.hand = hand
     e.guest.on = true
     e.guest.element = false
-    e.guest.first = !script
-    e.guest.fence = if script { 0 } else { e.g.markdownStreamFence }
-    e.guest.len = if script { 0 } else { e.g.markdownStreamFenceLen }
-    e.guest.indent = if script { 0 } else { e.g.markdownStreamLang >> 16 }
+    e.guest.closer = 0
+    e.guest.first = true
+    e.guest.fence = e.g.markdownStreamFence
+    e.guest.len = e.g.markdownStreamFenceLen
+    e.guest.indent = e.g.markdownStreamLang >> 16
     std.mem.swap(mut e.guest.host, mut e.image)
-    e.own.load(e.guest.lang, [], e.guest.first)
-    e.own.js.newline_before = e.guest.fence == 0
+    e.own.load(e.guest.lang, [], true)
     e.guest_image()
 }
 
@@ -71,14 +70,6 @@ priv fn Engine.fence_language(e: Engine) -> Option<Lang> {
     let word = e.g.markdownStreamLang
     if e.g.markdownStreamFence < 3 || e.g.markdownStreamFenceLen > 0xffff || word & 0x8000 != 0 { return .None }
     .Some(Lang { id: word & 0x7fff })
-}
-
-/// A script or style that this line opened, with nothing but blanks in it yet.
-priv fn Engine.element_language(e: Engine) -> Option<Lang> {
-    if e.guest.hosted { return .None }
-    let .Some(id) = body_language(e.g.streamRegionKind) else { return .None }
-    let used = if id == JAVASCRIPT || id == TYPESCRIPT { e.g.lto | e.g.prevLto | e.g.prevTok | e.g.tsxStreamMode != 0 } else { e.g.streamMode != 0 || !e.is_new_sheet() }
-    if used { .None } else { .Some(Lang { id }) }
 }
 
 /// The language of a `streamRegionKind`, if there is a lexer by hand for it.
@@ -93,21 +84,17 @@ priv fn body_language(kind: u32) -> Option<u32> {
     }
 }
 
-/// The variables of the translated CSS lexer, first in its memory: only the third one is set, a statement starts.
-priv fn Engine.is_new_sheet(e: Engine) -> bool {
-    for i in 0..9u64 { if std.bytes.load_u32_le(e.m, monacula.colors.gen.LOCALS + 4 * i) != (if i == 2 { 1 } else { 0 }) { return false } }
-    true
-}
-
-/// Head | state of the host | state of the guest.
+/// Head | state of the host | state of the guest. The head of an element holds the state of the HTML around it.
 fn Engine.guest_image(mut e: Engine) {
     e.image.clear()
-    e.image.push_u32_le(GUEST_IMAGE | bit(e.guest.first, 0).to_u32() | bit(e.guest.element, 1).to_u32())
+    e.image.push_u32_le(GUEST_IMAGE | bit(e.guest.first, 0).to_u32() | bit(e.guest.element, 1).to_u32() | e.guest.closer.to_u32() << 8)
     e.image.push_u32_le(e.guest.lang.id)
     e.image.push_u32_le(e.guest.fence)
     e.image.push_u32_le(e.guest.len)
     e.image.push_u32_le(e.guest.indent)
     e.image.push_u32_le(e.guest.host.len().to_u32())
+    e.image.push_u32_le(if e.guest.element { e.own.html.bits() } else { 0 })
+    e.image.push_u32_le(if e.guest.closer == ENDS_BRACE || e.guest.closer == ENDS_BRACES { e.own.js.open.to_u32() } else { 0 })
     e.image.push_bytes(e.guest.host)
     e.own.save(mut e.image)
 }
@@ -121,7 +108,7 @@ pub fn States.guest(s: States, id: StateId) -> Option<Lang> {
     .Some(Lang { id: std.bytes.load_u32_le(image, 4) })
 }
 
-fn is_guest_image(image: [u8]) -> bool { image.len >= GUEST_HEAD && std.bytes.load_u32_le(image, 0) & ~3 == GUEST_IMAGE }
+fn is_guest_image(image: [u8]) -> bool { image.len >= GUEST_HEAD && std.bytes.load_u32_le(image, 0) & ~0xffff == GUEST_IMAGE }
 
 /// Goes on in a body. False if this is no state of one.
 fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
@@ -130,6 +117,7 @@ fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
     if !is_image_of(saved[GUEST_HEAD..host], e.lang) { return false }
     e.guest.first = saved[0] & 1 != 0
     e.guest.element = saved[0] & 2 != 0
+    e.guest.closer = saved[1]
     e.guest.lang = Lang { id: std.bytes.load_u32_le(saved, 4) }
     e.guest.fence = std.bytes.load_u32_le(saved, 8)
     e.guest.len = std.bytes.load_u32_le(saved, 12)
@@ -139,6 +127,11 @@ fn Engine.seat(mut e: Engine, saved: [u8]) -> bool {
     e.guest.on = true
     e.own.hand = e.guest.hand()
     e.own.load(e.guest.lang, saved[host..saved.len], e.guest.first)
+    if e.guest.element {
+        e.own.html.set_bits(std.bytes.load_u32_le(saved, 24))
+        e.own.js.closer = if e.guest.closer <= ENDS_BRACES { e.guest.closer } else { 0 }
+        e.own.js.open = std.bytes.load_u32_le(saved, 28).to_i32()
+    }
     true
 }
 
@@ -191,28 +184,23 @@ fn Engine.run_part(mut e: Engine, to: u64, mut out: Vec<Token>) -> bool {
 fn Engine.fill_body(mut e: Engine, mut out: Vec<Token>) {
     let (from, body, pen) = (e.own.html.at, e.own.html.body, e.own.pen)
     let style = body != BODY_SCRIPT && body != BODY_TYPESCRIPT
-    let end = element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], e.size, from, style)
-    if !e.guest.is_on() {
-        e.guest.fence = 0
-        e.guest.len = 0
-        e.guest.indent = 0
-        e.guest.first = false
-        e.fence_image(0, 0, 0)
-        std.mem.swap(mut e.guest.host, mut e.image)
-    }
-    e.guest.on = true
-    e.guest.element = true
-    e.guest.lang = Lang { id: body_language(body.to_u32()) ?? if body == BODY_SASS { SASS } else { STYLUS } }
-    e.own.hand = e.guest.hand()
-    e.own.load(e.guest.lang, [], true)
-    e.own.js.newline_before = false
+    let page = e.own.html.dialect == IN_PHP && e.own.html.limit < e.size
+    let n = if page { e.own.html.limit } else { e.size }
+    let end = element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, from, style)
+    if page && end is .None { end = .Some(n) }
+    e.seat_element(Lang { id: body_language(body.to_u32()) ?? if body == BODY_SASS { SASS } else { STYLUS } }, 0)
     e.own.js.at = from
     e.own.css.at = from
     e.own.foreign.at = from
     e.own.pen = pen
+    if !style || end is .None { e.own.html.argument = false }
     if end is .Some(at) {
+        if e.own.html.late {
+            e.own.css.fresh = false
+            e.own.css.part = .Selector
+        }
         if at > from && e.run_part(at, mut out) { return }
-        e.leave_element(at, e.own.html.unclosed)
+        e.leave_element(at)
     }
 }
 
@@ -220,16 +208,21 @@ fn Engine.fill_body(mut e: Engine, mut out: Vec<Token>) {
 fn Engine.element_end(e: Engine) -> Option<u64> {
     if !e.guest.element { return .None }
     let n = if e.guest.fence == 0 { e.size } else { e.fence_end() ?? e.size }
-    element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, 0, e.own.hand != .Script)
+    if e.guest.closer != 0 { return expression_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, 0, e.guest.closer) }
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    // Code in PHP ends what it stands in.
+    let page = if e.own.html.dialect == IN_PHP { next_php(b, n, 0) } else { n }
+    let end = element_end(b, page, 0, e.own.hand != .Script)
+    if end is .None && page < n { .Some(page) } else { end }
 }
 
-/// HTML goes on at `at`. `unclosed`: see `Html`.
-fn Engine.leave_element(mut e: Engine, at: u64, unclosed: u64) {
+/// HTML goes on at `at`.
+fn Engine.leave_element(mut e: Engine, at: u64) {
     e.guest.element = false
     e.guest.on = e.guest.fence != 0
-    e.guest.lang = Lang { id: IN_HTML }
+    e.guest.lang = e.own.html.lang()
     e.own.hand = .Html
-    e.own.html.go_on(at, unclosed)
+    e.own.html.go_on(at)
 }
 
 /// Sass and Stylus have no lexer by hand: the translated ones run as in a text of their own.
@@ -266,14 +259,9 @@ priv fn cut_letter(b: [u8]) -> u32 {
     more.to_u32()
 }
 
-/// Where the body ends in this line.
-fn Engine.body_end(e: Engine) -> Option<u64> {
-    if e.guest.fence != 0 { return e.fence_end() }
-    if e.guest.element || !e.guest.is_on() { return .None }
-    element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], e.size, 0, e.own.hand == .Css)
-}
-
-priv fn Engine.fence_end(e: Engine) -> Option<u64> {
+/// Where the fence ends in this line.
+fn Engine.fence_end(e: Engine) -> Option<u64> {
+    if e.guest.fence == 0 { return .None }
     let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
     let (at, ink) = (0u64, e.ink_end())
     while at < ink {
