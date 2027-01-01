@@ -1,0 +1,302 @@
+/// Random work with texts and files, against a simple model: type, cut, paste, undo, save, close, open, files changed by others, quit, and a kill at any moment.
+/// More of it: `blood test app -k "random work" --fuzz 60s --release`
+namespace monacula.app
+
+/// As soon as the file `end()` is there, this process writes nothing more, so the disk sees `kill -9`. The last write can be a half one.
+layer Mortal: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if is_there(end()) { let _ = try std.sys.Fs.write_all(fd, bytes[0..bytes.len / 2]); fail std.sys.io(.Denied, "killed") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { alive()?; std.sys.Fs.write_at(fd, at, bytes)? }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { alive()?; std.sys.Fs.truncate(fd, len)? }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { alive()?; std.sys.Fs.sync(fd, how)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { alive()?; std.sys.Fs.sync_dir_os(dir)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } { alive()?; std.sys.Fs.open_mode_os(path, how, mode)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { alive()?; std.sys.Fs.rename(from, to)? }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { alive()?; std.sys.Fs.link_os(from, to)? }
+    fn remove(path: str) fails { std.sys.IoError } { if path != end() { alive()? }; std.sys.Fs.remove(path)? }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { alive()?; std.sys.Fs.write(path, bytes)? }
+    ..
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+/// One for each process, by its number: a thread cannot see the state of a layer.
+priv fn end() -> str needs { std.sys.Fs } { "/dev/shm/monacula-${name_in(std.sys.Fs.resolve("/proc/self") catch { _ => "0" })}-end" }
+
+priv fn alive() needs { std.sys.Fs } fails { std.sys.IoError } { if is_there(end()) { fail std.sys.io(.Denied, "killed") } }
+
+/// A text as the user knows it.
+priv struct Known {
+    id: u64
+    text: str
+    changed: bool
+    /// All that it ever was: undo leads to one of these. Empty once its file was loaded again: then undo mixes both.
+    had: Vec<str>
+    /// After a kill one of these must come back. Empty: nothing was typed, or none of it can be on the disk yet.
+    safe: Vec<str> = []
+}
+
+/// A file. `may`: what it can hold now; more than one only while a save is under way, or after a kill.
+/// `unseen`: written by another program, and the user does not know of it yet.
+priv struct Place { path: str, may: Vec<str>, unseen: bool = false }
+
+priv struct World { s: State, known: Vec<Known> = [], places: Vec<Place> = [], board: str = "", dir: str, count: u64 = 0, log: Vec<str> = [], bad: str = "" }
+
+const GONE: str = "no such file"
+
+priv fn World.blame(mut w: World, why: str) { if w.bad.is_empty() { w.bad = why.clone() } }
+
+priv fn World.say(mut w: World, what: str) { w.log.push(what.clone()) }
+
+priv fn World.spot(w: World, path: str) -> Option<u64> { for i in 0..w.places.len() { if w.places[i].path == path { return .Some(i) } }; .None }
+
+priv fn World.knows(w: World, id: u64) -> Option<u64> { for i in 0..w.known.len() { if w.known[i].id == id { return .Some(i) } }; .None }
+
+/// Something that no other text has.
+priv fn World.news(mut w: World, mut r: std.rand.Rng) -> str { w.count += 1; "<${w.count}>${["", "\n", " é ", "word\nline\n", "😀"][r.below(5)]}" }
+
+/// After each step. `at`: the text that the user worked on; the others must be as before, but for a file that is loaded again.
+priv fn World.watch(mut w: World, at: Option<u64>, drops: bool) {
+    let old = std.mem.take(mut w.known)
+    for d in w.s.docs {
+        let text = text_of(d)
+        let k = Known { id: d.id, text: text.clone(), changed: false, had: [text.clone()] }
+        for o in old { if o.id == d.id { k = o.clone() } }
+        if k.changed && k.text != text && at != .Some(d.id) { w.blame("the text of ${d.title()} changed by itself") }
+        if k.text != text { if at != .Some(d.id) { k.had = [] } else if !k.had.is_empty() { k.had.push(text.clone()) } }
+        let kept = d.guard.len() > 0 && !d.guard[0].is_open()
+        k.safe = if !d.changed { [] } else if kept { [text.clone()] } else if k.safe.is_empty() { [] } else { let all = k.safe.clone(); if !all.contains(text) { all.push(text.clone()) }; all }
+        k.text = text
+        k.changed = d.changed
+        w.known.push(k)
+    }
+    for o in old { if o.changed && !drops && w.knows(o.id) is .None && !w.places.any({ p => p.may.contains(o.text) }) { w.blame("a text with changes went away") } }
+}
+
+/// One turn of the loop, with what it does to files.
+priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    let saving: Vec<str> = []
+    for d in w.s.docs { if d.saving is .Some(v) { saving.push(v.path.clone()) } }
+    let now = std.perf.now_ns() + skew
+    let _ = w.s.keep(mut x, now)
+    for path in saving {
+        let .Some(p) = w.spot(path) else { continue }
+        let there = file_of(path)
+        // Written in place it is torn for a moment.
+        if w.s.docs.any({ d => d.saving is .Some(v) && v.path == path }) { continue }
+        if !w.places[p].may.contains(there) { w.blame("$path holds what nobody saved: $there") }
+        let saved = there == w.places[p].may[w.places[p].may.len() - 1]
+        if saved && w.places[p].unseen && w.places[p].may[0] != there { w.blame("$path of another program was lost") }
+        w.places[p].may = [there.clone()]
+        w.say("   done: $path: $there ${std.text.join(w.s.docs.map({ d => "${d.note}, ${said(d)}" }), ";")}")
+    }
+    std.mem.take(mut w.s.todo).drain_with() { move t => match t {
+        .Save { id, path, over } => if w.s.place(id) is .Some(i) {
+            let idle = w.s.docs[i].saving is .None
+            w.s.start_save(x, id, path, over, now)
+            if idle && w.s.docs[i].saving is .Some(_) {
+                let p = w.spot(path) ?? { w.places.push(Place { path: path.clone(), may: [GONE] }); w.places.len() - 1 }
+                // The user has said that it may go.
+                if over { w.places[p].unseen = false }
+                w.places[p].may.push(text_of(w.s.docs[i]))
+                w.say("   $id: on its way to $path: ${text_of(w.s.docs[i])}")
+            }
+        }
+        .AskSave(id) => w.s.ask_for_path(id, true)
+        .AskOpen(id) => w.s.ask_for_path(id, false)
+        _ => ()
+    } }
+    w.watch(.None, false)
+    for d in w.s.docs { if d.theirs is .Changed(_) | .Gone || !d.changed && w.spot(d.path) is .Some(p) && w.places[p].may == [text_of(d)] { if w.spot(d.path) is .Some(p) { w.places[p].unseen = false } } }
+    std.sys.Clock.sleep(std.time.Duration { ns: 200_000 })
+}
+
+/// Until the disk has all, and the app has seen all.
+priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    for d in mut w.s.docs { d.looked = 0 }
+    let from = std.perf.now_ns()
+    for n in 0..20_000 {
+        w.turn(mut x, if std.perf.now_ns() < from + 20_000_000 { 0 } else { 2_500_000_000 })
+        let quiet = w.s.awaited.is_empty() && x.disk.is_idle() && w.s.asks.is_empty() && w.s.todo.is_empty() && w.s.docs.all({ d => d.saving is .None && !d.looking && d.guard.len() > 0 && !(d.changed && d.guard[0].is_open()) })
+        if quiet && std.perf.now_ns() > from + 30_000_000 { break }
+        if n == 19_999 { w.blame("no rest") }
+    }
+    for p in w.places { if !p.may.contains(file_of(p.path)) { w.blame("${p.path} holds what nobody saved: ${file_of(p.path)}") } }
+    for p in mut w.places { narrow(mut p) }
+    for d in w.s.docs { if !d.changed && !d.path.is_empty() && !d.loading && file_of(d.path) != text_of(d) { w.blame("${d.path} is not the text that seems to be saved") } }
+}
+
+/// The start of an app over the files and drafts that are there.
+priv fn World.begin(mut w: World, files: [str]) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+    let (s, x) = start(files, "${w.dir}/drafts")
+    w.s = move s
+    w.known = []
+    for d in mut w.s.docs { d.editor.options.close_brackets = false }
+    w.rest(mut x)
+    move x
+}
+
+/// A random moment goes by.
+priv fn World.pass(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    for _ in 0..r.below(12) { w.turn(mut x, [0u64, 1_100_000_000, 2_500_000_000][r.below(3)]) }
+}
+
+priv fn World.user(mut w: World, id: u64, move m: Msg, refuses: bool) {
+    let cmds = ui.Cmds.new<Msg>()
+    let board = std.mem.take(mut w.board)
+    on(mut w.s, move m, mut cmds) { x => if refuses && x is .Cut(_) | .Copy(_) { .Refused } else { answer_of(mut board, x) } }
+    w.board = move board
+}
+
+priv fn World.type_in(mut w: World, i: u64, mut r: std.rand.Rng) {
+    let (id, before, at) = (w.s.docs[i].id, text_of(w.s.docs[i]), w.s.docs[i].pane.select)
+    let free = w.s.docs[i].aimed == .Text && !w.s.docs[i].editor.read_only && w.s.docs[i].compare.is_empty()
+    let (rest, cut) = ("${before[0..at.from]}${before[at.to..before.len()]}", before[at.from..at.to].clone())
+    let (want, what) = match r.below(8) {
+        0 | 1 | 2 => { let t = w.news(mut r); w.user(id, .At(id, .Type(t.clone())), false); ("${before[0..at.from]}$t${before[at.to..before.len()]}", "type $t") }
+        3 if !w.board.is_empty() => { let t = w.board.clone(); w.user(id, .At(id, .Do { act: .Paste, extend: false }), false); ("${before[0..at.from]}$t${before[at.to..before.len()]}", "paste") }
+        4 => { w.user(id, .At(id, .Do { act: .Cut, extend: false }), true); (before.clone(), "cut, refused") }
+        5 if at.from < at.to => { w.user(id, .At(id, .Do { act: .Cut, extend: false }), false); if free && w.board != cut { w.blame("the clipboard has not what was cut") }; (rest, "cut") }
+        6 if at.from < at.to => { w.user(id, .At(id, .Do { act: .DeleteLeft, extend: false }), false); (rest, "delete") }
+        _ => {
+            let redo = r.below(3) == 0
+            w.user(id, .At(id, .Do { act: if redo { .Redo } else { .Undo }, extend: false }), false)
+            let now = text_of(w.s.docs[i])
+            if w.knows(id) is .Some(k) && !w.known[k].had.is_empty() && !w.known[k].had.contains(now) { w.blame("undo made a text that never was: $now") }
+            (now, if redo { "redo" } else { "undo" })
+        }
+    }
+    w.say("$id: $what")
+    if text_of(w.s.docs[i]) != (if free { want } else { before }) { w.blame("$what of ${at.from}..${at.to} in '$before' gives '${text_of(w.s.docs[i])}'") }
+    w.watch(.Some(id), false)
+}
+
+priv fn random_path(w: World, mut r: std.rand.Rng) -> str { "${w.dir}/f${r.below(4)}.txt" }
+
+priv fn World.select(mut w: World, i: u64, mut r: std.rand.Rng) {
+    let text = text_of(w.s.docs[i])
+    let (a, b) = (std.text.floor_char_boundary(text, r.below(text.len() + 1)), std.text.floor_char_boundary(text, r.below(text.len() + 1)))
+    w.s.docs[i].pane.go(monacula.view.left_of(w.s.docs[i].code.text(), a), a)
+    w.s.docs[i].pane.go(a, if r.below(2) == 0 { a } else { b })
+}
+
+/// Answers what stands over or above the text, if something does.
+priv fn World.reply(mut w: World, i: u64, mut r: std.rand.Rng) -> bool {
+    let d = w.s.docs[i]
+    let (id, boxed) = (d.id, !d.box.is_empty())
+    if boxed && !d.box[0].label.is_empty() {
+        if r.below(4) == 0 { w.say("$id: cancel"); does(mut w.s, .Cancel(id)); return true }
+        let p = random_path(w, mut r)
+        w.say("$id: path $p")
+        fill(mut w.s, id, p)
+        does(mut w.s, .Enter(id))
+        return true
+    }
+    let news: Vec<Box> = if boxed { d.box.clone() } else if r.below(2) == 0 { [] } else if d.news() is .Some(b) { [b] } else { [] }
+    if news.is_empty() || news[0].picks.is_empty() { return false }
+    let pick = news[0].picks[r.below(news[0].picks.len())]
+    w.say("$id: '${news[0].title}' ${pick.label}")
+    does(mut w.s, if boxed { .Pick(id, pick.does) } else { .PickStrip(id, pick.does) })
+    w.watch(.Some(id), pick.does == .Discard)
+    true
+}
+
+/// Another program. Not while a save to this file is under way: who is last then is luck.
+priv fn World.meddle(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
+    let path = random_path(w, mut r)
+    if w.places.any({ p => p.path == path && p.may.len() > 1 }) { return }
+    let p = w.spot(path) ?? { w.places.push(Place { path: path.clone(), may: [GONE] }); w.places.len() - 1 }
+    let old = w.places[p].may[0].clone()
+    let text = if r.below(6) == 0 { GONE } else { "${if old == GONE { "" } else { old }}${w.news(mut r)}" }
+    w.say("others: $path: $text")
+    let _ = try { if text == GONE { if old != GONE { std.sys.Fs.remove(path)? } } else if r.below(2) == 0 { std.sys.Fs.write(path, std.bytes.of_str(text))? } else { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } }
+    w.places[p].may = [text.clone()]
+    w.places[p].unseen = text != GONE
+}
+
+priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
+    if w.s.docs.is_empty() { let _ = w.s.put(Doc.blank()); w.watch(.None, false) }
+    let i = r.below(w.s.docs.len())
+    let id = w.s.docs[i].id
+    if w.reply(i, mut r) { return }
+    match r.below(20) {
+        0 | 1 => w.meddle(mut r)
+        2 | 3 | 4 => { w.say("$id: save"); does(mut w.s, .Act(id, .Save)) }
+        5 => { w.say("$id: save as"); does(mut w.s, .Act(id, .SaveAs)) }
+        6 => { w.say("$id: close"); does(mut w.s, .Act(id, .Close)) }
+        7 => if w.s.docs.len() < 5 { w.say("new"); does(mut w.s, .Act(id, .New)) }
+        8 | 9 => if w.s.docs.len() < 5 { let p = random_path(w, mut r); w.say("open $p"); w.s.ask_open(p) }
+        10 | 11 | 12 => w.select(i, mut r)
+        _ => w.type_in(i, mut r)
+    }
+}
+
+/// The end of the app, by the user or by a kill, and what the next start has to find.
+priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+    let killed = r.below(3) > 0
+    w.say(if killed { "KILL" } else { "QUIT" })
+    if killed {
+        w.pass(mut x, mut r)
+        for _ in 0..r.below(5000) { std.sys.Clock.sleep(std.time.Duration { ns: 100 }); if r.below(40) == 0 { break } }
+        put_file(end, "")
+    } else {
+        does(mut w.s, .Quit)
+        for _ in 0..50_000 { if w.s.done || w.s.quitting is .None { break }; w.turn(mut x, 0) }
+        if !w.s.done { w.blame("it did not quit") }
+    }
+    let was = std.mem.take(mut w.known)
+    w.s.shut(move x)
+    if killed { std.sys.Fs.remove(end) catch { _ => w.blame("still dead") } }
+
+    let files: Vec<str> = []
+    for p in w.places { if r.below(3) == 0 { files.push(p.path.clone()) } }
+    let (s, x) = start(files, "${w.dir}/drafts")
+    w.s = move s
+    for _ in 0..50_000 { if w.s.docs.len() > 0 && x.keeper is .Some(_) && x.disk.is_idle() && w.s.awaited.is_empty() { break }; w.turn(mut x, 0) }
+    w.known = []
+    for p in mut w.places { narrow(mut p) }
+    w.rest(mut x)
+    w.say("   files ${std.text.join(files, " ")}")
+    for d in w.s.docs { w.say("   back: ${d.id} ${d.changed} ${d.title()}: ${text_of(d)}") }
+    for k in was {
+        let back = w.s.docs.any({ d => d.changed && k.safe.contains(text_of(d)) }) || w.places.any({ p => k.safe.contains(p.may[0]) })
+        if !k.safe.is_empty() && !back { w.blame("gone after the next start: ${k.safe[0]}") }
+    }
+    if !killed { for d in w.s.docs { if d.changed && !was.any({ k => k.changed && k.text == text_of(d) }) { w.blame("came back, but was not there before: ${text_of(d)}") } } }
+    move x
+}
+
+/// After a kill in the middle of a save it is one of both.
+priv fn narrow(mut p: Place) needs { std.sys.Fs } { let now = file_of(p.path); if p.may.contains(now) { p.may = [now] } }
+
+priv fn session(seed: u64, dir: str, end: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+    let r = std.rand.seeded(seed)
+    let w = World { s: State.new(monacula.colors.Theme.dark()), dir: dir.clone() }
+    let x = w.begin([])
+    for n in 0..120 {
+        if !w.bad.is_empty() { break }
+        w.step(mut r)
+        w.watch(.None, false)
+        if r.below(3) == 0 { w.pass(mut x, mut r) }
+        if r.below(25) == 0 { w.say("rest"); w.rest(mut x) }
+        if r.below(30) == 0 { x = w.again(move x, mut r, end) }
+    }
+    w.rest(mut x)
+    w.s.shut(move x)
+    if w.bad.is_empty() { "" } else { std.text.replace("${w.bad}\n${std.text.join(w.log, "\n")}", "$dir/", "") }
+}
+
+@target(os: "linux")
+test "random work on texts and files loses nothing" (seed: u64) {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        provide { Mortal } {
+            let told = session(seed, std.sys.Fs.resolve(t.path())?, end())
+            if !told.is_empty() { std.sys.Stdio.write_out("seed $seed: $told\n")? }
+            assert told.is_empty()
+        }
+    }
+}
