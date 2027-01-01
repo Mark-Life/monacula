@@ -28,7 +28,9 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
         if at[0] < gutter - 1.2 * d.look.cell { continue }
         let from = r.byte_off.to_u64()
         let part = text[from..from + r.byte_len.to_u64()]
-        let i = ((at[1] + 0.6 - shown[0].y).to_f64() / height(d)).to_u64()
+        // Text stands in the middle of its row, and can be higher than it.
+        let middle = at[1] + (at[3] - 4.0) / 2.0
+        let i = std.slice.find_index(shown.view_of()) { x => middle >= x.y && middle < x.y + x.high } ?? shown.len()
         if i >= shown.len() { return .Some("text painted in row $i, which is not on screen") }
         let x = shown[i]
         if part == "\u{2026}" && std.slice.any(d.folds.view_of(), { f => f.line == x.line }) { continue }
@@ -37,7 +39,9 @@ fn picture_is_wrong(d: Doc, theme: monacula.colors.Theme, mut seed: u64) -> Opti
         if run_is_wrong(d, theme, lines[line], turns[i], carets, (at[0] - gutter).to_f64() + x.slot.left, part, [r.rgba[0], r.rgba[1], r.rgba[2]]) is .Some(w) { return .Some("painted in line ${x.line}, row ${x.k}: $w") }
     }
     let i = next(mut seed, shown.len())
-    let least = letters_on_screen(d, shown[i])
+    // In a high row the letters can be off the screen while its edge is on it.
+    let (middle, half) = (shown[i].y + shown[i].high / 2.0, d.look.size_pt * 0.6 - 1.0)
+    let least = if middle + half > 0.0 && middle - half < d.size.h { letters_on_screen(d, shown[i]) } else { 0 }
     if painted[i] < least { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, at least $least are on screen") }
     let most = if shown[i].ends { std.u64.MAX } else { shown[i].slot.to - shown[i].slot.from.at }
     if painted[i] > most { return .Some("line ${shown[i].line}, row ${shown[i].k}: ${painted[i]} bytes painted, there are only $most") }
@@ -135,7 +139,7 @@ priv fn caret_is_painted(d: Doc, fb: ui.engine.FrameBuffers, gutter: f32, shown:
     let y = shown[i].y.to_f64() + 1.0
     std.slice.any(fb.quads.view_of()) { q =>
         let at = std.simd.f32x4.to_array(q.rect)
-        near(at[0], x) && near(at[1], y) && near(at[3], height(d) - 2.0) && (if bar { near(at[2], 2.0) } else { at[2] > d.look.cell - 0.1 })
+        near(at[0], x) && near(at[1], y) && near(at[3], shown[i].high.to_f64() - 2.0) && (if bar { near(at[2], 2.0) } else { at[2] > d.look.cell - 0.1 })
     }
 }
 
