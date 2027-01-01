@@ -19,7 +19,10 @@ for set in samples random; do
   .deps/build/check/check cases "$cases/$set.cases"
 done
 .deps/build/check/check twin "$cases/samples.cases" 1 5000
-sh tools/colors.sh 5000 3000 20000
+# Other texts for each commit.
+seed=$(printf '%d' "0x$(git rev-parse HEAD | cut -c1-7)")
+echo "seed $seed"
+sh tools/colors.sh "$seed" 5000 3000 20000
 .deps/build/check/check stress 1 100
 .deps/build/check/check hard
 # Prints only: a busy machine gives false alarms.

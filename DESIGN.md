@@ -234,6 +234,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 - **PHP is a page.** `php_page.blood` runs the lexer of HTML up to the next `<?php`, also in an attribute, a script or a comment, then that of PHP up to `?>`. What was open in the HTML waits in the state. A file without `<?php` at its start is code if its first line looks like that.
 - **Behind `>`, and in Markdown in Markdown,** the translated lexer of Markdown leads, and each line has marks in front. It hands the rest of the line to the lexer by hand (`body.blood`), whose state stands at the end of its own. Not for TypeScript, HTML and PHP, which need the engine in the middle of a line, and not for C, C++, YAML and shell: there Pierre looks back, sees the `>`, and takes `#include` behind it for no directive.
 - **Not guests,** so lexed as before: scripts in other hosts (TSRX, Marko and others).
+- **One color more or less in a mix without sense.** `check dense 234083684 30000` finds a line of Svelte with pieces of tags, types and regular expressions where the lexer written by hand sees a property and the translated one a tag: 1 in 4,320,000 such texts.
 - **A guest can make the states of a host finer** in rare cases: 101 states in 3,262,739 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed.
 - **MDX and patterns (`regexp`) stay translated.** MDX hands parts of one line to Markdown, TSX and back, more than its use is worth; its fences are guests. A lexer by hand for patterns was made, 1.6 times as fast, and left out again: it made the program larger for a language that is rarely shown.
@@ -1153,7 +1154,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 ```sh
 sh tools/test.sh    # blood test, all packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
-sh tools/colors.sh 3000 1500 10000    # a part of it: lexers by hand against translated, also in CI
+sh tools/colors.sh 1 3000 1500 10000    # a part of it: lexers by hand against translated, also in CI
 sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts    # real language servers, into .deps only
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -1162,7 +1163,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 848 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 849 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 7 places broken on purpose: all fail. It does not see colors that are missing all the time, as nothing changes then: `chat_tests` and `bench/frames.ts` look at colors |
 | `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors or a last line taken away on purpose: it tells. It does not see the 90 points at the right and the 44 at the top there, nor 8 answers at the end |
 | `markdown/tools/judge.sh`: our reader against `pkg/md` of Blood, on the 652 examples of CommonMark 0.31.2. Their license asks for more than a notice, so a script fetches them | 8 differ, all on purpose: [the list](docs/markdown.md#what-it-reads-in-another-way). `pkg/md` is the judge, so what both read wrong is not found. Examples with `&amp;` and the like are left out |

@@ -7,7 +7,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 ```sh
 sh tools/test.sh   # unit tests of all packages
 sh tools/gate.sh   # colors and code against Pierre, Blood against its compiler, patches against git
-sh tools/colors.sh 3000 1500 10000   # the lexers written by hand against the translated ones, short, other texts for each commit; also in the gate, longer
+sh tools/colors.sh 1 3000 1500 10000   # the lexers written by hand against the translated ones, short, with seed 1; also in the gate, longer, with other texts for each commit
 sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
 sh tools/examples.sh  # builds the examples and uses each one in a window: Linux with Xvfb, elsewhere only `print`
 sh tools/outside.sh main    # fresh projects outside of the repo that take the packages from GitHub
