@@ -503,7 +503,7 @@ Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML,
 | [show](../examples/show/README.md): a window with a file | 3,438,864 | 3,599,976 | 5% |
 | The demo, with all languages and the translated lexers | 6,663,112 | 7,014,912 | 5% |
 
-An app with only a chat, [chat](../examples/chat/README.md), is smaller than one that shows a file, as it has no editor in use. 1 Jan 2027, with what a window needs:
+An app with only a chat, [chat](../examples/chat/README.md), is smaller than one that shows a file. 1 Jan 2027, with what a window needs:
 
 | Program | Linux x86-64 | M4 |
 |---|---:|---:|
