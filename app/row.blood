@@ -1,0 +1,104 @@
+/// The row of the tabs, above the text. It is there only with two or more.
+namespace monacula.app
+
+const TABS: f32 = 30.0
+/// Smaller than that and the row shows only some of them, with the count of the others at both ends.
+const LEAST_TAB: f32 = 110.0
+const MOST_TAB: f32 = 220.0
+priv const ENDS: f32 = 46.0
+priv const CROSS: f32 = 22.0
+
+/// Which tabs fit, and where. All have one width, so a tab that the mouse pulls never jumps back.
+struct Bar { from: u64, to: u64, left: f32, each: f32, count: u64 }
+
+fn Win.bar(w: Win) -> Bar {
+    let n = w.tabs.len()
+    let all = std.num.max(n, 1)
+    if all.to_f32() * LEAST_TAB <= w.size.w { return Bar { from: 0, to: n, left: 0.0, each: std.num.min(w.size.w / all.to_f32(), MOST_TAB), count: n } }
+    let room = std.num.max(w.size.w - 2.0 * ENDS, LEAST_TAB)
+    let fit = std.num.max((room / LEAST_TAB).to_u64(), 1)
+    let from = std.num.min(w.first, n - std.num.min(fit, n))
+    Bar { from, to: std.num.min(from + fit, n), left: ENDS, each: room / fit.to_f32(), count: n }
+}
+
+/// The place of the tab under this point, or of the nearest one.
+fn Bar.under(b: Bar, x: f32) -> u64 { std.num.min(b.from + (std.num.max(x - b.left, 0.0) / b.each).to_u64(), std.num.max(b.to, 1) - 1) }
+
+/// The tab that is seen is in the row. The row moves no more than it has to.
+fn Win.follow(mut w: Win) {
+    let (b, at) = (w.bar(), place_in(w.tabs, w.shown) ?? 0)
+    w.first = if at < b.from { at } else if at >= b.to { at + 1 - (b.to - b.from) } else { b.from }
+}
+
+/// One step of the row, when some tabs do not fit.
+fn Win.page(mut w: Win, back: bool) {
+    let b = w.bar()
+    let n = b.to - b.from
+    w.first = if back { b.from.saturating_sub(n) } else { std.num.min(b.from + n, b.count - n) }
+}
+
+fn tabs(mut v: ui.View<Msg>, p: Paint, s: State, w: Win) {
+    let (b, id) = (w.bar(), w.id)
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.09)) })
+    v.row("tabs", ui.Box { h: .Fixed(TABS), w: .Fill, align: .Center, style: ground }) { mut v =>
+        if b.left > 0.0 { more(mut v, "before", "‹ ${b.from}", "${b.from} tabs before", p, .Tab(id, .Page(true))) }
+        let names = s.labels(w.tabs, b.from, b.to)
+        for n in b.from..b.to {
+            let doc = w.tabs[n]
+            if s.place(doc) is .Some(i) { one(mut v, p, id, s.docs[i], names[n - b.from], (n + 1, b.count), doc == w.shown, doc == w.held, b.each) }
+        }
+        if b.left > 0.0 { more(mut v, "behind", "${b.count - b.to} ›", "${b.count - b.to} tabs behind", p, .Tab(id, .Page(false))) }
+    }
+}
+
+priv fn more(mut v: ui.View<Msg>, key: str, words: str, aloud: str, p: Paint, move m: Msg) {
+    v.row(key, ui.Box { w: .Fixed(ENDS), h: .Fixed(TABS), align: .Center, justify: .Center }) { mut v =>
+        v.button_styled("go", words, p.link, move m)
+        v.describe_label(aloud)
+    }
+}
+
+priv fn one(mut v: ui.View<Msg>, p: Paint, win: u64, d: Doc, name: (str, str), at: (u64, u64), shown: bool, held: bool, width: f32) {
+    let (id, ground, text, calls) = (d.id, p.ground, p.text, !shown && d.calls())
+    let back = v.style(ui.Style { bg: if shown { .Some(ground) } else { .Some(ui.Color.clear()) }, clip_children: true })
+    let hover: Option<ui.Color> = if shown { .None } else { .Some(ui.Color.mix_srgb(ground, text, 0.16)) }
+    let face = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: hover, pad: ui.Insets { left: 12.0, right: 0.0, top: 0.0, bottom: 0.0 } })
+    let (strong, font) = (if shown { p.strong } else { p.weak }, ui.Font.sized(12.0, if shown { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+    v.row_ix(id, ui.Box { w: .Fixed(width), h: .Fixed(TABS), align: .Center, style: back }) { mut v =>
+        let mark = if calls { "! " } else if d.changed { "• " } else { "" }
+        v.row("tab", ui.Box { w: .Fixed(width - CROSS), h: .Fixed(TABS), gap: 6.0, align: .Center, style: face }) { mut v =>
+            let room = width - CROSS - 14.0
+            let (words, rest) = shorten(mut v, "$mark${name.0}", room, font)
+            v.text("name", words, strong)
+            if !name.1.is_empty() && rest > 24.0 { v.text("folder", shorten(mut v, name.1, rest - 6.0, ui.Font.sized(12.0, ui.FACE_REGULAR)).0, p.weak) }
+        }
+        v.on_click(.Tab(win, .Down(id)))
+        v.on_input_masked(ui.InputMask.pointer()) { move e => match e.kind {
+            .Down { button: .Left, .. } => ui.Reply.Send(.Tab(win, .Down(id)))
+            .Down { button: .Middle, .. } => ui.Reply.Send(.Tab(win, .Close(id)))
+            .Move if held => ui.Reply.Send(.Tab(win, .Over(e.rect.x + e.x)))
+            .Up { button: .Left } | .Cancel if held => ui.Reply.Send(.Tab(win, .Up))
+            _ => .Pass
+        } }
+        // `ui` 0.0.28 has no word for a tab.
+        v.describe(if shown { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.describe_label("${name.0}${if name.1.is_empty() { "" } else { ", ${name.1}" }}, tab ${at.0} of ${at.1}${if d.changed { ", not saved" } else { "" }}${if calls { ", has a question" } else { "" }}")
+        v.button_styled("close", "×", if shown { p.link } else { p.faint }, .Tab(win, .Close(id)))
+        v.describe_label("Close ${name.0}")
+    }
+}
+
+/// Something above this text waits for an answer.
+fn Doc.calls(d: Doc) -> bool { !d.strip.is_empty() || !(d.theirs is .Same) || !d.box.is_empty() }
+
+/// As much of the words as fits, and the room that is left.
+priv fn shorten(mut v: ui.View<Msg>, words: str, room: f32, font: ui.Font) -> (str, f32) {
+    let all = v.measure_text(words, font)
+    if all <= room { return (words.clone(), room - all) }
+    let (low, high) = (0u64, words.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if v.measure_text("${words[0..std.text.floor_char_boundary(words, mid)]}…", font) <= room { low = mid } else { high = mid }
+    }
+    ("${words[0..std.text.floor_char_boundary(words, low)]}…", 0.0)
+}

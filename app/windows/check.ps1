@@ -58,6 +58,7 @@ $folder = (Resolve-Path $Folder).Path
 $program = "$folder\Monacula.exe"; $command = "$folder\bin\monacula.exe"
 $work = Join-Path $folder "..\check-$PID"; New-Item -ItemType Directory -Force $work | Out-Null; $work = (Resolve-Path $work).Path
 $env:MONACULA_STATE = "$work\state"
+New-Item -ItemType Directory -Force "$work\state" | Out-Null; [IO.File]::WriteAllText("$work\state\settings.json", '{ "open": "window" }')
 $script:steps = 0; $script:bad = 0
 
 function Want([string]$name, [string]$expected, [string]$found) {

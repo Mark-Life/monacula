@@ -30,6 +30,8 @@ quit() { command quit; soon '[ -z "$(number)" ]' || true; }
 want 'its version, with the commit' yes "$("$app" --version | grep -qE '^Monacula [0-9.]+ \([0-9a-f]{7}\+?\)$' && echo yes)"
 want 'a wrong name' 'monacula: nothing.txt: No such file or directory' "$("$app" nothing.txt 2>&1 || true)"
 
+# A window for each file: app/check.sh looks at tabs.
+mkdir -p "$HOME/.config/monacula"; echo '{ "open": "window" }' >"$HOME/.config/monacula/settings.json"
 all= i=1
 while [ $i -le 10 ]; do echo "text $i" >"many$i.txt"; "$app" "many$i.txt" & all="$all $!"; i=$((i + 1)); done
 code=0; for p in $all; do wait $p || code=$?; done

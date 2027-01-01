@@ -8,6 +8,7 @@ command=$app/Contents/Helpers/monacula
 work=$app/../check.$$
 mkdir -p "$work" && work=$(cd "$work" && pwd -P)
 export MONACULA_STATE="$work/state"
+mkdir "$work/state"; echo '{ "open": "window" }' >"$work/state/settings.json"
 bad=0 steps=0
 trap 'pkill -9 -f "^$app/Contents/MacOS/monacula" || true' EXIT
 cd "$work"
