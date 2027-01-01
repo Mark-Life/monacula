@@ -1,0 +1,147 @@
+/// Letters, and a keeper without threads.
+namespace monacula.files
+
+/// Gives each letter to the desk and its answer back, as the page and its worker do.
+fn deliver(mut k: Keeper, mut d: Desk) needs { Drawer } {
+    loop {
+        let .Some(l) = k.letter() else { break }
+        if d.do(l.head, l.body) is .Some(a) { assert_heard(mut k, a) }
+    }
+}
+
+fn find(mut k: Keeper, mut d: Desk) -> Vec<News> needs { Drawer } {
+    for l in d.find() { assert_heard(mut k, l) }
+    k.news()
+}
+
+fn assert_heard(mut k: Keeper, l: Letter) { let _ = k.heard(l.head, l.body) }
+
+fn only_ready(list: Vec<News>) -> bool { list.len() == 1 && list[0] is .Ready }
+
+fn typed(s: str) -> (monacula.text.Text, Guard) {
+    let t = monacula.text.Text.new()
+    let g = Guard.new("mine", Header {}, t, Pace {})
+    put_in(mut t, mut g, s, 0)
+    (move t, move g)
+}
+
+/// The same rules on a disk and in a browser.
+fn one_owner() needs { Drawer, std.test.Asserts } {
+    let (a, b) = (Shelf.new(DRAFTS), Shelf.new(DRAFTS))
+    let (t, g) = typed("first")
+    g.heard(a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0)
+    std.test.assert_msg(b.recover().is_empty(), "the other one leaves it alone")
+    put_in(mut t, mut g, " second", 0)
+    std.test.assert_msg(a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. }), "and the first goes on")
+    a.close()
+    std.test.assert_msg(texts(b.recover()) == ["first second"], "now it is free")
+    b.close()
+}
+
+test "one owner for each draft" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Drawer.Disk } { one_owner() }
+    provide { Pages } { one_owner() }
+}
+
+test "a worker hangs, another one goes on: the old draft goes away" {
+    provide { Pages } {
+        let (a, b) = (Shelf.new(DRAFTS), Shelf.new(DRAFTS))
+        let (t, g) = typed("old")
+        g.heard(a.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) ?? News.Ready, 0)
+        put_in(mut t, mut g, ", new", 0)
+        g.whole = true
+        assert b.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }) is .Some(.Kept { .. })
+        assert Drawer.names(DRAFTS).len() == 2
+        a.close()
+        assert b.recover().is_empty() && Drawer.names(DRAFTS).len() == 1
+        b.close()
+        assert matches(come_back(), b"old, new")
+    }
+}
+
+test "by post: type, start the other side again, go on, drop" {
+    provide { Pages } {
+        let k = Keeper.by_post(Pace {})
+        let d = Desk.new(DRAFTS)
+        assert only_ready(find(mut k, mut d))
+        let (t, g) = typed("one")
+        k.keep(mut g, t, 0, true)
+        deliver(mut k, mut d)
+        for n in k.news() { g.heard(n, 0) }
+        assert !g.is_open()
+        // The worker dies with a letter on its way.
+        put_in(mut t, mut g, " two", 0)
+        k.keep(mut g, t, 0, true)
+        assert k.letter().is_some() && g.is_open()
+        d.close()
+        k.unheard()
+        let bad = k.news()
+        assert bad.len() == 1 && bad[0] is .NotKept { .. }
+        g.heard(bad[0], 0)
+        let d2 = Desk.new(DRAFTS)
+        // Its own draft is no news for the app.
+        assert only_ready(find(mut k, mut d2))
+        k.keep(mut g, t, 0, true)
+        deliver(mut k, mut d2)
+        for n in k.news() { g.heard(n, 0) }
+        assert !g.is_open()
+        // Its file is deleted from outside.
+        let path = Drawer.names(DRAFTS)
+        assert path.len() == 1
+        let .Some(l) = d2.lost("$DRAFTS/${path[0]}") else { assert false; return }
+        assert_heard(mut k, l)
+        for n in k.news() { g.heard(n, 0) }
+        assert g.is_open()
+        k.keep(mut g, t, 0, true)
+        deliver(mut k, mut d2)
+        d2.close()
+        assert matches(come_back(), b"one two")
+        // Dropped while nobody listens: it does not come back.
+        let _ = k.news()
+        k.drop(move g)
+        let _ = k.letter()
+        let d3 = Desk.new(DRAFTS)
+        assert only_ready(find(mut k, mut d3))
+        deliver(mut k, mut d3)
+        d3.close()
+        assert come_back() is .None
+        let _ = k.finish()
+    }
+}
+
+test "by post a file is not saved yet, and its text stays in the draft" {
+    provide { Pages, std.sys.MemFs } {
+        let (k, d) = (Keeper.by_post(Pace {}), Desk.new(DRAFTS))
+        let (t, g) = typed("words")
+        k.save(mut g, t, Order { path: "/a.txt" }, 0)
+        deliver(mut k, mut d)
+        let news = k.news()
+        assert news.len() == 2 && news.any({ n => n is .NotSaved { trouble, .. } && trouble == .Denied })
+        d.close()
+        assert matches(come_back(), b"words")
+        let _ = k.finish()
+    }
+}
+
+test "letters come back as they were, and a part of one is none" (seed: u64, mut tape: std.Tape) {
+    let text = std.bytes.of_str(["", "a", "日本\n"][tape.pick(3)])
+    let was = Was { path: "/a b", id: .None, size: tape.pick(900), modified: 0, changed: 0, sum: tape.pick(900), settled: false }
+    let header = Header { path: [Option<str>.None, .Some("/a b")][tape.pick(2)].clone(), form: Form { encoding: ENCODINGS[tape.pick(6)], ending: ENDINGS[tape.pick(4)] }, was: [Option<Was>.None, .Some(was)][tape.pick(2)].clone() }
+    let pieces: Vec<Piece> = [.Whole { header: header.clone(), text: text.clone() }, .Span { base: tape.pick(99), from: 3, to: std.u64.MAX, bytes: text.clone() }]
+    let jobs: Vec<Job> = [.Keep { key: "k", rev: 7, piece: pieces[tape.pick(2)].clone() }, .Drop { key: "k", rev: std.u64.MAX }]
+    for j in jobs {
+        let l = j.clone().letter()
+        assert Job.of(l.head, l.body) == .Some(j.clone())
+    }
+    let troubles: Vec<Trouble> = [.Full, .Denied, .Missing, .Disk { code: 5 }]
+    let news: Vec<News> = [
+        .Found(Found { key: "k", header, text, written: tape.pick(99).to_i64(), hurt: tape.pick(2) == 0 }), .Broken { path: "p" }, .Ready, .Kept { key: "k", rev: 9, long: tape.pick(2) == 0 },
+        .NotKept { key: "k", trouble: troubles[tape.pick(4)].clone() }, .Lost { key: "k" }, .Elsewhere { count: 3 }]
+    for n in news {
+        let .Some(l) = n.clone().letter() else { assert false; return }
+        let .Some(m) = News.of(l.head, l.body) else { assert false; return }
+        assert m.letter() == .Some(l.clone())
+        // Nothing traps, whatever is cut off.
+        for i in 0..l.head.len() { let _ = News.of(l.head[0..i], []); let _ = Job.of(l.head[0..i], []) }
+    }
+}

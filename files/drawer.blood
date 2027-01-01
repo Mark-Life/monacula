@@ -1,0 +1,72 @@
+/// Where drafts lie. The rules of `shelf.blood` ask no more of a place than this: so a disk and the store of a browser share them.
+namespace monacula.files
+
+/// A draft that is open, for us alone. `Page`: the number that a page in a browser gave it.
+pub linear enum Hold { File { fd: std.os.Fd }, Page { n: u32 } }
+
+/// For a `Drawer` outside of this package: it opens and closes, and a number is all that is held here.
+pub fn Hold.page(n: u32) -> Hold { .Page { n } }
+
+/// 0: not from `Hold.page`.
+pub fn Hold.number(h: Hold) -> u32 { match h { .Page { n } => n, .File { .. } => 0 } }
+
+/// Forgets it, for a page that is closed.
+pub fn Hold.forget(move h: Hold) { match move h { .Page { .. } => (), .File { fd } => { let _ = std.os.into_raw(move fd) } } }
+
+/// Paths are `DIR/NAME`. What we hold nobody else can open, and when we are gone, however that happens, it is free again.
+pub service Drawer {
+    /// Before something new goes into the folder.
+    fn ready(dir: str) -> Result<(), Trouble>
+    fn names(dir: str) -> Vec<str>
+    /// A new one. `Exists`: the name is taken.
+    fn make(path: str) -> Result<Hold, Trouble>
+    /// One that is there. None: it is gone, or somebody holds it.
+    fn take(path: str) -> Option<Hold>
+    fn read(h: Hold) -> Option<std.bytes.Bytes>
+    /// When it was written last, in nanoseconds since 1970.
+    fn written(h: Hold) -> i64
+    /// At its end.
+    fn add(h: Hold, bytes: [u8]) fails { std.sys.IoError }
+    /// All that was added is safe after this. `new_in`: its name too, in that folder.
+    fn settle(h: Hold, new_in: Option<str>) fails { std.sys.IoError }
+    fn close(move h: Hold)
+    fn drop(move h: Hold, path: str)
+}
+
+pub layer Drawer.Disk: Drawer needs { std.sys.Fs } {
+    fn ready(dir: str) -> Result<(), Trouble> { folder(dir) }
+    fn names(dir: str) -> Vec<str> {
+        let out: Vec<str> = []
+        for x in std.sys.Fs.list(dir) catch { _ => [] } { if x.kind == .File { out.push(x.name.clone()) } }
+        out
+    }
+    fn make(path: str) -> Result<Hold, Trouble> {
+        match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600) {
+            .Ok(fd) => {
+                // Without a lock the next start could not know that it is free.
+                let locks = has_locks(fd)
+                if locks && holds(fd, path) { return .Ok(.File { fd: move fd }) }
+                std.sys.Fs.close_quiet(move fd)
+                if locks { return .Err(.Exists) }
+                let _ = try std.sys.Fs.remove(path)
+                .Err(.Disk { code: std.os.ENOTSUP })
+            }
+            .Err(e) => .Err(Trouble.of(e))
+        }
+    }
+    fn take(path: str) -> Option<Hold> {
+        let fd = match move try std.sys.Fs.open(path, .ReadNonBlockNoFollow) { .Ok(fd) => move fd, .Err(_) => return .None }
+        if holds(fd, path) { return .Some(.File { fd: move fd }) }
+        std.sys.Fs.close_quiet(move fd)
+        .None
+    }
+    fn read(h: Hold) -> Option<std.bytes.Bytes> { match h { .File { fd } => (try std.sys.Fs.read_regular_bounded_fd(fd, std.sys.MAX_FILE_LEN - 1)).ok(), .Page { .. } => .None } }
+    fn written(h: Hold) -> i64 { match h { .File { fd } => match try std.sys.Fs.stat_fd(fd) { .Ok(st) => st.modified.ns, .Err(_) => 0 }, .Page { .. } => 0 } }
+    fn add(h: Hold, bytes: [u8]) fails { std.sys.IoError } { if h is .File { fd } { std.sys.Fs.write_all(fd, bytes)? } }
+    fn settle(h: Hold, new_in: Option<str>) fails { std.sys.IoError } {
+        if h is .File { fd } { std.sys.Fs.sync(fd, .Stable)? }
+        if new_in is .Some(dir) { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    }
+    fn close(move h: Hold) { match move h { .File { fd } => std.sys.Fs.close_quiet(move fd), .Page { .. } => () } }
+    fn drop(move h: Hold, path: str) { match move h { .File { fd } => drop_file(Fresh { fd: move fd, path: path.clone() }), .Page { .. } => () } }
+}

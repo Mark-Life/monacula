@@ -1,0 +1,120 @@
+/// The store of a browser, in memory, and what its rules say may be left of it after the power was gone. The real one: `files/web/check.ts`.
+namespace monacula.files
+
+/// Fails after some writes, and comes back.
+service Power {
+    /// A new, empty disk. Write number `at` fails, and all after it. `before`: nothing of that one is written.
+    fn cut(at: u64, before: bool) fails { std.sys.IoError }
+    /// What was not settled may be there, or a part of it, or nothing.
+    fn back(seed: u64) fails { std.sys.IoError }
+}
+
+layer Power.Disk: Power needs { std.sim.Disk, std.sys.Fs } {
+    fn cut(at: u64, before: bool) fails { std.sys.IoError } {
+        let _ = std.sim.Disk.run(.Reset)?
+        std.sys.Fs.make_dir_all("/state")?
+        let _ = folder(DRAFTS)
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/state"))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+        let _ = std.sim.Disk.run(.Cut { at, before })?
+    }
+    fn back(seed: u64) fails { std.sys.IoError } { let _ = std.sim.Disk.run(.CutCrash { seed })? }
+}
+
+/// `safe`: so many bytes are settled. `named`: its name is. `gone`: it was dropped.
+struct Sheet { path: str, n: u32, bytes: Vec<u8>, safe: u64 = 0, named: bool = false, gone: bool = false, held: bool = true }
+
+struct Store { sheets: Vec<Sheet>, left: u64, before: bool, next: u32 }
+
+/// May this write be done? At the cut, maybe half of it.
+fn Store.may(mut s: Store) -> bool { s.left = s.left.saturating_sub(1); s.left > 0 }
+
+fn Store.at(s: Store, h: Hold) -> u64 {
+    let .Page { n } = h else { return std.u64.MAX }
+    for i in 0..s.sheets.len() { if s.sheets[i].n == n { return i } }
+    std.u64.MAX
+}
+
+fn Store.crash(mut s: Store, seed: u64) {
+    let r = std.rand.seeded(seed)
+    let rest: Vec<Sheet> = []
+    for x in s.sheets {
+        // The name of a dropped one may come back. One that is new and not settled may have none.
+        if (x.gone || !x.named) && r.below(2) == 0 { continue }
+        let y = x.clone()
+        let to = x.safe + r.below(x.bytes.len() - x.safe + 1)
+        y.bytes.truncate(to)
+        // The length got there, the bytes did not.
+        if r.below(3) == 0 { for _ in to..x.bytes.len() { y.bytes.push(0) } }
+        y.held = false
+        y.gone = false
+        rest.push(move y)
+    }
+    s.sheets = move rest
+    s.left = std.u64.MAX
+}
+
+layer Pages: Drawer, Power {
+    let all: std.sync.Shared<std.sync.Mutex<Store>> = std.sync.Shared.new_mutex<Store>(Store { sheets: [], left: std.u64.MAX, before: false, next: 0 });
+    fn cut(at: u64, before: bool) { std.sync.Shared.with_mutex(all) { mut s => s = Store { sheets: [], left: at, before, next: 0 } } }
+    fn back(seed: u64) { std.sync.Shared.with_mutex(all) { mut s => s.crash(seed) } }
+    fn ready(_dir: str) -> Result<(), Trouble> { .Ok(()) }
+    fn names(dir: str) -> Vec<str> {
+        std.sync.Shared.with_mutex(all) { mut s =>
+            let out: Vec<str> = []
+            for x in s.sheets { if !x.gone && x.path.starts_with(dir) { out.push(x.path[dir.len() + 1..x.path.len()].clone()) } }
+            out
+        }
+    }
+    fn make(path: str) -> Result<Hold, Trouble> {
+        std.sync.Shared.with_mutex(all) { mut s =>
+            for x in s.sheets { if x.path == path && !x.gone { return .Err(.Exists) } }
+            if !s.may() { return .Err(.Full) }
+            s.next += 1
+            s.sheets.push(Sheet { path: path.clone(), n: s.next, bytes: [] })
+            .Ok(.Page { n: s.next })
+        }
+    }
+    fn take(path: str) -> Option<Hold> {
+        std.sync.Shared.with_mutex(all) { mut s =>
+            for i in 0..s.sheets.len() { if s.sheets[i].path == path && !s.sheets[i].held && !s.sheets[i].gone { s.sheets[i].held = true; return .Some(.Page { n: s.sheets[i].n }) } }
+            .None
+        }
+    }
+    fn read(h: Hold) -> Option<std.bytes.Bytes> {
+        std.sync.Shared.with_mutex(all) { mut s =>
+            let b = std.bytes.Bytes.new()
+            b.push_bytes(s.sheets[s.at(h)].bytes)
+            .Some(move b)
+        }
+    }
+    fn written(_h: Hold) -> i64 { 0 }
+    fn add(h: Hold, bytes: [u8]) fails { std.sys.IoError } {
+        let ok = std.sync.Shared.with_mutex(all) { mut s =>
+            let i = s.at(h)
+            let (was, may) = (s.left, s.may())
+            // On a full disk a part is written.
+            let n = if may { bytes.len } else if was == 1 && !s.before { bytes.len / 2 } else { 0 }
+            s.sheets[i].bytes.push_bytes(bytes[0..n])
+            may
+        }
+        if !ok { fail std.sys.io(.Other { code: std.os.ENOSPC }, "page") }
+    }
+    fn settle(h: Hold, _new_in: Option<str>) fails { std.sys.IoError } {
+        let ok = std.sync.Shared.with_mutex(all) { mut s =>
+            let i = s.at(h)
+            let (was, may) = (s.left, s.may())
+            if may || (was == 1 && !s.before) { s.sheets[i].safe = s.sheets[i].bytes.len(); s.sheets[i].named = true }
+            may
+        }
+        if !ok { fail std.sys.io(.Other { code: std.os.EIO }, "page") }
+    }
+    fn close(move h: Hold) {
+        std.sync.Shared.with_mutex(all) { mut s => let i = s.at(h); if i < s.sheets.len() { s.sheets[i].held = false } }
+        h.forget()
+    }
+    fn drop(move h: Hold, _path: str) {
+        std.sync.Shared.with_mutex(all) { mut s => let i = s.at(h); if i < s.sheets.len() && s.may() { s.sheets[i].gone = true } }
+        h.forget()
+    }
+}

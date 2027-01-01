@@ -1,0 +1,98 @@
+/// The side with the drafts: the rules of `monacula.files` over the private store of a browser. `worker.ts` opens what is needed, calls, and sends the answers.
+namespace monacula.files.web
+
+/// The worker. Each number below 0, and each answer of `add` and `settle` above 0, is one of `trouble`.
+pub extern service Store {
+    /// A letter for the page.
+    fn post(head: [u8], body: [u8]) = "store_post";
+    /// The names of all drafts, each ends with a line break. Copies when there is room, and says how much there is.
+    fn names(mut out: [u8]) -> u32 = "store_names";
+    fn make(path: [u8]) -> i32 = "store_make";
+    fn take(path: [u8]) -> i32 = "store_take";
+    fn size(n: u32) -> u32 = "store_size";
+    fn read(n: u32, mut out: [u8]) -> u32 = "store_read";
+    /// Milliseconds since 1970.
+    fn written(n: u32) -> f64 = "store_written";
+    fn add(n: u32, bytes: [u8]) -> i32 = "store_add";
+    fn settle(n: u32) -> i32 = "store_settle";
+    fn close(n: u32) = "store_close";
+    fn drop(n: u32) = "store_drop";
+}
+
+priv fn trouble(code: i32) -> monacula.files.Trouble { match code { 1 => .Exists, 2 => .Full, 3 => .Denied, 4 => .Missing, _ => .Disk { code: std.os.EIO } } }
+
+priv fn check(code: i32) fails { std.sys.IoError } {
+    if code == 0 { return }
+    fail std.sys.io(match trouble(code) { .Full => .Other { code: std.os.ENOSPC }, .Denied => .Denied, .Missing => .NotFound, _ => .Other { code: std.os.EIO } }, "")
+}
+
+layer Pages: monacula.files.Drawer needs { Store } {
+    fn ready(_dir: str) -> Result<(), monacula.files.Trouble> { .Ok(()) }
+    fn names(_dir: str) -> Vec<str> {
+        let none: Vec<u8> = []
+        let b = Vec.filled<u8>(Store.names(mut none).to_u64(), 0)
+        let _ = Store.names(mut b)
+        std.text.from_utf8_lossy(b).lines().map({ l => l.clone() })
+    }
+    fn make(path: str) -> Result<monacula.files.Hold, monacula.files.Trouble> {
+        let n = Store.make(std.bytes.of_str(path))
+        if n > 0 { .Ok(monacula.files.Hold.page(n.to_u32())) } else { .Err(trouble(-n)) }
+    }
+    fn take(path: str) -> Option<monacula.files.Hold> { let n = Store.take(std.bytes.of_str(path)); if n > 0 { .Some(monacula.files.Hold.page(n.to_u32())) } else { .None } }
+    fn read(h: monacula.files.Hold) -> Option<std.bytes.Bytes> {
+        let b = Vec.filled<u8>(Store.size(h.number()).to_u64(), 0)
+        if Store.read(h.number(), mut b).to_u64() != b.len() { return .None }
+        .Some(std.bytes.Bytes.from_vec(move b))
+    }
+    fn written(h: monacula.files.Hold) -> i64 { Store.written(h.number()).to_i64() * 1_000_000 }
+    fn add(h: monacula.files.Hold, bytes: [u8]) fails { std.sys.IoError } { check(Store.add(h.number(), bytes))? }
+    fn settle(h: monacula.files.Hold, _new_in: Option<str>) fails { std.sys.IoError } { check(Store.settle(h.number()))? }
+    fn close(move h: monacula.files.Hold) { Store.close(h.number()); h.forget() }
+    fn drop(move h: monacula.files.Hold, _path: str) { Store.drop(h.number()); h.forget() }
+}
+
+const DIR: str = "drafts"
+
+priv fn with(handle: u64, f: |mut monacula.files.Desk| -> ()) {
+    let .Some(d) = std.hot.try_box_take<monacula.files.Desk>(handle) else { return }
+    f(mut d)
+    std.hot.box_put<monacula.files.Desk>(handle, move d)
+}
+
+priv fn post(l: Option<monacula.files.Letter>) needs { Store } { if l is .Some(x) { Store.post(x.head, x.body) } }
+
+@export("desk_open")
+pub fn desk_open() -> u64 needs { Store } {
+    provide { Pages } { match move std.hot.try_box_new<monacula.files.Desk>(monacula.files.Desk.new(DIR)) { .Ok(n) => n, .Err(d) => { d.close(); 0 } } }
+}
+
+/// Lets go of all drafts.
+@export("desk_close")
+pub fn desk_close(handle: u64) needs { Store } { provide { Pages } { if move std.hot.try_box_into_inner<monacula.files.Desk>(handle) is .Some(d) { d.close() } } }
+
+/// What nobody holds. `store_names` and `store_take` have to know all drafts.
+@export("desk_find")
+pub fn desk_find(handle: u64) needs { Store } { provide { Pages } { with(handle) { mut d => for l in d.find() { Store.post(l.head, l.body) } } } }
+
+/// The path that `desk_do` wants to make for this letter, or nothing. `turn`: so many before it are taken.
+@export("desk_wants")
+pub fn desk_wants(handle: u64, head: [u8], turn: u32, mut out: [u8]) -> u32 {
+    let n: u32 = 0
+    with(handle) { mut d =>
+        if d.wants(head, turn.to_u64()) is .Some(path) {
+            n = path.len().to_u32()
+            if path.len() <= out.len { for i in 0..path.len() { out[i] = path.byte(i) } }
+        }
+    }
+    n
+}
+
+@export("desk_do")
+pub fn desk_do(handle: u64, head: [u8], body: [u8]) needs { Store } { provide { Pages } { with(handle) { mut d => post(d.do(head, body)) } } }
+
+/// The file of this draft is not there any more.
+@export("desk_lost")
+pub fn desk_lost(handle: u64, path: [u8]) needs { Store } { provide { Pages } { with(handle) { mut d => post(d.lost(std.text.from_utf8_lossy(path))) } } }
+
+@export("desk_elsewhere")
+pub fn desk_elsewhere(count: u32) needs { Store } { post(monacula.files.elsewhere(count.to_u64())) }

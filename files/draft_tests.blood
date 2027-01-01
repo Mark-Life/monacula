@@ -31,7 +31,7 @@ fn change(mut t: monacula.text.Text, mut g: Guard, mut tape: std.Tape, now: u64)
 }
 
 /// The only text that comes back, as at the next start. The shelf is closed again.
-fn come_back() -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } {
+fn come_back() -> Option<Vec<u8>> needs { Drawer, std.test.Asserts } {
     let s = Shelf.new(DRAFTS)
     let hit: Option<Vec<u8>> = .None
     for n in s.recover() {
@@ -48,14 +48,21 @@ fn come_back() -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock, std.test.As
 /// A new text that is empty again does not come back.
 fn matches(got: Option<Vec<u8>>, want: [u8]) -> bool { match got { .Some(b) => std.bytes.eq(b, want), .None => want.len == 0 } }
 
+/// What the disk or the worker of a browser answers. `by_post`: all of it goes as bytes, as in a browser.
+fn answer(mut s: Shelf, move j: Job, by_post: bool) -> News needs { Drawer } {
+    if !by_post { return s.do(move j) ?? News.Ready }
+    let d = Desk { shelf: std.mem.replace(mut s, Shelf.new(DRAFTS)) }
+    let l = j.letter()
+    let back = d.do(l.head, l.body)
+    let Desk { shelf } = move d
+    std.mem.replace(mut s, move shelf).close()
+    let .Some(x) = back else { return .Ready }
+    News.of(x.head, x.body) ?? News.Ready
+}
+
 /// Types, and lets the power go at a random write. What was told as kept must come back, or what was just under way.
-fn session(mut tape: std.Tape) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, Extras, std.test.Asserts } fails { std.sys.IoError } {
-    let _ = std.sim.Disk.run(.Reset)?
-    std.sys.Fs.make_dir_all("/state")?
-    let _ = folder(DRAFTS)
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/state"))?
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
-    let _ = std.sim.Disk.run(.Cut { at: 1 + tape.pick(120), before: tape.pick(2) == 0 })?
+fn session(mut tape: std.Tape, by_post: bool) needs { Drawer, Power, std.test.Asserts } fails { std.sys.IoError } {
+    Power.cut(1 + tape.pick(120), tape.pick(2) == 0)?
     let t = monacula.text.Text.of(std.bytes.of_str("the text\nas it was\n"))
     let g = Guard.new("k", Header {}, t, Pace {})
     let s = Shelf.new(DRAFTS)
@@ -66,13 +73,13 @@ fn session(mut tape: std.Tape) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, 
         change(mut t, mut g, mut tape, now)
         if tape.pick(30) == 0 { g.whole = true }
         let .Some(j) = move g.next(t, now, false) else { continue }
-        let n = s.do(move j) ?? News.Ready
+        let n = answer(mut s, move j, by_post)
         g.heard(n, now)
         if n is .Kept { .. } { kept = .Some(all_of(t)) } else { break .Some(all_of(t)) }
         if now > 400 * SECOND { break .None }
     }
     s.close()
-    let _ = std.sim.Disk.run(.CutCrash { seed: tape.pick(1000) })?
+    Power.back(tape.pick(1000))?
     let got = come_back()
     match kept {
         .Some(k) => std.test.assert_msg(matches(got.clone(), k) || (last is .Some(l) && matches(got.clone(), l)), "the kept text comes back")
@@ -82,7 +89,12 @@ fn session(mut tape: std.Tape) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, 
 
 @timeout(ms: 120000)
 test "power cut while typing: the kept text comes back" (seed: u64, mut tape: std.Tape) {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } { for _ in 0..40 { session(mut tape)? } }
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk, Power.Disk } { for _ in 0..40 { session(mut tape, false)? } }
+}
+
+@timeout(ms: 120000)
+test "the same in a browser, by post" (seed: u64, mut tape: std.Tape) {
+    provide { Pages } { for _ in 0..40 { session(mut tape, true)? } }
 }
 
 fn guard_for(t: monacula.text.Text) -> Guard { Guard.new("k", Header {}, t, Pace {}) }
@@ -125,7 +137,7 @@ test "a change that nobody told is kept all the same" {
 }
 
 test "a draft with holes: what is whole comes back, nothing traps" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
         let t = monacula.text.Text.new()
         let g = guard_for(t)
         let s = Shelf.new(DRAFTS)
@@ -157,7 +169,7 @@ test "a draft with holes: what is whole comes back, nothing traps" {
 }
 
 test "no room for a draft, and then there is" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
         let _ = folder(DRAFTS)
         let t = monacula.text.Text.new()
         let g = guard_for(t)
@@ -180,7 +192,7 @@ test "no room for a draft, and then there is" {
 }
 
 test "a change goes only to the whole text that it was made for" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
         let _ = folder(DRAFTS)
         let t = monacula.text.Text.of(b"hello world".to_vec())
         let g = guard_for(t)
@@ -209,7 +221,7 @@ fn odd_draft(key: str, kind: u8, header: [u8]) needs { std.sys.Fs } fails { std.
 }
 
 test "a draft of a newer Monacula stays, and the app is told" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
         let _ = folder(DRAFTS)
         let odd = Header {}.bytes()
         odd[0] = 6
@@ -223,7 +235,7 @@ test "a draft of a newer Monacula stays, and the app is told" {
 }
 
 test "the save is done before its draft: nothing is open, and no draft is asked for" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
         set_up()?
         let t = monacula.text.Text.new()
         let g = guard_for(t)
