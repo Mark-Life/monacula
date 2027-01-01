@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type Plan, plans } from "./plans.ts";
-import { type Json, Talk } from "./talk.ts";
+import { type Json, plain, Talk } from "./talk.ts";
 
 type Line = { step: string; ms: number; ok: boolean; text: string; line: number; unit: number; got: string[] };
 
@@ -64,11 +64,11 @@ class Direct {
   private async problems(text: string): Promise<string[]> {
     for (let i = 0; i < 300; i++) {
       await sleep(100);
-      if (this.talk.can.diagnosticProvider && i === 15 && !this.talk.problems.has(this.uri)) {
+      if (this.talk.can.diagnosticProvider && i === 15 && !this.talk.problems.has(plain(this.uri))) {
         const { result } = await this.talk.ask("textDocument/diagnostic", { textDocument: { uri: this.uri } });
         return result.items.map((d: Json) => this.shown(d, text));
       }
-      const p = this.talk.problems.get(this.uri);
+      const p = this.talk.problems.get(plain(this.uri));
       if (p && Date.now() - p.at > 1500) return p.list.map((d) => this.shown(d, text));
     }
     return [];
@@ -105,7 +105,7 @@ class Direct {
         const r = await ask("definition");
         const t = (Array.isArray(r) ? r : [r])[0];
         const range = t?.targetSelectionRange ?? t?.range, uri = t?.targetUri ?? t?.uri ?? "";
-        const here = decodeURIComponent(uri).toLowerCase() === decodeURIComponent(this.uri).toLowerCase();
+        const here = plain(uri) === plain(this.uri);
         const mine = l.got[0].replace(/^defined in .*[\\/]/, "");
         return { mine: [mine], theirs: [here ? `${range.start.line}:${range.start.character}` : uri.split("/").pop()!] };
       }
@@ -196,6 +196,7 @@ async function check(plan: Plan): Promise<string[]> {
   for (let i = 0; !over || i < lines.length; ) {
     if (i >= lines.length) { await sleep(20); continue; }
     const l = lines[i++];
+    if (process.env.VERBOSE) console.log(`   ${l.step} ${l.ms} ms ${l.ok} ${l.line}:${l.unit} ${JSON.stringify(l.got).slice(0, 500)}`);
     if (!l.ok) fault(l, `failed: ${l.got.join(" | ").slice(0, 300)}`);
     if (l.step === "killed" && plan.names && l.got.length === 0) fault(l, "the names went away with the server");
     if (l.step === "format") {
@@ -220,7 +221,6 @@ async function check(plan: Plan): Promise<string[]> {
   const ms = (step: string) => lines.find((l) => l.step === step)?.ms ?? "-";
   console.log(`${faults.length ? "FAILED" : "ok"}  ${plan.name}: ${lines[0]?.got.join(", ")}; ${lines.length} steps, ${compared} compared; ready ${ms("ready")} ms, hover ${ms("hover")}, error comes ${ms("error comes")}; ${said.trim().split("\n").pop()}`);
   for (const x of faults) console.log(`      ${x}`);
-  if (process.env.VERBOSE) for (const l of lines) console.log(`   ${l.step} ${l.ms} ms ${l.ok} ${l.line}:${l.unit} ${JSON.stringify(l.got).slice(0, 500)}`);
   if (process.env.VERBOSE) console.log(said);
   return faults;
 }

@@ -5,6 +5,9 @@ import { pathToFileURL } from "node:url";
 export type Place = { line: number; character: number };
 export type Json = any;
 
+/** Servers write the same address in several ways: `d%3A` for `D:`. */
+export const plain = (uri: string) => decodeURIComponent(uri).toLowerCase();
+
 export class Talk {
   can: Json = {};
   problems = new Map<string, { version?: number; list: Json[]; at: number }>();
@@ -46,7 +49,7 @@ export class Talk {
 
   open(uri: string, languageId: string, text: string) { this.tell("textDocument/didOpen", { textDocument: { uri, languageId, version: this.version, text } }); }
 
-  change(uri: string, text: string) { this.problems.delete(uri); this.tell("textDocument/didChange", { textDocument: { uri, version: ++this.version }, contentChanges: [{ text }] }); }
+  change(uri: string, text: string) { this.problems.delete(plain(uri)); this.tell("textDocument/didChange", { textDocument: { uri, version: ++this.version }, contentChanges: [{ text }] }); }
 
   async stop() {
     await this.ask("shutdown", null, 3000);
@@ -71,7 +74,7 @@ export class Talk {
       const m = JSON.parse(this.held.subarray(end + 4, end + 4 + size).toString());
       this.held = this.held.subarray(end + 4 + size);
       if (m.method && m.id !== undefined) this.send({ jsonrpc: "2.0", id: m.id, result: m.method === "workspace/configuration" ? m.params.items.map(() => null) : null });
-      else if (m.method === "textDocument/publishDiagnostics") this.problems.set(m.params.uri, { version: m.params.version, list: m.params.diagnostics, at: Date.now() });
+      else if (m.method === "textDocument/publishDiagnostics") this.problems.set(plain(m.params.uri), { version: m.params.version, list: m.params.diagnostics, at: Date.now() });
       else if (m.id !== undefined) { this.waiting.get(m.id)?.(m); this.waiting.delete(m.id); }
     }
   }
