@@ -40,8 +40,8 @@ pub struct File {
     /// The last line has no line break.
     pub old_open: bool = false
     pub new_open: bool = false
-    priv old_lines: u64 = 0
-    priv new_lines: u64 = 0
+    old_lines: u64 = 0
+    new_lines: u64 = 0
 }
 
 /// A file that no patch tells of. Its texts stay empty: the app has them.
@@ -75,31 +75,33 @@ priv const LAST_LINE: u64 = 0x100_0000_0000
 
 /// Reads a patch that comes in pieces.
 pub struct Reader {
-    priv options: Options = Options {}
-    priv files: Vec<File> = []
+    options: Options = Options {}
+    files: Vec<File> = []
     /// The start of a header line whose end has not come yet.
-    priv part: Vec<u8> = []
-    priv from: Vec<u8> = []
+    part: Vec<u8> = []
+    from: Vec<u8> = []
     /// The file at hand began with `diff --git`, and its lines have not.
-    priv in_head: bool = false
-    priv old_left: u64 = 0
-    priv new_left: u64 = 0
+    in_head: bool = false
+    old_left: u64 = 0
+    new_left: u64 = 0
     /// The lines of the file after the last hunk.
-    priv old_end: u64 = 0
-    priv new_end: u64 = 0
+    old_end: u64 = 0
+    new_end: u64 = 0
     /// The sign of the line at hand, 0 between two lines.
-    priv sign: u8 = 0
-    priv last_sign: u8 = 0
+    sign: u8 = 0
+    last_sign: u8 = 0
     /// Lines not yet in the texts, and items not yet in the diff.
-    priv old: Vec<u8> = []
-    priv new: Vec<u8> = []
-    priv items: Vec<monacula.text.tree.Item> = []
+    old: Vec<u8> = []
+    new: Vec<u8> = []
+    items: Vec<monacula.text.tree.Item> = []
     /// The item that still grows, and where it is shown.
-    priv open: monacula.text.tree.Item = monacula.text.tree.Item {}
-    priv shown: u64 = 0
+    open: monacula.text.tree.Item = monacula.text.tree.Item {}
+    shown: u64 = 0
     /// The lines of an open change, to find pairs.
-    priv gone: Vec<u8> = []
-    priv come: Vec<u8> = []
+    gone: Vec<u8> = []
+    come: Vec<u8> = []
+    /// The old and new lines that the open part says it has. Only with `Options.loose`.
+    told: Option<(u64, u64)> = .None
 }
 
 /// A reader for a new patch.
@@ -137,6 +139,7 @@ pub fn read_patch(patch: [u8], options: Options) -> Vec<File> {
 /// Takes the next bytes of a patch. After each call the files hold all that came, up to the last byte of a changed line.
 @overflow(wrap)
 pub fn Reader.push(mut r: Reader, d: [u8]) {
+    if r.options.loose { r.push_loose(d); return }
     let at: u64 = 0
     while at < d.len {
         let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
@@ -157,6 +160,7 @@ pub fn Reader.push(mut r: Reader, d: [u8]) {
 
 /// The patch is complete. A last hunk with too few lines is damage.
 pub fn Reader.finish(mut r: Reader) {
+    if r.options.loose { r.finish_loose(); return }
     if !r.part.is_empty() { r.header() }
     if r.old_left + r.new_left > 0 { r.damage() }
     r.close()
@@ -235,8 +239,10 @@ fn Reader.flush(mut r: Reader) {
         items.push(open)
     } else { push_same(mut items, open.a) }
     if items.is_empty() { return }
-    let rows = r.files[k].diff.rows()
+    let (rows, first) = (r.files[k].diff.rows(), items[0])
+    let was = r.files[k].diff.rows_grown(r.shown, first)
     r.files[k].diff.put(r.shown, rows, move items)
+    if was > 0 { r.files[k].diff.keep_rows(was) }
     r.shown = r.files[k].diff.rows() - open.c
 }
 
