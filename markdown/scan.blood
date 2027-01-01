@@ -1,6 +1,11 @@
 /// The small parts of Markdown that are found by reading on from one sign: HTML, addresses, names of links.
-/// Each gives the byte behind it, or 0 when it is none: nothing of it can end at byte 0.
+/// Each gives the byte behind it, or 0 when it is none: nothing of it can end at byte 0. Those that end in `_to` tell `MORE` from that.
 namespace monacula.markdown
+
+/// The text ends before it is known.
+const MORE: u64 = std.u64.MAX
+
+priv fn sure(end: u64) -> u64 { if end == MORE { 0 } else { end } }
 
 /// Tags that start a block of HTML wherever they stand.
 priv const BLOCKS: str = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
@@ -67,28 +72,31 @@ fn html_ends(kind: u64, b: [u8], from: u64) -> bool {
 }
 
 /// The end of an opening or closing tag.
-fn tag(b: [u8], at: u64) -> u64 {
+fn tag(b: [u8], at: u64) -> u64 { sure(tag_to(b, at)) }
+
+fn tag_to(b: [u8], at: u64) -> u64 {
     let i = at + 1
     let close = i < b.len && b[i] == '/'
     if close { i += 1 }
-    if i >= b.len || !std.text.is_ascii_alpha(b[i]) { return 0 }
+    if i >= b.len { return MORE }
+    if !std.text.is_ascii_alpha(b[i]) { return 0 }
     while i < b.len && is_name(b[i]) { i += 1 }
     loop {
         let gap = past_spaces(b, i)
-        if gap >= b.len { return 0 }
+        if gap >= b.len { return MORE }
         if b[gap] == '>' { return gap + 1 }
         if close { return 0 }
-        if b[gap] == '/' { return if gap + 1 < b.len && b[gap + 1] == '>' { gap + 2 } else { 0 } }
+        if b[gap] == '/' { return if gap + 1 >= b.len { MORE } else if b[gap + 1] == '>' { gap + 2 } else { 0 } }
         if gap == i || !(std.text.is_ascii_alpha(b[gap]) || b[gap] == '_' || b[gap] == ':') { return 0 }
         i = gap
         while i < b.len && (is_name(b[i]) || b[i] == '_' || b[i] == ':' || b[i] == '.') { i += 1 }
         let eq = past_spaces(b, i)
         if eq >= b.len || b[eq] != '=' { continue }
         i = past_spaces(b, eq + 1)
-        if i >= b.len { return 0 }
+        if i >= b.len { return MORE }
         if b[i] == '"' || b[i] == '\'' {
             i = std.bytes.find_byte(b, i + 1, b.len, b[i]) + 1
-            if i > b.len { return 0 }
+            if i > b.len { return MORE }
             continue
         }
         let from = i
@@ -99,20 +107,24 @@ fn tag(b: [u8], at: u64) -> u64 {
 }
 
 /// `<https://...>` or `<name@host>`.
-fn address(b: [u8], at: u64) -> u64 {
+fn address(b: [u8], at: u64) -> u64 { sure(address_to(b, at)) }
+
+fn address_to(b: [u8], at: u64) -> u64 {
     let (from, i) = (at + 1, at + 1)
     while i < b.len && (std.text.is_ascii_alnum(b[i]) || b[i] is '+' | '.' | '-') { i += 1 }
     if i < b.len && b[i] == ':' && i >= from + 2 && i <= from + 32 && std.text.is_ascii_alpha(b[from]) {
         while i < b.len && b[i] > ' ' && b[i] != 0x7Fu8 && b[i] != '<' && b[i] != '>' { i += 1 }
-        return if i < b.len && b[i] == '>' { i + 1 } else { 0 }
+        return if i >= b.len { MORE } else if b[i] == '>' { i + 1 } else { 0 }
     }
     while i < b.len && (std.text.is_ascii_alnum(b[i]) || b[i] is '.' | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '/' | '=' | '?' | '^' | '_' | '`' | '{' | '|' | '}' | '~' | '-') { i += 1 }
-    if i == from || i >= b.len || b[i] != '@' { return 0 }
+    if i >= b.len { return MORE }
+    if i == from || b[i] != '@' { return 0 }
     loop {
         let start = i + 1
         i = start
         while i < b.len && is_name(b[i]) { i += 1 }
-        if i == start || i > start + 63 || i >= b.len || b[start] == '-' || b[i - 1] == '-' { return 0 }
+        if i >= b.len { return MORE }
+        if i == start || i > start + 63 || b[start] == '-' || b[i - 1] == '-' { return 0 }
         if b[i] == '>' { return i + 1 }
         if b[i] != '.' { return 0 }
     }
@@ -137,43 +149,51 @@ fn bare(b: [u8], at: u64) -> u64 {
 }
 
 /// An address and its title in brackets, from the `(` on.
-fn target(b: [u8], at: u64) -> u64 {
+fn target(b: [u8], at: u64) -> u64 { sure(target_to(b, at)) }
+
+fn target_to(b: [u8], at: u64) -> u64 {
     let i = past_spaces(b, at + 1)
-    if i >= b.len { return 0 }
+    if i >= b.len { return MORE }
     if b[i] == ')' { return i + 1 }
-    let end = place(b, i)
-    if end == 0 { return 0 }
+    let end = place_to(b, i)
+    if end == 0 || end == MORE { return end }
     let gap = past_spaces(b, end)
-    if gap < b.len && b[gap] == ')' { return gap + 1 }
-    let close = if gap > end { title(b, gap) } else { 0 }
-    if close == 0 { return 0 }
+    if gap >= b.len { return MORE }
+    if b[gap] == ')' { return gap + 1 }
+    let close = if gap > end { title_to(b, gap) } else { 0 }
+    if close == 0 || close == MORE { return close }
     let last = past_spaces(b, close)
-    if last < b.len && b[last] == ')' { last + 1 } else { 0 }
+    if last >= b.len { MORE } else if b[last] == ')' { last + 1 } else { 0 }
 }
 
 /// The address of a link: in `<...>`, or up to the next space, with pairs of brackets in it.
-priv fn place(b: [u8], at: u64) -> u64 {
+priv fn place(b: [u8], at: u64) -> u64 { sure(place_to(b, at)) }
+
+priv fn place_to(b: [u8], at: u64) -> u64 {
     let (i, deep) = (at, 0u64)
     if b[at] == '<' {
         i += 1
         while i < b.len && b[i] != '>' { if b[i] == '<' || b[i] == '\n' { return 0 }; i += if b[i] == '\\' { 2 } else { 1 } }
-        return if i < b.len { i + 1 } else { 0 }
+        return if i < b.len { i + 1 } else { MORE }
     }
     while i < b.len && b[i] > ' ' && b[i] != 0x7Fu8 {
         if b[i] == '\\' && i + 1 < b.len && is_sign(b[i + 1]) { i += 2; continue }
         if b[i] == '(' { deep += 1; if deep > 32 { return 0 } } else if b[i] == ')' { if deep == 0 { break }; deep -= 1 }
         i += 1
     }
-    if i == at || deep > 0 { 0 } else { i }
+    if deep > 0 && i >= b.len { MORE } else if i == at || deep > 0 { 0 } else { i }
 }
 
 /// Words in quotes or brackets, without a blank line.
-priv fn title(b: [u8], at: u64) -> u64 {
-    if at >= b.len || !(b[at] is '"' | '\'' | '(') { return 0 }
+priv fn title(b: [u8], at: u64) -> u64 { sure(title_to(b, at)) }
+
+priv fn title_to(b: [u8], at: u64) -> u64 {
+    if at >= b.len { return MORE }
+    if !(b[at] is '"' | '\'' | '(') { return 0 }
     let close = if b[at] == '(' { ')' } else { b[at] }
     let i = at + 1
     while i < b.len && b[i] != close { if b[i] == '(' && close == ')' { return 0 }; i += if b[i] == '\\' { 2 } else { 1 } }
-    if i < b.len { i + 1 } else { 0 }
+    if i < b.len { i + 1 } else { MORE }
 }
 
 /// Signs of ASCII: only these can stand behind a `\`.

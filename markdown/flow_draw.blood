@@ -1,0 +1,58 @@
+/// Draws the blocks of a flow that `Flow.show` has laid out, in the node at hand.
+namespace monacula.markdown
+
+/// `y`: where the flow starts in the node, above 0 when its start is scrolled away. `select`: the ground of selected text.
+pub fn Flow.draw<Msg>(f: Flow, mut v: ui.View<Msg>, p: Press, i: Inks, select: ui.Color, y: f64) {
+    for z in f.leaves { let b = f.blocks[z.0]; z.1.grounds(mut v, p.t, b, (b.top + y).to_f32(), i) }
+    for r in f.marks { monacula.view.rect(mut v, r.x, (r.y.to_f64() + y).to_f32(), r.w, r.h, select, 3.0) }
+    for z in f.leaves { let b = f.blocks[z.0]; z.1.draw(mut v, p, (b.top + y).to_f32(), i) }
+}
+
+priv fn Leaf.grounds<Msg>(l: Leaf, mut v: ui.View<Msg>, t: Type, b: Block, y: f32, i: Inks) {
+    for k in 0..l.bars.len() { let up = if k < l.joins { b.above.to_f32() } else { 0.0 }; monacula.view.rect(mut v, l.bars[k], y - up, t.part(3.0), l.high + up, i.bar, 0.0) }
+    match b.form {
+        .Rule => monacula.view.rect(mut v, l.left, y + std.f32.round(l.high / 2.0), l.right - l.left, 1.0, i.bar, 0.0)
+        .Code => monacula.view.rect(mut v, l.left, y, l.right - l.left, l.high, i.block, 0.0)
+        .Row => monacula.view.rect(mut v, l.left, y + l.high - 1.0, l.right - l.left, 1.0, if b.first { i.mark } else { i.bar }, 0.0)
+        _ => ()
+    }
+}
+
+priv fn Leaf.draw<Msg>(l: Leaf, mut v: ui.View<Msg>, p: Press, y: f32, i: Inks) {
+    let t = p.t
+    if l.rows.is_empty() { return }
+    let (row, size) = (l.rows[0], t.part(5.0))
+    for x in l.dots { monacula.view.rect(mut v, x - size / 2.0, y + std.f32.round(row.y + row.high * 0.53 - size / 2.0), size, size, i.item, size / 2.0) }
+    for b in l.signs { l.put(mut v, p, b, y + row.foot, i.item) }
+    if l.task is .Some(done) { check(mut v, t, l.left - t.part(21.0), y + row.y + (row.high - t.part(15.0)) / 2.0, done, i) }
+    for r in l.rows {
+        for b in l.bits.view_of()[r.from..r.to] {
+            if b.style & (MONO | MARK) == MONO { monacula.view.rect(mut v, b.x - 2.0, y + r.y + 3.0, b.w + 4.0 + if b.blank { t.part(4.0) } else { 0.0 }, r.high - 6.0, i.code, 0.0) }
+        }
+        for b in l.bits.view_of()[r.from..r.to] {
+            let ink = if b.style & (MARK | HTML_TAG) != 0 { i.mark } else if b.style & (LINK | IMAGE) != 0 { i.link } else if l.level > 0 { i.head } else { i.text }
+            let (f, foot) = (p.w.fonts[b.font], y + r.foot)
+            if b.style & (LINK | IMAGE) != 0 { monacula.view.rect(mut v, b.x, foot + 2.0, b.w, 1.0, i.bar, 0.0) }
+            l.put(mut v, p, b, foot, ink)
+            if b.style & STRIKE != 0 { monacula.view.rect(mut v, b.x, foot - std.f32.round(f.size * 0.27), b.w, 1.0, ink, 0.0) }
+        }
+    }
+}
+
+priv fn Leaf.put<Msg>(l: Leaf, mut v: ui.View<Msg>, p: Press, b: Bit, foot: f32, ink: ui.Color) {
+    let f = p.w.fonts[b.font]
+    let _ = v.paint_text(l.letters(b.from, b.to), ui.PaintText { at: ui.Rect { x: b.x, y: foot - f.foot, w: b.w + 40.0, h: f.high }, color: ink, font: ui.Font.sized(f.size, f.face) })
+}
+
+/// The box of a task.
+priv fn check<Msg>(mut v: ui.View<Msg>, t: Type, left: f32, top: f32, done: bool, i: Inks) {
+    let (size, left, top) = (t.part(15.0), std.f32.round(left), std.f32.round(top))
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: top, w: size, h: size }, fill: if done { i.link } else { i.ground }, radius: t.part(4.0), border_w: 1.5, border_color: if done { i.link } else { i.mark } })
+    if !done { return }
+    // Two lines, short and long.
+    for k in 0..13u64 {
+        let at = k.to_f32() / 12.0
+        let (a, b) = if at < 0.34 { (0.24 + at * 0.56, 0.52 + at * 0.56) } else { (0.43 + (at - 0.34) * 0.5, 0.71 - (at - 0.34) * 0.62) }
+        monacula.view.rect(mut v, left + size * a - 1.0, top + size * b - 1.0, 2.0, 2.0, i.ground, 1.0)
+    }
+}

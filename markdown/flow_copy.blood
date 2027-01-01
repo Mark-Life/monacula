@@ -1,0 +1,110 @@
+/// What of a flow is copied: its source, or HTML with the same look.
+namespace monacula.markdown
+
+/// Selected bytes as Markdown that stands for itself. Inside of one style they are only the letters. Else each style that is cut is closed, and a link keeps its address.
+/// A selection over more than one block has the signs of the first one too, if it starts at its first letter.
+pub fn Flow.source(mut f: Flow, mut p: Press, t: monacula.text.Text, r: monacula.text.Range) -> str needs { Letters } {
+    if r.from >= r.to || f.blocks.is_empty() { return "" }
+    let (k, n) = (f.block_of(r.from), f.block_of(r.to))
+    let (from, to, before, behind) = (r.from, r.to, "", "")
+    let (a, z) = (f.blocks[k], f.blocks[n])
+    let i = f.leaf(mut p, t, k)
+    if k < n && from <= a.from + f.leaves[i].1.first() { from = std.num.min(a.from, from) } else {
+        let (x, y) = (from.saturating_sub(a.from), if k == n { to - a.from } else { std.u64.MAX })
+        for q in f.leaves[i].1.pieces { if q.cuts(x, y) && x >= q.text_from && x < q.text_to { before.push(f.leaves[i].1.letters(q.from, q.text_from)) } }
+    }
+    let i = f.leaf(mut p, t, n)
+    if k == n || to < z.from + f.leaves[i].1.last() {
+        let (x, y) = (if k == n { from.saturating_sub(a.from) } else { 0 }, to.saturating_sub(z.from))
+        for q in f.leaves[i].1.pieces { if (q.cuts(x, y) || (k < n && x == 0 && y < q.to)) && y > q.text_from && y <= q.text_to { behind = "${f.leaves[i].1.letters(q.text_to, q.to)}$behind" } }
+    } else { to = std.num.max(z.to, to) }
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from, to }, mut out)
+    "$before${std.text.from_utf8_lossy(out)}$behind"
+}
+
+/// Has it signs, and goes the selection `from..to` out of it?
+priv fn Piece.cuts(q: Piece, from: u64, to: u64) -> bool { q.style != 0 && q.hides && !(from >= q.text_from && to <= q.text_to) }
+
+fn Leaf.first(l: Leaf) -> u64 { if l.bits.is_empty() { 0 } else { l.bits[0].from } }
+fn Leaf.last(l: Leaf) -> u64 { if l.bits.is_empty() { l.src.len() } else { l.bits[l.bits.len() - 1].to } }
+
+/// The words of a block as they are seen, for a screen reader.
+pub fn Flow.words(f: Flow, k: u64) -> str {
+    let out = ""
+    for z in f.leaves {
+        if z.0 != k { continue }
+        for b in z.1.signs { out.push(z.1.letters(b.from, b.to)); out.push(" ") }
+        if z.1.task is .Some(done) { out.push(if done { "done: " } else { "to do: " }) }
+        for s in z.1.rows {
+            // The next cell of a table.
+            if s.left > z.1.rows[0].left { out.push(" ") }
+            for b in z.1.bits.view_of()[s.from..s.to] { out.push(z.1.letters(b.from, b.to)); if b.blank { out.push(" ") } }
+        }
+    }
+    out
+}
+
+/// Selected bytes as HTML: headings, lists, tables, bold text and links, without colors.
+pub fn Flow.html(mut f: Flow, mut p: Press, t: monacula.text.Text, r: monacula.text.Range) -> str needs { Letters } {
+    let (out, table) = ("", false)
+    if r.from >= r.to || f.blocks.is_empty() { return out }
+    for k in f.block_of(r.from)..f.block_of(r.to) + 1 {
+        let (b, i) = (f.blocks[k], f.leaf(mut p, t, k))
+        if table && (b.form != .Row || b.first) { out.push("</table>"); table = false }
+        if b.form == .Row && !table { out.push("<table>"); table = true }
+        out.push(f.leaves[i].1.html(b, r.from.saturating_sub(b.from), r.to.saturating_sub(b.from)))
+    }
+    if table { "$out</table>" } else { out }
+}
+
+priv fn Leaf.html(l: Leaf, b: Block, from: u64, to: u64) -> str {
+    let (out, deep) = ("", l.signs.len() + l.dots.len() + (if l.task.is_some() { 1 } else { 0 }))
+    match b.form {
+        .Rule => "<hr>"
+        .Row => {
+            let cell = if b.first { "th" } else { "td" }
+            let left: f32 = -1.0
+            for s in l.rows {
+                if s.left != left { if left >= 0.0 { out.push("</$cell>") }; out.push("<$cell>") } else { out.push(" ") }
+                left = s.left
+                l.runs(s.from, s.to, from, to, mut out)
+            }
+            "<tr>$out</$cell></tr>"
+        }
+        _ => {
+            l.runs(0, l.bits.len(), from, to, mut out)
+            if out.is_empty() { return "" }
+            if b.form is .Code | .Html { return "<pre>$out</pre>" }
+            if l.level > 0 { return "<h${l.level}>$out</h${l.level}>" }
+            if l.task is .Some(done) { out = "${if done { "\u{2611}" } else { "\u{2610}" }} $out" }
+            let number = if l.signs.is_empty() { "" } else { let x = l.signs[l.signs.len() - 1]; l.letters(x.from, x.to - 1) }
+            if deep == 0 { "<p>$out</p>" } else if number.is_empty() { "<ul><li>$out</li></ul>" } else { "<ol start=\"$number\"><li>$out</li></ol>" }
+        }
+    }
+}
+
+/// Words of one style and one link go between one pair of tags.
+priv fn Leaf.runs(l: Leaf, first: u64, last: u64, from: u64, to: u64, mut out: str) {
+    let (open, style, goal): (str, u8, str) = ("", 0, "")
+    let blank = false
+    for b in l.bits.view_of()[first..last] {
+        let (a, z) = (std.num.max(b.from, from), std.num.min(b.to, to))
+        if a >= z { continue }
+        let (now, link) = (b.style & (BOLD | ITALIC | STRIKE | MONO), if b.style & LINK != 0 { l.goal(b.from) ?? "" } else { "" })
+        if (now != style || link != goal) {
+            out.push(open)
+            if blank { out.push(" ") }
+            open = ""
+            for (bit, tag) in [(BOLD, "b"), (ITALIC, "i"), (STRIKE, "s"), (MONO, "code")] { if now & bit != 0 { out.push("<$tag>"); open = "</$tag>$open" } }
+            if !link.is_empty() { out.push("<a href=\"${escaped(link)}\">"); open = "</a>$open" }
+            style = now
+            goal = link
+        } else if blank { out.push(" ") }
+        out.push(escaped(l.letters(a, z)))
+        blank = b.blank
+    }
+    out.push(open)
+}
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }

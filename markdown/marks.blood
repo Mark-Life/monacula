@@ -23,6 +23,11 @@ pub const MARK: u8 = 128
 @derive(Copy, Eq)
 pub struct Span { pub to: u64, pub style: u8 }
 
+/// A part with signs at its ends: bold text, a link, code. `[from, text_from)` and `[text_to, to)` are its signs. `style`: what its text wears, 0 for a sign behind a `\`.
+/// `hides`: a page can do without its signs. Not if there are none, as at a plain address, or if nothing would be left to see.
+@derive(Copy, Eq)
+pub struct Piece { pub from: u64, pub to: u64, pub text_from: u64, pub text_to: u64, pub style: u8 = 0, pub hides: bool = false }
+
 /// A row of `*`, `_` or `~` that is not used up. `prev`: the one before it that can still open.
 @derive(Copy)
 priv struct Row { at: u64, n: u64, all: u64, sign: u8, opens: bool, closes: bool, prev: u64 }
@@ -40,6 +45,10 @@ struct Reader {
     priv around: u64 = 0
     /// Rows of back quotes in order of their length, then of their place: see `tick`.
     priv ticks: Vec<u64> = []
+    /// Of the text that was read last, in the order in which they start.
+    pieces: Vec<Piece> = []
+    /// One `~` strikes out as two do. Models write `~5 minutes`.
+    single: bool = true
 }
 
 priv const NOWHERE: u64 = std.u64.MAX
@@ -47,6 +56,16 @@ priv const NOWHERE: u64 = std.u64.MAX
 priv fn Reader.wear(mut r: Reader, from: u64, to: u64, style: u8) {
     if from >= to { return }
     for k in 0..8u64 { if (style >> k.to_u8()) & 1 == 1 { r.turns.push((from << 4) | (k << 1) | 1); r.turns.push((to << 4) | (k << 1)) } }
+}
+
+/// A part with its signs, which wear `MARK`.
+priv fn Reader.add(mut r: Reader, b: [u8], x: Piece) {
+    if x.style == MONO { r.wear(x.text_from, x.text_to, MONO) } else { r.wear(x.from, x.to, x.style) }
+    r.wear(x.from, x.text_from, MARK)
+    r.wear(x.text_to, x.to, MARK)
+    let i = x.text_from
+    while i < x.text_to && is_space(b[i]) { i += 1 }
+    r.pieces.push(Piece { hides: i < x.text_to && x.text_to - x.text_from < x.to - x.from, ..x })
 }
 
 /// Signs beside the letter at `at`, of which Unicode says that they are blank, or a sign. The ends of the text are blank.
@@ -76,13 +95,14 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
     r.brackets.clear()
     r.around = 0
     r.ticks.clear()
+    r.pieces.clear()
     // Searches that found nothing are not made again: `-->`, `?>`, `]]>`, `>`.
     let gone: [bool; 4] = [false, false, false, false]
     let (i, looked) = (0u64, false)
     while i < b.len {
         match b[i] {
             '\\' => {
-                if i + 1 < b.len && (is_sign(b[i + 1]) || b[i + 1] == '\n') { r.wear(i, i + 1, MARK); i += 1 }
+                if i + 1 < b.len && (is_sign(b[i + 1]) || b[i + 1] == '\n') { r.add(b, Piece { from: i, to: i + 2, text_from: i + 1, text_to: i + 2 }); i += 1 }
                 i += 1
             }
             '`' => {
@@ -98,7 +118,7 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
             '<' => {
                 let link = address(b, i)
                 let end = if link > 0 { link } else { html(b, i, mut gone) }
-                if link > 0 { r.wear(i, end, LINK); r.wear(i, i + 1, MARK); r.wear(end - 1, end, MARK) } else { r.wear(i, end, HTML_TAG) }
+                if link > 0 { r.add(b, Piece { from: i, to: end, text_from: i + 1, text_to: end - 1, style: LINK }) } else { r.wear(i, end, HTML_TAG) }
                 i = std.num.max(end, i + 1)
             }
             '*' | '_' | '~' => i = r.row(b, i)
@@ -113,12 +133,13 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
             }
             'h' | 'w' | 'H' | 'W' => {
                 let end = if r.brackets.is_empty() { bare(b, i) } else { 0 }
-                if end > 0 { r.wear(i, end, LINK); i = end } else { i += 1 }
+                if end > 0 { r.add(b, Piece { from: i, to: end, text_from: i, text_to: end, style: LINK }); i = end } else { i += 1 }
             }
             _ => i += 1
         }
     }
-    r.pair(0)
+    r.pair(b, 0)
+    r.pieces.sort_by_key() { x => x.from }
     r.spans(b.len, mut out)
 }
 
@@ -141,7 +162,7 @@ priv fn Reader.spans(mut r: Reader, len: u64, mut out: Vec<Span>) {
 @inline
 priv fn tick(n: u64, at: u64) -> u64 { (n << 40) | at }
 
-priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
+fn Reader.find_ticks(mut r: Reader, b: [u8]) {
     let i: u64 = 0
     loop {
         i = std.bytes.find_byte(b, i, b.len, '`')
@@ -154,7 +175,7 @@ priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
 }
 
 /// Where a row of `n` comes again behind the one at `i`.
-priv fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
+fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
     let k = std.slice.partition_point(r.ticks.view_of()) { x => x < tick(n, i + n) }
     if k < r.ticks.len() && r.ticks[k] < tick(n + 1, 0) { r.ticks[k] - tick(n, 0) } else { NOWHERE }
 }
@@ -165,9 +186,7 @@ priv fn Reader.wear_code(mut r: Reader, b: [u8], from: u64, end: u64, n: u64) {
     let some = false
     for k in a..z { if !(b[k] == ' ' || b[k] == '\n') { some = true; break } }
     let pad = if some && (b[a] == ' ' || b[a] == '\n') && (b[z - 1] == ' ' || b[z - 1] == '\n') { 1 } else { 0 }
-    r.wear(from, a + pad, MARK)
-    r.wear(z - pad, z + n, MARK)
-    r.wear(a + pad, z - pad, MONO)
+    r.add(b, Piece { from, to: z + n, text_from: a + pad, text_to: z - pad, style: MONO })
 }
 
 /// A tag, a comment and the like. 0: none.
@@ -189,7 +208,7 @@ priv fn Reader.row(mut r: Reader, b: [u8], at: u64) -> u64 {
     let ((left_blank, left_sign), (right_blank, right_sign)) = (sort_of(b, at, true), sort_of(b, end, false))
     let opens = !right_blank && (!right_sign || left_blank || left_sign)
     let closes = !left_blank && (!left_sign || right_blank || right_sign)
-    if c == '~' && n > 2 { return end }
+    if c == '~' && (n > 2 || (n == 1 && !r.single)) { return end }
     let prev = if r.rows.is_empty() { NOWHERE } else { r.rows.len() - 1 }
     r.rows.push(if c == '_' { Row { at, n, all: n, sign: c, opens: opens && (!closes || left_sign), closes: closes && (!opens || right_sign), prev } } else { Row { at, n, all: n, sign: c, opens, closes, prev } })
     end
@@ -199,7 +218,7 @@ priv fn Reader.row(mut r: Reader, b: [u8], at: u64) -> u64 {
 priv fn sort_number(x: Row) -> u64 { if x.sign == '~' { 11 + x.all } else { (if x.sign == '_' { 6 } else { 0 }) + (if x.opens { 3 } else { 0 }) + x.all % 3 } }
 
 /// Pairs up the rows from number `bottom` on, and forgets them.
-priv fn Reader.pair(mut r: Reader, bottom: u64) {
+priv fn Reader.pair(mut r: Reader, b: [u8], bottom: u64) {
     if bottom >= r.rows.len() { return }
     let floor = Vec.filled<u64>(14, bottom)
     r.rows[bottom].prev = NOWHERE
@@ -224,9 +243,7 @@ priv fn Reader.pair(mut r: Reader, bottom: u64) {
         let x = r.rows[o]
         let n: u64 = if c.sign == '~' { c.n } else if x.n >= 2 && c.n >= 2 { 2 } else { 1 }
         let (from, to) = (x.at + x.n - n, c.at + n)
-        r.wear(from, to, if c.sign == '~' { STRIKE } else if n == 2 { BOLD } else { ITALIC })
-        r.wear(from, from + n, MARK)
-        r.wear(c.at, to, MARK)
+        r.add(b, Piece { from, to, text_from: from + n, text_to: c.at, style: if c.sign == '~' { STRIKE } else if n == 2 { BOLD } else { ITALIC } })
         r.rows[o].n -= n
         r.rows[k].at += n
         r.rows[k].n -= n
@@ -255,10 +272,8 @@ priv fn Reader.close(mut r: Reader, b: [u8], at: u64, known: |u64| -> bool) -> u
         end = if key is .Some(n) { if known(n) { if named > 0 { named } else if empty { at + 3 } else { at + 1 } } else { 0 } } else { 0 }
     }
     if end == 0 { return at + 1 }
-    r.pair(x.rows)
-    r.wear(x.at, end, if x.image { IMAGE } else { LINK })
-    r.wear(x.at, from, MARK)
-    r.wear(at, end, MARK)
+    r.pair(b, x.rows)
+    r.add(b, Piece { from: x.at, to: end, text_from: from, text_to: at, style: if x.image { IMAGE } else { LINK } })
     if !x.image { r.around = k }
     end
 }

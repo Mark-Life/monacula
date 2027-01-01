@@ -1,0 +1,78 @@
+/// Markdown to read: how it looks, and that nothing that is there ever moves or changes while it arrives.
+/// More of it: `blood test monacula.markdown.flow_tests --seeds 1000:2000`
+namespace monacula.markdown.flow_tests
+
+const LINES: [str; 52] = [
+    "Some words that go on for a while and then a bit longer, so that they wrap", "**bold words that go on** and then `code` and more", "a *b* c ~~d~~ ~5 minutes", "# A head", "## Two `code` words ##", "", "", "", "1. first", "2. second", "10. ten",
+    "- an item with **bold** words", "- [ ] to do", "- [x] done **now**", "  - inner", "    1. inner one", "* star", "+ plus", "-", "---", "***", "* * *", "===", "> a quote with words that go on for some time and then wrap", "> - in it", ">",
+    "| a | b |", "|---|--:|", "| one **two** | 3 |", "| a longer cell that has to wrap | `x` | y |", "|", "a | b", "--- | ---", "中文字符和更多的文字，一直写到行尾为止。", "see [a link](https://a.b/c_d \"t\") and https://x.y/z.", "[1]: https://a.b", "![image](a.png) <https://c.d>",
+    "<details>", "</details>", "a<br>b <b>c</b>", "    code", "x < y and a <b", "*not closed and then more words that come", "a **b", "c** d", "[open and more", "text  ", "text\\", "`a", "b` c", "> ```", "1986 was",
+]
+
+fn press() -> monacula.markdown.Press needs { monacula.markdown.Letters } { monacula.markdown.Press.of(monacula.markdown.Type {}, 0) }
+
+/// Each word that is seen with its place and its style.
+fn words(f: monacula.markdown.Flow) -> Vec<str> {
+    let out: Vec<str> = []
+    for z in f.leaves {
+        let b = f.blocks[z.0]
+        for r in z.1.rows { for x in z.1.bits.view_of()[r.from..r.to] { out.push("${z.1.letters(x.from, x.to)} ${x.x} ${b.top + r.y.to_f64()} ${x.style} ${b.from + x.from}") } }
+        for x in z.1.signs { out.push("${z.1.letters(x.from, x.to)} ${x.x} ${b.top}") }
+        for x in z.1.dots { out.push("dot $x ${b.top}") }
+        for x in z.1.bars { out.push("bar $x ${b.top}") }
+        if z.1.task is .Some(done) { out.push("task $done ${b.top}") }
+    }
+    out
+}
+
+fn all(mut f: monacula.markdown.Flow, mut p: monacula.markdown.Press, t: monacula.text.Text) -> Vec<str> needs { monacula.markdown.Letters } { let high = f.high(); f.show(mut p, t, 0.0, high); words(f) }
+
+fn flow(s: str, width: f32) -> (monacula.markdown.Flow, monacula.markdown.Press, monacula.text.Text) needs { monacula.markdown.Letters } {
+    let (f, p, t) = (monacula.markdown.Flow.new(), press(), monacula.text.Text.of(std.bytes.of_str(s)))
+    f.measure(mut p, t, width)
+    f.grow(mut p, t, true)
+    (move f, move p, move t)
+}
+
+/// What is seen, one line for each row, blocks apart by `|`.
+fn seen(s: str) -> str {
+    provide { monacula.markdown.Letters.Fake } {
+        let (f, p, t) = flow(s, 600.0)
+        let _ = all(mut f, mut p, t)
+        std.text.join([std.text.trim(f.words(k)) for k in 0..f.blocks.len()], "|")
+    }
+}
+
+test "signs are gone, lines of a paragraph are joined" {
+    assert seen("# A *head* #\n\nOne **two**\nthree `four  five` [six](seven) ![eight](nine)\n- a\n- [x] b\n\n3) c\n> d\n\n---\n") == "A head|One two three four five six eight|a|done: b|3) c|d|"
+    assert seen("| a | b \\| c |\n|---|---|\n| `d \\| e` | f |\n| g | h | i |\n\nj\\*k\n") == "a b | c|d | e f|g h | i|j*k"
+    assert seen("[1]: https://a.b\n[x][1] and [y]") == "[1]: https://a.b|[x][1] and [y]"
+}
+
+test "nothing that is seen moves or changes while more comes, and at the end all is as if it had come at once" (seed: u64) {
+    provide { monacula.markdown.Letters.Fake } {
+        let (r, s, p) = (std.rand.seeded(seed), "", press())
+        for _ in 0..1 + r.below(14) { s.push(LINES[r.below(52)]); s.push("\n") }
+        let (f, t, sent, width) = (monacula.markdown.Flow.new(), monacula.text.Text.of([]), 0u64, 120.0 + 60.0 * r.below(9).to_f32())
+        f.measure(mut p, t, width)
+        let (was, high): (Vec<str>, f64) = ([], 0.0)
+        while sent < s.len() {
+            let to = std.num.min(sent + 1 + r.below(12), s.len())
+            while !s.is_char_boundary(to) { to += 1 }
+            let _ = t.push(std.bytes.of_str(s).view_of()[sent..to])
+            sent = to
+            f.grow(mut p, t, false)
+            let now = all(mut f, mut p, t)
+            for k in was { if !now.contains(k) { assert "${s[0..sent]}<<< $k >>>${s[sent..s.len()]}" == "" } }
+            if f.high() < high { assert "${s[0..sent]}<<< $high ${f.high()}" == "" }
+            if r.below(10) == 0 { let old = f.high(); f.measure(mut p, t, width); let again = all(mut f, mut p, t); if again != now || f.high() != old { assert "${s[0..sent]}<<<\n$old ${f.high()}\n${std.text.join(now, "|")}\n${std.text.join(again, "|")}" == "" } }
+            high = f.high()
+            was = move now
+        }
+        f.grow(mut p, t, true)
+        let now = all(mut f, mut p, t)
+        for k in was { if !now.contains(k) { assert "$s $k" == "" } }
+        let (g, _, _) = flow(s, width)
+        assert all(mut g, mut p, t) == now && g.high() == f.high()
+    }
+}

@@ -1,0 +1,126 @@
+/// A table in a flow. Its columns are as wide as its head and its first row ask for, and stay so: what comes later wraps in its cell.
+namespace monacula.markdown
+
+@derive(Copy)
+struct Column { x: f32, w: f32, right: bool }
+
+/// `head`: the block with its head.
+struct Grid { head: u64, columns: Vec<Column> }
+
+/// Free points between two columns, above and below the text of a cell.
+priv const BETWEEN: f32 = 24.0
+priv const PAD: f32 = 7.0
+/// A column is at least so wide, if there is room.
+priv const NARROW: f32 = 40.0
+
+/// The cells of a row, without the blanks around them. More than `most`: the last one has the rest.
+priv fn cells_in(b: [u8], from: u64, most: u64) -> Vec<monacula.text.Range> {
+    let (i, end, out) = (from, b.len, Vec.new<monacula.text.Range>())
+    while end > i && is_blank(b[end - 1]) { end -= 1 }
+    if i < end && b[i] == '|' { i += 1 }
+    if end > i && b[end - 1] == '|' && b[end - 2] != '\\' { end -= 1 }
+    let first = i
+    loop {
+        if i >= end || (b[i] == '|' && out.len() + 1 < most) {
+            let (a, z) = (first, std.num.min(i, end))
+            while a < z && is_blank(b[a]) { a += 1 }
+            while z > a && is_blank(b[z - 1]) { z -= 1 }
+            out.push(monacula.text.Range { from: a, to: z })
+            if i >= end { return out }
+            first = i + 1
+        } else if b[i] == '\\' { i += 1 }
+        i += 1
+    }
+    out
+}
+
+priv fn start_of_row(mut p: Press, s: State, b: [u8]) -> (u64, f32) {
+    let line = read(s, b, [], mut p.cutter.boxes).0
+    let x: f32 = 0.0
+    for q in p.cutter.boxes { x += p.t.indent(q) }
+    (line.at, x)
+}
+
+/// The words of a cell, in `cutter.scraps`.
+priv fn Press.cut_cell(mut p: Press, cell: [u8], bold: bool) needs { Letters } {
+    let c = std.mem.take(mut p.cutter)
+    c.lines = [(0, 0)]
+    p.reader.read(cell, { _ => false }, mut c.spans)
+    // `\|` is a bar, also in code.
+    for i in 1..cell.len { if cell[i] == '|' && cell[i - 1] == '\\' { p.reader.pieces.push(Piece { from: i - 1, to: i + 1, text_from: i, text_to: i + 1, hides: true }) } }
+    c.hide(p.reader.pieces)
+    c.cut(cell, cell.len, 0, bold, mut p.w)
+    p.cutter = move c
+}
+
+/// How wide a cell is in one row, and its longest word.
+priv fn Press.wish(mut p: Press, cell: [u8], bold: bool) -> (f32, f32) needs { Letters } {
+    p.cut_cell(cell, bold)
+    let (all, word, most) = (0.0f32, 0.0f32, 0.0f32)
+    for u in p.cutter.scraps {
+        word = if u.starts { u.w } else { word + u.w }
+        most = std.num.max(most, word)
+        all += u.w + if u.blank { p.w.fonts[u.font].space } else { 0.0 }
+    }
+    // Rounded up, so that a sum of parts always fits.
+    (std.f32.ceil(all) + 1.0, std.f32.ceil(most) + 1.0)
+}
+
+/// The columns, from the head and the two lines below it.
+fn Press.grid_of(mut p: Press, block: u64, s: State, head: [u8], below: [u8], width: f32) -> Grid needs { Letters } {
+    let (at, left) = start_of_row(mut p, s, head)
+    let cells = cells_in(head, at, std.u64.MAX)
+    let (wide, least, right, n): (Vec<f32>, Vec<f32>, Vec<bool>, u64) = ([], [], [], cells.len())
+    for c in cells { let (a, b) = p.wish(head[c.from..c.to], true); wide.push(std.num.max(a, NARROW)); least.push(std.num.max(b, NARROW)); right.push(false) }
+    let cut = std.bytes.find_byte(below, 0, below.len, '\n')
+    let state = read(s, head, below[0..cut], mut p.cutter.boxes).1
+    let next = read(state, below[0..cut], [], mut p.cutter.boxes).1
+    let marks = cells_in(below[0..cut], start_of_row(mut p, state, below[0..cut]).0, n)
+    for k in 0..marks.len() { let c = marks[k]; right[k] = c.to > c.from && below[c.to - 1] == ':' && below[c.from] != ':' }
+    if cut + 1 < below.len {
+        let row = below[cut + 1..below.len]
+        if read(next, row, [], mut p.cutter.boxes).0.kind == .Table {
+            let first = cells_in(row, start_of_row(mut p, next, row).0, n)
+            for k in 0..first.len() { let c = first[k]; let (a, b) = p.wish(row[c.from..c.to], false); wide[k] = std.num.max(wide[k], a); least[k] = std.num.max(least[k], std.num.min(b, 160.0)) }
+        }
+    }
+    let between = p.t.part(BETWEEN)
+    let (all, low) = (0.0f32, 0.0f32)
+    for k in 0..n { all += wide[k]; low += least[k] }
+    let free = between * (n - 1).to_f32() + left
+    let room = std.num.max(if all + free <= p.widest(width) { p.widest(width) } else { width } - free, n.to_f32() * 8.0)
+    let (out, x): (Vec<Column>, f32) = ([], left)
+    for k in 0..n {
+        let w = if all <= room { wide[k] * room / all } else if low <= room { least[k] + (wide[k] - least[k]) * (room - low) / (all - low) } else { least[k] * room / low }
+        out.push(Column { x, w: std.f32.floor(w), right: right[k] })
+        x += std.f32.floor(w) + between
+    }
+    Grid { head: block, columns: out }
+}
+
+/// A row of a table.
+fn Press.lay_row(mut p: Press, move src: Vec<u8>, x: Block, g: Grid, width: f32) -> Leaf needs { Letters } {
+    let out = Leaf { src: move src }
+    p.around(mut out, x.state, width)
+    let at = start_of_row(mut p, x.state, out.src).0
+    let (pad, n) = (p.t.part(PAD), g.columns.len())
+    let last = g.columns[n - 1]
+    out.right = last.x + last.w
+    let high: f32 = 0.0
+    let cells = cells_in(out.src, at, n)
+    for k in 0..cells.len() {
+        let c = cells[k]
+        let (col, cell) = (g.columns[k], out.src.view_of()[c.from..c.to].to_vec())
+        p.cut_cell(cell, x.first)
+        let cutter = std.mem.take(mut p.cutter)
+        cutter.place(cell, col.x, col.x + col.w, mut p.w)
+        cutter.lines = [(0, c.from)]
+        for q in p.reader.pieces { out.pieces.push(cutter.at_home(q, 0)) }
+        p.cutter = move cutter
+        let from = out.rows.len()
+        high = std.num.max(high, p.take_rows(mut out, pad, col.x, col.x + col.w, col.right) - pad)
+        if out.rows.len() == from { out.rows.push(Strip { from: out.bits.len(), to: out.bits.len(), at: c.from, end: c.from, y: pad, high: p.row_high(0), foot: pad, left: col.x, right: col.x + col.w }) }
+    }
+    out.high = std.num.max(high, p.row_high(0)) + 2.0 * pad
+    out
+}
