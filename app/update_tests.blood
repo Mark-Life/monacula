@@ -1,0 +1,178 @@
+/// A new version as the user meets it: when it asks, when it is silent, and when it does not go on. Without a net.
+namespace monacula.app
+
+/// An app that takes updates, in a folder that is not there.
+priv fn able(dir: str) -> State {
+    let s = with([("/a.ts", TEXT)])
+    s.update.app = .Some(Running { home: Home.at(0, "$dir/monacula-linux-x64"), aside: false, me: Mine { version: "0.1.0", system: "linux-x64", made: 0, own: false, local: true }, key: "", feed: "http://127.0.0.1:1/latest.json", tools: "", commit: "1234567" })
+    move s
+}
+
+priv fn found(version: str) -> (Release, Parcel) {
+    let p = Parcel { system: "linux-x64", url: "http://127.0.0.1:1/x", size: 1, sha256: "" }
+    (Release { version: version.clone(), channel: CHANNEL.clone(), date: "2027-01-31", notes: "- Faster\n- Smaller", files: [p.clone()] }, p)
+}
+
+priv fn hears(mut s: State, offer: Option<(Release, Parcel)>, says: bool) { s.hear_trip(.Looked { failed: "", offer: .Ok(offer.clone()), here: "", says }) }
+/// The words of the strip, or nothing.
+priv fn line_of(mut s: State) -> str { let _ = s.post(); said(s.docs[0]) }
+priv fn picks(s: State) -> str { match s.docs[0].news() { .Some(b) => std.text.join(b.picks.map({ p => p.label.clone() }), ", "), .None => "" } }
+
+test "a new version: one line with three answers, and the keys stay in the text" {
+    let s = able("/none")
+    hears(mut s, .Some(found("0.2.0")), false)
+    assert line_of(mut s) == "Monacula 0.2.0 is here: Faster" && picks(s) == "Update, Later, What is new"
+    kind(mut s, FIRST, "x")
+    assert text_of(s.docs[0]).starts_with("x") && s.update.wish is .None && s.update.stage == .Offered
+    does(mut s, .PickStrip(FIRST, .WhatIsNew))
+    assert s.todo.any({ t => t is .Visit(at) && at.ends_with("/app-v0.2.0") }) && !line_of(mut s).is_empty()
+    does(mut s, .PickStrip(FIRST, .Renew))
+    assert s.update.stage == .Fetching && s.update.wish is .Some(.Fetch { .. })
+}
+
+test "Later: silent for this version, also for one that did not start, but not for the next one or when the user asks" {
+    let s = able("/none")
+    hears(mut s, .Some(found("0.2.0")), false)
+    let _ = line_of(mut s)
+    does(mut s, .PickStrip(FIRST, .Later))
+    assert s.update.stage == .Quiet && Memory.read(std.json.encode(s.memory)).later == "0.2.0"
+    hears(mut s, .Some(found("0.2.0")), false)
+    assert line_of(mut s) == ""
+    does(mut s, .Act(FIRST, .Update))
+    assert s.update.wish is .Some(.Look { says: true, .. }) && s.docs[0].note == LOOKING
+    hears(mut s, .Some(found("0.2.0")), true)
+    assert line_of(mut s) == "" && s.docs[0].note.is_empty() && s.docs[0].box[0].title.contains("0.2.0 is here")
+    does(mut s, .Cancel(FIRST))
+    // It asks, and letters for the text come first.
+    s.update.stage = .Quiet
+    does(mut s, .Act(FIRST, .Update))
+    kind(mut s, FIRST, "x")
+    hears(mut s, .Some(found("0.2.0")), true)
+    assert line_of(mut s).contains("0.2.0 is here") && s.docs[0].box.is_empty()
+    let t = able("/none")
+    t.hear_trip(.Looked { failed: "0.2.0", offer: .Ok(.Some(found("0.2.0"))), here: "", says: false })
+    assert line_of(mut t) == "Monacula 0.2.0 did not start well, so you have Monacula 0.1.0 again. All your texts are here."
+    does(mut t, .PickStrip(FIRST, .Nothing))
+    assert line_of(mut t) == "" && t.update.stage == .Quiet
+    hears(mut t, .Some(found("0.3.0")), false)
+    assert line_of(mut t).contains("0.3.0 is here")
+}
+
+test "no answer: silent, unless the user has asked" {
+    for says in [false, true] {
+        let s = able("/none")
+        s.hear_trip(.Looked { failed: "", offer: .Err("curl: no net"), here: "", says })
+        assert line_of(mut s) == (if says { "No news of a new version. curl: no net." } else { "" })
+    }
+    let s = able("/none")
+    hears(mut s, .None, true)
+    assert line_of(mut s) == "Monacula 0.1.0 is the newest version."
+    let none = with([("/a.ts", TEXT)])
+    does(mut none, .Act(FIRST, .Update))
+    assert line_of(mut none).contains("no key for updates") && none.update.wish is .None
+}
+
+test "an app that cannot replace itself only tells, and a build of your own asks" {
+    let s = able("/none")
+    s.hear_trip(.Looked { failed: "", offer: .Ok(.Some(found("0.2.0"))), here: "This one was not installed.", says: false })
+    assert line_of(mut s).ends_with("This one was not installed.") && picks(s).starts_with("Get it, Later")
+    does(mut s, .PickStrip(FIRST, .GetIt))
+    assert s.update.wish is .None && s.update.stage == .Quiet
+    let t = able("/none")
+    if t.update.app is .Some(me) { let m = me.clone(); m.me.own = true; t.update.app = .Some(m) }
+    hears(mut t, .Some(found("0.2.0")), false)
+    assert line_of(mut t).ends_with("You have a build of your own (1234567). Replace it?") && picks(t).starts_with("Replace it, Later")
+}
+
+priv fn fetched(mut s: State, typed: str, wrong: str) {
+    hears(mut s, .Some(found("0.2.0")), false)
+    let _ = line_of(mut s)
+    does(mut s, .PickStrip(FIRST, .Renew))
+    s.update.wish = .None
+    if !typed.is_empty() { kind(mut s, FIRST, typed) }
+    s.hear_trip(.Fetched { release: found("0.2.0").0, wrong: wrong.clone() })
+}
+
+test "it starts anew at once only when the user did nothing else since, and nobody waits" {
+    let s = able("/none")
+    fetched(mut s, "", "")
+    assert s.update.stage == .Going && s.quitting is .Some(_)
+    let t = able("/none")
+    fetched(mut t, "x", "")
+    assert t.update.stage == .Ready && t.quitting is .None && line_of(mut t).contains("0.2.0 is ready")
+    does(mut t, .PickStrip(FIRST, .Renew))
+    assert t.update.stage == .Going && t.quitting is .Some(_)
+    let u = able("/none")
+    u.docs[0].visits.push(7)
+    fetched(mut u, "", "")
+    assert u.quitting is .None && u.update.stage == .Ready && line_of(mut u).contains("waits for \"a.ts\"")
+    let v = able("/none")
+    fetched(mut v, "", "The disk is full.")
+    assert v.quitting is .None && v.update.stage == .Quiet && line_of(mut v) == "Not updated. The disk is full. You still have Monacula 0.1.0."
+}
+
+test "unsaved text without a draft stops the update, and so does a swap that fails" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        // A file in the place of the folder for drafts.
+        let (drafts, good) = (t.join("drafts")?, t.join("good")?)
+        put_file(drafts, "x")
+        let (s, x) = (able(t.path()), Store.new())
+        x.start(drafts)
+        kind(mut s, FIRST, "mine ")
+        fetched(mut s, "", "")
+        assert until(mut s, mut x, { s => s.quitting is .None }) && !s.done && !s.swaps()
+        assert line_of(mut s).starts_with("Not updated. The text of \"a.ts\" is not safe on the disk") && text_of(s.docs[0]).starts_with("mine ")
+        s.shut(move x)
+
+        let (s2, x2) = (able(t.path()), Store.new())
+        x2.start(good)
+        kind(mut s2, FIRST, "mine ")
+        fetched(mut s2, "", "")
+        assert until(mut s2, mut x2, { s => s.done }) && !s2.swaps() && !s2.done && s2.quitting is .None
+        assert line_of(mut s2).starts_with("Not updated.") && s2.update.stage == .Quiet
+        kind(mut s2, FIRST, "on ")
+        assert text_of(s2.docs[0]).starts_with("mine on ")
+        s2.shut(move x2)
+    }
+}
+
+test "it looks by itself some seconds after the first picture, and not at all when the setting says so" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, Slots } {
+        for on in [true, false] {
+            let (s, x) = (able("/none"), Store.new())
+            s.settings.updates = on
+            s.stands(1)
+            assert s.update.due == 1 + LOOK_AFTER && !s.follows_trip(mut x, LOOK_AFTER) && x.trip is .None
+            assert s.follows_trip(mut x, LOOK_AFTER + 1) && s.update.due == 0
+            // Nobody answers on port 1.
+            let n: Option<News> = match move std.mem.replace(mut x.trip, .None) { .Some(t) => .Some(t.end(false)), .None => .None }
+            assert n is .Some(.Looked { offer, .. }) && (if on { offer is .Err(_) } else { offer is .Ok(.None) })
+            s.shut(move x)
+        }
+    }
+}
+
+test "a new version on trial: only an end that the user wants says that it runs well, and a file of the user stops the swap" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, MayWrite, Slots } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let s = able(t.path())
+        let h = Home.at(0, "${t.path()}/monacula-linux-x64") ?? Home { app: "", room: "", os: 0 }
+        std.sys.Fs.make_dir_all(h.app)?
+        std.sys.Fs.make_dir_all(h.fresh())?
+        assert h.take_place("0.0.9", "0.1.0") == ""
+        s.hands_on(false)
+        assert h.is_tried("0.1.0")
+        s.hands_on(true)
+        assert h.trial() is .None
+
+        if std.os.target_os() != 0 { return }
+        fetched(mut s, "", "")
+        put_file("${h.app}/mine.txt", "x")
+        assert s.update.stage == .Going && !s.swaps() && is_there("${h.app}/mine.txt") && h.trial() is .None
+        assert line_of(mut s).contains("Your file mine.txt lies in the folder")
+    }
+}

@@ -1,0 +1,167 @@
+/// A new version is on trial until it has told that it runs well. The version of before starts it, waits for its word, and takes its place back when none comes.
+///
+///   app 0.1.0          all texts in drafts, `trial` written, folders swapped, `--after-update` started, end
+///     └ 0.1.0 as watcher     waits for the end of the app, starts 0.2.0 ──> first picture, drafts here: takes `trial` away
+///                            `trial` is gone: done. 0.2.0 has ended or hangs: swaps back, writes `failed`, starts 0.1.0
+///
+/// If the watcher is killed or the power goes, the files in `room` tell the next start what to do.
+namespace monacula.app
+
+/// One process: another one can have the same number later, but not the same `since`. 0: the system does not say.
+@derive(std.Json, Copy, Eq)
+struct Run { pid: u64, since: u64 = 0 }
+
+/// `by`: the app that makes the swap.
+@derive(std.Json)
+struct Trial { from: str, to: str, by: Run }
+
+priv const TRIAL: str = "trial"
+/// The process of the new version, as soon as it is in `main`: the two numbers of `Run`.
+priv const BEGUN: str = "begun"
+/// The version that did not run.
+priv const FAILED: str = "failed"
+
+/// Beside the app others may have a right to write, as in a shared folder. What they have put there is no update of ours.
+fn Home.trial(h: Home) -> Option<Trial> needs { std.sys.Fs, Rights } {
+    if !Rights.owns(h.room) { return .None }
+    let text = std.sys.Fs.read_text(h.file(TRIAL)) catch { _ => return .None }
+    match try std.json.decode<Trial>(text) { .Ok(t) => .Some(t), .Err(_) => .None }
+}
+
+/// Is this the start of a new version that has not told yet that it runs well?
+fn Home.is_tried(h: Home, version: str) -> bool needs { std.sys.Fs, Rights } { h.trial() is .Some(t) && t.to == version }
+
+priv fn Home.begun(h: Home) -> Option<Run> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(h.file(BEGUN)) catch { _ => return .None }
+    let words = text.trim().split(" ")
+    if words.len() != 2 { return .None }
+    let number: Option<u64> = try std.num.parse_u64(words[0])
+    let since: Option<u64> = try std.num.parse_u64(words[1])
+    .Some(Run { pid: number?, since: since? })
+}
+
+fn Run.me() -> Run needs { std.sys.Process, Rights } { let pid = std.sys.Process.pid().to_u64(); Run { pid, since: Rights.began(pid) } }
+fn Run.line(r: Run) -> str { "${r.pid} ${r.since}" }
+priv fn Run.lives(r: Run) -> bool needs { std.sys.Process, Rights } { lives(r.pid) && (r.since == 0 || Rights.began(r.pid) == r.since) }
+priv fn lives(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)) is .Ok(_) }
+
+/// Gives why the swap is not done.
+fn Home.take_place(h: Home, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Rights, Slots } {
+    let _ = try std.sys.Fs.remove(h.file(BEGUN))
+    if (try { std.sys.Fs.write(h.file(TRIAL), std.bytes.of_str(std.json.encode(Trial { from: from.clone(), to: to.clone(), by: Run.me() })))? }) is .Err(e) { return trouble(e) }
+    let wrong = h.swap()
+    if !wrong.is_empty() { let _ = try std.sys.Fs.remove(h.file(TRIAL)) }
+    wrong
+}
+
+/// Starts the watcher. The app ends right after this. Without a watcher the new version still says that it runs well, or its second start puts the old one back.
+fn Home.leave_to_watcher(h: Home) needs { std.sys.Fs, std.sys.Process } {
+    let old = if h.os == 2 { h.other_slot() ?? return } else { h.fresh() }
+    start_alone(program_in(h.os, old), ["--after-update", h.app.clone(), "${std.sys.Process.pid()}"])
+}
+
+fn start_alone(program: str, args: Vec<str>) needs { std.sys.Process } { if (move spawn(program, args)) is .Some(c) { let_go(move c) } }
+
+priv fn spawn(program: str, args: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    match move try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }) { .Ok(child) => .Some(move child), .Err(_) => .None }
+}
+
+priv fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } { if (move std.sys.IoChild.detach(move c)) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
+
+/// On macOS the system starts it, so that it has its own rights and its own place in the Dock. `stays`: the child is there as long as the app.
+priv fn Home.start(h: Home, stays: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Env } {
+    if h.os != 1 { return spawn(program_in(h.os, h.app), []) }
+    let (args, state): (Vec<str>, str) = ([if stays { "-nW" } else { "-n" }], std.sys.Env.var("MONACULA_STATE") ?? "")
+    if !state.is_empty() { args.push("--env"); args.push("MONACULA_STATE=$state") }
+    args.push(h.app.clone())
+    spawn("/usr/bin/open", args)
+}
+
+priv const LOOK: u64 = 50_000_000
+/// So long the new one may take to come to `main`, and to its first picture with all texts.
+priv const TO_BEGIN: u64 = 20_000_000_000
+priv const TO_STAND: u64 = 60_000_000_000
+/// The old app ends its threads in two seconds at most.
+priv const TO_END: u64 = 5_000_000_000
+
+/// What `--after-update APP PID` does.
+fn watch(h: Home, pid: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, Rights, Slots } {
+    let from = std.perf.now_ns()
+    while lives(pid) && std.perf.now_ns() < from + TO_END { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
+    let child: Vec<std.sys.IoChild> = []
+    // A command in a terminal may have been faster.
+    let here = h.begun() is .Some(p) && p.lives()
+    if !here && (move h.start(true)) is .Some(c) { child.push(move c) }
+    from = std.perf.now_ns()
+    // Twice: the one app may take over from another start just now.
+    while !(h.is_decided(mut child, from) && { std.sys.Clock.sleep(std.time.nanos(LOOK)); h.is_decided(mut child, from) }) { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
+    let failed = h.trial() is .Some(_)
+    if failed && h.begun() is .Some(p) && p.lives() { let _ = try std.sys.Process.kill(p.pid, 9) }
+    // One that hangs may not have written its number yet.
+    child.drain_with() { move c => if failed || h.os == 1 { std.sys.IoChild.abort(move c) } else { let_go(move c) } }
+    if failed && h.put_back() && (move h.start(false)) is .Some(c) { let_go(move c) }
+}
+
+/// It runs well, or has ended, or has taken too long. A program that has ended counts as alive until its parent has asked for its end.
+priv fn Home.is_decided(h: Home, mut child: Vec<std.sys.IoChild>, from: u64) -> bool needs { std.sys.Fs, std.sys.Process, Rights } {
+    let gone = child.is_empty() || has_ended(mut child[0])
+    let passed = std.perf.now_ns() - from
+    let ended = match h.begun() { .Some(p) => !p.lives(), .None => gone || passed > TO_BEGIN }
+    ended || passed > TO_STAND || h.trial() is .None
+}
+
+priv fn has_ended(mut c: std.sys.IoChild) -> bool { !((try c.try_wait()) is .Ok(.None)) }
+
+/// The version of before comes back, once. False: somebody else has done it.
+priv fn Home.put_back(h: Home) -> bool needs { std.sys.Fs, Rights, Slots } {
+    let done = try {
+        std.sys.Fs.with_lock(h.file("lock"), .Exclusive) {
+            if h.trial() is .Some(t) && h.back().is_empty() {
+                let _ = try std.sys.Fs.write(h.file(FAILED), std.bytes.of_str(t.to))
+                let _ = try std.sys.Fs.remove(h.file(TRIAL))
+                true
+            } else { false }
+        }?
+    }
+    done is .Ok(true)
+}
+
+/// At each start, before all else: is this a new version whose last start came to nothing? Then the one of before takes over, with these words of the command line, and this one ends.
+fn Home.begins(h: Home, version: str, args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, Rights, Slots } {
+    if !h.is_tried(version) { return true }
+    let me = Run.me()
+    let other: Option<Run> = .None
+    // Two starts at once: the watcher and a command in a terminal.
+    let _ = try std.sys.Fs.with_lock(h.file("lock"), .Exclusive) {
+        other = h.begun()
+        if other is .None { let _ = try std.sys.Fs.write_atomic(h.file(BEGUN), std.bytes.of_str(me.line())) }
+    }
+    let .Some(p) = other else { return true }
+    // On Linux and Windows the door says which of the two stays. On macOS only the system could, and the watcher has gone past it.
+    if p != me && p.lives() { return h.os != 1 }
+    if p != me && h.put_back() { start_alone(program_in(h.os, h.app), args); return false }
+    true
+}
+
+/// It is the one app of this user: the watcher looks at this process from now on.
+fn Home.stays(h: Home) needs { std.sys.Fs, std.sys.Process, Rights } { let _ = try std.sys.Fs.with_lock(h.file("lock"), .Exclusive) { let _ = try std.sys.Fs.write_atomic(h.file(BEGUN), std.bytes.of_str(Run.me().line())) } }
+
+/// It has its first picture and all texts of before.
+fn Home.runs_well(h: Home, version: str) needs { std.sys.Fs, Rights, Slots } {
+    let .Some(t) = h.trial() else { return }
+    if t.to != version { return }
+    if h.os == 2 { let _ = Slots.version(std.bytes.of_str("$version\0")) }
+    let _ = try std.sys.Fs.remove(h.file(TRIAL))
+}
+
+/// Takes away what an update has left. Gives the version that did not run, if that is what happened.
+fn Home.tidy(h: Home, version: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Rights } {
+    if !Rights.owns(h.room) { return "" }
+    // Another app of this folder makes its update just now, or this one is on trial.
+    if h.trial() is .Some(t) && (t.to == version || t.by.lives()) { return "" }
+    let failed = std.sys.Fs.read_text(h.file(FAILED)) catch { _ => "" }
+    h.clear()
+    failed
+}

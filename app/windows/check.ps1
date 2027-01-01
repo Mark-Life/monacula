@@ -82,7 +82,12 @@ function To([string]$title) {
   foreach ($a in Apps) { foreach ($h in [Win]::Of($a.Id)) { if ([Win]::Title($h) -ceq $title) { [void][Win]::SetForegroundWindow($h); $script:window = $h } } }
   Start-Sleep -Milliseconds 600
 }
-function Disk([string]$name) { if (Test-Path "$work\$name") { [IO.File]::ReadAllText("$work\$name") } else { 'no file' } }
+# Somebody may still write to it, or hold it: the app that a command has started keeps the files of that command open.
+function Disk([string]$name) {
+  if (!(Test-Path "$work\$name")) { return 'no file' }
+  $f = [IO.File]::Open("$work\$name", 'Open', 'Read', 'ReadWrite, Delete')
+  try { (New-Object IO.StreamReader $f).ReadToEnd() } finally { $f.Close() }
+}
 function Put([string]$name, [string]$text) { [IO.File]::WriteAllText("$work\$name", $text) }
 function Start-Command([string]$with) { $p = Start-Process $command -ArgumentList $with -PassThru -WindowStyle Hidden; $null = $p.Handle; $p }
 function Ended($p) { if ($p.WaitForExit(15000)) { "ended with $($p.ExitCode)" } else { 'still running' } }
@@ -90,7 +95,8 @@ function Quit { Command 'quit'; Soon { !(Apps) } }
 
 try {
   $file = (Get-Item $program).VersionInfo
-  Want 'name and version in the file' 'Monacula, 0.1.0' "$($file.ProductName), $($file.ProductVersion)"
+  $version = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\..\name.blood"), 'VERSION: str = "(.*?)"').Groups[1].Value
+  Want 'name and version in the file' "Monacula, $version" "$($file.ProductName), $($file.ProductVersion)"
   $bytes = [IO.File]::ReadAllBytes($program); $pe = [BitConverter]::ToInt32($bytes, 60)
   Want 'no console window' 2 ([BitConverter]::ToUInt16($bytes, $pe + 92))
   Want 'an icon' 'True' ([string]([Drawing.Icon]::ExtractAssociatedIcon($program).Width -gt 0))
