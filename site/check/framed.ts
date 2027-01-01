@@ -53,5 +53,10 @@ export async function framed(open: Open, kind: Kind) {
   want('after a tap the page stands', 0, await swipe())
   await wait(1500)
   want('and the finger scrolls the demo', true, was !== await first(phone.h))
+  await finger('touchStart', 40)
+  await wait(700)
+  await finger('touchEnd')
+  await wait(300)
+  want('a long press selects, and the buttons for it are there', 'Copy,All', await phone.h.page.frames()[1]!.evaluate(() => [...document.querySelectorAll('#picked:not([hidden]) button:not([hidden])')].map(b => b.textContent).join()))
   await phone.h.close()
 }

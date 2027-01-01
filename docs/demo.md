@@ -122,7 +122,20 @@ bun web/check.ts .deps/web chromium   # the check, in that browser without a win
 
 It draws on a 2D canvas, so it needs neither WebGPU nor WebGL. Without a canvas or WebAssembly, or when a file is missing, it says so.
 
-A finger scrolls, and a tap places the caret or presses a button. To select with a finger is not there. On a narrow screen the three panes of `#code` lie below each other; in `#changes` the buttons still cover the end of the first line of a change.
+On a narrow screen the three panes of `#code` lie below each other, and `#changes` has its buttons in a bar at the bottom.
+
+![Changes on a phone, and a selection made with a finger](phone.png)
+
+| Finger | |
+|---|---|
+| Move | Scrolls, and runs out after a fast one. A touch stops it |
+| Tap | Places the caret, presses a button |
+| Two taps | Select the word |
+| Hold for half a second | Selects the word; go on without letting go to select more |
+| The blue dot | Moves the end of the selection, letter by letter |
+| Copy, Cut, Paste, All | Come with a selection. A second tap at the caret shows Paste and All. If the browser does not give the clipboard to the page, a message says so |
+
+The keyboard of a phone makes the demo smaller, so that the caret stays in sight. All this was tried with an imitated finger only, never on a real phone.
 
 Without a mouse: Tab writes in the editor. Escape, then Tab, leaves it, with Shift to the bar above. Where nothing can be written, Tab leaves at once.
 
