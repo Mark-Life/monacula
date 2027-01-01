@@ -118,6 +118,8 @@ bun web/check.ts .deps/web chromium   # the check, in that browser without a win
 
 `index.html` says what there is, `demo.html` shows one part: `#code`, `#changes`, `#chat` or `#page`. Each part is a program of its own, and the page loads only the one it shows. The folder works under any address, also in a frame. In the bar you choose a theme and a style for Blood.
 
+![The four parts in Chromium](web.png)
+
 It draws on a 2D canvas, so it needs neither WebGPU nor WebGL. Without a canvas or WebAssembly, or when a file is missing, it says so.
 
 A finger scrolls, and a tap places the caret or presses a button. To select with a finger is not there.
