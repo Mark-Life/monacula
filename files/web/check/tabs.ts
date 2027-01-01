@@ -68,6 +68,19 @@ export async function tabs(kind: Kind, server: ReturnType<typeof serve>, profile
   await b.close()
 }
 
+/** Hidden, and then no word more: as when a phone stops the browser. */
+export async function hidden(kind: Kind, server: ReturnType<typeof serve>, profiles: string) {
+  const b = await launch(kind, `${profiles}/hidden`), t = await tab(b.context, server.url)
+  await t.ready(); await t.add('one'); await t.kept(); await t.add(' two')
+  await t.run(`Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }), ${SEEN}`)
+  // Less than the second after which it would be written anyway.
+  await wait(300)
+  await b.kill()
+  const c = await launch(kind, `${profiles}/hidden`), u = await closed(c.context, server.url)
+  want('hidden and killed at once: the last key is there', 'one two', await u.text())
+  await c.close()
+}
+
 /** What only this one lets us do from outside. */
 async function onlyChromium(context: BrowserContext, url: string, t: Awaited<ReturnType<typeof tab>>) {
   const own = await context.newCDPSession(t.page), text = await t.text()
