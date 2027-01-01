@@ -236,12 +236,12 @@ The same on the M4, on power, two runs each, 15 s. From `top`:
 
 | What | 1 answer, M4 | 1,000 answers, M4 | 1 answer, EPYC | 1,000 answers, EPYC |
 |---|---:|---:|---:|---:|
-| A piece of 4 or 12 bytes: text, colors, all places | 1.45 / 3.12 µs | 1.45 / 3.08 µs | 3.38 / 21.5 µs | 3.58 / 22.4 µs |
-| Describe a frame | 76.0 / 84.4 µs | 76.7 / 85.7 µs | 137 / 264 µs | 143 / 273 µs |
-| Scroll by 60 points | 0.62 / 1.25 µs | 1.70 / 7.91 µs | 1.23 / 4.26 µs | 3.86 / 27.3 µs |
-| Another width: the first frame | 5 µs | 1.0 ms | 28 µs | 1.0 ms |
-| The same: all heights | 12 µs | 3.7 ms | 42 µs | 16.1 ms |
-| Read all answers in | 0.19 ms | 30.9 ms | 0.56 ms | 66.1 ms |
+| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.41 / 2.95 µs | 3.30 / 21.3 µs | 3.01 / 23.9 µs |
+| Describe a frame | 76.3 / 85.8 µs | 76.8 / 85.8 µs | 136 / 306 µs | 134 / 316 µs |
+| Scroll by 60 points | 0.62 / 1.29 µs | 1.70 / 8.04 µs | 1.19 / 4.97 µs | 3.65 / 20.6 µs |
+| Another width: the first frame | 11 µs | 1.0 ms | 26 µs | 1.0 ms |
+| The same: all heights | 20 µs | 3.7 ms | 40 µs | 14.5 ms |
+| Read all answers in | 0.25 ms | 25.6 ms | 0.54 ms | 51.1 ms |
 
 The 1.0 ms is the limit for one turn: the heights of what is not on screen come in the turns after it.
 
@@ -249,8 +249,17 @@ The 1.0 ms is the limit for one turn: the heights of what is not on screen come 
 |---|---:|
 | A finished block of 24 lines, far from the screen | 3,189 |
 | The largest block of the last answer, with its colors | 4,872 |
-| A finished diff of 12 lines, far from the screen | 6,200 |
-| All 1,000 answers, 2,293,825 bytes of text | 19,337,456 |
+| A finished diff of 12 lines, far from the screen | 6,224 |
+| All 1,000 answers, 2,293,825 bytes of text | 19,361,456 |
+
+One block that gets 8,000 pieces of 4 to 6 bytes, in the same runs. A piece costs the same at the end as at the start, medians:
+
+| The block | First 2,000, M4 | Last 2,000, M4 | First 2,000, EPYC | Last 2,000, EPYC |
+|---|---:|---:|---:|---:|
+| TypeScript | 0.95 µs | 1.04 µs | 1.88 µs | 1.96 µs |
+| TypeScript, lines wrap | 1.04 µs | 1.16 µs | 2.11 µs | 2.22 µs |
+| A diff with only added lines | 2.00 µs | 2.04 µs | 3.58 µs | 3.73 µs |
+| The same, lines wrap | 3.12 µs | 3.16 µs | 5.49 µs | 5.57 µs |
 
 ### Notes, and the list for completion
 
@@ -328,25 +337,25 @@ How to run it: [checks.md](checks.md#times-in-a-real-window).
 
 | Each answer, answers at once | Pieces | Median | Slowest 1% | Slowest | Frames | CPU for a frame, median / slowest 1% / slowest | Frames over 16 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 50 tokens a second, 1 | 426 | 32.6 | 41.5 | 43.8 | 426 | 1.5 / 2.3 / 2.6 | 0 |
-| 50 tokens a second, 8 | 3,256 | 26.8 | 38.6 | 39.6 | 1,368 | 1.4 / 2.1 / 3.0 | 0 |
-| 500 tokens a second, 1 | 1,500 | 27.1 | 43.0 | 44.7 | 672 | 1.5 / 2.2 / 2.5 | 0 |
-| 500 tokens a second, 8 | 12,306 | 26.9 | 27.8 | 39.6 | 1,772 | 1.5 / 2.2 / 2.8 | 0 |
+| 50 tokens a second, 1 | 426 | 32.6 | 39.0 | 41.4 | 426 | 1.5 / 2.3 / 2.5 | 0 |
+| 50 tokens a second, 8 | 3,254 | 26.8 | 39.4 | 44.2 | 1,366 | 1.4 / 2.1 / 3.0 | 0 |
+| 500 tokens a second, 1 | 1,500 | 27.1 | 43.6 | 49.4 | 673 | 1.5 / 2.2 / 3.2 | 0 |
+| 500 tokens a second, 8 | 12,308 | 26.9 | 27.9 | 40.4 | 1,775 | 1.5 / 2.3 / 3.0 | 0 |
 
-If a frame took no time at all, the median would be 26.5 to 27.1 ms: a frame is taken at one refresh and seen at the next.
+If a frame took no time at all, the median would be 26.5 to 27.7 ms: a frame is taken at one refresh and seen at the next.
 
-On the EPYC, under Xvfb without a graphics card, until the window system has the frame: median 0.8 to 1.5 ms, slowest 1% 3.4 to 10.9 ms, the slowest of 17,502 pieces 24.6 ms. No frame took the main thread over 16 ms, the slowest 8.7 ms.
+On the EPYC, under Xvfb without a graphics card, until the window system has the frame: median 0.7 to 1.6 ms, slowest 1% 4.1 to 12.1 ms, the slowest of 17,519 pieces 25.7 ms. No frame took the main thread over 16 ms, the slowest 7.2 ms.
 
-Flicker and jumps, from a film with 60 pictures a second, 10 s each, on the EPYC: [how](../DESIGN.md#chat).
+Flicker and jumps, from a film with 60 pictures a second, 10 s each, on the EPYC, by `sh bench/film.sh`. [frames.ts](../bench/frames.ts) compares all but the 90 points at the right and the 44 at the top, and when scrolled up all but the 14 at the right:
 
 | Each answer, answers at once, the reader | Pictures | With something new | Complete text that changed |
 |---|---:|---:|---:|
 | 50 tokens a second, 1, at the end | 600 | 127 | 1 |
-| 500 tokens a second, 1, at the end | 600 | 241 | 3 |
+| 500 tokens a second, 1, at the end | 600 | 242 | 3 |
 | 500 tokens a second, 1, scrolled up | 600 | 0 | 0 |
 | 500 tokens a second, 8, scrolled up | 600 | 0 | 0 |
 
-The 4 are the marks inside of changed lines, once for each diff. There is no film of the M4, and none of 8 answers at the end of the list.
+The 4 are the marks inside of changed lines, once for each diff. There is no film of the M4. With 8 answers at the end of the list each one grows in the middle of the picture, so the film cannot tell a jump from news: there only `chat/still_tests.blood` looks.
 
 ## Start of the app
 
@@ -507,7 +516,7 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 
 | Program | Linux x86-64 | M4 |
 |---|---:|---:|
-| [chat](../examples/chat/README.md): answers with code and diffs | 3,567,080 bytes | 3,559,921 bytes |
+| [chat](../examples/chat/README.md): answers with code and diffs | 3,573,144 bytes | 3,559,937 bytes |
 | [show](../examples/show/README.md) | 3,867,384 | 3,824,833 |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:

@@ -818,14 +818,15 @@ bytes ──> Split: fences ──> Part: text or code ──> Pane ──┐
 
 | Waits | Until |
 |---|---|
-| A line that may become a fence, and the line breaks before it | It is a fence, or is none |
+| A line that may become a fence, also behind the sign of an item, and the line breaks before it | It is a fence, or is none |
+| A line of a diff that begins with `--- ` | The next line, or the one after it, says if it is a name |
 | Bytes of half a letter | The letter is complete |
 | The last word, where lines wrap | A blank, a line break, the next Chinese or Japanese letter, or 64 bytes |
 | The color of a name | The name is complete: `Code.hold` |
 
 Signs such as `:` may change their color in the last line, as only the next word says what they are. Marks inside the changed lines of a diff come once, when the change is complete. All else stays as it is.
 
-**The place is a part and an offset,** not points from the start of the list. So what grows, comes or is measured above the screen cannot move it, and nobody has to correct a sum. While the list follows, it is laid out from its end up. It follows again when the reader scrolls down to the end.
+**The place is a part and an offset,** not points from the start of the list. So what grows, comes or is measured above the screen cannot move it, and nobody has to correct a sum. While the list follows, it is laid out from its end up. It follows again when the reader scrolls down to the end. While the button of the mouse is down it holds its place. "Show all" keeps the rows on screen where they are, and "Show less" the bar when the block begins above the screen, so the reader stays at the block. Another width keeps the line at the top edge, also in a diff.
 
 **Only what is seen costs time.** A frame asks the parts from the top edge on until the screen is full. Heights are kept; after another width the parts on screen come first, the others in steps of 1 ms. Sums over all answers are needed for the thumb only.
 
@@ -834,12 +835,13 @@ Signs such as `:` may change their color in the last line, as only the next word
 - One node takes all events. Else a drag would end at the edge of a block.
 - The selection is two bytes of two parts. A pane hears its piece when it comes on screen. Inside one diff the diff selects by itself, one side; with other parts it is taken as a whole.
 - The copy of all is the source again, but for carriage returns and the indent of a block inside of a list.
-- Fences after CommonMark, also in items of a list. Not in quotes: `> ``` ` stays text.
-- **Patches of models.** `diff.Options.loose`: a patch may begin anywhere, its counts may be wrong, a line without a sign is text that did not change. A patch of git reads the same with and without it, in a test.
+- Fences after CommonMark, also in items of a list and right behind the sign of one: `1. ```sh`. More than CommonMark: the lines and the closing fence of such a block may stand further left, as models write them. Not in quotes: `> ``` ` stays text.
+- The language is the first word behind the fence, else a name of a file there.
+- **Patches of models.** `diff.Options.loose`: a patch may begin anywhere, its counts may be wrong, a line without a sign is text that did not change. What can only be a head ends a part. `--- x` can also be a removed line: it is a name when `+++ y` follows, and if the part still wants lines by its counts, `@@` after that. So a patch with right counts reads the same with and without the option, from `git diff`, `diff -u`, `diff -r` or Subversion, in a test. On 1 Jan 2027 also 158 real patches with 1,792 files, from `git show` with five sets of options and from `diff -ru`.
 - `Review.in_block` is a review as high as its rows, in a list that scrolls. It shows no line numbers, as those of a model can be wrong.
 - `own_text` and `add_own` leave room for a page of rendered Markdown, which is not here.
 
-Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. At the end all is as if it had come in one piece. With each of these broken on purpose it fails: half words, half letters, names colored early, a place counted from the start, the rows of a cut diff. `bench/frames.ts` does the same with the pixels of a real window.
+Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. It looks twice after each piece: at what the next frame shows, and when nothing is left to do. At the end all is as if it had come in one piece. With each of these broken on purpose it fails: half words, half letters, names colored early, colors that come a frame late, a place counted from the start, the rows of a cut diff. Places after "Show all", "Show less" and another width are in `chat_tests`. `bench/frames.ts` does the same with the pixels of a real window.
 
 ## Copy with colors
 
@@ -1119,9 +1121,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 785 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
-| `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 6 places broken on purpose: all fail. It does not see colors that are missing all the time, as nothing changes then: `chat_tests` and `bench/frames.ts` look at colors |
-| `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors taken away on purpose: it tells |
+| `tools/test.sh` | 797 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 7 places broken on purpose: all fail. It does not see colors that are missing all the time, as nothing changes then: `chat_tests` and `bench/frames.ts` look at colors |
+| `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors or a last line taken away on purpose: it tells. It does not see the 90 points at the right and the 44 at the top there, nor 8 answers at the end |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
