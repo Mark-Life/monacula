@@ -298,7 +298,7 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | First page, fonts known | 3.5 / 4.0 | 2.0 / 4.4 | 0.79 / 1.2 |
 | First page, the first time | 13 | 14 | 12 |
 
-"First page" leaves out reading the file and opening a window. It changes most from run to run: with known fonts 1.8 to 3.9 ms, the first time 13 to 22 ms. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them: none took more than 81 ms on the EPYC.
+"First page" leaves out reading the file and opening a window. It changes most from run to run: with known fonts 1.8 to 3.9 ms, the first time 13 to 22 ms. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them. The slowest took 97 to 152 ms on the EPYC, busy with other work, the same as before signs were hidden, and a quarter of it for a quarter of the text.
 
 | A key: text, reading and layout, without the frame | M4 | EPYC |
 |---|---:|---:|
