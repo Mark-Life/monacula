@@ -97,7 +97,7 @@ export async function phone(browser: Awaited<ReturnType<typeof launch>>, url: st
   want('finger: with it in sight they are back', 'first', await h.board())
 
   await to(h, 'page')
-  await finger([[39, 689]], 700); await h.key('a', CTRL)
+  await finger([[39, 663]], 700); await h.key('a', CTRL)
   want('finger: a hold on a checkbox checks it once', true, (await h.copied()).includes('[x] This one'))
   const picture = () => h.run<string>(`document.querySelector('canvas').toDataURL()`)
   await finger(line([200, 600], [205, 480], 6))

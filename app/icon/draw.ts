@@ -1,5 +1,6 @@
 // bun app/icon/draw.ts: draws the icon and writes monacula.icns, monacula.ico and monacula.png beside this file.
-// A monocle on its chain, and in it the caret between two pieces of colored code. Small sizes have fewer parts and thicker lines.
+// The letter M of Monacula: its two legs are fangs. Small sizes have a bigger letter.
+// site/public/favicon.svg has the same letter.
 import { deflateSync } from "node:zlib"
 
 type Rgb = readonly [number, number, number]
@@ -13,33 +14,38 @@ const box = (cx: number, cy: number, w: number, h: number, r: number) => (x: num
   const [dx, dy] = [Math.abs(x - cx) - w / 2 + r, Math.abs(y - cy) - h / 2 + r]
   return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r
 }
-const ring = (cx: number, cy: number, r: number, w: number) => (x: number, y: number) => Math.abs(Math.hypot(x - cx, y - cy) - r) - w / 2
+type Point = readonly [number, number]
 
-const [NIGHT, INK, GLASS, IVORY] = ["343a4b", "12141b", "1d212c", "f4efe2"].map(hex)
-const [ROSE, TEAL, GOLD] = ["ff5f7e", "4fd6be", "ffc777"].map(hex)
+const curve = (a: Point, b: Point, c: Point, d: Point): readonly Point[] =>
+  Array.from({ length: 24 }, (_, i) => {
+    const [t, u] = [i / 24, 1 - i / 24]
+    const at = (k: 0 | 1) => u ** 3 * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t ** 3 * d[k]
+    return [at(0), at(1)]
+  })
+
+const polygon = (points: readonly Point[]) => (x: number, y: number) => {
+  let [near, inside] = [Number.POSITIVE_INFINITY, false]
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const [[ax, ay], [bx, by]] = [points[i], points[j]]
+    const [ex, ey, px, py] = [bx - ax, by - ay, x - ax, y - ay]
+    const t = Math.min(Math.max((px * ex + py * ey) / (ex * ex + ey * ey), 0), 1)
+    near = Math.min(near, Math.hypot(px - ex * t, py - ey * t))
+    if (ay > y !== by > y && x < (ex * py) / ey + ax) inside = !inside
+  }
+  return inside ? -near : near
+}
+
+const [ROSE, WINE, IVORY] = ["ec3455", "a90f32", "f6efe0"].map(hex)
+
+const RIGHT: readonly Point[] = [[50, 45], [67, 21], ...curve([87, 21], [90, 47], [85, 69], [71, 88]), ...curve([71, 88], [66, 76], [64, 63], [64.5, 47]), [64.5, 47], [50, 67]]
+const LETTER: readonly Point[] = [...RIGHT, ...RIGHT.slice(1, -1).reverse().map(([x, y]): Point => [100 - x, y])]
 
 const shapes = (points: number): readonly Shape[] => {
-  const small = points <= 32
-  const [r, w] = small ? [0.27, 0.105] : [0.265, 0.06]
-  const [cx, cy] = [0.47, 0.45]
-  const chain = Array.from({ length: small ? 1 : 4 }, (_, i): Shape => {
-    const at = r + (small ? 0.15 : 0.068 + i * 0.066)
-    const [x, y] = [cx + at * Math.SQRT1_2, cy + at * Math.SQRT1_2]
-    return { far: small ? (px, py) => Math.hypot(px - x, py - y) - 0.075 : ring(x, y, 0.026, 0.02), color: IVORY }
-  })
-  const code: readonly Shape[] = small
-    ? []
-    : [
-        { far: box(cx - 0.115, cy, 0.12, 0.055, 0.0275), color: TEAL },
-        { far: box(cx + 0.125, cy, 0.14, 0.055, 0.0275), color: GOLD },
-      ]
+  const scale = points <= 32 ? 1.02 : 0.94
+  const letter = polygon(LETTER.map(([x, y]) => [0.5 + ((x - 50) * scale) / 100, 0.5 + ((y - 51) * scale) / 100]))
   return [
-    { far: box(0.5, 0.5, 1, 1, 0.2245), color: (y) => mix(NIGHT, INK, y) },
-    { far: (x, y) => Math.hypot(x - cx, y - cy) - r, color: GLASS },
-    ...chain,
-    ...code,
-    { far: box(cx, cy, small ? 0.1 : 0.05, small ? 0.27 : 0.28, 0.025), color: ROSE },
-    { far: ring(cx, cy, r, w), color: IVORY },
+    { far: box(0.5, 0.5, 1, 1, 0.2245), color: (y) => mix(ROSE, WINE, y) },
+    { far: (x, y) => letter(x, y) - scale / 100, color: IVORY },
   ]
 }
 
@@ -51,7 +57,7 @@ const draw = (size: number, points: number, body: number): Buffer => {
   for (let py = 0; py < size; py++)
     for (let px = 0; px < size; px++) {
       const [x, y] = [(px + 0.5 - edge) / scale, (py + 0.5 - edge) / scale]
-      let [color, alpha]: [Rgb, number] = [INK, 0]
+      let [color, alpha]: [Rgb, number] = [WINE, 0]
       for (const s of all) {
         const cover = Math.min(Math.max(0.5 - s.far(x, y) * scale, 0), 1)
         if (cover === 0) continue
