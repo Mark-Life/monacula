@@ -22,7 +22,7 @@ bun build web/page.ts --minify --outfile "$out/page.js"
 cp web/index.html "$out"
 # Browsers take .ts for a film.
 for f in queue.ts answer.md; do cp "$OLDPWD/docs/sample/$f" "$out/$f.txt"; done
-for f in LICENSE NOTICE licenses/Apache-2.0.txt licenses/Blood-MIT.txt; do cp "$OLDPWD/$f" "$out/$(basename "$f")"; done
+for f in LICENSE NOTICE licenses/Apache-2.0.txt licenses/Blood-MIT.txt app/licenses/Blood-THIRD-PARTY-NOTICES.txt app/licenses/UNICODE-LICENSE.txt; do cp "$OLDPWD/$f" "$out/$(basename "$f")"; done
 cp "$OLDPWD/themes/NOTICE.md" "$out/NOTICE-themes.md"
 wc -c "$out/demo.wasm" "$out/page.js"
 echo "with gzip: $(gzip -9 -c "$out/demo.wasm" | wc -c) and $(gzip -9 -c "$out/page.js" | wc -c)"

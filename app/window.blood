@@ -2,7 +2,7 @@
 namespace monacula.app
 
 
-fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door } {
+fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC } {
     // On a Mac the system names files after the start, and the app stays when its last window closes.
     let asked = Files.start() == 1
     if !asked && s.waiting { let _ = s.put(Doc.blank()) }
@@ -14,6 +14,8 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     r.wake_now()
     let code = loop {
         s.place_new(first, r.open_count() > 0)
+        // Linux takes the first title of a window for the name of the app.
+        for i in 0..s.docs.len() { s.docs[i].titled = std.os.target_os() != 0 || r.is_open(s.docs[i].id) }
         // A window has its keys before its first frame, so what is typed at once is not lost.
         if s.docs.any({ d => !d.keyed }) {
             r.sh.clear()
@@ -25,25 +27,28 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
         let board = monacula.host.Board.of(r.window_handle(front))
         let more = pace.next(mut r, front, mut s, { s, mut sh => declare(s, first, mut sh) }, { id, s, mut v => { if !s.measured { Times.mark(FONTS) }; draw(id, s, mut v) } }, { mut s, move m, mut c => on(mut s, move m, mut c) { x => board.ask(x) } })
         if !more { break if s.measured { 0u8 } else { 2 } }
-        if !s.measured && r.open_count() == 0 { std.sys.Stdio.eprintln("$COMMAND: no window can be opened here"); break 2u8 }
+        if !s.measured && r.open_count() == 0 { complain("$COMMAND: no window can be opened here"); break 2u8 }
         if !s.measured {
             let _ = r.with_window(FIRST) { mut sh => s.set_look(monacula.host.with_faces(s.look, sh)) }
             s.judge_font()
             s.measured = true
         } else {
-            if !desk.menu && asked && seen && !own.is_empty() { Door.open(std.bytes.of_str("$own/door\0")) }
+            if !desk.menu && asked && seen && !own.is_empty() { let _ = Door.open(std.bytes.of_str("$own\0")) }
             if asked && seen { desk.show_menu() }
             x.start(if own.is_empty() { "" } else { "$own/drafts" })
         }
         s.take_names()
+        if s.measured { s.take_requests() }
+        s.take_paths()
         if asked { s.take_picks(mut r, mut board) }
         let now = std.perf.now_ns()
         if s.keep(mut x, now) || s.heed(monacula.host.Wants.now()) { r.invalidate_all() }
         std.mem.take(mut s.todo).drain_with() { move t => s.carry(mut r, mut x, move t) }
-        if s.done || (!asked && s.docs.is_empty()) { break 0u8 }
+        if s.done || (!asked && s.docs.is_empty() && s.awaited.is_empty()) { break 0u8 }
         s.give_keys(mut r)
         s.see_frame(r)
-        if asked && desk.menu { desk.dress(s, r); desk.tell(mut s, if r.is_open(s.front) { r.window_handle(s.front) } else { 0 }) }
+        if !asked || desk.menu { desk.dress(s, r) }
+        if desk.menu { desk.tell(s, if r.is_open(s.front) { r.window_handle(s.front) } else { 0 }) }
         let _ = r.with_window(s.front) { mut sh => s.tell(mut sh) }
         pace.due = s.due(x, std.perf.now_ns())
     }
@@ -58,7 +63,7 @@ priv fn declare(s: State, first: Frame, mut sh: ui.app.Shell<u64, Msg>) {
     if s.waiting { sh.window_with(FIRST, NAME, spec(s, first, false)) }
     for d in s.docs {
         // On macOS a dot in the red button says that something is not saved.
-        sh.window_with(d.id, if std.os.target_os() == 1 { d.title() } else { d.marked() }, spec(s, d.born, true))
+        sh.window_with(d.id, if !d.titled { NAME } else if std.os.target_os() == 1 { d.title() } else { d.marked() }, spec(s, d.born, true))
         let id = d.id
         sh.on_change() { w => .Size(id, w) }
         sh.on_close(.Act(id, .Close))
@@ -87,16 +92,21 @@ priv fn State.take_names(mut s: State) needs { Files, Times } {
 }
 
 /// Work that needs the window or the system.
-priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, monacula.host.User, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels, Menus, Dress } {
+priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, move t: Todo) needs { ui.WindowHost, monacula.host.User, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, Rights, Panels, Menus, Dress, Build, OpenWithC, std.sys.Env } {
     let now = std.perf.now_ns()
     match move t {
         .Fonts => s.wear_fonts(mut r)
         .Install => s.asks.push(.Install { bundle: bundle(), home: s.home.clone() })
         .Site => Menus.site(std.bytes.of_str(SITE))
+        .OpenWith(on) => s.tell_user(notice(open_with(on, starter(), data_folder()).1))
+        .About => s.tell_user(notice("${full_name()}, a text editor. $SITE"))
         .Save { id, path, over } => { s.start_save(x, id, path, over, now); r.invalidate(id) }
-        .Front(id) => if r.is_open(id) { let _ = ui.WindowHost.set_visible(r.window_handle(id), 1) }
-        .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id); r.invalidate(id) }
-        .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id); r.invalidate(id) }
+        .Front(id) => if r.is_open(id) {
+            let _ = ui.WindowHost.set_visible(r.window_handle(id), 1)
+            if s.place(id) is .Some(i) { Dress.front(r.window_handle(id), std.bytes.of_str(s.docs[i].marked())) }
+        }
+        .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id, r.window_handle(id)); r.invalidate(id) }
+        .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id, r.window_handle(id)); r.invalidate(id) }
     }
 }
 
@@ -128,19 +138,41 @@ priv fn State.folder(s: State, id: u64) -> str {
 priv const PATHS_ROOM: u64 = 1_048_576
 
 /// The panel of the system. Where there is none, a box with a field.
-priv fn State.pick_open(mut s: State, id: u64) needs { Panels } {
+priv fn State.pick_open(mut s: State, id: u64, host: u64) needs { Panels } {
     let b = Vec.filled<u8>(PATHS_ROOM, 0)
-    let n = Panels.open(std.bytes.of_str(s.folder(id)), mut b.items.slice_mut(0, PATHS_ROOM))
-    if n == 0 { s.ask_for_path(id, false); return }
-    for p in std.text.split(std.text.from_utf8_lossy(b.view_of()[0..n - 1]), "\0") { if !p.is_empty() { s.ask_open(p) } }
+    let n = Panels.open(host, std.bytes.of_str(s.folder(id)), mut b.items.slice_mut(0, PATHS_ROOM))
+    s.picked(id, false, n, b)
 }
 
-priv fn State.pick_save(mut s: State, id: u64) needs { Panels } {
+priv fn State.pick_save(mut s: State, id: u64, host: u64) needs { Panels } {
     let .Some(i) = s.place(id) else { return }
     let name = if s.docs[i].path.is_empty() { "Untitled.txt" } else { s.docs[i].title() }
     let b = Vec.filled<u8>(PATHS_ROOM, 0)
-    let n = Panels.save(std.bytes.of_str(s.folder(id)), std.bytes.of_str(name), mut b.items.slice_mut(0, PATHS_ROOM))
-    if n == 0 { s.ask_for_path(id, true); return }
+    let n = Panels.save(host, std.bytes.of_str(s.folder(id)), std.bytes.of_str(name), mut b.items.slice_mut(0, PATHS_ROOM))
+    s.picked(id, true, n, b)
+}
+
+/// The answer of a dialog that did not hold up the windows.
+priv fn State.take_paths(mut s: State) needs { Panels } {
+    let .Some((id, saves)) = s.asking else { return }
+    let b = Vec.filled<u8>(PATHS_ROOM, 0)
+    let n = Panels.next(mut b.items.slice_mut(0, PATHS_ROOM))
+    if n == 0 { return }
+    s.asking = .None
+    s.picked(id, saves, if n == ON_ITS_WAY { 0 } else { n }, b)
+}
+
+/// `n` as `Panels` gives it.
+fn State.picked(mut s: State, id: u64, saves: bool, n: u64, b: Vec<u8>) {
+    if n == ON_ITS_WAY {
+        // The dialog of before is gone. Its window may have wanted to close behind it.
+        if s.asking is .Some((old, _)) && (old != id || !saves) && s.place(old) is .Some(i) { s.docs[i].closing = false }
+        s.asking = .Some((id, saves))
+        return
+    }
+    if n == 0 { s.ask_for_path(id, saves); return }
+    if !saves { for p in std.text.split(std.text.from_utf8_lossy(b.view_of()[0..n - 1]), "\0") { if !p.is_empty() { s.ask_open(p) } }; return }
+    let .Some(i) = s.place(id) else { return }
     if n < 3 { s.docs[i].closing = false; return }
     // The panel has asked already whether it may replace a file.
     s.save_as(i, std.text.from_utf8_lossy(b.view_of()[0..n - 2]), true)

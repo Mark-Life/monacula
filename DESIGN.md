@@ -64,7 +64,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
-| `app` | `monacula.app` | all, `ui`, own C code for files from the system | being used by another package |
+| `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
 | `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
@@ -959,7 +959,7 @@ keys, mouse ──> on (state.blood, acts.blood) ──> Todo, Ask ──> the l
                  no window, no file, no wait                     │
                                                                  ├─ Disk: one thread for each file that is read or looked at
                                                                  ├─ Hunt: one thread that lists the files for quick open
-                                                                 ├─ Desk: menu bar, dot, icon, door for the terminal (macOS)
+                                                                 ├─ Desk: door for other starts, dropped files; menu bar, dot, icon (macOS)
 Doc <── State.keep (keep.blood) <── Answer, News <───────────────┴─ files.Keeper: threads for drafts, saves, and what is left from before
 ```
 
@@ -980,14 +980,16 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **One table of commands** (`commands.blood`) makes the menus of macOS and the list under Command, Shift and P (Ctrl elsewhere). `State.can` says what works now: the menu shows the rest in grey, the list leaves it out. On macOS a command on a text works only while its window is before the user: with the last window in the Dock, or with "About" in front, it is grey, and Close closes the panel.
 - **The menu bar** (`native/menu.m`) is our own. A key goes to the view with the focus first, and to the menu only if that one does not want it. `ui` 0.0.28 reads all waiting events before the app sees a menu command, so keys pressed after the command are held back until it is done. Else letters typed right after Command and N would land in the old text.
 - **The menu, the icon in the title and the drop of files** come after the first picture with text: before it they cost 9 to 12 ms.
-- **The door.** The command `monacula` (`mac/monacula.c`) starts the app if it does not run, then hands over paths through a socket in the folder of the drafts, open only to its user. With `--wait` the connection stays until the last of its windows is closed. It fails if the app goes before, or if a text was not read: so `git commit` stops. On Linux and Windows, where each start is a program of its own, `--wait` ends with 1 in the same cases (`State.left_open`). A text from a pipe is an edit from the start, so it is in a draft.
+- **One app for each user** (`door.blood`, `native/door.c`, `native/line.h`). The first start opens a door: a socket in the folder of the drafts with a lock beside it, on Windows a named pipe that only its user may use. A later start hands its paths over and ends, also ten at once. If the first one just ends, the next one takes its place. The folder of the drafts is the name of the app: with another `MONACULA_STATE` there is a second one. The app takes a request before it answers, so a path is not lost. Where the folder cannot be used there is no door: the command then says so and runs the app itself, without one.
+- **The command `monacula`** (`terminal/`) is a tiny C program that speaks through the same door, and starts the app if there is none. With `--wait` the connection stays until the last of its windows is closed. It fails if the app goes before, or if a text was not read: so `git commit` stops. A text from a pipe is an edit from the start, so it is in a draft. On Linux it also says in plain words what the computer lacks: AVX2, a library, a Vulkan driver. For that it needs nothing but the C library. On Windows it is a second file, because a program without a black window has no words for a terminal.
 - **Quick open** (`hunt.blood`) walks the folder on its own thread, 200,000 files at most, and answers each letter there. The home folder and all above it are read only one level deep. It leaves out what `.gitignore` names. A name that fits goes before a folder that fits as well, and a recent file wins only by its name.
 - **Settings and memory** (`settings.blood`, `own.blood`) are two files. The user writes the settings; a menu command changes one value in them and leaves the rest as it is. The app writes the memory: 50 recent files, size and place of the window. A new file is made only if there is none: one that cannot be read, or a link that leads nowhere, stays, and the user is told. Reads and changes of the settings go one after the other, so the last choice counts. They are read again after each save, as a link can lead to them under any name.
 - **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
-- **The panels for a path** are own code (`native/panels.*`): `ui.desktop` 0.0.28 cannot be linked on Windows. Linux has a box with a field. While a panel is open the loop stands still, so the drafts go out first.
+- **The panels for a path** are own code (`native/panels.*`, `native/portal.c`): `ui.desktop` 0.0.28 cannot be linked on Windows. On macOS and Windows the loop stands still while one is open, so the drafts go out first. On Linux the portal of the desktop shows it, asked through `libdbus` on a thread of its own, and the loop goes on. There is one at a time: a new one takes the place of the last, and the window of that one stays open. Without `libdbus` or a portal there is a box with a field.
+- **Open With** on Windows (`native/open_with.c`) and Linux changes only by a command of the user, adds a name and never a default.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
 - **Waiting.** `ui.app.Runner` 0.0.28 looks for events each 16 ms when there is not just one window. `host.Pace` waits before it does, until the system has an event or the app wants a turn (`Pace.due`): `poll` on the sockets of the windows on Linux, `nextEventMatchingMask` without taking the event on macOS, `MsgWaitForMultipleObjectsEx` on Windows. On Linux `ui` repeats a held key only while it looks, so there the long wait starts one second after the last event.
-- **Limit:** on Linux a file that is open already comes to the front, but `ui` 0.0.28 cannot give its window the keys: click it.
+- **Limit:** under Wayland a file that is open already stays where it is: `ui` 0.0.28 cannot raise its window. Under X11 the app asks the window manager itself. `ui` does not name its windows of X11, so `dress_front` gives the window a title of its own for a moment and looks for that. Files cannot be dropped on a window on Linux.
 - **Limit:** on Linux Ctrl and Q closes one window. `ui` 0.0.28 takes the key for itself and tells the app the same as for the close button.
 
 ## Tests

@@ -19,6 +19,8 @@ sh tools/random.sh .deps/random && .deps/random 60    # random work in all langu
 
 ![Four of the examples in windows under Linux](examples.png)
 
+[app.yml](../.github/workflows/app.yml) makes the downloads of the app and uses each of them in a window: [its checks](../app/README.md#build-it).
+
 `sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
 
 The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
