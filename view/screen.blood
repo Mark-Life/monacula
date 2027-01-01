@@ -93,9 +93,9 @@ fn Pane.row_end(mut p: Pane, c: monacula.code.Code, look: Look, at: u64) -> u64 
     let t = c.text()
     p.count_at(t, look, at)
     let s = p.spot(t, look, at)
-    let x = p.piece(t, s.row, look)
-    let l = t.line(s.row.line)
-    let end = within(t, l, x, l.to, false)
+    let (x, l, rows) = (p.piece(t, s.row, look), t.line(s.row.line), p.rows.laid(s.row.line))
+    // A page can have a place inside of what is one cell here.
+    let end = if s.row.k + 1 < rows.len { let z = rows[s.row.k].stops.view_of(); p.in_text(t, s.row.line, z[std.num.max(z.len, 2) - 2].at) } else { within(t, l, x, l.to, false) }
     if at == end { l.to } else { end }
 }
 
@@ -130,7 +130,7 @@ fn Pane.cut_for(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) {
         p.rows.runs.guess = look.high()
         p.rows.restart(t)
     } else if p.rows.runs.guess != look.high() { p.rows.stretch(look.high()) }
-    p.back_to(t, look, a)
+    p.back_to(c, look, a)
 }
 
 /// What is at the top edge.
@@ -152,12 +152,13 @@ fn Pane.hold_for(p: Pane, t: monacula.text.Text, was: Look, now: Look) -> Anchor
 }
 
 /// Scrolls so that it is there again.
-fn Pane.back_to(mut p: Pane, t: monacula.text.Text, look: Look, a: Anchor) {
+fn Pane.back_to(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) {
+    let t = c.text()
     let line = p.rows.shown_for(t, look, t.line_of(a.at))
     p.rule(t, line, look)
     p.survey(t, look, line, line + 1)
     p.put_back(t, look, line, a)
-    if p.rows.page.on { p.rows.page.hold = .Some(a); return }
+    if p.rows.page.on { p.keep(c, look, a); return }
     p.around_line(t, look, line, 0)
     p.kept = .Some(Anchor { top: p.top, ..a })
 }
@@ -247,7 +248,7 @@ pub fn Pane.unfold_line(mut p: Pane, c: monacula.code.Code, look: Look, line: u6
     if p.rows.of_line(t, look, line) > 0 { return }
     let a = p.hold(t, look)
     p.rows.open_all() { f => f.line < line && f.last >= line }
-    p.back_to(t, look, a)
+    p.back_to(c, look, a)
 }
 
 /// Scrolls until the caret can be seen, and opens the folds around it.

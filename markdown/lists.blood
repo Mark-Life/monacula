@@ -4,63 +4,103 @@ namespace monacula.markdown
 /// What the keys do there, or none if they do what they do everywhere. For one caret without a selection.
 fn Page.in_list(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
     let act = match x { .Key { key, mods } => { let (act, extend) = pane.act(key, mods); if extend { monacula.view.Act.Nothing } else { act } }, .Do { act, extend: false } => act, _ => return .None }
-    if !(act is .Enter | .Indent | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes() { return .None }
-    let .Some((at, bytes)) = p.list_edit(c, pane.caret(), act) else { return .None }
+    if !(act is .Enter | .Indent | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes().is_some() { return .None }
+    let .Some((at, bytes)) = p.list_edit(c.text(), pane.caret(), act) else { return .None }
     let out = e.settle(mut c, mut pane, look, x, now)
+    // An item that has no place to go to.
+    if at.from == at.to && bytes.is_empty() { return .Some(move out) }
     let more = if act is .Enter { e.put(mut c, mut pane, look, at, bytes) } else { e.replace(mut c, mut pane, look, [monacula.text.Cut { at, from: 0, to: bytes.len() }], move bytes) }
     for y in more.changes { out.changes.push(y) }
     pane.reveal(c, look)
     .Some(move out)
 }
 
-priv fn one(from: u64, to: u64, text: [u8]) -> Option<(monacula.text.Range, Vec<u8>)> { .Some((monacula.text.Range { from, to }, text.to_vec())) }
-
-priv fn Page.list_edit(mut p: Page, c: monacula.code.Code, caret: u64, act: monacula.view.Act) -> Option<(monacula.text.Range, Vec<u8>)> {
-    let t = c.text()
+priv fn Page.list_edit(mut p: Page, t: monacula.text.Text, caret: u64, act: monacula.view.Act) -> Option<(monacula.text.Range, Vec<u8>)> {
     let n = t.line_of(caret)
-    let (l, b) = (t.line(n), Vec.new<u8>())
+    let l = t.line(n)
     if l.to - l.from > WIDE { return .None }
-    t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+    let b = bytes_of(t, n)
     p.book.shape(t, n, b, false, mut p.shape)
-    let (kind, boxes) = (p.shape.line.kind, p.shape.boxes.view_of())
-    if boxes.len == 0 || kind.in_cells() && kind != .Table { return .None }
-    let last = boxes[boxes.len - 1]
-    let at = caret - l.from
+    let (kind, boxes, task) = (p.shape.line.kind, p.shape.boxes.clone(), p.shape.line.task)
+    if boxes.is_empty() || kind.in_cells() && kind != .Table { return .None }
+    let last = boxes[boxes.len() - 1]
     if act != .Enter {
-        // The line of the sign, one step: to the text of the item above, or back to the sign of the one around.
         if last.quote || last.mark.from == last.mark.to { return .None }
-        let from = last.from
-        let outer = boxes.len > 1 && !boxes[boxes.len - 2].quote
-        if act == .Indent { let blanks = Vec.filled<u8>(last.columns - (last.mark.from - from), ' '); return one(l.from + from, l.from + from, blanks) }
-        let step = if outer { boxes[boxes.len - 2].columns } else { 0 }
-        let back = std.num.min(std.num.max(step, last.mark.from - from), last.mark.from)
-        return if back == 0 { .None } else { one(l.from + last.mark.from - back, l.from + last.mark.from, []) }
+        let (from, to, out) = p.book.item_moved(t, n, b, boxes, act == .Indent)
+        return .Some((monacula.text.Range { from: l.from + from, to: l.from + to }, out))
     }
-    if at < last.to { return .None }
-    let text_ends = b.len()
-    while text_ends > last.to && is_blank(b[text_ends - 1]) { text_ends -= 1 }
-    let task = p.shape.line.task
+    // A caret between the two bytes of a line break stands at the end of the line.
+    let at = std.num.min(caret, l.to) - l.from
+    let first = if task.from < task.to { task.to } else { last.to }
+    let end = blanks_before(b, last.to, b.len())
     // An item or a quote without text: Enter takes its sign away.
-    if text_ends <= (if task.from < task.to { task.to } else { last.to }) { return if last.mark.from < last.mark.to { one(l.from + last.from, l.to, []) } else { .None } }
-    let out: Vec<u8> = b"\n".to_vec()
-    if l.next > l.to + 1 { out = b"\r\n".to_vec() }
-    for i in 0..boxes.len {
+    if end <= first && at >= last.to { return if last.mark.from < last.mark.to { .Some((monacula.text.Range { from: l.from + last.from, to: l.to }, [])) } else { .None } }
+    if at < first { return .None }
+    let out = std.bytes.of_str(monacula.editor.line_break(t) ?? "\n")
+    for i in 0..boxes.len() {
         let q = boxes[i]
         if q.mark.from == q.mark.to { out.push_bytes(b.view_of()[q.from..q.to]); continue }
-        if q.quote || i + 1 == boxes.len { next_sign(b.view_of()[q.from..q.to], q, mut out) } else { for _ in q.from..q.to { out.push(' ') } }
+        if q.quote || i + 1 == boxes.len() { next_sign(b.view_of()[q.from..q.to], q, mut out) } else { for _ in q.from..q.to { out.push(' ') } }
     }
     if task.from < task.to { out.push_bytes(b"[ ] ") }
-    let from = at
-    while from > last.to && is_blank(b[from - 1]) { from -= 1 }
-    one(l.from + from, caret, out)
+    .Some((monacula.text.Range { from: l.from + blanks_before(b, last.to, at), to: l.from + at }, out))
 }
+
+/// The start of the blanks that end at `to`.
+priv fn blanks_before(b: [u8], from: u64, to: u64) -> u64 { let i = to; while i > from && is_blank(b[i - 1]) { i -= 1 }; i }
 
 /// The same sign, or the next number.
 priv fn next_sign(b: [u8], q: Box, mut out: Vec<u8>) {
     let (from, to) = (q.mark.from - q.from, q.mark.to - q.from)
-    let n: u64 = 0
-    for c in b[from..to] { if std.text.is_ascii_digit(c) { n = n * 10 + (c - '0').to_u64() } }
     out.push_bytes(b[0..from])
-    if std.text.is_ascii_digit(b[from]) { out.push_str("${n + 1}"); out.push(b[to - 1]) } else { out.push_bytes(b[from..to]) }
+    if number_of(b[from..to]) is .Some(n) { out.push_str("${n + 1}"); out.push(b[to - 1]) } else { out.push_bytes(b[from..to]) }
     if to == b.len && !q.quote { out.push(' ') } else { out.push_bytes(b[to..b.len]) }
+}
+
+priv fn number_of(sign: [u8]) -> Option<u64> {
+    if !std.text.is_ascii_digit(sign[0]) { return .None }
+    let n: u64 = 0
+    for c in sign[0..sign.len - 1] { n = n * 10 + (c - '0').to_u64() }
+    .Some(n)
+}
+
+/// The item of line `n` one step further in, to the text of the item above it, or out, to the sign of the one around it: the bytes of the line that go, and those that come.
+/// Nothing for both if there is no such item.
+priv fn Book.item_moved(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], boxes: [Box], inside: bool) -> (u64, u64, Vec<u8>) {
+    let (k, above) = (boxes.len - 1, b.state(n))
+    let sign = boxes[k].mark
+    // The items around it that started in other lines.
+    let first = k
+    while first > 0 && !boxes[first - 1].quote { first -= 1 }
+    for q in boxes[first..k] { if q.mark.from < q.mark.to { return (0, 0, []) } }
+    let depth = if inside { k + 1 } else { k.saturating_sub(1) }
+    if inside && (depth >= DEEP || above.box(k) is 0 | QUOTE) { return (0, 0, []) }
+    // The code of a fence in the item above goes on.
+    if inside && above.depth() == depth && above.leaf() is FENCE | HTML { return (0, 0, []) }
+    let wide = if inside { above.box(k) } else { 0 }
+    for q in boxes[first..std.num.min(k, std.num.max(depth, first))] { wide += q.columns }
+    let from = if first > 0 { boxes[first - 1].to } else { 0 }
+    // The sign of a quote takes the first blank behind it.
+    if from > 0 && line[from - 1] == '>' { wide += 1 }
+    let out = Vec.filled<u8>(wide, ' ')
+    if number_of(line[sign.from..sign.to]) is .None || !inside && first == k { return (from, sign.from, move out) }
+    // Its number goes on from that of the item before it there.
+    let number = if b.number_above(t, n, depth) is .Some(x) { x + 1 } else if inside { 1 } else { return (from, sign.from, move out) }
+    out.push_str("$number")
+    (from, sign.to - 1, move out)
+}
+
+/// So many lines are looked at for a number.
+priv const LOOK_UP: u64 = 1000
+
+/// The number of the last item that has `depth` quotes and items around it, if line `n` can go on with its list.
+priv fn Book.number_above(mut b: Book, t: monacula.text.Text, n: u64, depth: u64) -> Option<u64> {
+    let (boxes, m): (Vec<Box>, u64) = ([], n)
+    while m > n.saturating_sub(LOOK_UP) && b.state(m).box(depth) > QUOTE {
+        m -= 1
+        let text = bytes_of(t, m)
+        let _ = read(b.state(m), text, [], mut boxes)
+        if depth < boxes.len() && boxes[depth].mark.from < boxes[depth].mark.to { return number_of(text.view_of()[boxes[depth].mark.from..boxes[depth].mark.to]) }
+    }
+    .None
 }

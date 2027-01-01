@@ -41,6 +41,22 @@ test "headings, quotes, items, code and tables" {
     assert shown("| a | b |\n|---|:-:|\n| c |") == "Table: a  b  | Table: | Table: c "
 }
 
+test "properties at the top of a file are no headings" {
+    assert shown("---\ntitle: x\n\nb:\n- # a\n---\n# c") == "Fence: | Code:title: x | Code: | Code:b: | Code:- # a | Fence: | Head1:c"
+    assert shown("---\ntitle: x\ntext") == "Rule: | Text:title: x | Text:text"
+    assert shown("---\n\ntitle: x\n---") == "Rule: | Blank: | Text2:title: x | Under2:"
+}
+
+test "a sign without text below a paragraph" {
+    assert shown("a\n-") == "Text:a | .Blank:" && shown("a\n--") == "Text2:a | Under2:"
+    assert shown("a\n*") == "Text:a | Text:*" && shown("- a\n  *\n  1.") == ".Text: a | ..Blank:   | ..Blank:  "
+}
+
+test "what stands below the address of a link" {
+    assert shown("[a]: /x\n    b") == "Define:[a]: /x | Text:    b" && shown("[a]: /x\n2. b") == "Define:[a]: /x | Text:2. b"
+    assert shown("[a]: /x\n[b]: /x\n- c") == "Define:[a]: /x | Define:[b]: /x | .Text: c" && shown("[a]: /x\n\n    b") == "Define:[a]: /x | Blank: | Indented:    b"
+}
+
 test "any bytes are read without a trap" {
     for s in ["", "\r\n\r\n", "\t\t- \t>", "`````", "[[[[[[]]](((", "***_**_*", "<!--", "<a href='", "1)", "|", "\\", ">>>>>>>>>>>>"] { let _ = shown(s); let _ = shown("- $s\n$s") }
 }
@@ -60,4 +76,28 @@ test "only lines up to the same state are read after an edit" {
     b.heard(t, [x])
     let r = b.work(t, 100_000) { _, _, _, _ => () }
     assert r.to == t.lines()
+}
+
+test "properties start with their last line, and the lines below follow" {
+    let t = monacula.text.Text.of(b"---\na: b\n\n# c\n")
+    let b = Book.of(t)
+    let _ = b.work(t, 100_000) { _, _, _, _ => () }
+    let size = t.len()
+    for (from, to, new, leaf) in [(size, size, "---", FENCE), (size, size + 3, "", NONE)] {
+        b.heard(t, [t.edit(monacula.text.Range { from, to }, std.bytes.of_str(new)).change])
+        while b.unread().is_some() { let _ = b.work(t, 100_000) { _, _, _, _ => () } }
+        assert b.state(3).leaf() == leaf
+    }
+}
+
+test "a new address changes nothing else, another name does" {
+    let t = monacula.text.Text.of(b"[a]: /x\n[b]: /x\n")
+    let b = Book.of(t)
+    let _ = b.work(t, 100_000) { _, _, _, _ => () }
+    let was = b.round
+    for (at, more) in [(7u64, 0u64), (1, 1)] {
+        b.heard(t, [t.edit(monacula.text.Range { from: at, to: at }, b"z").change])
+        let _ = b.work(t, 100_000) { _, _, _, _ => () }
+        assert b.round == was + more
+    }
 }

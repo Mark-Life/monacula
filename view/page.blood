@@ -27,6 +27,8 @@ struct Page {
     width: f32 = 0.0
     /// What stands at the top edge as soon as the lines there are laid out.
     hold: Option<Anchor> = .None
+    /// The caret was on screen when `hold` came. While lines get their heights it can come and go.
+    seen: bool = false
     /// The caret has to be shown then. True: with a third of the screen above it.
     later: Option<bool> = .None
 }
@@ -47,7 +49,21 @@ pub fn Pane.stops(p: Pane, x: Shown) -> [Stop] from { p } {
 priv fn Page.slot(p: Page, line: u64) -> u64 { std.slice.partition_point(p.lines.view_of()) { x => x.line < line } }
 
 /// What stands at the top edge stays there while lines get their heights: a guess of them could say that the text ends before.
-fn Pane.pin(mut p: Pane, t: monacula.text.Text, look: Look) { if p.rows.page.on { p.rows.page.hold = .Some(p.hold(t, look)) } }
+fn Pane.pin(mut p: Pane, c: monacula.code.Code, look: Look) {
+    if !p.rows.page.on { return }
+    let a = p.hold(c.text(), look)
+    p.settle(c, look)
+    p.keep(c, look, a)
+}
+
+fn Pane.keep(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) { p.rows.page.seen = p.sees_caret(c, look); p.rows.page.hold = .Some(a) }
+
+priv fn Pane.sees_caret(p: Pane, c: monacula.code.Code, look: Look) -> bool {
+    if p.rows.page.hold.is_some() { return p.rows.page.seen }
+    let row = p.caret_at(c, look).row
+    let y = p.y_of(look, row)
+    y >= 0.0 && y + row.high.to_f64() <= p.size.h.to_f64()
+}
 
 /// The rows of a line, or none if it is not laid out. One that comes out of a fold has lost its height and is laid out again.
 fn Rows.laid(r: Rows, line: u64) -> [Laid] from { r } {
@@ -166,9 +182,7 @@ pub fn Pane.asks(mut p: Pane, c: monacula.code.Code, look: Look) -> Vec<Ask> {
 /// Forgets how lines are laid out, where a change of others has changed them: as all lines below the start of a block of code.
 /// A caret on screen stays there.
 pub fn Pane.lay_again(mut p: Pane, c: monacula.code.Code, look: Look, lines: monacula.text.Range) {
-    let row = p.caret_at(c, look).row
-    let y = p.y_of(look, row)
-    if y >= 0.0 && y + row.high.to_f64() <= p.size.h.to_f64() { p.rows.page.later = .Some(p.rows.page.later ?? false) }
+    if p.sees_caret(c, look) { p.rows.page.later = .Some(p.rows.page.later ?? false) }
     p.rows.page.lines.retain() { x => x.line < lines.from || x.line >= lines.to }
 }
 

@@ -37,46 +37,6 @@ test "a line of signs below a paragraph makes all of it a heading, and no longer
     }
 }
 
-/// Types into the line with the caret at its end.
-fn typed(s: str, act: monacula.view.Act) -> str needs { Letters } {
-    let d = desk(s)
-    let end = d.c.text().len()
-    d.pane.go(end, end)
-    d.act(act)
-    let now = d.text()
-    assert d.pane.caret() == d.c.text().len()
-    d.act(.Undo)
-    assert d.text() == s
-    assert d.pane.caret() == end
-    now
-}
-
-test "Enter goes on with a list, and ends it in an empty item" {
-    provide { Letters.Fake } {
-        assert typed("- a", .Enter) == "- a\n- "
-        assert typed("- a \\*", .Enter) == "- a \\*\n- "
-        assert typed("9. a", .Enter) == "9. a\n10. "
-        assert typed("- [x] a", .Enter) == "- [x] a\n- [ ] "
-        assert typed("> a", .Enter) == "> a\n> "
-        assert typed("- x\n  1) a", .Enter) == "- x\n  1) a\n  2) "
-        assert typed("> - a", .Enter) == "> - a\n> - "
-        assert typed("- a\n- ", .Enter) == "- a\n"
-        assert typed("- [ ] ", .Enter) == ""
-        assert typed("> - a\n> - ", .Enter) == "> - a\n> "
-        assert typed("# a", .Enter) == "# a\n"
-        assert typed("~~~\n- a", .Enter) == "~~~\n- a\n"
-    }
-}
-
-test "Tab puts an item into the one above, and back" {
-    provide { Letters.Fake } {
-        assert typed("- a\n- b", .Indent) == "- a\n  - b"
-        assert typed("1. a\n2. b", .Indent) == "1. a\n   2. b"
-        assert typed("- a\n  - b", .OutdentLines) == "- a\n- b"
-        assert typed("> - a\n> - b", .Indent) == "> - a\n>   - b"
-    }
-}
-
 test "each row ends where the next word does not fit, and its letters stand from left to right" {
     provide { Letters.Fake } {
         let words = Words.new(Type {}, 0)
@@ -131,5 +91,17 @@ test "the store of widths has a limit" {
         let w = Words.new(Type {}, 0)
         for i in 0..300_000u64 { let s = "w$i"; let _ = w.width(std.bytes.of_str(s), 0); if i % 4 == 0 { let _ = w.letters(std.bytes.of_str(s), 0) } }
         assert w.memory() < 16_000_000
+    }
+}
+
+test "End goes to the last place of a row, also inside of what is one letter in code" {
+    provide { Letters.Fake } {
+        // The blank and the sign behind it are one letter. So large that one fits in a row.
+        let d = desk("> \u{fe0f}ab")
+        d.page.set_type(Type { size_pt: 90.0 }, 0)
+        d.look = d.page.look(100.0)
+        let _ = d.does(.Size(ui.Size { w: 100.0, h: 900.0 }))
+        d.act(.LineEnd)
+        assert d.pane.shown(d.c, d.look)[0].slot.to == 5 && d.pane.caret() == 2
     }
 }

@@ -1,5 +1,5 @@
 /// The styles and marks inside of a paragraph, by the rules of CommonMark: one pass from left to right, then the signs for bold and italic pair up.
-/// Its time is in line with the length of the text, whatever stands in it.
+/// Its time is in line with the length of the text. `tools/judge.sh`, then `judge long`, looks for texts where it is not.
 namespace monacula.markdown
 
 /// The bits of `Span.style`: what bold text wears.
@@ -28,7 +28,7 @@ pub struct Span { pub to: u64, pub style: u8 }
 priv struct Row { at: u64, n: u64, all: u64, sign: u8, opens: bool, closes: bool, prev: u64 }
 
 @derive(Copy)
-priv struct Bracket { at: u64, image: bool, live: bool, rows: u64 }
+priv struct Bracket { at: u64, image: bool, rows: u64 }
 
 /// Kept from text to text for its memory.
 struct Reader {
@@ -36,8 +36,10 @@ struct Reader {
     priv turns: Vec<u64> = []
     priv rows: Vec<Row> = []
     priv brackets: Vec<Bracket> = []
-    /// Rows of back quotes: where each is, and the next one of the same length.
-    priv ticks: Vec<(u64, u64, u64)> = []
+    /// Of the open brackets so many stand around a link, so they start none: no link stands in another one.
+    priv around: u64 = 0
+    /// Rows of back quotes in order of their length, then of their place: see `tick`.
+    priv ticks: Vec<u64> = []
 }
 
 priv const NOWHERE: u64 = std.u64.MAX
@@ -72,10 +74,11 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
     r.turns.clear()
     r.rows.clear()
     r.brackets.clear()
+    r.around = 0
     r.ticks.clear()
     // Searches that found nothing are not made again: `-->`, `?>`, `]]>`, `>`.
     let gone: [bool; 4] = [false, false, false, false]
-    let (i, tick, looked) = (0u64, 0u64, false)
+    let (i, looked) = (0u64, false)
     while i < b.len {
         match b[i] {
             '\\' => {
@@ -84,11 +87,10 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
             }
             '`' => {
                 if !looked { r.find_ticks(b); looked = true }
-                while tick < r.ticks.len() && r.ticks[tick].0 < i { tick += 1 }
                 // Behind a `\` a row begins later than where it was found.
                 let n: u64 = 0
                 while i + n < b.len && b[i + n] == '`' { n += 1 }
-                let end = r.next_ticks(tick, i, n)
+                let end = r.next_ticks(i, n)
                 if end == NOWHERE { i += n; continue }
                 r.wear_code(b, i, end, n)
                 i = end + n
@@ -100,8 +102,8 @@ fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>)
                 i = std.num.max(end, i + 1)
             }
             '*' | '_' | '~' => i = r.row(b, i)
-            '!' => { if i + 1 < b.len && b[i + 1] == '[' { r.brackets.push(Bracket { at: i, image: true, live: true, rows: r.rows.len() }); i += 1 }; i += 1 }
-            '[' => { r.brackets.push(Bracket { at: i, image: false, live: true, rows: r.rows.len() }); i += 1 }
+            '!' => { if i + 1 < b.len && b[i + 1] == '[' { r.brackets.push(Bracket { at: i, image: true, rows: r.rows.len() }); i += 1 }; i += 1 }
+            '[' => { r.brackets.push(Bracket { at: i, image: false, rows: r.rows.len() }); i += 1 }
             ']' => i = r.close(b, i, known)
             '\n' => {
                 let from = i
@@ -135,6 +137,10 @@ priv fn Reader.spans(mut r: Reader, len: u64, mut out: Vec<Span>) {
     if at < len { if out.len() > 0 && out[out.len() - 1].style == 0 { out[out.len() - 1].to = len } else { out.push(Span { to: len, style: 0 }) } }
 }
 
+/// A row of `n` back quotes at `at`.
+@inline
+priv fn tick(n: u64, at: u64) -> u64 { (n << 40) | at }
+
 priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
     let i: u64 = 0
     loop {
@@ -142,23 +148,15 @@ priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
         if i == b.len { break }
         let from = i
         while i < b.len && b[i] == '`' { i += 1 }
-        r.ticks.push((from, i - from, NOWHERE))
+        r.ticks.push(tick(i - from, from))
     }
-    // The last row of each length. Longer ones than these have no partner.
-    let last = Vec.filled<u64>(64, NOWHERE)
-    let k = r.ticks.len()
-    while k > 0 {
-        k -= 1
-        let n = r.ticks[k].1
-        if n < 64 { r.ticks[k].2 = last[n]; last[n] = k }
-    }
+    r.ticks.sort()
 }
 
-/// Where a row of `n` comes again behind `i`. `tick`: the row at `i`, or the next one.
-priv fn Reader.next_ticks(r: Reader, tick: u64, i: u64, n: u64) -> u64 {
-    if tick < r.ticks.len() && r.ticks[tick].0 == i { let k = r.ticks[tick].2; return if k == NOWHERE { NOWHERE } else { r.ticks[k].0 } }
-    for k in tick..r.ticks.len() { if r.ticks[k].1 == n && r.ticks[k].0 >= i + n { return r.ticks[k].0 } }
-    NOWHERE
+/// Where a row of `n` comes again behind the one at `i`.
+priv fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
+    let k = std.slice.partition_point(r.ticks.view_of()) { x => x < tick(n, i + n) }
+    if k < r.ticks.len() && r.ticks[k] < tick(n + 1, 0) { r.ticks[k] - tick(n, 0) } else { NOWHERE }
 }
 
 /// A blank on both sides is there only to keep quotes apart.
@@ -245,7 +243,9 @@ priv fn Reader.skip(mut r: Reader, k: u64) { if k + 1 < r.rows.len() { r.rows[k 
 /// A `]`: with the bracket that opened it a link or a picture, or only text. Gives the byte behind all that belongs to it.
 priv fn Reader.close(mut r: Reader, b: [u8], at: u64, known: |u64| -> bool) -> u64 {
     let .Some(x) = r.brackets.try_pop() else { return at + 1 }
-    if !x.live { return at + 1 }
+    let k = r.brackets.len()
+    if !x.image && k < r.around { r.around = k; return at + 1 }
+    r.around = std.num.min(r.around, k)
     let from = x.at + (if x.image { 2 } else { 1 })
     let end = if at + 1 < b.len && b[at + 1] == '(' { target(b, at + 1) } else { 0 }
     if end == 0 {
@@ -259,10 +259,6 @@ priv fn Reader.close(mut r: Reader, b: [u8], at: u64, known: |u64| -> bool) -> u
     r.wear(x.at, end, if x.image { IMAGE } else { LINK })
     r.wear(x.at, from, MARK)
     r.wear(at, end, MARK)
-    if !x.image {
-        // No link stands in another one.
-        let k = r.brackets.len()
-        while k > 0 { k -= 1; if !r.brackets[k].image { if !r.brackets[k].live { break }; r.brackets[k].live = false } }
-    }
+    if !x.image { r.around = k }
     end
 }

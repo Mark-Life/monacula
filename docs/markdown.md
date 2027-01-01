@@ -12,9 +12,10 @@
 |---|---|
 | Headings in six sizes, bold, italic, struck out, code, links | Enter in a list: the next item, with its number or an empty checkbox |
 | Lists with right indents, numbers, checkboxes as text | Enter in an empty item: the list ends |
-| Quotes with a bar, rules | Tab: the item goes into the one above, Shift and Tab: out again |
+| Quotes with a bar, rules | Tab: the item goes into the one above, if there is one. Shift and Tab: out again. Its number follows the item before it, or is 1 |
 | Blocks of code with the colors of their language | Each of them is one step of undo |
 | Tables and HTML as they are written, in cells | |
+| Properties at the top of a file, between two lines of `---`, as code | |
 
 ## In your app
 
@@ -55,6 +56,10 @@ The reader follows CommonMark 0.31.2, and GitHub for tables, checkboxes, struck 
 |---|---|
 | The address of a link, `[name]: ...`, over several lines | Only on one line |
 | `&amp;` and the like | Stay as written |
+| A line with only `-` below text | An empty item. In CommonMark it makes the text a heading, so the page would jump while you start a list |
+| A line with only `*`, `+` or `1.` below the text of an item | An empty item in that one, not text |
+| `- [ ]` without text | A checkbox already |
+| Properties: `---` in line 1, a `:` in line 2, and `---` or `...` by line 256 | Code, not a rule and headings |
 | A mail address without `<` and `>` | Plain text |
 | A table | Its head needs a `\|` |
 | More than 8 lists and quotes in each other | The ninth is text |
@@ -70,6 +75,6 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 - The signs are always there. Hidden signs, links to click, checkboxes to click, drawn tables and images are to come.
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
-- Tab moves one item, not those below it.
+- Tab moves one item, not those below it, and the numbers below it stay as they are.
 - On Linux emoji are empty boxes. Without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
 - A letter in one paragraph of 100 KB takes 1.6 ms on the M4, a letter in a normal one 0.13 ms.

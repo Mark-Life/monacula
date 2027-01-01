@@ -18,7 +18,7 @@ pub struct Page {
     /// The heights of all lines before this one are counted.
     priv counted: u64 = 0
     priv room: f32 = 0.0
-    /// The line with a draft in it, which can have another height.
+    /// The first line that had a draft in it since the heights were counted: they can be others without it.
     priv drafted: Option<u64> = .None
     priv round: u64 = 0
 }
@@ -67,7 +67,7 @@ pub fn Page.heard(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pa
         p.book.heard(t, changes)
         for x in changes { p.move_sheets(x) }
         // A line with a draft is read with it, and so with all lines of its paragraph.
-        if pane.composes() { let n = t.line_of(std.num.min(pane.caret(), t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
+        if pane.composes() is .Some(at) { let n = t.line_of(std.num.min(at, t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
     }
     p.fill(c, mut pane, look)
 }
@@ -124,7 +124,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
             if k == p.sheets.len() || p.sheets[k].line != a.line { p.sheets.insert(k, Sheet { line: a.line }) catch { _ => return } }
             let s = std.mem.replace(mut p.sheets[k], Sheet {})
             s.draft = a.draft
-            if a.draft { p.drafted = .Some(a.line) }
+            if a.draft { p.drafted = .Some(std.num.min(p.drafted ?? a.line, a.line)) }
             s.text = a.text
             p.book.shape(c.text(), a.line, std.bytes.of_str(s.text), s.draft, mut s.shape)
             pane.lay(c, look, a.line, p.setter.lay(p.t, mut s, room, mut p.w))
@@ -138,7 +138,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
 pub fn Page.work(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> bool needs { Letters } {
     let t = c.text()
     if p.book.unread().is_some() { let _ = p.read(c, mut pane, look, 4 * bytes); p.fill(c, mut pane, look); return false }
-    if p.drafted is .Some(n) && !pane.composes() { p.counted = std.num.min(p.counted, n); p.drafted = .None }
+    if p.drafted is .Some(n) && pane.composes() is .None { p.counted = std.num.min(p.counted, n); p.drafted = .None }
     if pane.uncounted(0) is .Some(n) { p.counted = std.num.min(p.counted, n) }
     let (from, left, heights) = (p.counted, bytes, Vec.new<u64>())
     while p.counted < t.lines() && left > 0 && heights.len() < 1024 {

@@ -17,6 +17,8 @@ pub struct Book {
     priv todo: Vec<Todo> = []
     priv names: Vec<Name> = []
     priv keys: Map<u64, u64> = Map.new()
+    /// Names that came or went since the last `work`, as often as they did.
+    priv turned: Vec<u64> = []
     /// Goes up when a name gets its address or loses it.
     pub round: u64 = 0
     priv lines: Lines = Lines {}
@@ -69,7 +71,25 @@ priv fn before_return(b: [u8], from: u64, end: u64) -> u64 { if end > from && b[
 pub fn Book.of(t: monacula.text.Text) -> Book {
     let b = Book { todo: [Todo { line: 0, until: t.lines() }] }
     b.tree.splice(.A, 0, 0, [states(t.lines(), State {})])
+    b.look_at_top(t)
     b
+}
+
+/// Properties may have so many lines.
+priv const PROPERTY_LINES: u64 = 256
+
+/// Does the text start with properties: a line of `---`, one with a `:`, and below them another line of signs?
+priv fn has_properties(t: monacula.text.Text) -> bool {
+    if t.lines() < 3 || t.line(0).to < 3 || t.line(0).to > 64 { return false }
+    let (first, second) = (bytes_of(t, 0), bytes_of(t, 1))
+    if first[0] != '-' || !ends_properties(first) || std.bytes.find_byte(second, 0, second.len(), ':') == second.len() { return false }
+    for n in 2..std.num.min(t.lines(), PROPERTY_LINES) { let l = t.line(n); if l.to - l.from <= 64 && ends_properties(bytes_of(t, n)) { return true } }
+    false
+}
+
+priv fn Book.look_at_top(mut b: Book, t: monacula.text.Text) {
+    let s = if has_properties(t) { TOP } else { State {} }
+    if b.state(0) != s { b.put(0, 1, [states(1, s)]); b.ask(Todo { line: 0, until: 1 }) }
 }
 
 priv fn states(lines: u64, s: State) -> monacula.text.tree.Item { monacula.text.tree.Item { a: lines, d: s.bits } }
@@ -110,6 +130,7 @@ pub fn Book.heard(mut b: Book, t: monacula.text.Text, changes: [monacula.text.Ch
         if changes.len <= MANY { b.move_todo(x); b.ask(Todo { line: first, until: x.line + x.new_lines }) }
     }
     if changes.len > MANY { b.todo = [Todo { line: from, until: t.lines() }] }
+    if from < PROPERTY_LINES { b.look_at_top(t) }
 }
 
 priv fn moved(line: u64, x: monacula.text.Change) -> u64 { if line < x.line { line } else if line < x.line + x.old_lines { std.num.min(line, x.line + x.new_lines) } else { line - x.old_lines + x.new_lines } }
@@ -141,13 +162,23 @@ priv fn Book.swap_names(mut b: Book, from: u64, to: u64, new: [Name]) {
     if lo == hi && new.len == 0 { return }
     for y in b.names.view_of()[lo..hi] {
         let n = b.keys.get_cloned(y.key) ?? 1
-        if n > 1 { b.keys.insert(y.key, n - 1) } else { let _ = b.keys.shift_remove(y.key); b.round += 1 }
+        if n > 1 { b.keys.insert(y.key, n - 1) } else { let _ = b.keys.remove(y.key); b.turned.push(y.key) }
     }
-    for y in new { let n = b.keys.get_cloned(y.key) ?? 0; if n == 0 { b.round += 1 }; b.keys.insert(y.key, n + 1) }
+    for y in new { let n = b.keys.get_cloned(y.key) ?? 0; if n == 0 { b.turned.push(y.key) }; b.keys.insert(y.key, n + 1) }
     let out = b.names.slice(0, lo)
     for y in new { out.push(y) }
     out.append_copy(b.names.slice(hi, b.names.len()))
     b.names = move out
+}
+
+/// A name that went and came again has not changed.
+priv fn Book.settle_names(mut b: Book) {
+    if b.turned.is_empty() { return }
+    b.turned.sort()
+    let (i, n) = (0u64, b.turned.len())
+    while i + 1 < n && b.turned[i] == b.turned[i + 1] { i += 2 }
+    if i < n { b.round += 1 }
+    b.turned.clear()
 }
 
 /// Reads about `bytes` bytes of what is not read. `f` gets each line with its number, what it is, the quotes and items around it and its bytes.
@@ -180,6 +211,7 @@ pub fn Book.work(mut b: Book, t: monacula.text.Text, bytes: u64, f: |u64, Line, 
     }
     b.put(from, n, items)
     b.swap_names(from, n, names)
+    b.settle_names()
     if done || n >= end { let _ = b.todo.remove(0) catch { _ => return monacula.text.Range {} } } else {
         // The next step starts with this state.
         b.put(n, n + 1, [states(1, s)])
@@ -235,7 +267,7 @@ priv fn wear(mut out: Vec<Span>, to: u64, style: u8) {
     if n > 0 && out[n - 1].style == style { out[n - 1].to = to } else { out.push(Span { to, style }) }
 }
 
-priv fn bytes_of(t: monacula.text.Text, n: u64) -> Vec<u8> { let (l, b) = (t.line(n), Vec.new<u8>()); t.read(monacula.text.Range { from: l.from, to: l.to }, mut b); b }
+fn bytes_of(t: monacula.text.Text, n: u64) -> Vec<u8> { let (l, b) = (t.line(n), Vec.new<u8>()); t.read(monacula.text.Range { from: l.from, to: l.to }, mut b); b }
 
 /// The paragraph that starts at line `first`. Line `n` has `text` in it.
 priv fn Book.read_part(mut b: Book, t: monacula.text.Text, first: u64, n: u64, text: [u8], draft: bool) {

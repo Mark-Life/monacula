@@ -583,13 +583,15 @@ Pane.asks ──> Book.shape ──> Setter.lay ──> Pane.lay       (lines ne
 spare time ──> Setter.count ──> Pane.tell                  (heights of all others)
 ```
 
-- **Two readers.** `blocks.blood` reads line by line with a state of 8 bytes: open lists and quotes, a fence, a table. `marks.blood` reads one paragraph. Both take time in line with the text, whatever stands in it. `Shape` says for each byte what it wears, and if it is a sign: `MARK`.
+- **Two readers.** `blocks.blood` reads line by line with a state of 8 bytes: open lists and quotes, a fence, a table. `marks.blood` reads one paragraph. Both take time in line with the text, also where signs pile up: `judge long` looks for texts where they do not. `Shape` says for each byte what it wears, and if it is a sign: `MARK`.
 - **States are kept as runs** of equal ones in a tree of `text`. So an edit in the middle moves all below at once, and a letter that changes no state reads one or two lines.
 - **A fence changes all lines below.** Those near the screen are read at once, the others in parts of 64 KB until the event is over or 500 lines are read, then in spare time.
-- **Names of links.** When `[name]: address` comes or goes, paragraphs anywhere can change. Then what is laid out is laid out again, and heights are counted anew.
+- **Names of links.** When `[name]: address` comes or goes, paragraphs anywhere can change. Then what is laid out is laid out again, and heights are counted anew. Another address for the same name changes nothing.
 - **Widths by word, never by letter.** Letters added up miss the real word by up to 2.6 points. So `ui` is asked once for each word, font and size, and for the places in a word only on a line near the screen. The store has at most 262,144 places, 4 MB, then it starts empty.
 - **Code and tables stand in cells,** laid out like a pane of code, with the colors of `Code`.
 - **A missed change is no fault.** The page knows the number of the text that it read. With another one it reads anew.
+- **An empty item is an item at once.** `- a`, Enter, Tab gives a line with only `-` below `a`. CommonMark reads that as the line below a heading until the first letter comes. The page does not.
+- **Properties** at the top are a fence without signs. Only line 0 has to know that the block ends somewhere, so an edit in the first 256 lines looks there again.
 - **Lists.** Enter and Tab change the text with one call of `Editor`, so undo takes one step. With a selection or many carets they do what they do in code.
 
 ## Notes
