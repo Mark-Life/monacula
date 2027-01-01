@@ -13,6 +13,7 @@ sh tools/outside.sh main    # fresh projects outside of the repo that take the p
 bun tools/surface.ts  # the public names of each package, and those without a line that explains them
 bun tools/release.ts  # is each package complete for others, and does each link lead somewhere?
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
+blood test app -k 'random work' --fuzz 60s    # random work on texts and files, with quit and kill, for 60 s: Linux
 ```
 
 [This job](../.github/workflows/linux.yml) runs the four before the last one on a fresh Ubuntu 24.04. The examples there:

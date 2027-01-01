@@ -42,6 +42,12 @@ sleep 1; type ' x'; key q; soon '[ "$(count)" = 0 ]' || true
 want 'quit asks nothing' 0 "$(count)"
 "$command"; soon 'titles | grep -q Untitled' || true
 want 'and the text is back' 1 "$(titles | grep -c Untitled)"
+key q; soon '[ "$(count)" = 0 ]' || true
+echo here >here.txt; touch file; MONACULA_STATE=$work/file "$command" here.txt 2>said & alone=$!
+soon 'titles | grep -q here.txt' || true; sleep 1
+type 'typed '; key s; soon 'grep -q typed here.txt' || true
+want 'no folder for its own things: it says so, and opens the file' "typed here, monacula: $work/file: the app cannot use this folder" "$(cat here.txt), $(sed 's/, so .*//' said)"
+key w; key q; soon "! kill -0 $alone 2>/dev/null" || true
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
 cd /; rm -rf "${work:?}"
