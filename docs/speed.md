@@ -222,6 +222,14 @@ At rest, a window of the demo under X11 with typescript-language-server connecte
 | Thread of the server | 51 | 1 |
 | Threads that draw, all together | 875 to 942 | 0 |
 
+The same on the M4, on power, two runs each, 15 s. From `top`:
+
+| In 15 s | Before | Now |
+|---|---:|---:|
+| Wakes of the processor | 825, 1,058 | 16, 19 |
+| Switches between threads | 2,933, 2,978 | 100, 102 |
+| CPU time | 0.20 s | 0.01 s |
+
 ### Notes, and the list for completion
 
 `times notes`: 100,000 lines of TypeScript with a note on each line, 50 lines on screen. Middle one of three runs, median / slowest 1%:

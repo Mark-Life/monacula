@@ -20,7 +20,7 @@ const where = (name: string) => {
   try { return execFileSync(windows ? "where" : "which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/)[0] || undefined; } catch { return undefined; }
 };
 const sep = windows ? ";" : ":";
-const env = { ...process.env, PATH: `${join(dir, "go/bin")}${sep}${process.env.PATH}`, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GOPROXY: "off", GOCACHE: join(dir, "gocache"), GOTELEMETRY: "off", PYTHONDONTWRITEBYTECODE: "1",
+const env = { ...process.env, PATH: `${join(dir, "go/bin")}${sep}${process.env.PATH}`, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GOPROXY: "off", GOCACHE: join(dir, "gocache"), PYTHONDONTWRITEBYTECODE: "1",
   // What they want to keep for the next time stays here too.
   HOME: join(dir, "home"), XDG_CACHE_HOME: join(dir, "home/.cache"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"), CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
 } as Record<string, string>;
@@ -189,7 +189,7 @@ async function check(plan: Plan): Promise<string[]> {
     }
   });
   gone.then(() => { over = true; });
-  const timer = setTimeout(() => { faults.push("the program took more than five minutes"); child.kill("SIGKILL"); }, 300_000);
+  const timer = setTimeout(() => { faults.push("the program took more than two minutes"); child.kill("SIGKILL"); }, 120_000);
 
   let now = text, compared = 0;
   const fault = (l: Line, words: string) => faults.push(`${l.step}: ${words}`);

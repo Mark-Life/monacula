@@ -30,5 +30,7 @@ if [ ! -x "$dir/bin/gopls" ]; then
   fetch "https://go.dev/dl/go1.27.5.$go.tar.gz" go.tgz "$go_sum"
   tar -xzf "$dir/go.tgz" -C "$dir"
   rm "$dir/go.tgz"
-  env GOPATH="$dir/gopath" GOCACHE="$dir/gocache" GOBIN="$dir/bin" GOTOOLCHAIN=local GOTELEMETRY=off GOFLAGS=-modcacherw "$dir/go/bin/go" install golang.org/x/tools/gopls@v0.25.0
+  # Go writes its counters into the home.
+  mkdir -p "$dir/home"
+  env HOME="$dir/home" GOPATH="$dir/gopath" GOCACHE="$dir/gocache" GOBIN="$dir/bin" GOTOOLCHAIN=local GOFLAGS=-modcacherw "$dir/go/bin/go" install golang.org/x/tools/gopls@v0.25.0
 fi
