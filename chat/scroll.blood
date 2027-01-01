@@ -1,0 +1,172 @@
+/// Where the parts are. The list knows its place by the part at the top edge, not by points from the start:
+/// what comes, goes or grows above it moves nothing on screen.
+namespace monacula.chat
+
+/// Between two parts, above the first and below the last one.
+const SPACE: f64 = 14.0
+
+/// How long coloring may hold back a frame, in nanoseconds, and the bytes of one step.
+priv const PATIENCE: u64 = 4_000_000
+priv const STEP: u64 = 65_536
+/// Parts that are measured in one turn after the width has changed.
+priv const SOME: u64 = 200
+
+fn Chat.width(c: Chat) -> f32 { std.num.max(c.size.w - 2.0 * c.side, 1.0) }
+
+/// Makes the height of a part right for the width of now.
+fn Chat.measure(mut c: Chat, k: Key) {
+    if c.is_apps(c.answers[k.answer].parts[k.part]) || c.size.w <= 0.0 { return }
+    let (look, width, limit) = (c.look_of(c.answers[k.answer].parts[k.part].kind), c.width(), c.limit)
+    let was = c.answers[k.answer].parts[k.part].pane.top
+    let by = c.answers[k.answer].parts[k.part].measure(look, width, limit)
+    c.answers[k.answer].high += by
+    // Another width: the pane keeps the row at its top edge.
+    if k == c.at && c.off > 0.0 && !(c.answers[k.answer].parts[k.part].kind is .Diff) { c.off += c.answers[k.answer].parts[k.part].pane.top - was }
+}
+
+priv fn Chat.high(mut c: Chat, k: Key) -> f64 {
+    let p = c.answers[k.answer].parts[k.part].wide
+    if p != c.width() { c.measure(k) }
+    c.answers[k.answer].parts[k.part].high
+}
+
+fn Chat.after(c: Chat, k: Key) -> Option<Key> {
+    if k.answer < c.answers.len() && k.part + 1 < c.answers[k.answer].parts.len() { return .Some(Key { answer: k.answer, part: k.part + 1 }) }
+    for a in k.answer + 1..c.answers.len() { if !c.answers[a].parts.is_empty() { return .Some(Key { answer: a }) } }
+    .None
+}
+
+fn Chat.ahead(c: Chat, k: Key) -> Option<Key> {
+    if k.part > 0 { return .Some(Key { answer: k.answer, part: k.part - 1 }) }
+    let a = k.answer
+    while a > 0 { a -= 1; if !c.answers[a].parts.is_empty() { return .Some(Key { answer: a, part: c.answers[a].parts.len() - 1 }) } }
+    .None
+}
+
+/// Puts the top edge into the part that is there.
+priv fn Chat.find_top(mut c: Chat) {
+    while c.off < 0.0 - SPACE || (c.off < 0.0 && c.ahead(c.at).is_some()) {
+        let .Some(k) = c.ahead(c.at) else { c.off = 0.0 - SPACE; break }
+        c.at = k
+        c.off += c.high(k) + SPACE
+    }
+    loop {
+        let high = c.high(c.at)
+        if c.off < high + SPACE { return }
+        let .Some(k) = c.after(c.at) else { return }
+        c.off -= high + SPACE
+        c.at = k
+    }
+}
+
+/// Finds the parts on screen. Gives the free points below the last one, below 0 when the list goes on.
+priv fn Chat.find_seats(mut c: Chat) -> f64 {
+    c.find_top()
+    c.seats.clear()
+    let (y, k) = (0.0 - c.off, c.at)
+    let end = c.size.h.to_f64()
+    loop {
+        let high = c.high(k)
+        if k == c.at { y = 0.0 - c.off }
+        if y < end && y + high > 0.0 { c.seats.push(Seat { key: k, y, from: std.num.max(0.0 - y, 0.0), to: std.num.min(end - y, high) }) }
+        y += high + SPACE
+        if y >= end && c.after(k).is_some() { return -1.0 }
+        k = c.after(k) ?? return end - y
+    }
+}
+
+/// Puts all in its place for the next frame and gives what can be seen its colors. True when nothing is left to do.
+/// `push`, `finish`, `on`, `put` and `turn` do it. Call it after `scroll`, `to_end`, `set_high` and `restyle` when the next frame has to show them, or when you have no `turn`.
+pub fn Chat.settle<E: monacula.colors.Lexer>(mut c: Chat, mut e: E) -> bool {
+    if c.size.w <= 0.0 || c.size.h <= 0.0 { return true }
+    let .Some(last) = c.ahead(Key { answer: c.answers.len() }) else { return true }
+    // The list was empty: the top edge is at its first part.
+    if c.at.part >= c.answers[c.at.answer].parts.len() { c.at = c.after(c.at) ?? last; c.off = 0.0 - SPACE }
+    if c.follow { c.at = last; c.off = c.high(last) + SPACE - c.size.h.to_f64() }
+    let free = c.find_seats()
+    if free > 0.0 && !c.follow { c.off -= free; free = c.find_seats() }
+    if std.mem.replace(mut c.down, false) && free >= 0.0 { c.follow = true }
+    c.fits = free >= 0.0 && c.off <= 0.0 && c.ahead(c.at).is_none()
+    let seats = c.seats.clone()
+    for s in seats { c.ready(s) }
+    c.colored = c.color(mut e, seats)
+    c.keep_lit(seats)
+    c.measure_some() && c.colored
+}
+
+priv fn Chat.ready(mut c: Chat, s: Seat) {
+    let look = c.look_of(c.answers[s.key.answer].parts[s.key.part].kind)
+    if c.is_apps(c.answers[s.key.answer].parts[s.key.part]) { return }
+    let bar = c.bar_of(s.key)
+    let most = c.answers[s.key.answer].parts[s.key.part].high - if bar.is_some() { BAR } else { 0.0 }
+    c.answers[s.key.answer].parts[s.key.part].seat(look, std.num.min(s.from, most), std.num.min(s.to, most))
+    c.mark(s.key)
+}
+
+/// What the bar below a part says, if it has one.
+fn Chat.bar_of(c: Chat, k: Key) -> Option<str> {
+    let p = c.answers[k.answer].parts[k.part]
+    if c.limit == 0 || p.kind is .Text | .Own { return .None }
+    let look = c.look_of(p.kind)
+    if p.all { return if p.high - BAR > c.limit.to_f64() * look.row().to_f64() + 2.0 * look.above() { .Some("Show less") } else { .None } }
+    if p.high == c.limit.to_f64() * look.row().to_f64() + look.above() + BAR { .Some("Show all ${p.code.text().lines()} lines") } else { .None }
+}
+
+priv fn Chat.color<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, seats: [Seat]) -> bool {
+    let end = std.perf.now_ns() + PATIENCE
+    loop {
+        let done = true
+        for s in seats {
+            let (k, look) = (s.key, c.look_of(c.answers[s.key.answer].parts[s.key.part].kind))
+            if !c.is_apps(c.answers[k.answer].parts[k.part]) { done = c.answers[k.answer].parts[k.part].work(mut e, look, STEP) && done }
+        }
+        if done || std.perf.now_ns() > end { return done }
+    }
+}
+
+/// Parts that nobody has seen for long give their colors back.
+priv fn Chat.keep_lit(mut c: Chat, seats: [Seat]) {
+    for s in seats {
+        if c.lit.contains(s.key) { c.lit.retain() { k => k != s.key } }
+        c.lit.push(s.key)
+    }
+    let most = c.keeps + seats.len
+    if c.lit.len() <= most { return }
+    let gone = c.lit.slice(0, c.lit.len() - most)
+    for k in gone { c.answers[k.answer].parts[k.part].drop_colors() }
+    c.lit = c.lit.slice(c.lit.len() - most, c.lit.len())
+}
+
+/// Heights for another width, from the end to the start. Only the thumb shows that they come late.
+priv fn Chat.measure_some(mut c: Chat) -> bool {
+    let left = SOME
+    while c.unmeasured > 0 && left > 0 {
+        let a = std.num.min(c.unmeasured, c.answers.len()) - 1
+        for part in 0..c.answers[a].parts.len() { let _ = c.high(Key { answer: a, part }); left = left.saturating_sub(1) }
+        c.unmeasured = a
+    }
+    c.unmeasured == 0
+}
+
+/// Scrolls down by so many points, or up.
+pub fn Chat.scroll(mut c: Chat, by: f64) {
+    c.down = by > 0.0 || (c.follow && c.fits)
+    c.follow = false
+    c.off += by
+}
+
+/// Goes to the end and stays there while more comes.
+pub fn Chat.to_end(mut c: Chat) { c.follow = true }
+
+/// Does it stay at the end while more comes? Until the reader scrolls up.
+pub fn Chat.follows(c: Chat) -> bool { c.follow }
+
+/// Points of all, and those above the top edge.
+fn Chat.sums(c: Chat) -> (f64, f64) {
+    let (all, above) = (SPACE, 0.0f64)
+    for i in 0..c.answers.len() {
+        if i == c.at.answer { above = all; for p in 0..std.num.min(c.at.part, c.answers[i].parts.len()) { above += c.answers[i].parts[p].high + SPACE } }
+        all += c.answers[i].high + c.answers[i].parts.len().to_f64() * SPACE
+    }
+    (all, above + c.off)
+}

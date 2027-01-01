@@ -1,0 +1,132 @@
+/// Patches as people and models write them, with `Options.loose`: without file names or numbers, with wrong counts, or with equal lines that have lost their blank.
+/// A part goes on until a line begins that can only be a head, so the counts do not matter.
+namespace monacula.diff
+
+/// Lines that are no part of a text when no part has begun.
+priv const HEADS: [str; 17] = [
+    "diff ", "index ", "Index: ", "===", "--- ", "@@", "\\ ", "old mode ", "new mode ", "new file mode ", "deleted file mode ",
+    "rename ", "copy ", "similarity index ", "dissimilarity index ", "Binary files ", "GIT binary patch",
+]
+/// The same in the middle of a part, where `--- x` is a removed line `-- x`.
+priv const BREAKS: [str; 7] = ["@@", "diff --git ", "--- a/", "--- \"a/", "--- /dev/null", "--- old/", "\\ No newline"]
+
+@derive(Copy, Eq)
+priv enum Line { Unknown, Body, Head }
+
+/// More lines than a part has.
+priv const ENDLESS: u64 = 1 << 40
+
+priv fn judge(words: [str], d: [u8], whole: bool) -> Line {
+    let more = false
+    for w in words {
+        if std.bytes.starts_with(d, w) { return .Head }
+        more = more || std.bytes.starts_with(std.bytes.of_str(w), std.text.from_utf8_lossy(d))
+    }
+    if more && !whole { .Unknown } else { .Body }
+}
+
+priv fn Reader.in_part(r: Reader) -> bool { r.old_left > 0 }
+
+priv fn Reader.kind_of_line(r: Reader, whole: bool) -> Line {
+    let d = r.part.view_of()
+    if r.in_part() { return judge(BREAKS, d, whole) }
+    // Blank lines in front of a part are not its own.
+    if d.len == 0 { return .Head }
+    if !r.from.is_empty() { let k = judge(["+++ "], d, whole); if k != .Body { return k } }
+    judge(HEADS, d, whole)
+}
+
+fn Reader.push_loose(mut r: Reader, d: [u8]) {
+    let at: u64 = 0
+    while at < d.len {
+        if r.sign != 0 {
+            let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
+            r.text(d[at..end])
+            if end < d.len { r.sign = 0 }
+            at = end + 1
+            continue
+        }
+        let whole = d[at] == '\n'
+        if !whole { r.part.push(d[at]) }
+        at += 1
+        r.decide(whole)
+    }
+    r.flush()
+}
+
+priv fn Reader.decide(mut r: Reader, whole: bool) {
+    match r.kind_of_line(whole) {
+        .Unknown => ()
+        .Body => r.line(whole)
+        .Head => if whole { r.head_line() }
+    }
+}
+
+fn Reader.finish_loose(mut r: Reader) {
+    if !r.part.is_empty() { r.decide(true) }
+    r.end_part()
+    r.close()
+    r.flush()
+}
+
+/// A line of the texts. Its first byte is the sign, if it is one.
+priv fn Reader.line(mut r: Reader, whole: bool) {
+    if !r.in_part() { r.begin_part([]) }
+    let d = std.mem.take(mut r.part)
+    let signed = d.len() > 0 && (d[0] == '+' || d[0] == '-' || d[0] == ' ')
+    let _ = r.begin(if signed { d[0] } else { ' ' })
+    r.text(d.view_of()[if signed { 1 } else { 0 }..])
+    if whole { r.sign = 0 }
+}
+
+/// A part of which nobody knows where in the file it is.
+priv fn Reader.begin_part(mut r: Reader, title: [u8]) {
+    if r.files.is_empty() || !(r.files[r.files.len() - 1].body is .Lines) { r.add(Head {}) }
+    r.in_head = false
+    r.last_sign = 0
+    let k = r.files.len() - 1
+    if r.files[k].hunks.len() > 0 { r.items.push(monacula.text.tree.Item { c: 1, d: GAP }) }
+    r.files[k].hunks.push(Hunk { old: r.old_end, new: r.new_end, old_at: r.files[k].old_lines, new_at: r.files[k].new_lines, title: title.to_vec() })
+    r.old_left = ENDLESS
+    r.new_left = ENDLESS
+}
+
+/// The lines that came are those it has.
+priv fn Reader.end_part(mut r: Reader) {
+    if !r.in_part() { return }
+    r.close()
+    let k = r.files.len() - 1
+    let h = r.files[k].hunks.len() - 1
+    r.old_end = r.files[k].hunks[h].old + r.files[k].old_lines - r.files[k].hunks[h].old_at
+    r.new_end = r.files[k].hunks[h].new + r.files[k].new_lines - r.files[k].hunks[h].new_at
+    r.old_left = 0
+    r.new_left = 0
+}
+
+priv fn Reader.head_line(mut r: Reader) {
+    let line = r.part.view_of()
+    if !std.bytes.starts_with(line, "@@") {
+        // A note about the last line leaves the part open.
+        if std.bytes.starts_with(line, "\\") && r.in_part() { r.part.clear(); return }
+        r.end_part()
+        r.header()
+        return
+    }
+    r.end_part()
+    let at: u64 = 3
+    let old = side(line, mut at, '-')
+    at += 1
+    let new = side(line, mut at, '+')
+    let title = std.bytes.find_byte(line, 2, line.len, '@')
+    let fits = old.ok && new.ok && old.from >= r.old_end && new.from >= r.new_end && line.len >= at + 3 && std.bytes.starts_with(line[at..], " @@")
+    if fits {
+        if r.files.is_empty() { r.close(); r.add(Head {}) }
+        r.header()
+        r.old_left = ENDLESS
+        r.new_left = ENDLESS
+    } else {
+        let rest = if title + 2 <= line.len { std.text.trim(std.text.from_utf8_lossy(line[title + 2..])).clone() } else { "" }
+        r.part.clear()
+        r.begin_part(rest)
+    }
+}

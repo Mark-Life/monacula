@@ -1,0 +1,131 @@
+/// Selected text, in one part or over several. The list knows both ends; a pane is told when it is on screen.
+namespace monacula.chat
+
+/// A byte of a part.
+@derive(Copy, Eq)
+struct Place { key: Key = Key {}, at: u64 = 0 }
+
+fn Place.before(a: Place, b: Place) -> bool { a.key.before(b.key) || (a.key == b.key && a.at < b.at) }
+
+fn Chat.part(c: Chat, k: Key) -> view Part from { c } { c.answers[k.answer].parts[k.part] }
+
+priv fn Chat.ends(c: Chat) -> (Place, Place) { if c.to.before(c.from) { (c.to, c.from) } else { (c.from, c.to) } }
+
+/// The selected bytes of a part. Over several parts a diff is taken as a whole.
+fn Chat.chosen(c: Chat, k: Key) -> monacula.text.Range {
+    let (a, b) = c.ends()
+    let n = c.part(k).code.text().len()
+    if k.before(a.key) || b.key.before(k) || a == b { return monacula.text.Range {} }
+    if c.part(k).kind is .Diff && a.key != b.key { return monacula.text.Range { from: 0, to: n } }
+    monacula.text.Range { from: if k == a.key { std.num.min(a.at, n) } else { 0 }, to: if k == b.key { std.num.min(b.at, n) } else { n } }
+}
+
+/// Does the selection go over more than one part?
+fn Chat.is_wide(c: Chat) -> bool { c.from.key != c.to.key }
+
+/// Tells the pane of a part what of it is selected.
+fn Chat.mark(mut c: Chat, k: Key) {
+    let (r, wide, focused, back) = (c.chosen(k), c.is_wide(), c.focused, c.to.before(c.from))
+    if c.answers[k.answer].parts[k.part].kind is .Diff {
+        for d in mut c.answers[k.answer].parts[k.part].diff { if wide || k != c.from.key { d.unselect() }; d.focused = focused }
+        return
+    }
+    c.answers[k.answer].parts[k.part].pane.focused = focused
+    // In one part the pane knows more: words and lines of a double click.
+    if wide || k != c.from.key { c.answers[k.answer].parts[k.part].pane.go(if back { r.to } else { r.from }, if back { r.from } else { r.to }) }
+}
+
+/// The part that is nearest to a height on screen, and that height seen from the top of what it shows.
+fn Chat.seat_at(c: Chat, y: f32) -> Option<(Seat, f32)> {
+    let found: Option<(Seat, f32)> = .None
+    for s in c.seats {
+        if found is .Some(_) && s.y > y.to_f64() { break }
+        found = .Some((s, (y.to_f64() - s.y - s.from).to_f32()))
+    }
+    found
+}
+
+/// The same point as the pane or the diff of the part counts it.
+fn Chat.local(c: Chat, s: Seat, x: f32, y: f32) -> (f32, f32) {
+    let diff = c.part(s.key).kind is .Diff
+    (x - c.side, if diff && s.from < 10.0 { y - 10.0 + s.from.to_f32() } else { y })
+}
+
+fn Chat.press(mut c: Chat, x: f32, y: f32, clicks: u32, extend: bool) {
+    let .Some((s, down)) = c.seat_at(y) else { return }
+    let (k, was) = (s.key, c.from)
+    c.drag = monacula.view.Drag.of(clicks, monacula.text.Range {}, x, y)
+    if c.is_apps(c.part(k)) { c.from = Place { key: k }; c.to = c.from; return }
+    let (a, b) = c.local(s, x, down)
+    if extend && k != was.key { c.drag_to(x, y); return }
+    c.tell(k, .Down { x: a, y: b, clicks, extend })
+    c.read_back(k)
+}
+
+/// An event for the pane or the diff of a part.
+fn Chat.tell(mut c: Chat, k: Key, e: monacula.view.Event) {
+    let look = c.look_of(c.answers[k.answer].parts[k.part].kind)
+    if c.answers[k.answer].parts[k.part].kind is .Diff { for d in mut c.answers[k.answer].parts[k.part].diff { d.apply(e) } } else { c.answers[k.answer].parts[k.part].tell(look, e) }
+}
+
+fn Part.tell(mut p: Part, look: monacula.view.Look, e: monacula.view.Event) { p.pane.apply(p.code, look, e) }
+
+/// The selection is what the part says.
+fn Chat.read_back(mut c: Chat, k: Key) {
+    let p = c.part(k)
+    let (a, b) = if p.kind is .Diff { (0u64, 0u64) } else { (p.pane.anchor(), p.pane.caret()) }
+    c.from = Place { key: k, at: a }
+    c.to = Place { key: k, at: b }
+}
+
+fn Chat.drag_to(mut c: Chat, x: f32, y: f32) {
+    c.drag.move_to(x, y)
+    let .Some((s, down)) = c.seat_at(y) else { return }
+    let (k, (a, b)) = (s.key, c.local(s, x, down))
+    if k == c.from.key {
+        if c.is_apps(c.part(k)) { return }
+        if c.is_wide() && !(c.part(k).kind is .Diff) { let n = c.from.at; c.answers[k.answer].parts[k.part].pane.go(n, n) }
+        c.tell(k, .Drag { x: a, y: b })
+        let from = c.from
+        c.read_back(k)
+        if c.is_wide() { c.from = from }
+        return
+    }
+    let p = c.part(k)
+    let look = c.look_of(p.kind)
+    let at = if c.is_apps(p) || p.kind is .Diff { 0 } else { p.pane.at(p.code, look, a, b) }
+    c.to = Place { key: k, at }
+}
+
+/// Everything there is.
+pub fn Chat.select_all(mut c: Chat) {
+    let .Some(last) = c.ahead(Key { answer: c.answers.len() }) else { return }
+    c.from = Place {}
+    c.to = Place { key: last, at: std.u64.MAX }
+    if last == (Key {}) { c.tell(last, .Do { act: .SelectAll, extend: false }) }
+}
+
+/// What a diff has selected inside of itself is the text of one side.
+priv fn Part.selected(p: Part) -> str { for d in p.diff { return d.selected() }; p.pane.selected(p.code) }
+
+/// The selected text. Blocks that are in it as a whole come with their fences, so that all of an answer is its source again.
+pub fn Chat.selected(c: Chat) -> str {
+    let (a, b) = c.ends()
+    if c.answers.is_empty() || a.key.part >= c.answers[a.key.answer].parts.len() { return "" }
+    if !c.is_wide() && !(b.at == std.u64.MAX) { return c.part(a.key).selected() }
+    let (out, k, first) = ("", a.key, true)
+    loop {
+        let (p, r) = (c.part(k), c.chosen(k))
+        let whole = r.from == 0 && r.to == p.code.text().len()
+        if !first { out.push(if k.part == 0 { "\n\n" } else { p.lead }) } else if whole && k.part == 0 { out.push(p.lead) }
+        if whole { out.push(p.source()) } else {
+            let some: Vec<u8> = []
+            p.code.text().read(r, mut some)
+            out.push(std.text.from_utf8_lossy(some))
+            if k != b.key && !p.close.is_empty() { out.push("\n") }
+        }
+        first = false
+        if k == b.key { return if whole && c.answers[k.answer].parts.len() == k.part + 1 { "$out${c.answers[k.answer].tail}" } else { out } }
+        k = c.after(k) ?? return out
+    }
+}
