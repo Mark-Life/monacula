@@ -77,4 +77,4 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 - A line of the file starts a new row, also inside of a paragraph.
 - Tab moves one item, not those below it, and the numbers below it stay as they are.
 - On Linux emoji are empty boxes. Without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
-- A letter in one paragraph of 100 KB takes 1.6 ms on the M4, a letter in a normal one 0.13 ms.
+- A letter in one paragraph of 100 KB takes 1.7 ms on the M4, a letter in a normal one 0.13 ms.

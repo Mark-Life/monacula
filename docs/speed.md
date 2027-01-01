@@ -259,25 +259,26 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 
 | What | M4, whole frame, 1 MB | M4, whole frame, 10 MB | EPYC, our part, 1 MB |
 |---|---:|---:|---:|
-| Scroll by 3 rows | 1.13 / 1.9 | 1.14 / 1.9 | 0.10 / 0.17 |
-| Scroll by a page | 1.29 / 2.3 | 1.36 / 2.8 | 0.13 / 0.61 |
-| First page, fonts known | 2.6 / 6.4 | 2.0 / 4.4 | 1.0 / 1.0 |
-| First page, the first time | 11 | 16 | 11 |
+| Scroll by 3 rows | 1.14 / 1.9 | 1.15 / 1.5 | 0.10 / 0.28 |
+| Scroll by a page | 1.28 / 2.0 | 1.34 / 2.7 | 0.18 / 1.0 |
+| First page, fonts known | 2.2 / 3.2 | 2.0 / 4.4 | 0.9 / 1.2 |
+| First page, the first time | 13 | 14 | 15 |
 
-"First page" leaves out reading the file and opening a window. The single slowest frame of a scroll took 6.0 ms in three runs.
+"First page" leaves out reading the file and opening a window. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them: none took more than 81 ms on the EPYC. The single slowest frame of a scroll took 4.0 ms in three runs.
 
 | A key: text, reading and layout, without the frame | M4 | EPYC |
 |---|---:|---:|
-| In a paragraph of about 320 bytes | 0.13 / 0.18 | 0.15 / 0.29 |
-| In a paragraph of 10 KB | 0.27 / 0.30 | 0.50 / 0.79 |
-| In a paragraph of 100 KB | 1.6 / 1.7 | 3.3 / 4.8 |
-| A fence that comes or goes: what is on screen | 0.19 / 0.73 | 0.54 |
-| The same, all lines below, in spare time | 7.5 | 14 |
+| In a paragraph of about 320 bytes | 0.13 / 0.14 | 0.18 / 0.32 |
+| In a paragraph of 10 KB | 0.27 / 0.32 | 0.49 / 0.91 |
+| In a paragraph of 100 KB | 1.7 / 1.8 | 3.6 / 4.5 |
+| A fence that comes or goes: what is on screen | 0.19 / 0.73 | 0.57 / 2.1 |
+| The same, all lines below, in spare time | 7.4 | 16 |
+| In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
 
 | 1 MB | M4 | EPYC |
 |---|---:|---:|
-| All lines read, counted and colored, in spare time | 48 ms in 9 steps | 61 ms |
-| Memory of the page | 4.1 MB | 4.2 MB |
+| All lines read, counted and colored, in spare time | 46 ms in 9 steps | 71 ms |
+| Memory of the page | 4.1 MB | 4.1 MB |
 | Memory of the text and its colors | 1.4 MB | 1.4 MB |
 | 40 far jumps and back by points, the same line at the top: before all is counted | 31 | 29 |
 | The same, after it | 40 | 40 |
