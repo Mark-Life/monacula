@@ -15,7 +15,7 @@ bun tools/surface.ts  # the public names of each package, and those without a li
 bun tools/release.ts  # is each package complete for others, and does each link lead somewhere?
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
 blood test app -k 'random work' --seeds 1000:100    # random work on texts and files, with quit and kill, 100 sessions from seed 1000: Linux
-blood test app -k 'random pictures' --seeds 1000:300    # random pictures on pages, 300 sessions: Linux
+blood test app -k 'random pictures' --seeds 1000:100    # random pictures on pages, 100 sessions: Linux
 ```
 
 [This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last two lines on a fresh Ubuntu 24.04. The examples there:

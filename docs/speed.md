@@ -369,7 +369,7 @@ A page with 200 images, 1440 x 1140 pixels each (PNG, every fifth a JPEG, 32 MB 
 | All 200 sizes known after | 71 | 73 |
 | Most pixels held | 62 MB | 62 MB |
 
-Decoding takes 1 to 12 ms an image and making it smaller up to 14, on other threads. On the Mac nothing of this was measured yet.
+Decoding takes 1 to 12 ms an image and making it smaller up to 14, on other threads. After a fix in the size of the pixels, old and new in turns, 3 runs each on a busier server, 2 Jan 2027: no clear difference. The median is 0.5 ms in both, the slowest 1% take 4.3 to 10.2 ms before and 5.5 to 8.0 after. On the Mac nothing of this was measured yet.
 
 ## In a real window
 
@@ -688,7 +688,7 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 | The same when the app draws the text: `Prose.Own` | 3,599,256 | not built |
 | [show](../examples/show/README.md) | 3,869,880 | 3,824,833 |
 
-The editor app, [app](../app/README.md), on Linux x86-64, 1 Jan 2027: 7,612,584 bytes before images on pages, 8,580,472 with them: 13% more, 0.5 MB more in a download with gzip. Nearly all of it is the decoder for nine formats. `markdown` itself adds 23 KB, seen in the demo.
+The editor app, [app](../app/README.md), on Linux x86-64, 2 Jan 2027: 7,630,248 bytes before images on pages, 8,594,808 with them: 13% more, 0.5 MB more in a download with gzip. Nearly all of it is the decoder for nine formats. `markdown` itself adds 23 KB, seen in the demo.
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
