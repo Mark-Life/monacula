@@ -68,7 +68,7 @@ static inline Line line_knock(bool *refused) {
     return LINE_NONE;
 }
 
-static int line_door = LINE_NONE;
+static int line_door = LINE_NONE, line_lock = -1;
 
 // The app only. False: another one has it, or there is no place for it.
 static inline bool line_own(void) {
@@ -78,13 +78,22 @@ static inline bool line_own(void) {
     strcat(lock, ".lock");
     int l = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (l < 0) return false;
-    if (flock(l, LOCK_EX | LOCK_NB)) { close(l); return false; }
+    if (flock(l, LOCK_EX | LOCK_NB)) { int why = errno; close(l); errno = why; return false; }
     int s = line_new();
     unlink(line_at.sun_path);
-    if (s >= 0 && !bind(s, (struct sockaddr *)&line_at, sizeof line_at) && !chmod(line_at.sun_path, 0600) && !listen(s, 64)) { line_door = s; return true; }
+    if (s >= 0 && !bind(s, (struct sockaddr *)&line_at, sizeof line_at) && !chmod(line_at.sun_path, 0600) && !listen(s, 64)) { line_door = s, line_lock = l; return true; }
     if (s >= 0) close(s);
     close(l);
     return false;
+}
+
+// The command only, before it starts an app that cannot tell it so: is there a place for a door? Yes, if somebody is at it just now.
+static inline bool line_fits(void) {
+    errno = 0;
+    if (!line_own()) return errno == EWOULDBLOCK;
+    unlink(line_at.sun_path);
+    close(line_door), close(line_lock);
+    return true;
 }
 
 static inline bool line_is_ours(int fd) {

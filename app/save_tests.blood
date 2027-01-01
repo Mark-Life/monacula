@@ -221,3 +221,53 @@ test "close: save, then it goes. No place for drafts: quit asks" {
         s.shut(move x)
     }
 }
+
+test "the file of an untouched text goes and another one comes: the text stays, now and at the next start" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, drafts) = (t.join("a.txt")?, t.join("drafts")?)
+        put_file(a, "only here")
+        let (s, x) = start([a.clone()], drafts)
+        lose_file(a)
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Gone }) && s.docs[0].changed
+        assert quit(mut s, move x)
+        put_file(a, "of others")
+        let (s2, x2) = start([], drafts)
+        assert until(mut s2, mut x2, { s => s.docs.len() == 1 && s.docs[0].changed }) && text_of(s2.docs[0]) == "only here"
+        // The user hears of the other one.
+        s2.docs[0].looked = 0
+        assert until(mut s2, mut x2, { s => s.docs[0].theirs is .Changed(_) }) && !said(s2.docs[0]).is_empty() && text_of(s2.docs[0]) == "only here"
+        does(mut s2, .Act(s2.docs[0].id, .KeepMine))
+        // And when it comes back while the app runs.
+        does(mut s2, .Act(s2.docs[0].id, .Save))
+        assert until(mut s2, mut x2, { s => !s.docs[0].changed }) && file_of(a) == "only here"
+        lose_file(a)
+        s2.docs[0].looked = 0
+        assert until(mut s2, mut x2, { s => s.docs[0].theirs is .Gone })
+        put_file(a, "of others")
+        s2.docs[0].looked = 0
+        assert until(mut s2, mut x2, { s => s.docs[0].theirs is .Changed(_) })
+        assert s2.docs[0].changed && text_of(s2.docs[0]) == "only here"
+        assert quit(mut s2, move x2)
+    }
+}
+
+test "another program changes the file, and the own text is taken back: theirs is loaded" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.txt")?
+        put_file(a, "one")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        kind(mut s, FIRST, "mine")
+        put_file(a, "one and two")
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => s.docs[0].theirs is .Changed(_) }) && text_of(s.docs[0]) == "mineone"
+        does(mut s, .At(FIRST, .Do { act: .Undo, extend: false }))
+        s.docs[0].looked = 0
+        assert until(mut s, mut x, { s => text_of(s.docs[0]) == "one and two" }) && !s.docs[0].changed
+        assert quit(mut s, move x)
+    }
+}

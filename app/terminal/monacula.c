@@ -73,14 +73,13 @@ int main(int n, char **all) {
     if (n > first && all[first][0] == '-' && all[first][1]) return sys_run(n, all);
     const char *state = sys_state();
     if (!state) return fail("the folder of the app", "this user has no home folder");
-    if (!line_name(state)) return fail(state, "this name is too long");
 
     Bytes b = { 0 };
     bool pipe = false, ok = !waits || push(&b, "w");
     if (n == first) {
         if (waits) return fail("--wait", "for which file?");
 #ifdef __APPLE__
-        sys_start();
+        show(state_env);
         return 0;
 #endif
         ok = ok && push(&b, "n");
@@ -100,7 +99,7 @@ int main(int n, char **all) {
         for (size_t k = 1; ok && k; b.n += k) { ok = room_for(&b, 1 << 16); k = ok ? fread(b.s + b.n, 1, 1 << 16, stdin) : 0; if (b.n - from > PIPED) return fail("-", "more than 256 MB"); }
     }
     if (!ok) return fail("memory", "there is not enough");
-    int end = hand_over(&b);
+    int end = line_name(state) ? hand_over(&b) : LINE_NO_DOOR;
     if (end != LINE_NO_DOOR) return end;
     if (pipe) return fail(state, "the app cannot use this folder. MONACULA_STATE=FOLDER names another one");
     // Then without a door: this terminal waits until the app ends.
