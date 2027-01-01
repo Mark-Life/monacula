@@ -1047,7 +1047,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
-| `tools/servers`: the demo without a window and eight real servers, each step compared with what a plain client of its own hears from the same server | Linux, 1 Jan 2027: all equal. See below |
+| `tools/servers`: the demo without a window and eight real servers, each step compared with what a plain client of its own hears from the same server | Linux, macOS, on Windows two of them, 1 Jan 2027: all equal. See below |
 | The demo: random work against a server that keeps its own text, answers late or says no, 39 rounds of 250 steps | in each run of the tests: changes all or none, and at rest the same text, notes and names |
 | `lsp`: names under random edits against a list where each moves alone | in each run of the tests |
 | Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
@@ -1085,7 +1085,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
 
-**Real language servers** (`tools/servers`). The program opens a small project of ours, types letter by letter, takes an item, asks about a name and a call, jumps in the file and out of it, makes an error and takes it back, types here and there, takes a fix, renames, is refused after a change, formats, and goes back with one undo each time. Then the server is killed and comes back. A plain client asks a second server for the same text and place. 1 Jan 2027, EPYC and M4, all equal:
+**Real language servers** (`tools/servers`). The program opens a small project of ours, types letter by letter, takes an item, asks about a name and a call, jumps in the file and out of it, makes an error and takes it back, types here and there, takes a fix, renames, is refused after a change, formats, and goes back with one undo each time. Then the server is killed and comes back. A plain client asks a second server for the same text and place. 1 Jan 2027, EPYC and M4, all equal, and so are the two for TypeScript in the Windows job:
 
 | Server | Units | Of its own way |
 |---|---|---|
