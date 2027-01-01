@@ -12,4 +12,5 @@ Not released yet. For Blood 0.0.28.
 - A cut deletes only what the clipboard has taken: `editor.Need.Cut`, then `Editor.cut` or `Review.cut`.
 - `monacula.chat`: answers of a model as they arrive, text, code and diffs in one list that does not jump.
 - Patches as models write them, without names or numbers: `diff.Options.loose`. A diff as one of many blocks: `diff_view.Review.in_block`.
+- `monacula.markdown`: Markdown as a page that can be edited. For it `view` has `Pane.turn_page`, `tell`, `uncounted`, `room`, `area`, `is_dragged`, `composes` and `Ask.draft`, and `editor` has `Editor.put` and `line_break`.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

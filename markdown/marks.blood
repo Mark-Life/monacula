@@ -1,0 +1,264 @@
+/// The styles and marks inside of a paragraph, by the rules of CommonMark: one pass from left to right, then the signs for bold and italic pair up.
+/// Its time is in line with the length of the text. `tools/judge.sh`, then `judge long`, looks for texts where it is not.
+namespace monacula.markdown
+
+/// The bits of `Span.style`: what bold text wears.
+pub const BOLD: u8 = 1
+/// Italic text.
+pub const ITALIC: u8 = 2
+/// Text that is struck out.
+pub const STRIKE: u8 = 4
+/// Code in a line.
+pub const MONO: u8 = 8
+/// The words of a link, or an address that is one by itself.
+pub const LINK: u8 = 16
+/// The words that stand for an image.
+pub const IMAGE: u8 = 32
+/// A tag or a comment of HTML.
+pub const HTML_TAG: u8 = 64
+/// A sign that says how others look, and is not text itself: what a reader of the page could do without.
+pub const MARK: u8 = 128
+
+/// Bytes up to `to`, from the end of the one before, wear `style`.
+@derive(Copy, Eq)
+pub struct Span { pub to: u64, pub style: u8 }
+
+/// A row of `*`, `_` or `~` that is not used up. `prev`: the one before it that can still open.
+@derive(Copy)
+priv struct Row { at: u64, n: u64, all: u64, sign: u8, opens: bool, closes: bool, prev: u64 }
+
+@derive(Copy)
+priv struct Bracket { at: u64, image: bool, rows: u64 }
+
+/// Kept from text to text for its memory.
+struct Reader {
+    /// Places where a style starts or ends: `at << 4 | number of the style << 1 | starts`.
+    priv turns: Vec<u64> = []
+    priv rows: Vec<Row> = []
+    priv brackets: Vec<Bracket> = []
+    /// Of the open brackets so many stand around a link, so they start none: no link stands in another one.
+    priv around: u64 = 0
+    /// Rows of back quotes in order of their length, then of their place: see `tick`.
+    priv ticks: Vec<u64> = []
+}
+
+priv const NOWHERE: u64 = std.u64.MAX
+
+priv fn Reader.wear(mut r: Reader, from: u64, to: u64, style: u8) {
+    if from >= to { return }
+    for k in 0..8u64 { if (style >> k.to_u8()) & 1 == 1 { r.turns.push((from << 4) | (k << 1) | 1); r.turns.push((to << 4) | (k << 1)) } }
+}
+
+/// Signs beside the letter at `at`, of which Unicode says that they are blank, or a sign. The ends of the text are blank.
+priv fn sort_of(b: [u8], at: u64, before: bool) -> (bool, bool) {
+    if if before { at == 0 } else { at >= b.len } { return (true, false) }
+    let i = if before { at - 1 } else { at }
+    if before { while i > 0 && at - i < 4 && (b[i] & 0xC0u8) == 0x80u8 { i -= 1 } }
+    if b[i] < 0x80u8 { return (is_space(b[i]) || b[i] == 12u8, is_sign(b[i])) }
+    let s = std.text.from_utf8_lossy(b[i..std.num.min(i + 4, b.len)])
+    let c: u32 = std.text.decode_char(s, 0).c
+    (c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000, is_far_sign(c))
+}
+
+/// Signs and symbols in wide use. Rare ones count as letters.
+priv fn is_far_sign(c: u32) -> bool {
+    (c >= 0xA1 && c <= 0xBF && !(c is 0xAA | 0xAD | 0xB2 | 0xB3 | 0xB5 | 0xB9 | 0xBA | 0xBC | 0xBD | 0xBE)) || c == 0xD7 || c == 0xF7
+        || (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x205E) || (c >= 0x20A0 && c <= 0x20C0) || (c >= 0x2190 && c <= 0x2429) || (c >= 0x2500 && c <= 0x2775) || (c >= 0x2794 && c <= 0x2B73)
+        || (c >= 0x3001 && c <= 0x3003) || (c >= 0x3008 && c <= 0x3020) || (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65)
+        || (c >= 0x1F300 && c <= 0x1F6D7) || (c >= 0x1F900 && c <= 0x1FA53)
+}
+
+/// Reads `b`, the text of a paragraph, where each line but the last ends with `\n`. `known`: is there an address for the name with this number?
+fn Reader.read(mut r: Reader, b: [u8], known: |u64| -> bool, mut out: Vec<Span>) {
+    out.clear()
+    r.turns.clear()
+    r.rows.clear()
+    r.brackets.clear()
+    r.around = 0
+    r.ticks.clear()
+    // Searches that found nothing are not made again: `-->`, `?>`, `]]>`, `>`.
+    let gone: [bool; 4] = [false, false, false, false]
+    let (i, looked) = (0u64, false)
+    while i < b.len {
+        match b[i] {
+            '\\' => {
+                if i + 1 < b.len && (is_sign(b[i + 1]) || b[i + 1] == '\n') { r.wear(i, i + 1, MARK); i += 1 }
+                i += 1
+            }
+            '`' => {
+                if !looked { r.find_ticks(b); looked = true }
+                // Behind a `\` a row begins later than where it was found.
+                let n: u64 = 0
+                while i + n < b.len && b[i + n] == '`' { n += 1 }
+                let end = r.next_ticks(i, n)
+                if end == NOWHERE { i += n; continue }
+                r.wear_code(b, i, end, n)
+                i = end + n
+            }
+            '<' => {
+                let link = address(b, i)
+                let end = if link > 0 { link } else { html(b, i, mut gone) }
+                if link > 0 { r.wear(i, end, LINK); r.wear(i, i + 1, MARK); r.wear(end - 1, end, MARK) } else { r.wear(i, end, HTML_TAG) }
+                i = std.num.max(end, i + 1)
+            }
+            '*' | '_' | '~' => i = r.row(b, i)
+            '!' => { if i + 1 < b.len && b[i + 1] == '[' { r.brackets.push(Bracket { at: i, image: true, rows: r.rows.len() }); i += 1 }; i += 1 }
+            '[' => { r.brackets.push(Bracket { at: i, image: false, rows: r.rows.len() }); i += 1 }
+            ']' => i = r.close(b, i, known)
+            '\n' => {
+                let from = i
+                while from > 0 && b[from - 1] == ' ' { from -= 1 }
+                if i - from > 1 { r.wear(from, i, MARK) }
+                i += 1
+            }
+            'h' | 'w' | 'H' | 'W' => {
+                let end = if r.brackets.is_empty() { bare(b, i) } else { 0 }
+                if end > 0 { r.wear(i, end, LINK); i = end } else { i += 1 }
+            }
+            _ => i += 1
+        }
+    }
+    r.pair(0)
+    r.spans(b.len, mut out)
+}
+
+/// From places to pieces of one style.
+priv fn Reader.spans(mut r: Reader, len: u64, mut out: Vec<Span>) {
+    r.turns.sort()
+    let on: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let (style, at) = (0u8, 0u64)
+    for x in r.turns {
+        let (to, k) = (x >> 4, (x >> 1) & 7)
+        if to > at { if out.len() > 0 && out[out.len() - 1].style == style { out[out.len() - 1].to = to } else { out.push(Span { to, style }) }; at = to }
+        if x & 1 == 1 { on[k] += 1 } else { on[k] -= 1 }
+        let bit = 1u8 << k.to_u8()
+        style = if on[k] > 0 { style | bit } else { style & (bit ^ 0xFFu8) }
+    }
+    if at < len { if out.len() > 0 && out[out.len() - 1].style == 0 { out[out.len() - 1].to = len } else { out.push(Span { to: len, style: 0 }) } }
+}
+
+/// A row of `n` back quotes at `at`.
+@inline
+priv fn tick(n: u64, at: u64) -> u64 { (n << 40) | at }
+
+priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
+    let i: u64 = 0
+    loop {
+        i = std.bytes.find_byte(b, i, b.len, '`')
+        if i == b.len { break }
+        let from = i
+        while i < b.len && b[i] == '`' { i += 1 }
+        r.ticks.push(tick(i - from, from))
+    }
+    r.ticks.sort()
+}
+
+/// Where a row of `n` comes again behind the one at `i`.
+priv fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
+    let k = std.slice.partition_point(r.ticks.view_of()) { x => x < tick(n, i + n) }
+    if k < r.ticks.len() && r.ticks[k] < tick(n + 1, 0) { r.ticks[k] - tick(n, 0) } else { NOWHERE }
+}
+
+/// A blank on both sides is there only to keep quotes apart.
+priv fn Reader.wear_code(mut r: Reader, b: [u8], from: u64, end: u64, n: u64) {
+    let (a, z) = (from + n, end)
+    let some = false
+    for k in a..z { if !(b[k] == ' ' || b[k] == '\n') { some = true; break } }
+    let pad = if some && (b[a] == ' ' || b[a] == '\n') && (b[z - 1] == ' ' || b[z - 1] == '\n') { 1 } else { 0 }
+    r.wear(from, a + pad, MARK)
+    r.wear(z - pad, z + n, MARK)
+    r.wear(a + pad, z - pad, MONO)
+}
+
+/// A tag, a comment and the like. 0: none.
+priv fn html(b: [u8], at: u64, mut gone: [bool; 4]) -> u64 {
+    let rest = b[at..b.len]
+    if rest.len < 3 { return 0 }
+    let (k, from, end): (u64, u64, [u8]) = if has(rest, 0, b"<!--") { if has(rest, 4, b">") { return at + 5 }; if has(rest, 4, b"->") { return at + 6 }; (0, 4, b"-->") } else if rest[1] == '?' { (1, 2, b"?>") } else if has(rest, 0, b"<![cdata[") { (2, 9, b"]]>") } else if rest[1] == '!' && std.text.is_ascii_alpha(rest[2]) { (3, 2, b">") } else { return tag(b, at) }
+    if gone[k] { return 0 }
+    let to = std.bytes.find(b, at + from, b.len, end)
+    if to >= b.len { gone[k] = true; return 0 }
+    to + end.len
+}
+
+/// A row of signs that may open or close a style. Gives the byte behind it.
+priv fn Reader.row(mut r: Reader, b: [u8], at: u64) -> u64 {
+    let (c, end) = (b[at], at)
+    while end < b.len && b[end] == c { end += 1 }
+    let n = end - at
+    let ((left_blank, left_sign), (right_blank, right_sign)) = (sort_of(b, at, true), sort_of(b, end, false))
+    let opens = !right_blank && (!right_sign || left_blank || left_sign)
+    let closes = !left_blank && (!left_sign || right_blank || right_sign)
+    if c == '~' && n > 2 { return end }
+    let prev = if r.rows.is_empty() { NOWHERE } else { r.rows.len() - 1 }
+    r.rows.push(if c == '_' { Row { at, n, all: n, sign: c, opens: opens && (!closes || left_sign), closes: closes && (!opens || right_sign), prev } } else { Row { at, n, all: n, sign: c, opens, closes, prev } })
+    end
+}
+
+/// Rows of one sort that found no partner above a row do not look there again.
+priv fn sort_number(x: Row) -> u64 { if x.sign == '~' { 11 + x.all } else { (if x.sign == '_' { 6 } else { 0 }) + (if x.opens { 3 } else { 0 }) + x.all % 3 } }
+
+/// Pairs up the rows from number `bottom` on, and forgets them.
+priv fn Reader.pair(mut r: Reader, bottom: u64) {
+    if bottom >= r.rows.len() { return }
+    let floor = Vec.filled<u64>(14, bottom)
+    r.rows[bottom].prev = NOWHERE
+    let k = bottom
+    while k < r.rows.len() {
+        let c = r.rows[k]
+        if !c.closes || c.n == 0 { k += 1; continue }
+        let sort = sort_number(c)
+        let o = c.prev
+        while o != NOWHERE && o >= floor[sort] {
+            let x = r.rows[o]
+            let odd = c.sign != '~' && (x.closes || c.opens) && (x.all + c.all) % 3 == 0 && (x.all % 3 != 0 || c.all % 3 != 0)
+            if x.n > 0 && x.opens && x.sign == c.sign && !odd && (c.sign != '~' || x.all == c.all) { break }
+            o = x.prev
+        }
+        if o == NOWHERE || o < floor[sort] {
+            floor[sort] = k
+            if !c.opens { r.skip(k) }
+            k += 1
+            continue
+        }
+        let x = r.rows[o]
+        let n: u64 = if c.sign == '~' { c.n } else if x.n >= 2 && c.n >= 2 { 2 } else { 1 }
+        let (from, to) = (x.at + x.n - n, c.at + n)
+        r.wear(from, to, if c.sign == '~' { STRIKE } else if n == 2 { BOLD } else { ITALIC })
+        r.wear(from, from + n, MARK)
+        r.wear(c.at, to, MARK)
+        r.rows[o].n -= n
+        r.rows[k].at += n
+        r.rows[k].n -= n
+        // What stands between them is over.
+        r.rows[k].prev = if r.rows[o].n == 0 { x.prev } else { o }
+        if r.rows[k].n == 0 { r.skip(k); k += 1 }
+    }
+    r.rows.truncate(bottom)
+}
+
+/// The row behind `k` has the one before `k` as its neighbor.
+priv fn Reader.skip(mut r: Reader, k: u64) { if k + 1 < r.rows.len() { r.rows[k + 1].prev = r.rows[k].prev } }
+
+/// A `]`: with the bracket that opened it a link or a picture, or only text. Gives the byte behind all that belongs to it.
+priv fn Reader.close(mut r: Reader, b: [u8], at: u64, known: |u64| -> bool) -> u64 {
+    let .Some(x) = r.brackets.try_pop() else { return at + 1 }
+    let k = r.brackets.len()
+    if !x.image && k < r.around { r.around = k; return at + 1 }
+    r.around = std.num.min(r.around, k)
+    let from = x.at + (if x.image { 2 } else { 1 })
+    let end = if at + 1 < b.len && b[at + 1] == '(' { target(b, at + 1) } else { 0 }
+    if end == 0 {
+        let named = if at + 1 < b.len && b[at + 1] == '[' { name_end(b, at + 1) } else { 0 }
+        let empty = has(b, at + 1, b"[]")
+        let key: Option<u64> = if named > 0 { .Some(name_key(b[at + 2..named - 1])) } else if at < from + 1000 && name_end(b, from - 1) == at + 1 { .Some(name_key(b[from..at])) } else { .None }
+        end = if key is .Some(n) { if known(n) { if named > 0 { named } else if empty { at + 3 } else { at + 1 } } else { 0 } } else { 0 }
+    }
+    if end == 0 { return at + 1 }
+    r.pair(x.rows)
+    r.wear(x.at, end, if x.image { IMAGE } else { LINK })
+    r.wear(x.at, from, MARK)
+    r.wear(at, end, MARK)
+    if !x.image { r.around = k }
+    end
+}

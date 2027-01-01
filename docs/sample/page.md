@@ -1,0 +1,32 @@
+# A page you can edit
+
+Monacula shows Markdown as a page, and the page is still the text. Each letter of the file is there, the signs in a quiet ink. Type anywhere: carets, undo, search and the clipboard work as they do in code.
+
+## What you can write
+
+Some words are **bold**, some are *italic*, some are ~~gone~~, and `code` stands on its own ground. A [link](https://example.com/page) keeps its address.
+
+- A list has its signs in front of the text, so that a long item goes on below its first letter and not below the sign.
+- [x] Checkboxes are text for now
+- [ ] This one is still open
+  1. Lists go in each other
+  2. Enter writes the next number
+
+> A quote has a bar at its side. It can hold more than one row, and lists or code too.
+
+### Code has its colors
+
+```typescript
+export const greet = (name: string, times = 3) => {
+  const line = `Hello, ${name.trim()}!`
+  return Array.from({ length: times }, () => line)
+}
+```
+
+| Table | Plain for now |
+| --- | --- |
+| Rows | stand in cells |
+
+---
+
+Chinese 日本語の文章、中文和标点。 and accents é stand in the same rows.

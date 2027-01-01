@@ -218,3 +218,48 @@ test "a click into a draft means the place before it" {
     // `c` and one letter of the draft, in the place of `d`.
     assert p.at(c, look(), 8.0 + 9.0 + 4.0, 25.0) == 4 && p.at(c, look(), 8.0 + 9.0 + 12.0, 25.0) == 5
 }
+
+test "counted heights above the screen change the scroll bar and not what is on screen" {
+    let c = code(std.text.repeat("#a\nb\n", 1000))
+    let p = page(c, 200.0)
+    let at = c.text().line(1500).from
+    p.show_range(c, look(), monacula.text.Range { from: at, to: at })
+    let _ = fill(mut p, c)
+    let was = p.shown(c, look())[0]
+    let more: Vec<u64> = []
+    for n in 0..c.text().lines() { more.push(if n % 2 == 0 { 50 } else { 20 }) }
+    p.tell(c, look(), 0, more)
+    let now = p.shown(c, look())[0]
+    assert now.line == was.line && now.y == was.y && p.uncounted(0) == .None
+    // The text of a heading starts 20 points below the line above it.
+    assert p.top + now.y.to_f64() == (now.line / 2 * 70 + (if now.line % 2 == 0 { 20 } else { 50 })).to_f64()
+}
+
+test "from page to code and back: the same line at the top, the same carets" {
+    let c = code(std.text.repeat("#a\nb\n", 1000))
+    let p = page(c, 200.0)
+    p.show_range(c, look(), monacula.text.Range { from: 2000, to: 2000 })
+    let _ = fill(mut p, c)
+    p.go(2000, 2003)
+    let (line, room) = (p.shown(c, look())[0].line, p.room(c, look()))
+    for on in [false, true] {
+        p.turn_page(c, look(), look(), on)
+        let _ = fill(mut p, c)
+        assert p.shown(c, look())[0].line == line && p.select == monacula.text.Range { from: 2000, to: 2003 }
+    }
+    assert room == 100.0 && p.room(c, look()) == room
+}
+
+test "a caret below the screen does not pull it down when lines above it are low for a moment" {
+    let c = code(std.text.repeat("b\n", 100))
+    let p = page(c, 200.0)
+    let _ = fill(mut p, c)
+    p.go(30, 30)
+    let x = c.edit(monacula.text.Range { from: 6, to: 6 }, b"c").change
+    p.moved(c, look(), x)
+    p.lay_again(c, look(), monacula.text.Range { from: 0, to: 101 })
+    p.tell(c, look(), 4, Vec.filled<u64>(11, 1))
+    p.lay_again(c, look(), monacula.text.Range { from: 0, to: 101 })
+    let _ = fill(mut p, c)
+    assert p.top == 0.0 && p.caret() == 31
+}

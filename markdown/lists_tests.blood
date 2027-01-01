@@ -1,0 +1,112 @@
+/// Enter and Tab in lists.
+namespace monacula.markdown
+
+/// Types into the line with the caret at its end.
+fn typed(s: str, act: monacula.view.Act) -> str needs { Letters } {
+    let d = desk(s)
+    let end = d.c.text().len()
+    d.pane.go(end, end)
+    d.act(act)
+    let now = d.text()
+    assert d.pane.caret() == d.c.text().len()
+    if now != s { d.act(.Undo) }
+    assert d.text() == s
+    assert d.pane.caret() == end
+    now
+}
+
+test "Enter goes on with a list, and ends it in an empty item" {
+    provide { Letters.Fake } {
+        assert typed("- a", .Enter) == "- a\n- "
+        assert typed("- a \\*", .Enter) == "- a \\*\n- "
+        assert typed("9. a", .Enter) == "9. a\n10. "
+        assert typed("- [x] a", .Enter) == "- [x] a\n- [ ] "
+        assert typed("> a", .Enter) == "> a\n> "
+        assert typed("- x\n  1) a", .Enter) == "- x\n  1) a\n  2) "
+        assert typed("> - a", .Enter) == "> - a\n> - "
+        assert typed("- a\n- ", .Enter) == "- a\n"
+        assert typed("- [ ] ", .Enter) == ""
+        assert typed("> - a\n> - ", .Enter) == "> - a\n> "
+        assert typed("# a", .Enter) == "# a\n"
+        assert typed("~~~\n- a", .Enter) == "~~~\n- a\n"
+        assert typed("- a\r\n- b", .Enter) == "- a\r\n- b\r\n- "
+        assert typed("- a\r\n- ", .Enter) == "- a\r\n"
+    }
+}
+
+test "Tab puts an item into the one above, and back" {
+    provide { Letters.Fake } {
+        assert typed("- a\n- b", .Indent) == "- a\n  - b"
+        assert typed("1. a\n2. b", .Indent) == "1. a\n   1. b"
+        assert typed("1. a\n   1. x\n2. b", .Indent) == "1. a\n   1. x\n   2. b"
+        assert typed("9. a\n10. ", .Indent) == "9. a\n   1. "
+        assert typed("1. a\n   1. b", .OutdentLines) == "1. a\n2. b"
+        assert typed("- a\n  3. b", .OutdentLines) == "- a\n3. b"
+        assert typed(">- a\n>- b", .Indent) == ">- a\n>   - b"
+        assert typed("- a\n\t- b\n\t- c", .Indent) == "- a\n\t- b\n      - c"
+        assert typed("- a\n  - b", .OutdentLines) == "- a\n- b"
+        assert typed("> - a\n> - b", .Indent) == "> - a\n>   - b"
+    }
+}
+
+test "Tab does nothing where no item is above, and no second time" {
+    provide { Letters.Fake } {
+        for s in ["- a", "> - a", "- a\n  - b", "- - a", "text\n\n- a", "- ~~~\n- a", "- a\n\ntext\n- b"] { assert typed(s, .Indent) == s }
+        assert typed("  - a", .OutdentLines) == "- a" && typed("- a", .OutdentLines) == "- a"
+    }
+}
+
+test "Enter in the sign of an item, or between the bytes of a line break" {
+    provide { Letters.Fake } {
+        for at in 0..6u64 {
+            let d = desk("- [ ] a")
+            d.pane.go(at, at)
+            d.act(.Enter)
+            assert !d.text().contains("[ ] [ ]") && !d.text().contains("- [\n- ")
+        }
+        let d = desk("- a\r\n- b")
+        d.pane.go(4, 4)
+        d.act(.Enter)
+        assert d.text() == "- a\r\n- \r\n- b"
+    }
+}
+
+/// What a line is: its kind, the items and quotes around it, its level and if it has a sign of its own.
+fn Desk.is(mut d: Desk, n: u64) -> str {
+    let (t, x) = (d.c.text(), Shape {})
+    d.page.book.shape(t, n, bytes_of(t, n), false, mut x)
+    let own = x.boxes.len() > 0 && x.boxes[x.boxes.len() - 1].mark.to > 0
+    "${x.line.kind} ${x.boxes.len()} ${x.level} $own"
+}
+
+test "after Tab the line is an item in the one above, whatever signs they have, and no other line has changed" {
+    provide { Letters.Fake } {
+        let signs: [str; 6] = ["- ", "* ", "1. ", "10) ", "- [ ] ", "-   "]
+        for quote in ["", "> ", "- x\n\n  "] {
+            for end in ["\n", "\r\n", "\n\n"] {
+                for one in signs {
+                    for two in signs {
+                        for text in ["", "b"] {
+                            let pre = if quote.starts_with("-") { "  " } else { quote }
+                            let d = desk("$quote$one${"a"}${if quote == "> " && end == "\n\n" { "\n>\n" } else { end }}$pre$two$text")
+                            let (last, size) = (d.c.text().lines() - 1, d.c.text().len())
+                            let was: Vec<str> = []
+                            for n in 0..last { was.push(d.is(n)) }
+                            d.pane.go(size, size)
+                            let deep = if quote == "" { 1u64 } else { 2u64 }
+                            d.act(.Indent)
+                            assert d.is(last) == "Kind.${if text == "" && two != "- [ ] " { "Blank" } else { "Text" }} ${deep + 1} 0 true"
+                            for n in 0..last { assert d.is(n) == was[n] }
+                            let now = d.text()
+                            d.act(.Indent)
+                            assert d.text() == now && d.pane.caret() == d.c.text().len()
+                            d.act(.OutdentLines)
+                            assert d.is(last) == "Kind.${if text == "" && two != "- [ ] " { "Blank" } else { "Text" }} $deep 0 true"
+                            for n in 0..last { assert d.is(n) == was[n] }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
