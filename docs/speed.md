@@ -378,11 +378,11 @@ Refreshes for which no new picture was ready:
 | The same: steady scroll | not run | 0 of 53 | **2 of 114** |
 | A diff of two small files: steady scroll and flings | not run | not run | 0 of 228 |
 
-"Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest the app takes 2 ms of CPU a second, as before.
+"Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest, with a caret that stands still, the app takes 2 ms of CPU a second, as before.
 
 **Still slow: the page of Markdown.** A single key costs 5 to 6 ms of CPU there, the app 2.
 
-**Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest both together take 2 ms of CPU a second.
+**Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest, with a caret that stands still, both together take 2 ms of CPU a second.
 
 Large diffs and patches, and text that streams in, were last measured on 31 Dec with the loop before: 0 to 2 of 113 to 468 refreshes without a new picture.
 
