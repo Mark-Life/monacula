@@ -305,7 +305,7 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 
 ## A page of Markdown
 
-`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw.
+`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw. All of it is from before the review of the hidden signs. After it only the EPYC was measured, old and new in turns, 3 runs each: no clear difference.
 
 | What | M4, whole frame, 1 MB | M4, whole frame, 10 MB | EPYC, our part, 1 MB |
 |---|---:|---:|---:|

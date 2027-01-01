@@ -151,6 +151,21 @@ priv fn Leaf.worn(s: Leaf, r: monacula.text.Range, style: u8) -> Option<bool> ne
     if some { .Some(true) } else { .None }
 }
 
+/// Is there a star that is text, in the lines around that are not blank? When its neighbour goes it can become a sign.
+priv fn Leaf.loose(s: Leaf, n: u64) -> bool needs { monacula.markdown.Letters } {
+    let (t, x, m, from) = (s.c.text(), monacula.markdown.Shape {}, Model.of(s), n)
+    while from > 0 && !s.line_text(from - 1).trim().is_empty() { from -= 1 }
+    for k in from..t.lines() {
+        let b = std.bytes.of_str(s.line_text(k))
+        if k > n && s.line_text(k).trim().is_empty() { break }
+        m.book.shape(t, k, b, false, mut x)
+        let at: u64 = 0
+        for z in x.spans { for i in at..std.num.min(z.to, b.len()) { if b[i] is '*' | '_' && z.style & monacula.markdown.MARK == 0 { return true } }; at = z.to }
+        for i in at..b.len() { if b[i] is '*' | '_' { return true } }
+    }
+    false
+}
+
 /// The line of the selection, with a `|` at both ends of that.
 fn Leaf.chosen_line(s: Leaf) -> str {
     let (t, r) = (s.c.text(), s.pane.select)
@@ -167,7 +182,7 @@ priv fn Leaf.but_signs(s: Leaf) -> Vec<u8> {
     b.filter { x => x != '*' && x != '_' }
 }
 
-/// Command and B or I: then the letters have the style, and once more, then they have not. But for `*` and `_` the text is the same all the time. K makes a link, or takes it away.
+/// Command and B or I: then the letters have the style, and once more, then they have not, unless a loose star takes the place of the sign. But for `*` and `_` the text is the same all the time. K makes a link, or takes it away.
 fn Leaf.style(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
     s.pane.drop_draft(s.c, s.look)
     let (ch, text) = ([98u32, 105, 107][next(mut seed, 3)], monacula.view.whole_text(s.c))
@@ -180,6 +195,7 @@ fn Leaf.style(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdo
         let plain = one && r.from < r.to && t.line_of(r.from) == t.line_of(r.to) && r.to <= t.line(t.line_of(r.to)).to
         let (before, words, face) = (monacula.view.whole_text(s.c), s.but_signs(), s.chosen_line())
         let had: Option<bool> = if plain { s.worn(r, style) } else { .None }
+        let loose = had == .Some(true) && s.loose(t.line_of(r.from))
         s.does(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
         if s.fill() is .Some(w) { return .Some(w) }
         if s.signs_are_wrong() is .Some(w) { return .Some(w) }
@@ -188,7 +204,7 @@ fn Leaf.style(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdo
         steps += 1
         if ch != 107 && s.but_signs() != words { return .Some("a style changed more than stars: $face") }
         on = false
-        if had is .Some(x) { let y = s.worn(s.pane.select, style); on = y == .Some(true); if y is .Some(y) && x == y { return .Some("style $style of ${r.from} to ${r.to} was $x and is $y: $face\n${s.chosen_line()}") } }
+        if had is .Some(x) { let y = s.worn(s.pane.select, style); on = y == .Some(true); if y is .Some(y) && x == y && !(x && loose && now.len() < before.len()) { return .Some("style $style of ${r.from} to ${r.to} was $x and is $y: $face\n${s.chosen_line()}") } }
         if ch == 107 { break }
     }
     if steps == 0 { return .None }

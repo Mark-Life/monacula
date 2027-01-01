@@ -125,6 +125,7 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 - Styles in a table or in HTML keep their signs.
 - Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
 - Where Markdown cannot read a style, such as `(a)` in the middle of `x(a)y`, Command and B does nothing.
+- A loose `*` right beside a sign can become a sign when the other goes, as in `**a*/ b /*<`. Then the text is still italic, and the key has to be pressed once more.
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
 - With a selection or many carets Enter and Tab do in a list what they do in code.
