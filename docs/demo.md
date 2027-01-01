@@ -34,6 +34,8 @@ A file with a language server. The program and its arguments are one word for th
 .deps/demo --server-names "typescript-language-server --stdio" docs/sample/basket.ts     # names in the colors that the server knows
 ```
 
+![Colors of the lexer alone, then with the names that the server knows, then a new name with its places](server-names.png)
+
 Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats. Command and the dot lists fixes. F2 asks for a new name of the word at the caret, then shows each place, and Enter changes them all. The help for a call stays open while you type its arguments. Page Up and Page Down go through a long box, Escape closes it.
 
 A file as a page with its colors:
