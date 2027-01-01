@@ -232,34 +232,39 @@ The same on the M4, on power, two runs each, 15 s. From `top`:
 
 ### A long chat
 
-`times answers`: `monacula.chat` with 1,000 answers, each of text, two blocks of TypeScript with 24 lines and a diff of 12 lines, so 3,000 blocks. Median / slowest 1%, the middle one of three runs, 1 Jan 2027:
+`times answers`: `monacula.chat` with 1,000 answers, each of text, two blocks of TypeScript with 24 lines, a diff of 12 lines, a heading, a list and a table. Median / slowest 1%, the middle one of three runs, 1 Jan 2027:
 
 | What | 1 answer, M4 | 1,000 answers, M4 | 1 answer, EPYC | 1,000 answers, EPYC |
 |---|---:|---:|---:|---:|
-| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.41 / 2.95 µs | 3.30 / 21.3 µs | 3.01 / 23.9 µs |
-| Describe a frame | 76.3 / 85.8 µs | 76.8 / 85.8 µs | 136 / 306 µs | 134 / 316 µs |
-| Scroll by 60 points | 0.62 / 1.29 µs | 1.70 / 8.04 µs | 1.19 / 4.97 µs | 3.65 / 20.6 µs |
-| Another width: the first frame | 11 µs | 1.0 ms | 26 µs | 1.0 ms |
-| The same: all heights | 20 µs | 3.7 ms | 40 µs | 14.5 ms |
-| Read all answers in | 0.25 ms | 25.6 ms | 0.54 ms | 51.1 ms |
+| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.37 / 2.66 µs | 3.57 / 15.2 µs | 4.25 / 13.3 µs |
+| Describe a frame | 74.5 / 78.3 µs | 75.5 / 84.4 µs | 156 / 307 µs | 175 / 286 µs |
+| Scroll by 60 points | 0.45 / 1.91 µs | 1.50 / 7.75 µs | 0.91 / 13.5 µs | 3.38 / 24.4 µs |
+| Another width: the first frame | 17 µs | 1.0 ms | 55 µs | 1.0 ms |
+| The same: all heights | 22 µs | 6.4 ms | 58 µs | 16.4 ms |
+| Larger letters: all heights | 0.23 ms | 9.5 ms | 10.1 ms | 34.6 ms |
+| Read all answers in | 1.1 ms | 25.8 ms | 10.6 ms | 59.3 ms |
 
-The 1.0 ms is the limit for one turn: the heights of what is not on screen come in the turns after it.
+The 1.0 ms is the limit for one turn: the heights of what is not on screen come in the turns after it. Most of the last two rows with one answer is the system that loads the fonts.
 
 | Memory | Bytes |
 |---|---:|
-| A finished block of 24 lines, far from the screen | 3,189 |
-| The largest block of the last answer, with its colors | 4,872 |
-| A finished diff of 12 lines, far from the screen | 6,224 |
-| All 1,000 answers, 2,293,825 bytes of text | 19,361,456 |
+| A finished block of 24 lines, far from the screen | 3,365 |
+| A finished diff of 12 lines, far from the screen | 6,400 |
+| All 1,000 answers, 2,543,915 bytes of text | 21,919,496 |
+| The same when their text was shown as source, before it was a page | 19,751,912 |
 
-One block that gets 8,000 pieces of 4 to 6 bytes, in the same runs. A piece costs the same at the end as at the start, medians:
+One part that gets 8,000 pieces of 4 to 6 bytes, in the same runs. A piece costs the same at the end as at the start, medians:
 
-| The block | First 2,000, M4 | Last 2,000, M4 | First 2,000, EPYC | Last 2,000, EPYC |
+| The part | First 2,000, M4 | Last 2,000, M4 | First 2,000, EPYC | Last 2,000, EPYC |
 |---|---:|---:|---:|---:|
-| TypeScript | 0.95 µs | 1.04 µs | 1.88 µs | 1.96 µs |
-| TypeScript, lines wrap | 1.04 µs | 1.16 µs | 2.11 µs | 2.22 µs |
-| A diff with only added lines | 2.00 µs | 2.04 µs | 3.58 µs | 3.73 µs |
-| The same, lines wrap | 3.12 µs | 3.16 µs | 5.49 µs | 5.57 µs |
+| TypeScript | 1.00 µs | 1.04 µs | 1.94 µs | 2.10 µs |
+| TypeScript, lines wrap | 1.08 µs | 1.16 µs | 2.22 µs | 2.43 µs |
+| A diff with only added lines | 1.91 µs | 1.91 µs | 3.46 µs | 3.58 µs |
+| The same, lines wrap | 3.08 µs | 3.08 µs | 5.57 µs | 5.71 µs |
+| Text in short paragraphs | 0.87 µs | 0.91 µs | 2.05 µs | 2.18 µs |
+| A list with links | 0.79 µs | 0.83 µs | 1.85 µs | 1.84 µs |
+| A table | 0.37 µs | 0.37 µs | 0.82 µs | 0.86 µs |
+| One paragraph that never ends, 48 KB at last | 83 µs | 597 µs | 140 µs | 1,128 µs |
 
 ### Notes, and the list for completion
 
@@ -367,25 +372,27 @@ How to run it: [checks.md](checks.md#times-in-a-real-window).
 
 | Each answer, answers at once | Pieces | Median | Slowest 1% | Slowest | Frames | CPU for a frame, median / slowest 1% / slowest | Frames over 16 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 50 tokens a second, 1 | 426 | 32.6 | 39.0 | 41.4 | 426 | 1.5 / 2.3 / 2.5 | 0 |
-| 50 tokens a second, 8 | 3,254 | 26.8 | 39.4 | 44.2 | 1,366 | 1.4 / 2.1 / 3.0 | 0 |
-| 500 tokens a second, 1 | 1,500 | 27.1 | 43.6 | 49.4 | 673 | 1.5 / 2.2 / 3.2 | 0 |
-| 500 tokens a second, 8 | 12,308 | 26.9 | 27.9 | 40.4 | 1,775 | 1.5 / 2.3 / 3.0 | 0 |
+| 50 tokens a second, 1 | 426 | 33.2 | 43.8 | 58.3 | 426 | 1.7 / 3.0 / 3.7 | 0 |
+| 50 tokens a second, 8 | 3,258 | 26.9 | 37.9 | 60.9 | 1,371 | 1.5 / 2.5 / 3.6 | 0 |
+| 500 tokens a second, 1 | 1,500 | 27.2 | 43.3 | 56.3 | 672 | 1.6 / 3.0 / 3.6 | 0 |
+| 500 tokens a second, 8 | 12,303 | 27.2 | 43.7 | 60.6 | 1,769 | 1.6 / 2.7 / 3.6 | 0 |
 
-If a frame took no time at all, the median would be 26.5 to 27.7 ms: a frame is taken at one refresh and seen at the next.
+If a frame took no time at all, the median would be 25.9 to 28.6 ms: a frame is taken at one refresh and seen at the next.
 
-On the EPYC, under Xvfb without a graphics card, until the window system has the frame: median 0.7 to 1.6 ms, slowest 1% 4.1 to 12.1 ms, the slowest of 17,519 pieces 25.7 ms. No frame took the main thread over 16 ms, the slowest 7.2 ms.
+On the EPYC, under Xvfb without a graphics card, one run each, until the window system has the frame: median 0.7 to 1.2 ms, slowest 1% 1.6 to 5.3 ms, the slowest of 5,832 pieces 37.9 ms. No frame took the main thread over 16 ms, the slowest 2.7 ms.
 
 Flicker and jumps, from a film with 60 pictures a second, 10 s each, on the EPYC, by `sh bench/film.sh`. [frames.ts](../bench/frames.ts) compares all but the 90 points at the right and the 44 at the top, and when scrolled up all but the 14 at the right:
 
 | Each answer, answers at once, the reader | Pictures | With something new | Complete text that changed |
 |---|---:|---:|---:|
-| 50 tokens a second, 1, at the end | 600 | 127 | 1 |
-| 500 tokens a second, 1, at the end | 600 | 242 | 3 |
+| 50 tokens a second, 1, at the end | 600 | 112 | 1 |
+| 500 tokens a second, 1, at the end | 600 | 214 | 3 |
 | 500 tokens a second, 1, scrolled up | 600 | 0 | 0 |
 | 500 tokens a second, 8, scrolled up | 600 | 0 | 0 |
 
 The 4 are the marks inside of changed lines, once for each diff. There is no film of the M4. With 8 answers at the end of the list each one grows in the middle of the picture, so the film cannot tell a jump from news: there only `chat/still_tests.blood` looks.
+
+How much of a text waits until it is clear: 101 real answers of a model with Markdown, 155 KB, in pieces of 5 bytes. After a piece the median is 6 bytes, in one of ten cases 62 or more, at most 337. Long waits are addresses, and heads and rows of tables. The answers are private, so they are not in this repository.
 
 ## Start of the app
 
@@ -567,8 +574,9 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 
 | Program | Linux x86-64 | M4 |
 |---|---:|---:|
-| [chat](../examples/chat/README.md): answers with code and diffs | 3,573,144 bytes | 3,559,937 bytes |
-| [show](../examples/show/README.md) | 3,867,384 | 3,824,833 |
+| [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,727,480 bytes | 3,692,465 bytes |
+| The same when the app draws the text: `Prose.Own` | 3,598,616 | not built |
+| [show](../examples/show/README.md) | 3,869,880 | 3,824,833 |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
