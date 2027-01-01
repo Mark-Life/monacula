@@ -75,13 +75,13 @@ Now start the app out of `files` on a Mac and on Windows, by hand. Then, in this
 gh release edit app-v0.1.0 --notes-file files/notes.md --draft=false
 ```
 
-Open one of the addresses in `latest.json`: the file has to come. Last of all put `latest.json` at `https://monacula.mark-life.com/releases/latest.json`. That is the moment in which all apps see it.
+Open one of the addresses in `latest.json`: the file has to come. Last of all the [site](../site/README.md#going-online), by a pull request and a new `prod`: `latest.json` goes to `site/public/releases/latest.json`, and the number into `site/pages/release.blood`. Once it stands at `https://monacula.mark-life.com/releases/latest.json`, all apps see it.
 
 `bun tools/app-release.ts dry FOLDER` does all of it with the "downloads" of any run and a key that it throws away. Each run of app.yml does so too.
 
 ### If a release is bad
 
-Put the `latest.json` of before back: no more apps take it. Those that did already need a **newer** number: an app never goes to an older one by itself. Never change the files of a release that is out: their sums are signed.
+Put the `latest.json` of before back on the site: no more apps take it. Those that did already need a **newer** number: an app never goes to an older one by itself. Never change the files of a release that is out: their sums are signed.
 
 ## For those who use it
 
