@@ -74,6 +74,12 @@ static void keys(const char *mode, int n) {
     }
 }
 
+// The app takes the pieces of an answer itself, as long as this is set. See bench/answers.blood.
+static _Atomic bool going;
+uint64_t probe_goes(void) { return going; }
+uint64_t probe_mark(uint64_t len) { mark((double)len); return 0; }
+uint64_t probe_done(void) { return 0; }
+
 // Points per event at the pace of the screen, for `steady` twice that. A fling fades like the one of a trackpad.
 // All events of a block come at one place between two refreshes, so each block of a mode gets the next of 8 places.
 static void scroll(const char *mode, double secs) {
@@ -135,12 +141,13 @@ static void block(const char *mode, double amount, CADisplayLink *link) {
     else if (!strcmp(mode, "resize")) resize(amount);
     else if (!strcmp(mode, "theme")) themes(amount);
     else if (!strcmp(mode, "idle")) nap(amount);
+    else if (!strcmp(mode, "stream")) { going = true; nap(amount); going = false; }
     else scroll(mode, amount);
     double end = CACurrentMediaTime(), c1 = cpu_ms();
     nap(0.25);
     on_main(^{ link.paused = NO; }); nap(0.06); on_main(^{ link.paused = YES; });
     front = front && in_front();
-    bool on_text = !strcmp(mode, "single") || !strcmp(mode, "repeat") || !strcmp(mode, "fast");
+    bool on_text = !strcmp(mode, "single") || !strcmp(mode, "repeat") || !strcmp(mode, "fast") || !strcmp(mode, "stream");
     printf("B\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\t%d\n", mode, begin, end, t0, tick_at, tick_len, c1 - c0, front);
     for (int i = p0; i < posts; i++) printf("P\t%.6f\t%.3f\n", posted[i], want[i]);
     for (int i = f0; i < frame_count; i++) printf("F\t%.6f\t%.6f\t%.6f\t%.6f\t%.3f\n", frames[i].at, frames[i].cpu, frames[i].waited, frames[i].shown, on_text ? (double)frames[i].seen.len : frames[i].seen.top);

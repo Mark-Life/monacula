@@ -1,185 +1,85 @@
-/// An answer that arrives: words and code as blocks, each as high as its text, in one list that the app scrolls.
+/// An answer that arrives, with `monacula.chat` and the colors of all languages.
 ///
 /// monacula.demo --chat ANSWER.md               a window
 /// monacula.demo --chat-shot PNG ANSWER.md      a picture, no window
 ///
-/// Command and C, or the button of a block: copy. Command and T: next theme.
+/// Command and C, or the button of a block: copy. Command, Shift and C: copy with colors. Command and T: next theme. Command and P: next style of Blood.
 namespace monacula.demo
 
-pub enum ChatMsg { Window(ui.WindowInfo), At(u64, monacula.view.Event), Wheel(f32), Chunk, Work, Pull }
+enum ChatMsg { Placed(ui.Rect), At(monacula.chat.Event), Piece }
 
-struct Part { code: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, source: Vec<u8>, sent: u64 = 0, high: f64 = 0.0 }
+struct Talk { chat: monacula.chat.Chat, engine: monacula.languages.Engine = monacula.languages.Engine.new(), answer: Vec<u8>, sent: u64 = 0, chosen: u64 = 0, wants: monacula.host.Wants = monacula.host.Wants {} }
 
-pub struct Chat {
-    engine: monacula.languages.Engine = monacula.languages.Engine.new()
-    pub theme: monacula.colors.Theme
-    /// The theme of the blocks: code lies on a ground of its own.
-    inset: monacula.colors.Theme
-    chosen: u64 = 0
-    /// All parts that have begun to arrive, and those that wait, last first.
-    pub parts: Vec<Part> = []
-    priv next: Vec<Part> = []
-    pub top: f64 = 0.0
-    follow: bool = true
-    size: ui.Size = ui.Size { w: 900.0, h: 900.0 }
-    copied: Option<str> = .None
-    priv pulling: bool = false
-    priv working: bool = false
-    wants: monacula.host.Wants = monacula.host.Wants {}
+fn Talk.of(move answer: Vec<u8>, theme: monacula.colors.Theme) -> Talk {
+    let chat = monacula.chat.Chat.new(theme)
+    let _ = chat.begin()
+    Talk { chat: move chat, answer: move answer }
 }
 
-const SPACE: f64 = 14.0
-const SIDE: f32 = 28.0
-
-/// Words are Markdown, what stands between fences is code.
-pub fn Chat.of(text: Vec<u8>, theme: monacula.colors.Theme) -> Chat {
-    let s = Chat { theme: theme.clone(), inset: inset(theme) }
-    let all: Vec<Part> = []
-    let lang = monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN
-    let (words, inside) = (lang, false)
-    let some: Vec<u8> = []
-    for line in std.text.split(std.text.from_utf8_lossy(text), "\n") {
-        if !line.starts_with("```") { some.push_str("$line\n"); continue }
-        if some.len() > 0 { all.push(part(if inside { lang } else { words }, move some, inside)) }
-        some = []
-        inside = !inside
-        lang = monacula.colors.Lang.named(line[3..line.len()]) ?? monacula.colors.PLAIN
-    }
-    if some.len() > 0 { all.push(part(if inside { lang } else { words }, move some, inside)) }
-    while all.try_pop() is .Some(p) { s.next.push(move p) }
-    s
+/// The next bytes. False when all has come.
+fn Talk.receive(mut s: Talk, bytes: u64) -> bool {
+    let to = std.num.min(s.sent + bytes, s.answer.len())
+    s.chat.push(mut s.engine, 0, s.answer.view_of()[s.sent..to])
+    s.sent = to
+    if to == s.answer.len() { s.chat.finish(mut s.engine, 0) }
+    to < s.answer.len()
 }
 
-priv fn inset(theme: monacula.colors.Theme) -> monacula.colors.Theme {
-    let t = theme.clone()
-    t.ground = t.ground.mix(t.text(), 13)
-    t.refit()
-    t
+fn Talk.hear(mut s: Talk, e: monacula.chat.Event) {
+    if e is .At(.Key { key: .Char { ch }, mods }) { if monacula.host.chord(mods) {
+        if ch == 'p' { s.chat.set_theme(next_style(s.chat.theme())); return }
+        if ch == 't' { s.chosen += 1; s.chat.set_theme(theme_for(s.wants, s.chosen, s.chat.theme().style(monacula.colors.BLOOD))); return }
+    } }
+    s.chat.on(mut s.engine, e)
 }
 
-priv fn Chat.dress(mut s: Chat, move theme: monacula.colors.Theme) {
-    s.inset = inset(theme)
-    s.theme = move theme
-}
-
-priv fn part(lang: monacula.colors.Lang, move source: Vec<u8>, code: bool) -> Part {
-    let (from, to): (u64, u64) = (0, source.len())
-    while from < to && source[from] == '\n' { from += 1 }
-    while to > from && source[to - 1] == '\n' { to -= 1 }
-    let look = monacula.view.Look { wrap: !code, numbers: false, pad_x: if code { 8.0 } else { 0.0 }, pad_y: if code { 10.0 } else { 0.0 }, copy: code }
-    Part { code: monacula.code.Code.stream(lang), pane: monacula.view.Pane.new(), look, source: source.slice(from, to) }
-}
-
-/// Bytes of the answer for one tick. False when all has come.
-pub fn Chat.receive(mut s: Chat, bytes: u64) -> bool {
-    if s.parts.is_empty() || s.parts[s.parts.len() - 1].is_whole() {
-        let .Some(p) = s.next.try_pop() else { return false }
-        s.parts.push(move p)
-    }
-    let last = s.parts.len() - 1
-    s.parts[last].grow(bytes)
-    true
-}
-
-priv fn Part.is_whole(p: Part) -> bool { p.sent == p.source.len() }
-
-priv fn Part.grow(mut p: Part, bytes: u64) {
-    let (to, look) = (std.num.min(p.sent + bytes, p.source.len()), p.look)
-    let x = p.code.push(p.source.view_of()[p.sent..to])
-    p.sent = to
-    if p.is_whole() { p.code.finish() }
-    p.pane.moved(p.code, look, x)
-}
-
-/// Heights first, then the part of each block that can be seen, with its colors.
-pub fn Chat.lay_out(mut s: Chat) -> bool {
-    let wide = s.size.w - 2.0 * SIDE
-    let sum: f64 = SPACE
-    for p in mut s.parts { p.measure(wide); sum += p.high + SPACE }
-    let low = std.num.max(sum - s.size.h.to_f64(), 0.0)
-    s.top = if s.follow { low } else { std.num.clamp(s.top, 0.0, low) }
-    let (y, done) = (SPACE - s.top, true)
-    let high = s.size.h.to_f64()
-    for i in 0..s.parts.len() {
-        done = s.parts[i].ready(mut s.engine, y, high) && done
-        y += s.parts[i].high + SPACE
-    }
-    done
-}
-
-/// What the user has set in the system, and the words for a screen reader since the last call.
-fn Chat.heed(mut s: Chat, now: monacula.host.Wants) -> str {
-    if now.contrast != s.wants.contrast {
-        let theme = s.theme.clone()
-        dress(now, s.wants, mut theme, s.chosen)
-        s.dress(move theme)
-    }
+fn Talk.turn(mut s: Talk, mut w: ui.Window, now: monacula.host.Wants) -> monacula.window.Next needs { ui.WindowHost, monacula.rich_copy.Clipboard } {
+    let contrast = now.contrast != s.wants.contrast
+    if contrast { let theme: monacula.colors.Theme = s.chat.theme().to_owned(); dress(now, s.wants, mut theme, s.chosen); s.chat.set_theme(move theme) }
     s.wants = now
-    let words = ""
-    for p in mut s.parts { p.pane.read_aloud = now.read_aloud; words.push(p.pane.take_words()) }
-    words
+    if s.chat.take_rich(mut s.engine) is .Some(r) { if !monacula.rich_copy.put(r) { let _ = w.clipboard_write(r.text) } }
+    let next = s.chat.turn(mut s.engine, mut w, now)
+    next.draw = next.draw || contrast
+    next
 }
 
-priv fn Part.measure(mut p: Part, wide: f32) { let look = p.look; p.high = p.pane.height_for(p.code, look, wide) }
-
-/// The block starts `y` points below the top edge of a window that is `high` points high.
-priv fn Part.ready(mut p: Part, mut e: monacula.languages.Engine, y: f64, high: f64) -> bool {
-    let look = p.look
-    let from = std.num.clamp(0.0 - y, 0.0, p.high)
-    let to = std.num.clamp(high - y, from, p.high)
-    p.pane.show_part(p.code, look, from, (to - from).to_f32())
-    to == from || p.pane.work(mut p.code, look, mut e, STEP)
+fn chat_window(move s: Talk) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
+    monacula.window.run(move s,
+        { s => monacula.window.Spec { focus: s.chat.focus("answer"), ..monacula.window.Spec.of("Monacula", s.chat.theme()) } },
+        { place => ChatMsg.Placed(place) },
+        { s, mut v => s.chat.draw(mut v, "answer") { move e => .At(move e) } },
+        { mut s, move m, mut cmds => match move m {
+            .Placed(place) => { s.chat.put(mut s.engine, place); if s.sent == 0 { cmds.send(.Piece) } }
+            .Piece => if s.receive(24) { cmds.after(std.time.millis(16), .Piece) }
+            .At(e) => s.hear(e)
+        } },
+        { mut s, mut w, wants => s.turn(mut w, wants) })
 }
 
-pub fn on_chat(mut s: Chat, move m: ChatMsg, mut cmds: ui.Cmds<ChatMsg>) {
-    match move m {
-        .Window(w) => s.size = ui.Size { w: w.w, h: w.h }
-        .Wheel(dy) => { s.top += dy.to_f64(); s.follow = false }
-        .At(i, e) => s.event(i, e)
-        .Chunk => if s.receive(24) { cmds.after(std.time.millis(16), .Chunk) }
-        .Pull => { s.pulling = false; for i in 0..s.parts.len() { s.top += s.parts[i].pull() } }
-        .Work => s.working = false
+fn chat_shot(move s: Talk, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let w: f32 = 760.0
+    let _ = s.receive(s.answer.len())
+    // As high as the answer, but no higher than a screen.
+    let stands = stage(w, 900.0)
+    s.chat.look = monacula.host.with_faces(s.chat.look, stands)
+    s.chat.restyle()
+    s.chat.put(mut s.engine, ui.Rect { x: 0.0, y: 0.0, w, h: 900.0 })
+    let high: f64 = 14.0
+    for p in s.chat.parts(0) { high += p.high() + 14.0 }
+    let h = std.num.min(high, 900.0).to_f32()
+    stands.close()
+    let window = stage(w, h)
+    s.chat.put(mut s.engine, ui.Rect { x: 0.0, y: 0.0, w, h })
+    s.chat.scroll(-1.0e9)
+    while !s.chat.settle(mut s.engine) {}
+    let scene = ui.Scene.open<monacula.chat.Event>(256, w, h)
+    for _ in 0..6u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, { s, mut v => s.chat.draw(mut v, "answer") { move e => move e } })
+        let _ = window.present_offscreen(mut scene, kind, false)
     }
-    if !s.lay_out() && !s.working { s.working = true; cmds.after(std.time.millis(1), .Work) }
-    if !s.pulling && std.slice.any(s.parts.view_of(), { p => p.pane.pulls(p.code, p.look) }) { s.pulling = true; cmds.after(std.time.millis(16), .Pull) }
-}
-
-priv fn Part.wish(mut p: Part, e: monacula.view.Event) -> monacula.view.Wish { let look = p.look; p.pane.wish(p.code, look, e) }
-priv fn Part.pull(mut p: Part) -> f64 { let look = p.look; p.pane.pull(p.code, look, 0.016); p.pane.wants() }
-priv fn Part.apply(mut p: Part, e: monacula.view.Event) -> f64 { let look = p.look; p.pane.apply(p.code, look, e); p.pane.wants() }
-
-fn Chat.event(mut s: Chat, i: u64, e: monacula.view.Event) {
-    if e is .Key { key: .Char { ch: 'p' }, mods } { if monacula.host.chord(mods) { s.dress(next_style(s.theme)); return } }
-    if e is .Key { key: .Char { ch }, mods } { if monacula.host.chord(mods) && ch == 't' { s.chosen += 1; s.dress(theme_for(s.wants, s.chosen, s.theme.style(monacula.colors.BLOOD))); return } }
-    match s.parts[i].wish(e) {
-        .Copy => s.copied = .Some(s.parts[i].pane.selected(s.parts[i].code))
-        .CopyAll => s.copied = .Some(monacula.view.whole_text(s.parts[i].code))
-        _ => ()
-    }
-    let by = s.parts[i].apply(e)
-    if by != 0.0 { s.top += by; s.follow = false }
-}
-
-pub fn draw_chat(s: Chat, mut v: ui.View<ChatMsg>) {
-    let ground = v.style(ui.Style { bg: .Some(monacula.view.color(s.theme.ground)), clip_children: true })
-    let (first, end, y, top) = (s.parts.len(), 0u64, SPACE - s.top, 0.0f64)
-    for i in 0..s.parts.len() {
-        if y + s.parts[i].high > 0.0 && y < s.size.h.to_f64() { if first > i { first = i; top = y }; end = i + 1 }
-        y += s.parts[i].high + SPACE
-    }
-    first = std.num.min(first, end)
-    v.col("chat", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
-        v.list("parts", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top: top.to_f32(), sticky: .None, count: s.parts.len() }) { mut v =>
-            for i in first..end { one_part(s, i, mut v) }
-        }
-    }
-    v.on_input() { move e => if e.kind is .Wheel { dy, .. } { ui.Reply.Send(.Wheel(dy)) } else { .Pass } }
-}
-
-priv fn one_part(s: Chat, i: u64, mut v: ui.View<ChatMsg>) {
-    let p = s.parts[i]
-    let side = v.style(ui.Style { pad: ui.Insets { left: SIDE, right: SIDE, top: 0.0, bottom: 0.0 } })
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed((p.high + SPACE).to_f32()), style: side }) { mut v =>
-        monacula.view.block(mut v, "block", p.code, p.pane, p.look, if p.look.copy { s.inset } else { s.theme }) { move e => .At(i, move e) }
-    }
+    let ok = window.screenshot(png)
+    window.close()
+    std.sys.Stdio.eprintln("saved $ok")
+    if ok { 0 } else { 1 }
 }

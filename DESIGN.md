@@ -38,6 +38,7 @@ demo, app ──> host ──> editor        (the loop of a window, the clipboar
 
 window ──> editor, host              (add-on: a whole window in a few lines; examples/ use it)
 diff-window ──> window, diff-view    (add-on: the same for changes)
+chat ──> window, diff-view, rich     (add-on: answers of a model as they arrive)
 ```
 
 | Folder | Package | May use | Never |
@@ -65,6 +66,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 | `host` | `monacula.host` | `view`, `editor`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `window` | `monacula.window` | `text`, `colors`, `code`, `view`, `editor`, `host`, `ui`, `ui.app` | own C code, `diff-view`, being used by the core |
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
+| `chat` | `monacula.chat` | `text`, `colors`, `code`, `diff`, `view`, `diff-view`, `rich`, `host`, `window`, `ui`, `ui.app` | own C code, drawing Markdown as a page, being used by the core |
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
@@ -102,6 +104,7 @@ An app with a loop of its own asks the clipboard in the event that wants it, as 
 | `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
+| `chat.Chat`, `Part`, `Key` | A list of answers, one text, block or diff of it, and its numbers. The app owns the list |
 | `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
 | `files.Was` | What a file was when it was read or saved: a later look tells if somebody else changed it |
 | `files.Keeper` | Threads for the disk: one keeps drafts, one for each file being saved, one looks at what was left at the start. One for the app, which has to call `finish` |
@@ -829,6 +832,45 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 
 `look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more `Runs`, so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
 
+## Chat
+
+`monacula.chat` takes the bytes of Markdown answers and shows them as one list of parts.
+
+```
+bytes ──> Split: fences ──> Part: text or code ──> Pane ──┐
+                       └──> Part: diff ──────────> Review ├──> Chat.settle: places, colors ──> draw
+                       └──> a row of the app ─────────────┘
+```
+
+**Nothing shown is taken back.** What can still change its place waits:
+
+| Waits | Until |
+|---|---|
+| A line that may become a fence, also behind the sign of an item, and the line breaks before it | It is a fence, or is none |
+| A line of a diff that begins with `--- ` | The next line, or the one after it, says if it is a name |
+| Bytes of half a letter | The letter is complete |
+| The last word, where lines wrap | A blank, a line break, the next Chinese or Japanese letter, or 64 bytes |
+| The color of a name | The name is complete: `Code.hold` |
+
+Signs such as `:` may change their color in the last line, as only the next word says what they are. Marks inside the changed lines of a diff come once, when the change is complete. All else stays as it is.
+
+**The place is a part and an offset,** not points from the start of the list. So what grows, comes or is measured above the screen cannot move it, and nobody has to correct a sum. While the list follows, it is laid out from its end up. It follows again when the reader scrolls down to the end. While the button of the mouse is down it holds its place. "Show all" keeps the rows on screen where they are, and "Show less" the bar when the block begins above the screen, so the reader stays at the block. Another width keeps the line at the top edge, also in a diff.
+
+**Only what is seen costs time.** A frame asks the parts from the top edge on until the screen is full. Heights are kept; after another width the parts on screen come first, the others in steps of 1 ms. Sums over all answers are needed for the thumb only.
+
+**Colors far away go.** The 96 blocks seen last keep theirs; the others get them again in the frame that shows them. A block over 32 KB keeps its colors: to make them again could be seen.
+
+- One node takes all events. Else a drag would end at the edge of a block.
+- The selection is two bytes of two parts. A pane hears its piece when it comes on screen. Inside one diff the diff selects by itself, one side; with other parts it is taken as a whole.
+- The copy of all is the source again, but for carriage returns and the indent of a block inside of a list.
+- Fences after CommonMark, also in items of a list and right behind the sign of one: `1. ```sh`. More than CommonMark: the lines and the closing fence of such a block may stand further left, as models write them. Not in quotes: `> ``` ` stays text.
+- The language is the first word behind the fence, else a name of a file there.
+- **Patches of models.** `diff.Options.loose`: a patch may begin anywhere, its counts may be wrong, a line without a sign is text that did not change. What can only be a head ends a part. `--- x` can also be a removed line: it is a name when `+++ y` follows, and if the part still wants lines by its counts, `@@` after that. So a patch with right counts reads the same with and without the option, from `git diff`, `diff -u`, `diff -r` or Subversion, in a test. On 1 Jan 2027 also 158 real patches with 1,792 files, from `git show` with five sets of options and from `diff -ru`.
+- `Review.in_block` is a review as high as its rows, in a list that scrolls. It shows no line numbers, as those of a model can be wrong.
+- `own_text` and `add_own` leave room for a page of rendered Markdown, which is not here.
+
+Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. It looks twice after each piece: at what the next frame shows, and when nothing is left to do. At the end all is as if it had come in one piece. With each of these broken on purpose it fails: half words, half letters, names colored early, colors that come a frame late, a place counted from the start, the rows of a cut diff. Places after "Show all", "Show less" and another width are in `chat_tests`. `bench/frames.ts` does the same with the pixels of a real window.
+
 ## Copy with colors
 
 `ui` 0.0.28 writes only plain text, files and pictures to the clipboard, so this has own native code, in a package of its own.
@@ -1113,7 +1155,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 809 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 843 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 7 places broken on purpose: all fail. It does not see colors that are missing all the time, as nothing changes then: `chat_tests` and `bench/frames.ts` look at colors |
+| `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors or a last line taken away on purpose: it tells. It does not see the 90 points at the right and the 44 at the top there, nor 8 answers at the end |
 | `markdown/tools/judge.sh`: our reader against `pkg/md` of Blood, on the 652 examples of CommonMark 0.31.2. Their license asks for more than a notice, so a script fetches them | 8 differ, all on purpose: [the list](docs/markdown.md#what-it-reads-in-another-way). `pkg/md` is the judge, so what both read wrong is not found. Examples with `&amp;` and the like are left out |
 | The same on 100,000 made-up documents, 50 s | 26 differ. In 21 an item has the address of a link and then `[ ]` in its second line: `pkg/md` makes a checkbox of it. 3 have an address over two lines, one has properties, one has a table with a `\|` in its head. An item without text gets a word first, as we read those in our own way |
 | `judge long`: 12,000 made-up texts of 200 KB that say the same again and again, to find signs that take longer the more there are of them | The slowest took 81 ms on the EPYC, and 16 ms for a quarter as much of the same |

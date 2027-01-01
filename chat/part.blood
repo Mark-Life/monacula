@@ -1,0 +1,199 @@
+/// One part of an answer: its text, its colors and its view.
+namespace monacula.chat
+
+/// A part of an answer, by its numbers. It stays the same while more arrives.
+@derive(Copy, Eq)
+pub struct Key { pub answer: u64 = 0, pub part: u64 = 0 }
+
+fn Key.before(a: Key, b: Key) -> bool { a.answer < b.answer || (a.answer == b.answer && a.part < b.part) }
+
+/// Text, a block of code, a diff, or a row of the app.
+pub struct Part {
+    kind: Kind
+    lead: str = ""
+    fence: str = ""
+    close: str = ""
+    /// For a diff the lines as they came, without colors.
+    code: monacula.code.Code
+    pane: monacula.view.Pane = monacula.view.Pane.new()
+    /// None or one.
+    diff: Vec<monacula.diff_view.Review> = []
+    /// Bytes that wait for the rest of their letter or word.
+    late: Vec<u8> = []
+    /// More may come.
+    open: bool = true
+    /// Shown as a whole, though higher than the limit.
+    all: bool = false
+    high: f64 = 0.0
+    /// The width for which `high` is right. 0: it has to be measured.
+    wide: f32 = 0.0
+}
+
+priv fn letter(b: u8) -> bool { b != ' ' && b != '\t' && b != '{' && b != ',' && b != ':' && b != '}' }
+
+/// The words behind a fence: `ts title="a.ts"`, `{.python}`, `typescript:src/a.ts`.
+priv fn words_of(fence: str) -> Vec<str> {
+    let b: [u8] = std.text.trim_view(fence)
+    let (out, k): (Vec<str>, u64) = ([], 0)
+    while k < b.len && (b[k] == '`' || b[k] == '~') { k += 1 }
+    while k < b.len {
+        while k < b.len && b[k] == '.' { k += 1 }
+        let from = k
+        while k < b.len && letter(b[k]) { k += 1 }
+        if k > from { out.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(b[from..k]))) }
+        k += 1
+    }
+    out
+}
+
+/// By the first word, else by the name of a file. Other words say something else: `output of c`.
+priv fn lang_of(words: [str]) -> monacula.colors.Lang {
+    for w in words { if !w.starts_with("#") { if monacula.colors.Lang.named(w) is .Some(l) { return l }; break } }
+    for w in words { if monacula.colors.Lang.of_path(w) is .Some(l) { return l } }
+    monacula.colors.PLAIN
+}
+
+/// A part that begins. `fence`: the line that opens a block, or nothing for text.
+fn Part.of(block: bool, move lead: str, move fence: str) -> Part {
+    if !block { return Part { kind: .Text, lead: move lead, code: monacula.code.Code.stream(monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN) } }
+    let words = words_of(fence)
+    let first = if words.is_empty() { "" } else { words[0].clone() }
+    if first == "diff" || first == "patch" || first == "udiff" || first.starts_with("diff-") { return Part { kind: .Diff, lead: move lead, fence: move fence, code: monacula.code.Code.stream(monacula.colors.PLAIN) } }
+    Part { kind: .Code, lead: move lead, code: monacula.code.Code.stream(lang_of(words)), fence: move fence }
+}
+
+/// What it holds.
+pub fn Part.kind(p: Part) -> Kind { p.kind }
+
+/// Its text and colors. For a diff the lines as they came, without colors. Bytes that end in the middle of a letter, or of a word that may still move to the next row, are not in it yet.
+pub fn Part.code(p: Part) -> view monacula.code.Code from { p } { p.code }
+
+/// What stands behind the fence, such as `ts title="a.ts"`.
+pub fn Part.info(p: Part) -> str { let s = std.text.trim(p.fence); let k: u64 = 0; while k < s.len() && (s.byte(k) == '`' || s.byte(k) == '~') { k += 1 }; std.text.trim(s[k..s.len()]) }
+
+/// False as soon as the part is complete.
+pub fn Part.is_open(p: Part) -> bool { p.open }
+
+/// Its height in points.
+pub fn Part.high(p: Part) -> f64 { p.high }
+
+/// Bytes of text, colors and view.
+pub fn Part.memory(p: Part) -> u64 {
+    let n = std.mem.size_of<Part>() + p.code.memory() + p.late.cap()
+    for r in p.diff { n += std.mem.size_of<monacula.diff_view.Review>() + r.memory() }
+    n
+}
+
+/// A longer word is shown before it ends.
+priv const WORD: u64 = 64
+
+/// How many of these bytes can be shown: no half letters, and with `words` no word that may still grow, as it could go over to the next row.
+fn settled(d: [u8], words: bool) -> u64 {
+    let end = d.len
+    for back in 1..=std.num.min(d.len, 3) {
+        let b = d[d.len - back]
+        if b < 0x80u8 { break }
+        if b >= 0xC0u8 { if back < (if b >= 0xF0u8 { 4u64 } else if b >= 0xE0u8 { 3 } else { 2 }) { end = d.len - back }; break }
+    }
+    if !words { return end }
+    let k = end
+    while k > 0 && end - k < WORD {
+        if d[k - 1] == ' ' || d[k - 1] == '\n' || d[k - 1] == '\t' { return k }
+        k -= 1
+        // A row may end before each Chinese or Japanese letter: the last one waits, with the marks behind it.
+        if d[k] >= 0xE3u8 && d[k] <= 0xE9u8 && !(d[k] == 0xE3u8 && k + 1 < end && d[k + 1] == 0x80u8) { return k }
+    }
+    if k == 0 && end < WORD { 0 } else { end }
+}
+
+fn Part.add(mut p: Part, bytes: [u8], look: monacula.view.Look) {
+    p.late.push_bytes(bytes)
+    if p.kind is .Diff && p.diff.is_empty() && p.open && p.late.len() < 5 && std.bytes.count_byte(p.late, '\n') == 0 { return }
+    let n = if p.open { settled(p.late, look.wrap) } else { p.late.len() }
+    if n == 0 { return }
+    let now = std.mem.take(mut p.late)
+    p.late.push_bytes(now.view_of()[n..])
+    p.show(now.view_of()[0..n], look)
+}
+
+priv fn Part.show(mut p: Part, d: [u8], look: monacula.view.Look) {
+    let x = p.code.push(d)
+    if !(p.kind is .Diff) { p.pane.moved(p.code, look, x); return }
+    if p.diff.is_empty() {
+        let named = std.slice.any(["diff ", "--- ", "Index"]) { w => std.bytes.starts_with(d, w) }
+        p.diff.push(monacula.diff_view.Review.in_block(bare(look), named))
+        let words = words_of(p.fence)
+        let lang = if words.len() > 1 { words[1].clone() } else if words[0].len() > 5 { words[0][5..words[0].len()].clone() } else { "" }
+        // The name of a file gives a diff its language.
+        if !named && monacula.colors.Lang.named(lang) is .Some(_) { p.diff[0].push(std.bytes.of_str("--- a/x.$lang\n+++ b/x.$lang\n")) }
+    }
+    p.diff[0].push(d)
+}
+
+/// Nothing more comes.
+fn Part.end(mut p: Part, move close: str, look: monacula.view.Look) {
+    p.open = false
+    p.close = move close
+    p.add([], look)
+    p.code.finish()
+    for r in mut p.diff { r.finish() }
+}
+
+/// The points of the bar below a block that is higher than the limit.
+const BAR: f64 = 26.0
+
+/// The points of the block that are shown, without the bar, and if there is one.
+fn Part.cut(p: Part, full: f64, look: monacula.view.Look, limit: u64) -> (f64, bool) {
+    let most = limit.to_f64() * look.row().to_f64() + look.above()
+    if limit == 0 || p.kind is .Text | .Own || full <= most + look.above() { (full, false) } else if p.all { (full, true) } else { (most, true) }
+}
+
+/// A diff has its free room from us, and no numbers.
+priv fn bare(look: monacula.view.Look) -> monacula.view.Look { monacula.view.Look { numbers: false, pad_y: 0.0, ..look } }
+
+/// The points of the whole text.
+priv fn Part.full(mut p: Part, look: monacula.view.Look, width: f32) -> f64 {
+    if !(p.kind is .Diff) { return p.pane.height_for(p.code, look, width) }
+    if p.diff.is_empty() { return look.row().to_f64() + 2.0 * look.above() }
+    if p.wide == 0.0 { p.diff[0].restyle(bare(look)) }
+    // A head that has only begun has no row yet.
+    std.num.max(p.diff[0].height_for(width), look.row().to_f64()) + 2.0 * look.above()
+}
+
+/// The row at the top edge, in points from the first one.
+fn Part.top(p: Part) -> f64 { for d in p.diff { return d.top() }; p.pane.top }
+
+/// Gives by how much the height has changed.
+fn Part.measure(mut p: Part, look: monacula.view.Look, width: f32, limit: u64) -> f64 {
+    let was = p.high
+    let (shown, bar) = p.cut(p.full(look, width), look, limit)
+    p.high = shown + if bar { BAR } else { 0.0 }
+    p.wide = width
+    p.high - was
+}
+
+/// Shows the points from `from` to `to` of it.
+fn Part.seat(mut p: Part, look: monacula.view.Look, from: f64, to: f64) {
+    if !(p.kind is .Diff) { p.pane.show_part(p.code, look, from, (to - from).to_f32()); return }
+    if p.diff.is_empty() { return }
+    let a = std.num.max(from - look.above(), 0.0)
+    let end = std.num.min(to - look.above(), p.diff[0].height_for(p.wide))
+    p.diff[0].show_part(a, std.num.max(end - a, 0.0).to_f32())
+}
+
+/// True when all that is on screen has its colors.
+fn Part.work<E: monacula.colors.Lexer>(mut p: Part, mut e: E, look: monacula.view.Look, bytes: u64) -> bool {
+    if p.kind is .Diff { return p.diff.is_empty() || p.diff[0].work(mut e, bytes) }
+    p.pane.work(mut p.code, look, mut e, bytes)
+}
+
+/// A larger text keeps its colors: to make them again could be seen.
+priv const SMALL: u64 = 32_768
+
+fn Part.drop_colors(mut p: Part) {
+    if p.code.text().len() > SMALL || p.open { return }
+    if p.kind is .Diff { for r in mut p.diff { r.drop_colors() } } else { p.code.relang(p.code.lang()) }
+}
+
+/// Its part of the source: a block with its fences.
+fn Part.source(p: Part) -> str { "${p.fence}${monacula.view.whole_text(p.code)}${p.close}" }

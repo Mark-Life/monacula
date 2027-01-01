@@ -57,7 +57,7 @@ A window opens with your file in it. It scrolls, selects and copies. Next:
 | I want to | Example with its guide |
 |---|---|
 | Show a file | [show](examples/show/README.md) |
-| Stream a chat answer with blocks of code | [chat](examples/chat/README.md) |
+| Stream chat answers with code and diffs | [chat](examples/chat/README.md) |
 | Show a diff, accept and reject | [changes](examples/changes/README.md) |
 | Edit text and hear of changes | [edit](examples/edit/README.md) |
 | Use a theme and switch it | [theme](examples/theme/README.md) |
@@ -73,6 +73,7 @@ The package of the folder `diff-view` is `monacula.diff_view`, and so on. A pack
 |---|---|
 | `window` | The shortest way to a window with code in it |
 | `diff-window` | The same for changes |
+| `chat` | Answers of a model while they arrive: text, blocks of code and diffs in one list |
 | `text` | Text tree, edits, undo |
 | `colors` | Lexers, states, tokens, themes |
 | `code` | A text, its colors and notes, kept right under edits and streams |
