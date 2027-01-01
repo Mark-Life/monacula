@@ -82,6 +82,7 @@ export async function refused(kind: Kind, server: Server, profiles: string) {
   await late.page.close()
   server.own.before = `self.no = true; { const real = navigator.storage.getDirectory.bind(navigator.storage); Object.defineProperty(navigator.storage, 'getDirectory', { value: () => self.no ? Promise.reject(new DOMException('', 'SecurityError')) : real() }) };`
   const t = await goesOn('the store says no')
+  want('the store says no: in words for it', true, /does not let this page keep/.test((await t.state()).why))
   await t.page.workers()[0].evaluate('self.no = false')
   want('the store says yes later: the text is kept', true, await t.kept())
   server.own.before = ''
@@ -91,12 +92,12 @@ export async function refused(kind: Kind, server: Server, profiles: string) {
   want('and both came back', 2, (await u.state()).docs)
   await c.close()
 
-  const p = await privately(kind), w = await tab(p.context, server.url)
+  const p = await privately(kind, `${profiles}/private`), w = await tab(p.context, server.url)
   await w.until('trial.state().docs')
   await w.add('a secret')
   const kept = await w.until('!trial.state().open', 4000)
   console.log(`      a private window: ${kept ? 'drafts are kept while it is open' : `nothing is kept, and the page says: ${(await w.state()).why}`}`)
-  want('a private window: kept, or the page says why', true, kept || (await w.state()).why !== '')
+  want('a private window: kept, or the page says why', true, kept || /does not let this page keep/.test((await w.state()).why))
   await p.close()
 }
 

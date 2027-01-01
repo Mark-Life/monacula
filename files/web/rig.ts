@@ -56,7 +56,12 @@ export async function launch(kind: Kind, profile: string, options: object = {}) 
   return { context, kill, close: () => context.close(), version: context.browser()?.version() ?? '' }
 }
 
-export const privately = async (kind: Kind) => { const b = await playwright[kind].launch(); return { context: await b.newContext(), close: () => b.close() } }
+/** A private window. Firefox has one only as a mode of the whole browser. */
+export const privately = async (kind: Kind, profile: string) => {
+  if (kind === 'firefox') return launch(kind, profile, { firefoxUserPrefs: { 'browser.privatebrowsing.autostart': true } })
+  const b = await playwright[kind].launch()
+  return { context: await b.newContext(), close: () => b.close() }
+}
 
 export async function tab(context: BrowserContext, url: string, script?: string) {
   const page = await context.newPage()

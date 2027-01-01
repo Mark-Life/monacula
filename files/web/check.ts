@@ -1,4 +1,6 @@
 // bun files/web/check.ts FOLDER [chromium | firefox | webkit] [KILLS]: is typed text safe in this browser? FOLDER: files/web/build.sh. The browsers: sh web/check/get.sh chromium
+// SMALL: a folder on a disk of its own of about 200 MB, which is filled to the last byte. On Linux without any rights:
+//   unshare -rm sh -c 'mount -t tmpfs -o size=200m tmpfs .deps/small && SMALL=.deps/small bun files/web/check.ts .deps/drafts firefox'
 import { resolve } from 'node:path'
 import { kills, times } from './check/kill.ts'
 import { cleared, full, quota, refused, torn } from './check/store.ts'

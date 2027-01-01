@@ -22,10 +22,12 @@ const unless = (act: () => void) => { try { act(); return 0 } catch (x) { return
 
 /** Each time anew: the folder may have been deleted since. */
 const folder = async () => {
-  let root
-  // There may be no store, and each browser has other words for that.
-  try { root = await navigator.storage.getDirectory() } catch { throw new DOMException('', 'NotAllowedError') }
-  return root.getDirectoryHandle(DIR, { create: true })
+  try {
+    return await (await navigator.storage.getDirectory()).getDirectoryHandle(DIR, { create: true })
+  } catch (x) {
+    // There may be no store, as in a private window, and each browser has other words for that.
+    throw trouble(x) === FULL ? x : new DOMException('', 'NotAllowedError')
+  }
 }
 const nameOf = (path: string) => path.slice(DIR.length + 1)
 const isThere = async (path: string) => { try { await (await folder()).getFileHandle(nameOf(path)); return true } catch (x) { return trouble(x) !== MISSING } }
@@ -33,8 +35,9 @@ const hold = (path: string, access: Access, written: number) => { open.set(++las
 
 const create = async (path: string) => {
   try {
+    const dir = await folder()
     if (await isThere(path)) return ready.set(path, -EXISTS)
-    const file: any = await (await folder()).getFileHandle(nameOf(path), { create: true })
+    const file: any = await dir.getFileHandle(nameOf(path), { create: true })
     hold(path, await file.createSyncAccessHandle(), 0)
   } catch (x) { ready.set(path, -trouble(x)) }
 }
