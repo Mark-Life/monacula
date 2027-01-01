@@ -1051,7 +1051,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 746 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 759 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| The app's random work with tabs, 120 steps each: type, open, go from tab to tab, move, close, save, files changed by others, quit, kill | 1,500 sessions on Linux, 1 Jan 2027: nothing wrong. Before that it found two mistakes, now fixed: a file opened while Ctrl and Tab went on was missing in the order of last used, and a draft forgot the place of its tab |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
