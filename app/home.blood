@@ -1,0 +1,111 @@
+/// The folder of the app itself, and how another version takes its place. That is one step of the disk, done or not done, so there is always a whole app:
+///   macOS, Linux   `app` changes names with the new one that lies in `room`, a folder beside it
+///   Windows        `app` is a link that points to one of two folders, `a` or `b`. It points to the other one then
+/// The version of before stays until the new one has told that it runs well: see trial.blood.
+namespace monacula.app
+
+/// `app`: what is replaced. `room`: where the new one is made ready.
+struct Home { app: str, room: str, os: u8 }
+
+pub shareable extern service Slots {
+    /// A link to a folder, made or turned in one step. Both paths have a zero behind them. Only on Windows. 1: done.
+    fn point(link: [u8], goal: [u8]) -> u32 = "slots_point";
+}
+
+/// As its archive calls it.
+fn archive_name(os: u8) -> str { match os { 1 => "Monacula.app", 2 => "Monacula", _ => "monacula-linux-x64" } }
+
+/// `program`: this one. `bundle`: its folder on macOS, or empty. None: nobody has put it into a folder of its own.
+fn Home.of(os: u8, program: str, bundle: str) -> Option<Home> {
+    if os == 1 { return if bundle.ends_with(".app") { Home.at(os, bundle) } else { .None } }
+    if os == 2 {
+        let folder = above(os, program)?
+        let root = above(os, folder)?
+        return if last_of(os, folder) is "current" | "a" | "b" { Home.at(os, "$root\\current") } else { .None }
+    }
+    if program.ends_with("/lib/$COMMAND") { Home.at(os, program[0..program.len() - COMMAND.len() - 5].clone()) } else { .None }
+}
+
+fn Home.at(os: u8, app: str) -> Option<Home> {
+    let folder = above(os, app)?
+    .Some(Home { app: app.clone(), room: if os == 2 { "$folder\\update" } else { "${folder}/.${last_of(os, app)}-update" }, os })
+}
+
+priv fn flavor(os: u8) -> std.path.PathFlavor { if os == 2 { .Windows } else { .Posix } }
+priv fn above(os: u8, path: str) -> Option<str> { match try std.path.parent_in(flavor(os), path) { .Ok(p) => if p.is_empty() || p == path { .None } else { .Some(p.clone()) }, .Err(_) => .None } }
+priv fn last_of(os: u8, path: str) -> str { std.path.file_name_in(flavor(os), path) ?? "" }
+
+fn Home.file(h: Home, name: str) -> str { "${h.room}${if h.os == 2 { "\\" } else { "/" }}$name" }
+/// Where the archive puts the new one.
+fn Home.fresh(h: Home) -> str { h.file(if h.os == 2 { "new\\${archive_name(2)}" } else { "new/${archive_name(h.os)}" }) }
+
+/// The program in a folder of the app, and the command for a terminal.
+fn program_in(os: u8, app: str) -> str { match os { 1 => "$app/Contents/MacOS/$COMMAND", 2 => "$app\\$NAME.exe", _ => "$app/lib/$COMMAND" } }
+fn command_in(os: u8, app: str) -> str { match os { 1 => "$app/Contents/Helpers/$COMMAND", 2 => "$app\\bin\\$COMMAND.exe", _ => "$app/$COMMAND" } }
+
+/// Why this app cannot take the place of itself: words for the user. Empty: it can.
+fn why_not(home: Option<Home>, os: u8) -> str needs { std.sys.Fs, Rights } {
+    let .Some(h) = home else { return if os == 2 { "This one was not installed, so it cannot replace itself." } else { "Only the app in its folder can replace itself." } }
+    if h.os == 2 { return if Rights.may_write(above(2, h.app) ?? "") && (std.sys.Fs.exists(h.app) catch { _ => false }) { "" } else { "This one was not installed, so it cannot replace itself." } }
+    if h.os == 1 && (h.app.contains("/AppTranslocation/") || h.app.starts_with("/Volumes/")) { return "Move $NAME to the folder Applications first: from here it cannot replace itself." }
+    if !Rights.may_write(above(h.os, h.app) ?? "") || !Rights.may_write(h.app) { return "You have no right to change ${h.app}." }
+    if h.os == 0 && h.stranger() is .Some(name) { return "Your file $name lies in the folder of $NAME. Move it to another place first." }
+    ""
+}
+
+/// The old folder goes away later, so nothing of the user may lie in it.
+priv fn Home.stranger(h: Home) -> Option<str> needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(h.app) catch { _ => [] } { if !(e.name is "lib" | "licenses" | "monacula" | "monacula.png" | "README.txt") { return .Some(e.name.clone()) } }
+    for e in std.sys.Fs.list("${h.app}/lib") catch { _ => [] } { if e.name != COMMAND { return .Some("lib/${e.name}") } }
+    .None
+}
+
+/// All of the new one is on the disk, and nothing of it only in memory: else a power cut could leave empty files.
+fn flush(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    if s.kind is .Dir {
+        for e in std.sys.Fs.list(path)? { flush(join(path, e.name))? }
+        let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))
+    } else if s.kind is .File {
+        let f = std.sys.Fs.open(path, if std.os.windows() { .ReadWrite } else { .Read })?
+        let done = try { std.sys.Fs.sync(f, .Stable)? }
+        let _ = try std.sys.Fs.close(move f)
+        if done is .Err(e) { fail std.sys.io(e.kind, e.path) }
+    }
+}
+
+/// The new one takes the place. Gives why not, and then nothing has changed.
+fn Home.swap(h: Home) -> str needs { std.sys.Fs, std.sys.Clock, Slots } {
+    if h.os != 2 { return match try { std.sys.Fs.exchange(h.app, h.fresh())? } { .Ok(_) => "", .Err(e) => trouble(e) } }
+    let goal = h.other_slot() ?? return "The link ${h.app} is not there."
+    // A virus scanner can hold a new file for a moment.
+    for i in 0..30u64 {
+        match try { std.sys.Fs.remove_tree(goal)?; std.sys.Fs.rename(h.fresh(), goal)? } { .Ok(_) => break, .Err(e) => if i == 29 { return "${trouble(e)} Close $NAME in all terminals and try again." } else { std.sys.Clock.sleep(std.time.millis(100)) } }
+    }
+    if point(h.app, goal) { "" } else { "The link ${h.app} cannot be changed." }
+}
+
+/// The one of before comes back.
+fn Home.back(h: Home) -> str needs { std.sys.Fs, Slots } {
+    if h.os != 2 { return match try { std.sys.Fs.exchange(h.app, h.fresh())? } { .Ok(_) => "", .Err(e) => trouble(e) } }
+    let goal = h.other_slot() ?? return "The link ${h.app} is not there."
+    if (std.sys.Fs.exists(program_in(2, goal)) catch { _ => false }) && point(h.app, goal) { "" } else { "The link ${h.app} cannot be changed." }
+}
+
+priv fn point(link: str, goal: str) -> bool needs { Slots } { Slots.point(std.bytes.of_str("$link\0"), std.bytes.of_str("$goal\0")) == 1 }
+
+/// The folder that `current` does not point to.
+fn Home.other_slot(h: Home) -> Option<str> needs { std.sys.Fs } {
+    let (now, root) = (std.sys.Fs.resolve(h.app) catch { _ => return .None }, above(h.os, h.app)?)
+    match last_of(h.os, now) { "a" => .Some("$root\\b"), "b" => .Some("$root\\a"), _ => .None }
+}
+
+/// The folder of the version of before. Windows still has it open for a moment after its end.
+fn Home.clear(h: Home) needs { std.sys.Fs, std.sys.Clock } {
+    let all: Vec<str> = [h.room.clone()]
+    if h.os == 2 && h.other_slot() is .Some(x) { all.push(x) }
+    for x in all { for _ in 0..30u64 { if (try std.sys.Fs.remove_tree(x)) is .Ok(_) { break }; std.sys.Clock.sleep(std.time.millis(100)) } }
+}
+
+/// The trouble of a disk, in words.
+fn trouble(e: std.sys.IoError) -> str { monacula.files.Trouble.of(e).say() }

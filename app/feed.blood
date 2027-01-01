@@ -1,0 +1,105 @@
+/// The list of the newest files. It is one file, signed as a whole, so nobody between the owner and the app can change a word in it, not even the server.
+///   { "signature": "HEX", "release": "{ \"version\": \"0.2.0\", \"channel\": \"stable\", \"date\": ..., \"files\": [...] }" }
+/// The signature is Ed25519, over `PURPOSE` and the text of `release`. tools/app-release.ts writes it.
+namespace monacula.app
+
+/// So the same key can never mean something else.
+const PURPOSE: str = "monacula release 1\n"
+const CHANNEL: str = "stable"
+/// No list is longer, and no file.
+const LONGEST_FEED: u64 = 262_144
+const LARGEST_FILE: u64 = 268_435_456
+
+@derive(std.Json)
+priv struct Sealed { signature: str, release: str }
+
+@derive(std.Json, Eq)
+struct Release {
+    version: str
+    channel: str
+    /// For people, as `2027-01-31`.
+    date: str
+    notes: str = ""
+    /// When its commit was made, in seconds: a build of your own may be newer.
+    made: u64 = 0
+    files: Vec<Parcel> = []
+}
+
+/// `system`: see `system_name`.
+@derive(std.Json, Eq)
+struct Parcel { system: str, url: str, size: u64, sha256: str }
+
+/// As it runs now.
+struct Mine { version: str, system: str, made: u64, own: bool, local: bool }
+
+fn system_name(os: u8) -> str { match os { 1 => "macos-arm64", 2 => "windows-x64", _ => "linux-x64" } }
+
+/// The release in this list. The error is in words for the user.
+fn read_feed(bytes: [u8], key: str) -> Result<Release, str> {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => return .Err("The answer is no list of versions.") }
+    let sealed = std.json.decode<Sealed>(text) catch { _ => return .Err("The answer is no list of versions.") }
+    if !is_signed(sealed.release, sealed.signature, key) { return .Err("The list of versions is not signed by the maker of $NAME.") }
+    let r = std.json.decode<Release>(sealed.release) catch { _ => return .Err("This list of versions is for another $NAME.") }
+    .Ok(move r)
+}
+
+priv fn is_signed(text: str, signature: str, key: str) -> bool {
+    let (k, s) = (unhex(key), unhex(signature))
+    if k.len() != 32 || s.len() != 64 { return false }
+    let public: [u8; 32] = [0; 32]
+    for i in 0..32 { public[i] = k[i] }
+    std.crypto.ed25519_verify_bytes(public, std.bytes.of_str("$PURPOSE$text"), s) == .Valid
+}
+
+/// What of it this app may take. None: there is nothing newer. The error says why it takes nothing of it.
+fn Release.offer(r: Release, me: Mine) -> Result<Option<Parcel>, str> {
+    let (new, old) = (numbers(r.version), numbers(me.version))
+    let .Some(new) = new else { return .Err("The list of versions has no version.") }
+    if r.channel != CHANNEL { return .Err("The list of versions is for \"${r.channel}\".") }
+    if !is_newer(new, old ?? [0, 0, 0]) || (me.own && r.made < me.made) { return .Ok(.None) }
+    for p in r.files {
+        if p.system != me.system { continue }
+        if !may_fetch(p.url, me.local) || p.size == 0 || p.size > LARGEST_FILE || unhex(p.sha256).len() != 32 { return .Err("The file for this system is not described right.") }
+        return .Ok(.Some(p.clone()))
+    }
+    .Err("$NAME ${r.version} is not there for this system.")
+}
+
+/// Only a test may take a file from this computer itself.
+fn may_fetch(url: str, local: bool) -> bool { !url.contains(" ") && (url.starts_with("https://") || (local && url.starts_with("http://127.0.0.1:"))) }
+
+/// Three numbers and nothing else, so there is one way to read a version.
+fn numbers(v: str) -> Option<[u64; 3]> {
+    let (out, parts): ([u64; 3], Vec<str>) = ([0, 0, 0], v.split("."))
+    if parts.len() != 3 { return .None }
+    for i in 0..3 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 9 || (p.len() > 1 && p.byte(0) == '0') || std.bytes.of_str(p).any({ b => b < '0' || b > '9' }) { return .None }
+        out[i] = std.num.parse_u64(p) catch { _ => return .None }
+    }
+    .Some(out)
+}
+
+fn is_newer(a: [u64; 3], b: [u64; 3]) -> bool {
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// Empty when it is no hex.
+fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if s.len() % 2 != 0 { return out }
+    for i in 0..s.len() / 2 {
+        let (.Some(a), .Some(b)) = (hex_digit(s.byte(2 * i)), hex_digit(s.byte(2 * i + 1))) else { return [] }
+        out.push(a * 16 + b)
+    }
+    out
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else { .None } }
+
+/// The first line of the notes, for the question.
+fn Release.headline(r: Release) -> str {
+    let line = (r.notes.trim().lines().get(0) ?? "").trim()
+    if line.len() > 90 { "${line[0..std.text.floor_char_boundary(line, 90)]}…" } else { line.clone() }
+}

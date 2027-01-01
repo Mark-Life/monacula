@@ -1,0 +1,184 @@
+/// A new version of the app, as the user sees it: a line above the text that takes no key, with "Update" and "Later". Nothing is installed before a click on "Update".
+///
+///   Quiet ──> Looking ──> Offered ──"Update"──> Fetching ──> Ready ──> Going: all texts into drafts, swap, end
+///                            └─"Later": this version is not offered again, unless the user asks
+namespace monacula.app
+
+@derive(Copy, Eq, Show)
+enum Stage { Quiet, Looking, Offered, Fetching, Ready, Going }
+
+struct Update {
+    stage: Stage = .Quiet
+    /// What is known of this app. None: it takes no updates, for it has no key.
+    app: Option<Running> = .None
+    /// When to look by itself. 0: not any more.
+    due: u64 = 0
+    /// What was found, and why the app cannot replace itself, or empty.
+    found: Option<(Release, Parcel)> = .None
+    here: str = ""
+    /// The next work for the thread.
+    wish: Option<Wish> = .None
+    /// Since the click on "Update" the user has gone on with something else.
+    touched: bool = false
+    /// The first picture. 0: not yet. And whether the version of before knows of it.
+    since: u64 = 0
+    told: bool = false
+}
+
+struct Running { home: Option<Home>, me: Mine, key: str, feed: str, tools: str, commit: str }
+
+/// So long after the first picture.
+const LOOK_AFTER: u64 = 3_000_000_000
+/// Without a place for drafts nobody says that they are all here.
+priv const LATEST: u64 = 10_000_000_000
+
+/// Reads only what lies in the memory of this process.
+fn Running.here() -> Option<Running> needs { Build, Dress, std.sys.Env } {
+    let (kind, own_key) = (built(KIND), built(TEST_KEY))
+    let key = if kind == "test" { own_key } else { UPDATE_KEY.clone() }
+    if key.is_empty() { return .None }
+    let os = std.os.target_os()
+    let program = Vec.filled<u8>(PATH_ROOM, 0)
+    let n = if os == 1 { 0u64 } else { Dress.program(mut program.items.slice_mut(0, PATH_ROOM)) }
+    let home = Home.of(os, std.text.from_utf8_lossy(program.view_of()[0..n]), if os == 1 { bundle() } else { "" })
+    let me = Mine { version: version(), system: system_name(os), made: std.num.parse_u64(built(MADE)) catch { _ => 0 }, own: kind.is_empty(), local: kind == "test" }
+    .Some(Running { home, me, key, feed: if kind == "test" { built(TEST_FEED) } else { FEED.clone() }, tools: "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32", commit: built(COMMIT) })
+}
+
+/// The user asks for it.
+fn State.ask_for_update(mut s: State) {
+    if s.update.app is .None { s.tell_user(notice("This build of $NAME has no key for updates, so it looks for none. The newest version: $SITE/releases")); return }
+    match s.update.stage {
+        .Quiet | .Looking => { s.update.stage = .Looking; s.update.due = 0; s.update.wish = .Some(.Look { says: true, looks: true }); s.say_in_front("Looking for a new version") }
+        .Offered => s.offer()
+        .Fetching => s.say_in_front("The new version is on its way")
+        .Ready | .Going => s.ask_to_go()
+    }
+}
+
+priv fn State.say_in_front(mut s: State, words: str) { if s.at_front() is .Some(i) { s.docs[i].note = words.clone() } }
+
+/// Once a turn: starts what is due, and hears what came back. True when a window shows it.
+fn State.follows_trip(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, Rights } {
+    if s.update.due > 0 && now >= s.update.due && !s.setting {
+        s.update.due = 0
+        s.update.wish = .Some(.Look { says: false, looks: s.settings.updates })
+    }
+    if x.trip is .Some(t) {
+        if !t.is_back() { return false }
+        if (move std.mem.replace(mut x.trip, .None)) is .Some(t) { s.hear_trip(move t.end(false)) }
+        return true
+    }
+    let .Some(w) = std.mem.replace(mut s.update.wish, .None) else { return false }
+    let .Some(me) = s.update.app else { return false }
+    let trip = move Trip.start(Errand { wish: w, home: me.home.clone(), me: me.me.clone(), key: me.key.clone(), feed: me.feed.clone(), tools: me.tools.clone() })
+    if trip is .None { s.update_fails("The system gives no thread for it.") }
+    if (move std.mem.replace(mut x.trip, move trip)) is .Some(old) { let _ = old.end(true) }
+    true
+}
+
+fn State.hear_trip(mut s: State, move n: News) {
+    match move n {
+        .Looked { failed, offer, here, says } => {
+            s.update.stage = .Quiet
+            if !failed.is_empty() {
+                s.note(.Later(failed.clone()))
+                s.tell_user(notice("$NAME $failed did not start well, so you have ${s.mine()} again. All your texts are here."))
+            }
+            match move offer {
+                .Ok(.Some(f)) => if says || f.0.version != s.memory.later {
+                    s.update.found = .Some(f)
+                    s.update.here = here
+                    s.update.stage = .Offered
+                    s.offer()
+                }
+                .Ok(.None) => if says { s.tell_user(notice("${s.mine()} is the newest version.")) }
+                // Nobody has asked, so nobody has to know that there was no answer.
+                .Err(why) => if says { s.tell_user(notice("No news of a new version. ${with_dot(why)}")) }
+            }
+        }
+        .Fetched { wrong, .. } => {
+            if !wrong.is_empty() { s.update_fails(wrong); return }
+            s.update.stage = .Ready
+            if s.update.touched { s.ask_to_go() } else { s.go_to_new() }
+        }
+    }
+}
+
+priv fn State.mine(s: State) -> str { match s.update.app { .Some(x) => "$NAME ${x.me.version}", .None => NAME.clone() } }
+
+/// The question. It stays until it is answered.
+priv fn State.offer(mut s: State) {
+    let .Some((r, _)) = s.update.found else { return }
+    let .Some(me) = s.update.app else { return }
+    let line = r.headline()
+    let what = "$NAME ${r.version} is here${if line.is_empty() { "." } else { ": $line" }}"
+    let (words, does) = if !s.update.here.is_empty() { ("$what ${s.update.here}", Pick { label: "Get it", does: .GetIt }) }
+        else if me.me.own { ("$what You have a build of your own (${me.commit}). Replace it?", Pick { label: "Replace it", does: .Renew }) }
+        else { (what, Pick { label: "Update", does: .Renew }) }
+    s.tell_user(Box { title: words, picks: [does, Pick { label: "Later", does: .Later }, Pick { label: "What is new", does: .WhatIsNew }] })
+}
+
+priv fn State.ask_to_go(mut s: State) {
+    let .Some((r, _)) = s.update.found else { return }
+    s.tell_user(Box { title: "$NAME ${r.version} is ready. It starts with all your tabs and texts.", picks: [Pick { label: "Start it now", does: .Renew }, Pick { label: "Not now", does: .Later }] })
+}
+
+/// An answer to one of the two questions.
+fn State.on_update(mut s: State, x: Does) {
+    let .Some((release, parcel)) = s.update.found.clone() else { return }
+    let page = "$SITE/releases/tag/app-v${release.version}"
+    match x {
+        .Later => { s.note(.Later(release.version)); if s.update.stage == .Offered { s.update.stage = .Quiet } }
+        .GetIt => { s.todo.push(.Visit(page)); s.update.stage = .Quiet }
+        .WhatIsNew => { s.todo.push(.Visit(page)); s.offer() }
+        _ if s.update.stage == .Ready => s.go_to_new()
+        _ if s.update.stage == .Offered => {
+            s.update.stage = .Fetching
+            s.update.touched = false
+            s.update.wish = .Some(.Fetch { release: release.clone(), parcel })
+            s.say_in_front("Fetching $NAME ${release.version}")
+        }
+        _ => ()
+    }
+}
+
+/// The app quits as always: no question, all unsaved texts in drafts. `leave` says when that is done.
+priv fn State.go_to_new(mut s: State) {
+    let waits = s.docs.filter({ d => !d.visits.is_empty() }).map({ d => d.title() })
+    if !waits.is_empty() { s.tell_user(notice("A command in a terminal waits for ${listed(waits)}. Close it, then look for a new version again.")); return }
+    s.update.stage = .Going
+    s.quit(std.perf.now_ns())
+}
+
+priv fn with_dot(why: str) -> str { if why.ends_with(".") { why.clone() } else { "$why." } }
+
+fn State.update_fails(mut s: State, why: str) {
+    s.update.stage = .Quiet
+    s.tell_user(notice("Not updated. ${with_dot(why)} You still have ${s.mine()}."))
+}
+
+/// All texts are in drafts, and the windows are still there. Does the new version have its place? If not, the app goes on.
+fn State.swaps(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Slots } {
+    if s.update.stage != .Going { return false }
+    let .Some((r, _)) = s.update.found else { return false }
+    let .Some(me) = s.update.app else { return false }
+    let wrong = match me.home { .Some(h) => h.take_place(me.me.version, r.version), .None => "" }
+    if wrong.is_empty() { return true }
+    s.quitting = .None
+    s.done = false
+    s.update_fails(wrong)
+    false
+}
+
+/// Once a turn, behind the first picture: tells the version of before that this one runs, as soon as all drafts are here too, or some seconds later.
+fn State.stands(mut s: State, now: u64) needs { std.sys.Fs } {
+    let .Some(me) = s.update.app else { return }
+    if s.update.since == 0 { s.update.since = now; s.update.due = now + LOOK_AFTER }
+    if s.update.told || !(s.past.whole || now > s.update.since + LATEST) { return }
+    s.update.told = true
+    if me.home is .Some(h) { h.runs_well(me.me.version) }
+}
+
+/// The app has ended for the new version: now the watcher goes on.
+fn State.hands_on(s: State) needs { std.sys.Fs, std.sys.Process } { if s.update.stage == .Going && s.update.app is .Some(me) && me.home is .Some(h) { h.leave_to_watcher() } }

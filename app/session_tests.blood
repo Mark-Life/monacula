@@ -94,7 +94,7 @@ priv fn World.watch(mut w: World, at: Option<u64>) {
 }
 
 /// One turn of the loop, with what it does to files.
-priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     let saving: Vec<str> = []
     for d in w.s.docs { if d.saving is .Some(v) { saving.push(v.path.clone()) } }
     let now = std.perf.now_ns() + skew
@@ -137,7 +137,7 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
 }
 
 /// Until the disk has all, and each file was looked at after that.
-priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     w.calm(mut x)
     // A save whose tab is closed already is over now.
     for p in mut w.places { narrow(mut p) }
@@ -148,7 +148,7 @@ priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.
     for d in w.s.docs { if !d.changed && !d.path.is_empty() && !d.loading && file_of(d.path) != text_of(d) { w.blame("${d.path} is not the text that seems to be saved") } }
 }
 
-priv fn World.calm(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+priv fn World.calm(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     for d in mut w.s.docs { d.looked = 0 }
     let from = std.perf.now_ns()
     for n in 0..20_000 {
@@ -160,7 +160,7 @@ priv fn World.calm(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.
 }
 
 /// The start of an app over the files and drafts that are there.
-priv fn World.begin(mut w: World, files: [str]) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+priv fn World.begin(mut w: World, files: [str]) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, monacula.files.Extras, Rights } {
     let (s, x) = start_as(files, "${w.dir}/drafts", "${w.dir}/recent.json", w.open)
     w.s = move s
     w.known = []
@@ -170,7 +170,7 @@ priv fn World.begin(mut w: World, files: [str]) -> Store needs { std.sys.Threads
 }
 
 /// A random moment goes by.
-priv fn World.pass(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+priv fn World.pass(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     for _ in 0..r.below(12) { w.turn(mut x, [0u64, 1_100_000_000, 2_500_000_000][r.below(3)]) }
 }
 
@@ -182,7 +182,7 @@ priv fn World.user(mut w: World, id: u64, move m: Msg, refuses: bool) {
 }
 
 /// A save that takes long, and what the user does meanwhile, mostly undo.
-priv fn World.slow_save(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+priv fn World.slow_save(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     if w.s.wins.is_empty() { return }
     let id = w.s.wins[r.below(w.s.wins.len())].id
     let .Some(i) = w.s.seen_in(id) else { return }
@@ -345,7 +345,7 @@ priv fn file_is(w: World, path: str) -> bool { w.spot(path) is .Some(p) && !w.pl
 priv fn World.has(w: World, k: Known) -> bool { k.safe.is_empty() || w.s.docs.any({ d => d.changed && k.safe.contains(text_of(d)) }) || w.places.any({ p => p.may.any({ t => k.safe.contains(t) }) }) }
 
 /// The end of the app, by the user or by a kill, and what the next start has to find.
-priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, monacula.files.Extras, Rights } {
     let killed = r.below(3) > 0
     w.say(if killed { "KILL" } else { "QUIT" })
     if killed {
@@ -382,7 +382,7 @@ priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) 
 /// After a kill in the middle of a save it is one of both.
 priv fn narrow(mut p: Place) needs { std.sys.Fs } { let now = file_of(p.path); if p.may.contains(now) { p.may = [now] } }
 
-priv fn session(seed: u64, dir: str, end: str) -> str needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+priv fn session(seed: u64, dir: str, end: str) -> str needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, monacula.files.Extras, Rights } {
     let r = std.rand.seeded(seed)
     let w = World { s: State.new(monacula.colors.Theme.dark()), dir: dir.clone(), open: if seed % 4 == 0 { "window" } else { "tab" } }
     let x = w.begin([])

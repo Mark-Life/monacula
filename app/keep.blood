@@ -12,9 +12,11 @@ pub linear struct Store {
     /// Its words of this turn went there: `Box.turn`.
     told: u64 = 0
     over: Vec<std.sys.Thread<()>>
+    /// On its way for a new version.
+    trip: Option<Trip>
 }
 
-pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None, over: Vec.new_linear() } }
+pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None, over: Vec.new_linear(), trip: .None } }
 
 /// A file is looked at so often. One behind another tab less often, and at once when it is shown.
 const LOOK_EACH: u64 = 2_000_000_000
@@ -37,7 +39,7 @@ pub fn Store.start(mut x: Store, dir: str) needs { std.sys.Threads, std.sys.Fs, 
 }
 
 /// Once a turn. True when something has changed that a window shows.
-pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, Rights } {
     let changed = false
     x.disk.answers().drain_with() { move a => if s.hear(move a, now) { changed = true } }
     if x.keeper is .Some(k) {
@@ -53,6 +55,7 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
     s.send_notes()
     s.send_settings()
     if s.hunts(mut x, now) { changed = true }
+    if s.follows_trip(mut x, now) { changed = true }
     if !s.asks.is_empty() || (s.quitting is .Some(at) && at == now) { s.stirred = now }
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     if s.leave(now) { changed = true }
@@ -207,6 +210,8 @@ priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.
         s.docs[i].wraps = s.settings.wraps(s.docs[i].code.lang())
         let look = s.look_at(i)
         refit(mut s.docs[i], look)
+        let id = s.docs[i].id
+        s.to_old_place(id)
         return
     }
     s.put_back(move d)
@@ -307,6 +312,7 @@ fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move fi
             s.note(.Add(path.clone()))
             if s.place(id) is .Some(i) { s.arrived(asked, i) }
             s.back_again(asked, id)
+            if back { s.to_old_place(id) }
             // A new window comes to the front by itself.
             if s.home_of(id) is .Some(w) && s.wins[w].tabs.len() > 1 && !s.wins[w].focused { s.todo.push(.Front(s.wins[w].id)) }
             if spot is .Some(at) && s.place(id) is .Some(i) { let look = s.look_at(i); show_spot(mut s.docs[i], look, at) }
@@ -366,6 +372,7 @@ fn State.leave(mut s: State, now: u64) -> bool {
     if open { return false }
     if lost.is_empty() { s.done = true; return false }
     s.quitting = .None
+    if s.update.stage == .Going { s.update_fails("The text of ${listed(names)} is not safe on the disk. $why"); return true }
     let goal = if s.at_front() is .Some(i) && lost.contains(s.docs[i].id) { s.docs[i].id } else { lost[0] }
     s.reveal(goal)
     if s.place(goal) is .Some(i) { s.docs[i].box = [ask_quit(names, why)]; aim(mut s.docs[i], .Box) }
@@ -387,6 +394,8 @@ pub fn State.due(s: State, x: Store, now: u64) -> u64 {
         if d.path.len() > 0 && !d.looking && !d.loading && d.saving is .None { at = std.num.min(at, if d.looked == 0 { now } else { d.looked + each(d, seen) }) }
     }
     if s.wins.any({ w => w.walk is .Some(_) }) { at = std.num.min(at, now + 16_000_000) }
+    if s.update.due > 0 { at = std.num.min(at, s.update.due) }
+    if x.trip is .Some(_) { at = std.num.min(at, now + LATER) }
     if busy { at = std.num.min(at, now + s.wait_for(now)) }
     std.num.max(at.saturating_sub(now), 1_000_000)
 }
@@ -396,7 +405,7 @@ priv fn State.wait_for(s: State, now: u64) -> u64 { if now < s.stirred + 30_000_
 
 /// Behind the last window. The threads end by themselves, or the end of the program ends them.
 pub fn State.shut(mut s: State, move x: Store) needs { Rights, std.sys.Fs } {
-    let Store { disk, keeper, hunt, over, .. } = move x
+    let Store { disk, keeper, hunt, over, trip, .. } = move x
     Rights.leave_within(2000)
     match move keeper {
         .Some(k) => {
@@ -408,6 +417,7 @@ pub fn State.shut(mut s: State, move x: Store) needs { Rights, std.sys.Fs } {
     }
     disk.close()
     match move hunt { .Some(h) => over.push_linear(h.end()), .None => () }
+    match move trip { .Some(t) => { let _ = t.end(true) }, .None => () }
     over.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
     if s.frame is .Some(f) && s.memory.frame != s.frame { s.note(.Stay(f)) }
     s.note_rows(std.u64.MAX)
