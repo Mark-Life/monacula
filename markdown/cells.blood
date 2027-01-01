@@ -1,0 +1,176 @@
+/// Keys in a table: Tab, Enter, Home, End, Up, Down, and what a click in a cell means. What changes the text is one step of undo.
+namespace monacula.markdown
+
+/// A row with a caret at byte `at` of it. `k`: its cell, or the one before which or behind which it stands, with `inside` false.
+struct Seat { n: u64, l: monacula.text.Line, text: Vec<u8>, line: Line, boxes: Vec<Box>, cells: Vec<Cell>, at: u64, k: u64, inside: bool }
+
+/// None outside of a table, and in one that is too large.
+fn Book.seat(mut b: Book, t: monacula.text.Text, at: u64) -> Option<Seat> {
+    let n = t.line_of(at)
+    if !b.in_table(t, n) { return .None }
+    let l = t.line(n)
+    let (text, x, byte) = (bytes_of(t, n), Shape {}, std.num.min(at, l.to) - l.from)
+    b.shape(t, n, text, false, mut x)
+    if x.line.kind != .Table || x.line.raw { return .None }
+    let k = std.num.min(std.slice.partition_point(x.cells.view_of()) { c => c.to < byte }, x.cells.len() - 1)
+    let inside = byte >= x.cells[k].from && byte <= x.cells[k].to
+    .Some(Seat { n, l, text: move text, line: x.line, boxes: std.mem.take(mut x.boxes), cells: std.mem.take(mut x.cells), at: byte, k, inside })
+}
+
+fn Seat.cell(s: Seat) -> Cell { s.cells[s.k] }
+fn Seat.is_before(s: Seat) -> bool { s.at < s.cells[0].from }
+fn Seat.is_behind(s: Seat) -> bool { !s.inside && !s.is_before() }
+fn Seat.is_empty(s: Seat) -> bool { !(std.slice.any(s.cells.view_of()) { c => c.at < c.end }) }
+
+/// What starts a new line of the same table: quotes, and blanks for items.
+fn Seat.start(s: Seat) -> Vec<u8> {
+    let (out, last) = (Vec.new<u8>(), 0u64)
+    for q in s.boxes { if q.mark.from < q.mark.to && !q.quote { for _ in 0..q.columns { out.push(' ') } } else { out.push_bytes(s.text.view_of()[q.from..q.to]) }; last = q.to }
+    for _ in last..s.line.at { out.push(' ') }
+    out
+}
+
+priv fn trimmed(b: Vec<u8>) -> [u8] from { b } { let to = b.len(); while to > 0 && is_blank(b[to - 1]) { to -= 1 }; b.view_of()[0..to] }
+
+/// The key is done: the pane has the caret where it should be.
+fn Page.stands(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, at: u64, now: u64) -> monacula.editor.Reply {
+    pane.go(at, at)
+    pane.reveal(c, look)
+    e.on(mut c, mut pane, look, .Do { act: .Nothing, extend: false }, now)
+}
+
+priv fn put(mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, at: monacula.text.Range, move b: Vec<u8>, caret: u64) -> monacula.editor.Reply {
+    let cuts = [monacula.text.Cut { at, from: 0, to: b.len() }].to_vec()
+    e.rewrite(mut c, mut pane, look, move cuts, move b, monacula.view.Carets { list: [monacula.view.Caret.of(at.from + caret, at.from + caret)] })
+}
+
+/// To the end of the text in cell `k` of a row, which gets the cells that it lacks.
+priv fn Page.to_cell(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, n: u64, k: u64, now: u64) -> monacula.editor.Reply {
+    let (t, from) = (c.text(), c.text().line(n).from)
+    let Option.Some(s) = p.book.seat(t, from) else { return monacula.editor.Reply {} }
+    if k < s.cells.len() { return p.stands(mut e, mut c, mut pane, look, from + s.cells[k].end, now) }
+    let end = trimmed(s.text).len
+    let out: Vec<u8> = []
+    if s.cells[s.cells.len() - 1].to >= end { out.push_bytes(b" |") }
+    for _ in s.cells.len()..k + 1 { out.push_bytes(b"  |") }
+    let caret = out.len() - 2
+    put(mut e, mut c, mut pane, look, monacula.text.Range { from: from + end, to: from + end }, move out, caret)
+}
+
+/// A new row below line `n`, or above it, with the caret in cell `k`.
+priv fn Page.new_row(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, n: u64, k: u64, count: u64, below: bool) -> monacula.editor.Reply {
+    let t = c.text()
+    let Option.Some(s) = p.book.seat(t, t.line(n).from) else { return monacula.editor.Reply {} }
+    let (ends, row) = (std.bytes.of_str(monacula.editor.line_break(t) ?? "\n"), s.start())
+    let caret = row.len() + 2 + 3 * k
+    row.push('|')
+    for _ in 0..count { row.push_bytes(b"  |") }
+    if !below { row.push_bytes(ends); return put(mut e, mut c, mut pane, look, monacula.text.Range { from: s.l.from, to: s.l.from }, move row, caret) }
+    let out = ends.clone()
+    out.push_bytes(row)
+    put(mut e, mut c, mut pane, look, monacula.text.Range { from: s.l.to, to: s.l.to }, move out, caret + ends.len())
+}
+
+/// What an event does in a table, or none if it does what it does everywhere.
+fn Page.in_cells(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
+    if pane.composes().is_some() { return .None }
+    let act = match x {
+        .Down { x: left, y, clicks: 1, extend: false } => {
+            let to = p.beside(c, pane, look, left, y)?
+            return .Some(e.on(mut c, mut pane, look, .Down { x: to, y, clicks: 1u32, extend: false }, now))
+        }
+        .Type(s) => return if e.read_only { .None } else { p.writes(mut e, mut c, mut pane, look, s, false) }
+        .Key { key, mods } => { let (act, extend) = pane.act(key, mods); if extend { return .None }; act }
+        .Do { act, extend: false } => act
+        _ => return .None
+    }
+    if monacula.view.Act.Up == act || act == .Down { return p.past(mut e, mut c, mut pane, look, x, now) }
+    if act is .DeleteLeft | .DeleteRight | .DeleteWordLeft | .DeleteWordRight | .DeleteToLineStart | .DeleteToLineEnd | .Kill { return if e.read_only { .None } else { p.rubs(mut e, mut c, mut pane, look, act, now) } }
+    if !(act is .Enter | .Indent | .OutdentLines | .LineStart | .LineEnd) || pane.count_carets() > 1 { return .None }
+    let (t, r) = (c.text(), pane.select)
+    if r.to > t.line(t.line_of(r.from)).to { return .None }
+    let s = p.book.seat(t, pane.caret())?
+    if act is .LineStart | .LineEnd {
+        let to = s.l.from + if act == .LineStart { s.cell().at } else { s.cell().end }
+        return if s.inside && (to < pane.caret()) == (act == .LineStart) && to != pane.caret() { .Some(p.stands(mut e, mut c, mut pane, look, to, now)) } else { .None }
+    }
+    if e.read_only { return .None }
+    let all = p.book.table(t, s.n, s.line)
+    let columns = p.book.seat(t, t.line(all.from).from)?.cells.len()
+    if act == .Enter { return p.enters(mut e, mut c, mut pane, look, s, all, columns, now) }
+    let wide = std.num.max(s.cells.len(), columns)
+    if act == .Indent {
+        let next = if s.is_before() { 0 } else { s.k + 1 }
+        if next < wide && !s.is_behind() && !s.line.rule { return .Some(p.to_cell(mut e, mut c, mut pane, look, s.n, next, now)) }
+        let below = std.num.max(s.n + 1, all.from + 2)
+        return .Some(if below < all.to { p.to_cell(mut e, mut c, mut pane, look, below, 0, now) } else { p.new_row(mut e, mut c, mut pane, look, all.to - 1, 0, columns, true) })
+    }
+    if s.k > 0 && !s.line.rule { return .Some(p.to_cell(mut e, mut c, mut pane, look, s.n, if s.is_behind() { s.k } else { s.k - 1 }, now)) }
+    if s.n == all.from { return .Some(monacula.editor.Reply {}) }
+    .Some(p.to_last(mut e, mut c, mut pane, look, if s.n <= all.from + 2 { all.from } else { s.n - 1 }, now))
+}
+
+/// To the last cell of a row.
+fn Page.to_last(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, n: u64, now: u64) -> monacula.editor.Reply {
+    let k = if p.book.seat(c.text(), c.text().line(n).from) is .Some(s) { s.cells.len() - 1 } else { 0 }
+    p.to_cell(mut e, mut c, mut pane, look, n, k, now)
+}
+
+/// Enter goes to the cell below. At the last row it makes one more, and in an empty last row it ends the table.
+/// Before the first `|` of a row it puts a row above, behind the last one a row below. Before the head it makes room above the table.
+priv fn Page.enters(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, s: Seat, all: monacula.text.Range, columns: u64, now: u64) -> Option<monacula.editor.Reply> {
+    let (ends, first) = (std.bytes.of_str(monacula.editor.line_break(c.text()) ?? "\n"), s.n == all.from)
+    if first && s.at <= s.line.at {
+        // The sign of an item belongs to the table: Enter there is that of a list.
+        if (std.slice.any(s.boxes.view_of()) { q => !q.quote && q.mark.from < q.mark.to }) { return .None }
+        let out = s.start()
+        let caret = out.len()
+        out.push_bytes(ends)
+        return .Some(put(mut e, mut c, mut pane, look, monacula.text.Range { from: s.l.from, to: s.l.from }, move out, caret))
+    }
+    let below = std.num.max(s.n + 1, all.from + 2)
+    if s.is_before() && !s.line.rule { return .Some(p.new_row(mut e, mut c, mut pane, look, s.n, 0, columns, false)) }
+    if s.is_behind() || below >= all.to && !(s.is_empty() && s.n + 1 == below && !s.line.rule) { return .Some(p.new_row(mut e, mut c, mut pane, look, below - 1, if s.is_behind() { 0 } else { std.num.min(s.k, columns - 1) }, columns, true)) }
+    if below < all.to { return .Some(p.to_cell(mut e, mut c, mut pane, look, below, s.k, now)) }
+    // A line right below a table would be a row of it, so one stays empty.
+    let (start, out) = (s.start(), Vec.new<u8>())
+    out.push_bytes(trimmed(start))
+    out.push_bytes(ends)
+    out.push_bytes(start)
+    let caret = out.len()
+    .Some(put(mut e, mut c, mut pane, look, monacula.text.Range { from: s.l.from, to: s.l.to }, move out, caret))
+}
+
+/// Up and Down go over the line of `-`, and stand at the text of a cell, not in the free room beside it.
+priv fn Page.past(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
+    if pane.count_carets() > 1 { return .None }
+    let out = e.on(mut c, mut pane, look, x, now)
+    for again in [true, false] {
+        let .Some(s) = p.book.seat(c.text(), pane.caret()) else { break }
+        if s.line.rule && again { join(mut out, e.on(mut c, mut pane, look, x, now)); continue }
+        if s.line.rule || !s.inside { break }
+        let all = pane.carets()
+        let at = s.l.from + std.num.clamp(s.at, s.cell().at, s.cell().end)
+        all.list[0].at = monacula.text.Range { from: at, to: at }
+        pane.set_carets(move all)
+        break
+    }
+    .Some(move out)
+}
+
+/// A click in the free room of a cell means the text in it. Gives the point of that.
+priv fn Page.beside(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, x: f32, y: f32) -> Option<f32> {
+    let t = c.text()
+    let n = t.line_of(pane.at(c, look, x, y))
+    let s = p.sheet(n)?
+    if s.shape.cells.is_empty() || s.shape.line.raw || s.shape.line.rule || s.draft { return .None }
+    let (side, from) = (pane.gutter(c, look), t.line(n).from)
+    for k in 0..s.shape.cells.len() {
+        let z = s.shape.cells[k]
+        // Each cell has the room up to the next `|`.
+        if k + 1 < s.shape.cells.len() && (std.slice.any(s.words.view_of()) { w => w.role == .Bar && w.from == z.to && side + w.x + w.w / 2.0 < x }) { continue }
+        let (a, b) = (pane.rect_of(c, look, from + z.at).x, pane.rect_of(c, look, from + z.end).x)
+        return if x < a { .Some(a) } else if x > b { .Some(b) } else { .None }
+    }
+    .None
+}

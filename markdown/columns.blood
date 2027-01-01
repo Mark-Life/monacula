@@ -1,0 +1,166 @@
+/// A row of a table on a page. Cells do not wrap: a column is as wide as its longest cell, and a row is always one row, so nothing above or below it moves.
+/// A table without room for that is cut with `…`. The cell with a caret is shown whole, and moves those right of it in its own row.
+namespace monacula.markdown
+
+/// The longest cell of each column in points, and where its text stands: 0 left, 1 in the middle, 2 right.
+@derive(Eq, std.Default)
+struct Columns { wide: Vec<f32> = [], sides: Vec<u8> = [] }
+
+/// How wide the cells of a row are without a caret. None for the line of `-`.
+fn Setter.widths(mut e: Setter, t: Type, b: [u8], s: Shape, mut w: Words) -> Vec<f32> needs { Letters } {
+    let out: Vec<f32> = []
+    if s.line.rule { return out }
+    let gaps: Vec<Gap> = []
+    if !t.signs { gaps_of(s, [], mut gaps) }
+    for c in s.cells { out.push(e.cell(b, s, c, gaps, mut w)) }
+    out
+}
+
+/// The words of a cell, and how wide they are. Rounded up, so that a sum of them always fits.
+priv fn Setter.cell(mut e: Setter, b: [u8], s: Shape, c: Cell, gaps: [Gap], mut w: Words) -> f32 needs { Letters } {
+    let k = std.slice.partition_point(gaps) { g => g.to <= c.at }
+    e.cut(b[0..c.end], s, c.at, gaps[k..gaps.len], mut w)
+    let x: f32 = 0.0
+    for u in e.units { x += u.w + u.blanks(b, w) }
+    std.f32.ceil(x)
+}
+
+/// `:-:` in the middle, `-:` right.
+fn sides_of(b: [u8], cells: [Cell]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in cells { let (a, z) = (c.at < c.end && b[c.at] == ':', c.at < c.end && b[c.end - 1] == ':'); out.push(if !z { 0 } else if a { 1 } else { 2 }) }
+    out
+}
+
+/// The widths that columns get in `room` points: those they want, or the widest ones all the same width.
+fn Columns.fitted(c: Columns, room: f32, least: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for x in c.wide { out.push(std.num.max(x, least)) }
+    let (order, left, n) = (out.clone(), room, out.len())
+    order.sort_by() { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    for x in order {
+        let most = std.num.max(std.f32.floor(left / n.to_f32()), least)
+        if x > most { for y in mut out { y = std.num.min(y, most) }; return out }
+        left -= x
+        n -= 1
+    }
+    out
+}
+
+/// A row in the making: letters end left of `far`.
+priv struct Pen { x: f32, bar: f32, half: f32, far: f32, out: Vec<monacula.view.Stop> }
+
+/// The `|` at byte `at` in the free room before `x`. It is there without a caret too, but not drawn.
+priv fn Sheet.bar(mut p: Sheet, mut q: Pen, at: u64, x: f32) {
+    let left = x - q.half - q.bar / 2.0
+    q.out.push(monacula.view.Stop { at, x: left })
+    p.words.push(Word { from: at, to: at + 1, x: left, w: q.bar, font: 0, style: MARK, role: .Bar })
+}
+
+/// Lays out a row. `right`: the right edge of the window.
+fn Setter.lay_row(mut e: Setter, t: Type, mut p: Sheet, right: f32, mut w: Words, move stops: Vec<monacula.view.Stop>) -> Vec<monacula.view.Laid> needs { Letters } {
+    let b = std.bytes.of_str(p.text)
+    let (cells, line, gap, space) = (p.shape.cells.clone(), p.shape.line, t.part(BETWEEN), w.fonts[0].space)
+    let q = Pen { x: p.left + (if p.shape.boxes.is_empty() { 0.0 } else { t.part(16.0) }), bar: w.width(b"|", 0), half: gap / 2.0, far: right - t.part(BETWEEN), out: move stops }
+    let (left, n) = (q.x, p.columns.wide.len())
+    p.line_from = left
+    let wide = p.columns.fitted(q.far - left - gap * n.saturating_sub(1).to_f32(), t.part(NARROW))
+    let first = cells[0].from > line.at
+    if first { for z in mut q.out { z.x = std.num.min(z.x, left - q.half - q.bar / 2.0) } }
+    for i in start_of(p.shape)..line.at { q.out.push(monacula.view.Stop { at: i, x: if first { left - q.half - q.bar / 2.0 } else { left } }) }
+    p.tight = false
+    for k in 0..cells.len() {
+        let c = cells[k]
+        let x0 = std.num.max(left, q.x)
+        if k > 0 || first { p.bar(mut q, c.from - 1, x0) }
+        let have = if k < n { wide[k] } else { t.part(NARROW) }
+        let need = e.cell(b, p.shape, c, p.gaps, mut w)
+        let open = line.rule || std.slice.any(p.edges.view_of()) { a => a >= c.from && a <= c.to }
+        if need > have && !line.rule { p.tight = true }
+        let ink = if need > have && (!open || line.rule) { have } else { need }
+        let room = std.num.max(left + have - x0, ink)
+        let from = x0 + match if k < p.columns.sides.len() { p.columns.sides[k] } else { 0 } { 2 => room - ink, 1 => std.f32.floor((room - ink) / 2.0), _ => 0.0 }
+        spread(mut q.out, c.from, c.at, if k > 0 || first { x0 - q.half + q.bar / 2.0 } else { x0 }, from)
+        if need <= have || open && !line.rule { e.put_cell(b, mut p, mut q, from, mut w) } else if line.rule {
+            // More `-` than fit lie over each other.
+            spread(mut q.out, c.at, c.end, from, from + ink)
+            for i in c.at..c.end { p.words.push(Word { from: i, to: i + 1, x: from + (i - c.at).to_f32() * ink / (c.end - c.at).to_f32(), w: 1.0, font: 0, style: MARK }) }
+        } else { e.cut_cell(b, c, mut p, mut q, from, from + ink, mut w) }
+        // Blanks behind the text stay in the cell.
+        let (end, blanks) = (from + ink, (c.to - c.end).to_f32())
+        let step = std.num.min(space, std.num.max(x0 + room + q.half - q.bar / 2.0 - end, 0.0) / (blanks + 1.0))
+        for i in c.end..c.to { q.out.push(monacula.view.Stop { at: i, x: end + (i - c.end).to_f32() * step }) }
+        q.x = x0 + room + gap
+        left += have + gap
+        if c.to == b.len() { q.out.push(monacula.view.Stop { at: c.to, x: end + blanks * step }) } else if k + 1 == cells.len() {
+            p.bar(mut q, c.to, q.x)
+            for i in c.to + 1..b.len() + 1 { q.out.push(monacula.view.Stop { at: i, x: q.x - q.half + q.bar / 2.0 + (i - c.to - 1).to_f32() * space }) }
+        }
+    }
+    p.line_to = p.line_from - gap
+    for x in wide { p.line_to += x + gap }
+    p.scroll(mut q, right - t.part(10.0), mut w)
+    p.rows.push(monacula.text.Range { from: 0, to: p.words.len() })
+    [monacula.view.Laid { stops: move q.out, high: 1 }]
+}
+
+/// The words in `units`, all of them.
+priv fn Setter.put_cell(e: Setter, b: [u8], mut p: Sheet, mut q: Pen, from: f32, mut w: Words) needs { Letters } {
+    let x = from
+    for given in e.units {
+        let u = Unit { x, ..given }
+        if u.sort == .Gap { q.out.push(monacula.view.Stop { at: u.from, x }); continue }
+        p.put(u, mut w, mut q.out)
+        x += u.w
+        for i in u.ink..u.to { q.out.push(monacula.view.Stop { at: i, x }); x += blank_wide(b[i], w.fonts[u.font].space) }
+    }
+}
+
+/// As many letters as fit before `…`. The others stand where that is.
+priv fn Setter.cut_cell(mut e: Setter, b: [u8], c: Cell, mut p: Sheet, mut q: Pen, from: f32, to: f32, mut w: Words) needs { Letters } {
+    let (x, dots, kept, rest) = (from, w.width(std.bytes.of_str("…"), 0), Vec.new<Unit>(), c.at)
+    for u in e.units {
+        if x + u.w > to - dots {
+            let (n, wide): (u64, f32) = if u.sort == .Word { fitting(b[u.from..u.ink], u.font, to - dots - x, mut w) } else { (0, 0.0) }
+            if n > 0 { kept.push(Unit { ink: u.from + n, to: u.from + n, w: wide, ..u }); x += wide }
+            rest = u.from + n
+            break
+        }
+        x += u.w
+        rest = u.ink
+        while rest < u.to && x + blank_wide(b[rest], w.fonts[u.font].space) <= to - dots { x += blank_wide(b[rest], w.fonts[u.font].space); rest += 1 }
+        kept.push(Unit { to: rest, ..u })
+        if rest < u.to { break }
+    }
+    x = std.num.min(x, to - dots)
+    e.units = move kept
+    e.put_cell(b, mut p, mut q, from, mut w)
+    if rest >= c.end { return }
+    q.out.push(monacula.view.Stop { at: rest, x })
+    p.words.push(Word { from: rest, to: c.end, x, w: dots, font: 0, style: MARK, role: .Cut })
+    let i = next_letter(b, rest)
+    while i < c.end { q.out.push(monacula.view.Stop { at: i, x: x + dots }); i = next_letter(b, i) }
+}
+
+/// A row that goes past the window moves left in steps of half a page, so that its caret is seen.
+priv fn Sheet.scroll(mut p: Sheet, mut q: Pen, right: f32, mut w: Words) needs { Letters } {
+    let all = q.out.view_of()
+    if all[all.len - 1].x <= right { return }
+    p.tight = true
+    let .Some(at) = p.caret else { return }
+    let x = all[std.slice.partition_point(all) { s => s.at <= at }.saturating_sub(1)].x
+    if x <= right { return }
+    let step = std.num.max(right / 2.0, 1.0)
+    let by = std.f32.ceil((x - right) / step) * step
+    for s in mut q.out { s.x -= by }
+    let b = std.bytes.of_str(p.text)
+    let words: Vec<Word> = []
+    for given in p.words {
+        let z = Word { x: given.x - by, ..given }
+        if z.x >= 0.0 { words.push(z); continue }
+        if z.x + z.w <= 0.0 || z.role == .Cut { continue }
+        // Only its letters on the page.
+        for a in w.letters(b[z.from..z.to], z.font) { if z.x + a.x >= 0.0 && z.from + a.at < z.to { words.push(Word { from: z.from + a.at, x: z.x + a.x, w: z.w - a.x, ..z }); break } }
+    }
+    p.words = move words
+}

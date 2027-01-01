@@ -26,10 +26,12 @@ pub struct Page {
     priv over: Option<str> = .None
     priv over_at: Option<u64> = .None
     priv inside: Vec<Gap> = []
+    /// Those with a row that was laid out, in order.
+    priv tables: Vec<Table> = []
 }
 
 /// So many bytes are read at once after an edit and before a frame.
-priv const STEP: u64 = 65_536
+const STEP: u64 = 65_536
 /// So many lines that are laid out are kept.
 priv const KEPT: u64 = 2500
 
@@ -41,6 +43,7 @@ pub fn Page.set_type(mut p: Page, t: Type, host: u64) needs { Letters } {
     p.t = t
     p.w = Words.new(t, host)
     p.counted = 0
+    p.tables.clear()
 }
 
 /// The fonts and sizes it has now.
@@ -66,7 +69,7 @@ pub fn Page.on(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.
 
 /// The same for an app that measures its fonts elsewhere: before the next frame it calls `Page.heard` with all changes since the last time.
 pub fn Page.act(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> monacula.editor.Reply {
-    p.does(mut e, mut c, mut pane, look, x, now) ?? p.erases(mut e, mut c, mut pane, look, x, now) ?? p.in_list(mut e, mut c, mut pane, look, x, now) ?? e.on(mut c, mut pane, look, x, now)
+    p.does(mut e, mut c, mut pane, look, x, now) ?? p.in_cells(mut e, mut c, mut pane, look, x, now) ?? p.erases(mut e, mut c, mut pane, look, x, now) ?? p.in_list(mut e, mut c, mut pane, look, x, now) ?? e.on(mut c, mut pane, look, x, now)
 }
 
 /// Call after each change of the text that did not come with `Page.on`, when the pane knows it, and after each event for the pane alone.
@@ -75,7 +78,7 @@ pub fn Page.heard(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pa
     if changes.len > 0 && changes[0].rev.n == p.rev.n + 1 && changes[changes.len - 1].rev == t.rev() {
         p.rev = t.rev()
         p.book.heard(t, changes)
-        for x in changes { p.move_sheets(x) }
+        for x in changes { p.move_sheets(x); p.move_tables(x) }
         p.over_at = .None
         // A line with a draft is read with it, and so with all lines of its paragraph.
         if pane.composes() is .Some(at) { let n = t.line_of(std.num.min(at, t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
@@ -95,7 +98,7 @@ priv fn Page.slot(p: Page, line: u64) -> u64 { std.slice.partition_point(p.sheet
 fn Page.sheet(p: Page, line: u64) -> Option<view Sheet> from { p } { let k = p.slot(line); if k < p.sheets.len() && p.sheets[k].line == line { .Some(p.sheets[k]) } else { .None } }
 
 /// Reads on in the text, and lays out again what that changes: the lines, and those in a paragraph with them. Gives how many were read.
-priv fn Page.read(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> u64 {
+fn Page.read(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> u64 {
     let (t, room, heights) = (p.t, p.room, Vec.new<u64>())
     let w = std.mem.replace(mut p.w, Words {})
     let r = p.book.work(c.text(), bytes) { _, line, boxes, len => heights.push(guess(t, line, boxes, len, room, w)) }
@@ -105,10 +108,18 @@ priv fn Page.read(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pa
         let first = p.book.around(t, r.from).from
         pane.lay_again(c, look, monacula.text.Range { from: first, to: p.book.around(t, r.to - 1).to })
         pane.tell(c, look, r.from, heights)
-        p.counted = std.num.min(p.counted, first)
+        p.counted = std.num.min(p.counted, p.reread(c.text(), monacula.text.Range { from: first, to: r.to }))
     }
-    if p.book.round != p.round { p.round = p.book.round; p.counted = 0; pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }) }
+    if p.book.round != p.round { p.round = p.book.round; p.counted = 0; p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }) }
     r.to - r.from
+}
+
+/// Where the caret of the screen stands in a line. With a draft it is at the end of that.
+priv fn caret_in(t: monacula.text.Text, pane: monacula.view.Pane, line: u64, edges: [u64]) -> Option<u64> {
+    if edges.len == 0 { return .None }
+    if pane.composes() is .Some(_) { return .Some(edges[edges.len - 1]) }
+    let at = std.num.min(pane.caret(), t.len())
+    if t.line_of(at) == line { .Some(std.num.min(at, t.line(line).to) - t.line(line).from) } else { .None }
 }
 
 fn edges_in(all: [monacula.view.Edge], line: u64) -> Vec<u64> {
@@ -123,12 +134,13 @@ priv fn Page.turn_signs(mut p: Page, c: monacula.code.Code, mut pane: monacula.v
     for s in mut p.sheets {
         while k < edges.len && edges[k].line < s.line { k += 1 }
         if s.edges.is_empty() && (k == edges.len || edges[k].line != s.line) { continue }
-        s.edges = edges_in(edges, s.line)
-        if p.t.signs { continue }
-        gaps_of(s.shape, s.edges, mut p.inside)
-        if p.inside == s.gaps { continue }
+        let (now, same) = (edges_in(edges, s.line), true)
+        if s.tight { let at = caret_in(c.text(), pane, s.line, now); same = at == s.caret && now == s.edges; s.caret = at }
+        s.edges = move now
+        if !p.t.signs { gaps_of(s.shape, s.edges, mut p.inside) }
+        if same && (p.t.signs || p.inside == s.gaps) { continue }
         // Far from the screen nobody asks for it, and it must not come again with each event.
-        s.gaps = p.inside.clone()
+        if !p.t.signs { s.gaps = p.inside.clone() }
         pane.pin_caret(c, look)
         pane.lay_again(c, look, monacula.text.Range { from: s.line, to: s.line + 1 })
         // It may be far from the screen now, and nobody lays it out.
@@ -143,6 +155,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
         p.rev = c.text().rev()
         p.book = Book.of(c.text())
         p.sheets.clear()
+        p.tables.clear()
         p.counted = 0
         pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
     }
@@ -151,12 +164,14 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
     // After an edit at many carets there are many places to read, each with few lines.
     let left: u64 = 500
     while left > 0 && p.book.unread().is_some() { left = left.saturating_sub(4 + p.read(c, mut pane, look, STEP)) }
+    p.even_tables(c, mut pane, look)
     let edges = pane.edges(c.text())
     if !pane.is_dragged() { p.turn_signs(c, mut pane, look, edges) }
     loop {
         let asks = pane.asks(c, look)
         if asks.is_empty() { p.point(c, pane, look); return }
-        if p.sheets.len() > KEPT { p.sheets.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }); continue }
+        if p.sheets.len() > KEPT { p.sheets.clear(); p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }); continue }
+        for a in asks { p.table_for(c, mut pane, look, a.line) }
         for a in move asks {
             let k = p.slot(a.line)
             if k == p.sheets.len() || p.sheets[k].line != a.line { p.sheets.insert(k, Sheet { line: a.line, edges: edges_in(edges, a.line) }) catch { _ => return } }
@@ -165,6 +180,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
             if a.draft { p.drafted = .Some(std.num.min(p.drafted ?? a.line, a.line)) }
             s.text = a.text
             p.book.shape(c.text(), a.line, std.bytes.of_str(s.text), s.draft, mut s.shape)
+            if p.table_at(a.line) is .Some(x) { s.columns = Columns { wide: x.columns.wide.clone(), sides: x.columns.sides.clone() }; s.caret = caret_in(c.text(), pane, a.line, s.edges) }
             pane.lay(c, look, a.line, p.setter.lay(p.t, mut s, room, pane.gutter(c, look), mut p.w))
             p.sheets[k] = move s
         }

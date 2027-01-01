@@ -22,6 +22,7 @@ priv fn Book.prose(mut b: Book, t: monacula.text.Text, n: u64) -> Option<Prose> 
     b.shape(t, n, text, false, mut x)
     match x.line.kind {
         .Under => .None
+        .Table if x.line.rule => .None
         .Rule if text[x.line.at] != '*' => .None
         .Code | .Indented | .Fence | .Html | .Define => .None
         .Text if b.part.first <= n && n - b.part.first < b.part.starts.len() => {
@@ -34,9 +35,14 @@ priv fn Book.prose(mut b: Book, t: monacula.text.Text, n: u64) -> Option<Prose> 
             let (at, end) = (x.line.at, if (std.slice.any(text.view_of()[x.line.end..text.len()]) { c => !is_space(c) }) { x.line.end } else { text.len() })
             .Some(Prose { text: text.slice(at, end), spans: b.styles(text.view_of()[at..end]), pieces: b.reader.pieces.clone(), starts: [0], places: [l.from + at], last: n })
         }
+        .Table => {
+            let u = Prose { text: text.slice(x.line.at, text.len()), starts: [0], places: [l.from + x.line.at], last: n, in_cells: true }
+            b.row(u.text, cells_of(u.text, 0), mut u.spans, mut u.pieces)
+            .Some(move u)
+        }
         _ => {
             let at = std.num.min(x.line.at, text.len())
-            .Some(Prose { text: text.slice(at, text.len()), spans: b.styles(text.view_of()[at..text.len()]), pieces: b.reader.pieces.clone(), starts: [0], places: [l.from + at], last: n, in_cells: x.line.kind == .Table })
+            .Some(Prose { text: text.slice(at, text.len()), spans: b.styles(text.view_of()[at..text.len()]), pieces: b.reader.pieces.clone(), starts: [0], places: [l.from + at], last: n })
         }
     }
 }
@@ -50,22 +56,32 @@ priv struct Reach { from: u64, to: u64 }
 
 fn is_letter(c: u8) -> bool { c >= 0x80u8 || std.text.is_ascii_alnum(c) }
 
-/// What one caret means in this paragraph: its selection without the blanks at its ends, or the word around it. No style goes over cells of a table.
-priv fn Prose.reach(u: Prose, r: monacula.text.Range) -> Option<Reach> {
+/// What one caret means in this paragraph. No style goes over cells of a table: each of them gets its own.
+priv fn Prose.reaches(u: Prose, r: monacula.text.Range) -> Vec<Reach> {
+    let out: Vec<Reach> = []
+    if !u.in_cells { if u.reach(r, Reach { from: 0, to: u.text.len() }) is .Some(x) { out.push(x) }; return out }
+    for c in cells_of(u.text, 0) { if u.reach(r, Reach { from: c.from, to: c.to }) is .Some(x) { out.push(x) } }
+    out
+}
+
+/// A selection in `part` without the blanks at its ends, or the word around a caret.
+priv fn Prose.reach(u: Prose, r: monacula.text.Range, part: Reach) -> Option<Reach> {
     let (from, to, b) = (u.byte(r.from), u.byte(r.to), u.text.view_of())
     // Not in a checkbox, nor right behind it, as then it would be none.
     if u.box > 0 && to <= u.box { return .None }
     from = std.num.max(from, u.box)
     if r.from == r.to {
         // In the blanks before a line the signs would not stand around the caret.
-        if u.place(from) != r.from { return .None }
+        if u.place(from) != r.from || from < part.from || from > part.to { return .None }
         while from > 0 && is_letter(b[from - 1]) { from -= 1 }
         while to < b.len && is_letter(b[to]) { to += 1 }
         return .Some(Reach { from, to })
     }
+    from = std.num.max(from, part.from)
+    to = std.num.min(to, part.to)
     while from < to && is_space(b[from]) { from += 1 }
     while to > from && is_space(b[to - 1]) { to -= 1 }
-    if from < to && !(u.in_cells && std.bytes.find_byte(b, from, to, '|') < to) { .Some(Reach { from, to }) } else { .None }
+    if from < to { .Some(Reach { from, to }) } else { .None }
 }
 
 /// So many `*` stand on each side of a caret that has no word: pairs around nothing, 2 for bold, 1 for italic, 3 for both.
@@ -95,7 +111,8 @@ priv fn Prose.has(u: Prose, r: Reach, style: u8) -> bool {
         at = end
         k += 1
     }
-    some
+    // Only signs, as the address of a link: what is around them counts.
+    some || std.slice.any(u.pieces.view_of()) { x => x.style == style && x.text_from > x.from && x.from <= r.from && x.to >= r.to }
 }
 
 /// As far as the signs must go around it: over code and links that it crosses, and over parts that have the style.
@@ -188,8 +205,8 @@ priv fn Book.reads(mut b: Book, u: Prose, z: Turned, list: [Reach], style: u8) -
     for x in z.turns { if x.at > at { text.push_bytes(u.text.view_of()[at..x.at]) }; text.push_str(x.put); at = std.num.max(at, x.to) }
     text.push_bytes(u.text.view_of()[at..u.text.len()])
     if text == u.text { return .None }
-    let spans = b.styles(text)
-    let now = Prose { text: move text, spans: move spans, pieces: b.reader.pieces.clone() }
+    let now = Prose { text: move text }
+    if u.in_cells { b.row(now.text, cells_of(now.text, 0), mut now.spans, mut now.pieces) } else { now.spans = b.styles(now.text); now.pieces = b.reader.pieces.clone() }
     let out: Vec<bool> = []
     for r in list { out.push(r.from == r.to || now.has(Reach { from: z.after(r.from, true), to: z.after(r.to, false) }, style)) }
     .Some(move out)
@@ -217,7 +234,7 @@ pub fn Book.style(mut b: Book, mut e: monacula.editor.Editor, mut c: monacula.co
             // Carets come in order, so the one before can be in the same paragraph.
             if parts.is_empty() || n >= next { let Option.Some(u) = b.prose(t, n) else { n += 1; continue }; next = u.last + 1; parts.push(move u) }
             let u = parts[parts.len() - 1]
-            if u.reach(x.at) is .Some(r) { all.push((parts.len() - 1, r)) }
+            for r in u.reaches(x.at) { all.push((parts.len() - 1, r)) }
             n = u.last + 1
         }
     }

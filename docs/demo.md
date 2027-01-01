@@ -43,6 +43,7 @@ Markdown as a page that you write on, [more about it](markdown.md). Command and 
 ```sh
 .deps/demo --page docs/sample/page.md
 .deps/demo --page-shot page.png docs/sample/page.md    # a picture without a window, macOS
+.deps/demo --page-shot tables.png docs/sample/tables.md
 .deps/demo --page-time docs/sample/page.md             # times without a window
 ```
 

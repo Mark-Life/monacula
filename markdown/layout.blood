@@ -1,9 +1,10 @@
 /// One line of the text as rows: words at their real widths, or cells for code. Pure, but for the widths it asks for.
 namespace monacula.markdown
 
-/// What letters are besides text: signs that are drawn in another way, or not at all, while no caret is there. `Head`: the `#` left of the page.
+/// What letters are besides text: signs that are drawn in another way, or not at all, while no caret is there. `Head`: the `#` left of the page. `Bar`: between cells.
+/// `Cut`: the rest of a cell without room, for which `…` stands.
 @derive(Copy, Eq)
-enum Role { Text, Quote, Item, Task, Head }
+enum Role { Text, Quote, Item, Task, Head, Bar, Cut }
 
 /// Letters `from..to` in one font and ink, `x` points right of the edge of the page.
 @derive(Copy)
@@ -15,7 +16,7 @@ struct Gap { from: u64, to: u64, opens: bool }
 
 /// `Gap` has no letters and one place. `Task` is never cut.
 @derive(Copy, Eq)
-priv enum Sort { Word, Gap, Task }
+enum Sort { Word, Gap, Task }
 
 /// A word, or a piece of one, and the blanks behind it, up to `to`. `starts`: a row may start with it.
 @derive(Copy)
@@ -35,6 +36,14 @@ struct Sheet {
     /// Where carets and ends of selections stand in it, and what is hidden for that.
     edges: Vec<u64> = []
     gaps: Vec<Gap> = []
+    /// For a row of a table: its columns, and where the caret of the screen is.
+    columns: Columns = Columns {}
+    caret: Option<u64> = .None
+    /// It looks different with a caret in another cell.
+    tight: bool = false
+    /// The left and the right end of the line below a row.
+    line_from: f32 = 0.0
+    line_to: f32 = 0.0
 }
 
 /// Kept from line to line for its memory.
@@ -64,11 +73,11 @@ fn gaps_of(s: Shape, edges: [u64], mut out: Vec<Gap>) {
 /// Is the checkbox drawn? Else it is `[ ]`.
 fn Sheet.has_box(p: Sheet, t: Type) -> bool { let x = p.shape.line.task; x.to > 0 && !t.signs && !std.slice.any(p.edges.view_of()) { e => e >= x.from && e <= x.to } }
 
-fn Kind.in_cells(k: Kind) -> bool { k is .Code | .Indented | .Fence | .Html | .Table }
+fn Line.in_cells(l: Line) -> bool { l.kind is .Code | .Indented | .Fence | .Html || l.kind == .Table && l.raw }
 fn Kind.on_ground(k: Kind) -> bool { k is .Code | .Indented | .Fence }
 
 /// Where the text behind all quotes and items starts.
-priv fn start_of(s: Shape) -> u64 { let n = s.boxes.len(); if n == 0 { 0 } else { s.boxes[n - 1].to } }
+fn start_of(s: Shape) -> u64 { let n = s.boxes.len(); if n == 0 { 0 } else { s.boxes[n - 1].to } }
 
 /// A task whose checkbox takes the place of a dot. One with a number has it in its text.
 priv fn is_dotted(s: Shape, b: [u8]) -> bool {
@@ -94,10 +103,10 @@ priv fn hangs(b: [u8], i: u64, opens: bool) -> bool {
 }
 
 @inline
-priv fn blank_wide(c: u8, space: f32) -> f32 { if c == '\t' { 4.0 * space } else { space } }
+fn blank_wide(c: u8, space: f32) -> f32 { if c == '\t' { 4.0 * space } else { space } }
 
 /// Cuts the line from `start` on into words, without the letters in `gaps`.
-priv fn Setter.cut(mut e: Setter, b: [u8], s: Shape, start: u64, gaps: [Gap], mut w: Words) needs { Letters } {
+fn Setter.cut(mut e: Setter, b: [u8], s: Shape, start: u64, gaps: [Gap], mut w: Words) needs { Letters } {
     e.units.clear()
     let (i, k, g, far, glued) = (start, 0u64, 0u64, false, false)
     // `stuck`: behind signs that are hidden and go with the next word.
@@ -119,7 +128,7 @@ priv fn Setter.cut(mut e: Setter, b: [u8], s: Shape, start: u64, gaps: [Gap], mu
             continue
         }
         while k + 1 < s.spans.len() && s.spans[k].to <= i { k += 1 }
-        let (end, style) = if k < s.spans.len() && s.spans[k].to > i { (s.spans[k].to, s.spans[k].style) } else { (b.len, 0u8) }
+        let (end, style) = if k < s.spans.len() && s.spans[k].to > i { (std.num.min(s.spans[k].to, b.len), s.spans[k].style) } else { (b.len, 0u8) }
         if g < gaps.len { end = std.num.min(end, gaps[g].from) }
         let (from, one) = (i, is_far(b, i))
         if one { i = std.num.min(next_letter(b, i), end) } else {
@@ -137,7 +146,7 @@ priv fn Setter.cut(mut e: Setter, b: [u8], s: Shape, start: u64, gaps: [Gap], mu
 }
 
 /// The longest start of a word that is at most `room` wide: bytes and points.
-priv fn fitting(b: [u8], font: u64, room: f32, mut w: Words) -> (u64, f32) needs { Letters } {
+fn fitting(b: [u8], font: u64, room: f32, mut w: Words) -> (u64, f32) needs { Letters } {
     let all = w.letters(b, font)
     let k = std.slice.partition_point(all) { e => e.x <= room }
     if k == 0 { (0, 0.0) } else { (all[k - 1].at, all[k - 1].x) }
@@ -177,7 +186,7 @@ priv fn Setter.place(mut e: Setter, b: [u8], left: f32, right: f32, mut w: Words
     }
 }
 
-priv fn Unit.blanks(u: Unit, b: [u8], w: Words) -> f32 {
+fn Unit.blanks(u: Unit, b: [u8], w: Words) -> f32 {
     let x: f32 = 0.0
     if u.sort != .Gap { for c in b[u.ink..u.to] { x += blank_wide(c, w.fonts[u.font].space) } }
     x
@@ -236,7 +245,7 @@ priv fn columns(t: Type, kind: Kind, left: f32, right: f32) -> u64 { std.num.max
 fn Setter.count(mut e: Setter, t: Type, text: str, s: Shape, room: f32, mut w: Words) -> u64 needs { Letters } {
     let (left, each) = (t.left(s.boxes), t.high(s.line, s.boxes, s.level))
     let right = std.num.max(room, left + 60.0)
-    let rows = if s.line.kind.in_cells() { e.cells(text, start_of(s), columns(t, s.line.kind, left, right)); e.spots.len() - 1 } else {
+    let rows = if s.line.kind == .Table && !s.line.raw { 1 } else if s.line.in_cells() { e.cells(text, start_of(s), columns(t, s.line.kind, left, right)); e.spots.len() - 1 } else {
         let gaps: Vec<Gap> = []
         if !t.signs { gaps_of(s, [], mut gaps) }
         e.cut(text, s, words_from(s, text), gaps, mut w)
@@ -251,7 +260,7 @@ fn guess(t: Type, line: Line, boxes: [Box], len: u64, room: f32, w: Words) -> u6
     let (left, each) = (t.left(boxes), t.high(line, boxes, line.level))
     let right = std.num.max(room, left + 60.0)
     let size = len.saturating_sub(if boxes.len == 0 { 0 } else { boxes[boxes.len - 1].to }).to_f32()
-    let rows = if line.kind.in_cells() { size / columns(t, line.kind, left, right).to_f32() } else { size * w.usual * t.size(line.level) / t.size_pt / (right - left) * 1.03 }
+    let rows = if line.kind == .Table { 1.0f32 } else if line.in_cells() { size / columns(t, line.kind, left, right).to_f32() } else { size * w.usual * t.size(line.level) / t.size_pt / (right - left) * 1.03 }
     (monacula.view.whole(std.f64.ceil(rows.to_f64() - 0.02)).saturating_sub(1) + 1) * (each.all - each.above - each.below) + each.above + each.below
 }
 
@@ -267,7 +276,7 @@ fn Setter.lay(mut e: Setter, t: Type, mut p: Sheet, room: f32, side: f32, mut w:
     if t.signs { p.gaps.clear() } else { gaps_of(p.shape, p.edges, mut p.gaps) }
     signs(t, mut p, mut w, mut stops)
     let start = head_sign(t, mut p, side, mut w, mut stops)
-    let all = if p.shape.line.kind.in_cells() { e.lay_cells(t, mut p, right, move stops) } else { e.lay_words(mut p, start, right, if t.signs { 0.0 } else { side - t.part(6.0) }, mut w, move stops) }
+    let all = if !p.shape.cells.is_empty() && !p.shape.line.raw { e.lay_row(t, mut p, room + side, mut w, move stops) } else if p.shape.line.in_cells() { e.lay_cells(t, mut p, right, move stops) } else { e.lay_words(mut p, start, right, if t.signs { 0.0 } else { side - t.part(6.0) }, mut w, move stops) }
     let n = all.len()
     for k in 0..n {
         all[k].above = if k == 0 { each.above } else { 0 }
@@ -280,7 +289,7 @@ fn Setter.lay(mut e: Setter, t: Type, mut p: Sheet, room: f32, side: f32, mut w:
 
 /// The first letter of text, behind the signs.
 priv fn home_of(s: Shape, b: [u8]) -> u64 {
-    let i = if s.line.kind.in_cells() { start_of(s) } else { std.num.max(s.line.at, s.line.task.to) }
+    let i = if !s.cells.is_empty() && !s.line.raw { s.cells[0].at } else if s.line.in_cells() { start_of(s) } else { std.num.max(s.line.at, s.line.task.to) }
     while s.line.task.to > 0 && i < b.len && is_blank(b[i]) { i += 1 }
     i
 }
@@ -348,7 +357,7 @@ priv fn Sheet.task_words(mut p: Sheet, left: f32, mut w: Words, mut stops: Vec<m
     x
 }
 
-priv fn spread(mut stops: Vec<monacula.view.Stop>, from: u64, to: u64, x: f32, end: f32) { for i in from..to { stops.push(monacula.view.Stop { at: i, x: x + (i - from).to_f32() * (end - x) / (to - from).to_f32() }) } }
+fn spread(mut stops: Vec<monacula.view.Stop>, from: u64, to: u64, x: f32, end: f32) { for i in from..to { stops.push(monacula.view.Stop { at: i, x: x + (i - from).to_f32() * (end - x) / (to - from).to_f32() }) } }
 
 priv fn Setter.lay_words(mut e: Setter, mut p: Sheet, start: u64, right: f32, spare: f32, mut w: Words, move stops: Vec<monacula.view.Stop>) -> Vec<monacula.view.Laid> needs { Letters } {
     let b: [u8] = p.text
@@ -360,13 +369,7 @@ priv fn Setter.lay_words(mut e: Setter, mut p: Sheet, start: u64, right: f32, sp
         let (x, to) = (p.left, if e.set.is_empty() { b.len } else { e.set[end - 1].to })
         for u in e.set.view_of()[e.rows[r]..end] {
             if u.sort == .Gap { all.push(monacula.view.Stop { at: u.from, x: std.num.min(u.x, x) }); continue }
-            if u.sort == .Task {
-                let _ = p.task_words(u.x, mut w, mut all)
-            } else if u.ink > u.from {
-                all.push(monacula.view.Stop { at: u.from, x: u.x })
-                for z in w.letters(b[u.from..u.ink], u.font) { if u.from + z.at < u.ink { all.push(monacula.view.Stop { at: u.from + z.at, x: u.x + z.x }) } }
-                p.words.push(Word { from: u.from, to: u.ink, x: u.x, w: u.w, font: u.font, style: u.style })
-            }
+            if u.sort == .Task { let _ = p.task_words(u.x, mut w, mut all) } else { p.put(u, mut w, mut all) }
             x = u.x + u.w
             // Blanks at the end of a row hang over its edge, but the caret stays near.
             for i in u.ink..u.to { all.push(monacula.view.Stop { at: i, x: std.num.min(x, std.num.max(right + 6.0, u.x + u.w)) }); x += blank_wide(b[i], w.fonts[u.font].space) }
@@ -378,6 +381,15 @@ priv fn Setter.lay_words(mut e: Setter, mut p: Sheet, start: u64, right: f32, sp
         first = p.words.len()
     }
     out
+}
+
+/// The letters of a word.
+fn Sheet.put(mut p: Sheet, u: Unit, mut w: Words, mut stops: Vec<monacula.view.Stop>) needs { Letters } {
+    if u.ink == u.from { return }
+    let b: [u8] = p.text
+    stops.push(monacula.view.Stop { at: u.from, x: u.x })
+    for z in w.letters(b[u.from..u.ink], u.font) { if u.from + z.at < u.ink { stops.push(monacula.view.Stop { at: u.from + z.at, x: u.x + z.x }) } }
+    p.words.push(Word { from: u.from, to: u.ink, x: u.x, w: u.w, font: u.font, style: u.style })
 }
 
 priv fn Setter.lay_cells(mut e: Setter, t: Type, mut p: Sheet, right: f32, move stops: Vec<monacula.view.Stop>) -> Vec<monacula.view.Laid> {

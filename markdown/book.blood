@@ -32,7 +32,8 @@ priv struct Part { first: u64 = 0, starts: Vec<u64> = [], ats: Vec<u64> = [], te
 
 /// A line as the page shows it: what it is, what is around it, the styles of all its bytes, the parts with signs in the order in which they start.
 /// A part over more lines than one is cut at the ends of this one. A heading is a part with its `#`. `level`: of a heading, also of one with a line below it.
-pub struct Shape { pub line: Line = Line {}, pub level: u64 = 0, pub boxes: Vec<Box> = [], pub spans: Vec<Span> = [], pub pieces: Vec<Piece> = [] }
+/// `cells`: of a row of a table.
+pub struct Shape { pub line: Line = Line {}, pub level: u64 = 0, pub boxes: Vec<Box> = [], pub spans: Vec<Span> = [], pub pieces: Vec<Piece> = [], pub cells: Vec<Cell> = [] }
 
 /// A paragraph with more bytes than this has no styles.
 const WIDE: u64 = 262_144
@@ -227,9 +228,11 @@ pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft:
     out.boxes.clear()
     out.spans.clear()
     out.pieces.clear()
+    out.cells.clear()
     let s = b.state(n)
     let after = if n + 1 < t.lines() { bytes_of(t, n + 1) } else { [] }
     let line = read(s, text, after, mut out.boxes).0
+    if line.kind == .Table { line.raw = is_large(t, b.table(t, n, line)) }
     out.line = line
     out.level = line.level
     let all = text.len
@@ -264,7 +267,14 @@ pub fn Book.shape(mut b: Book, t: monacula.text.Text, n: u64, text: [u8], draft:
             wear(mut out.spans, all, MARK)
         }
         .Under | .Rule | .Fence => wear(mut out.spans, all, MARK)
-        .Table => for i in line.at..all { let bar = text[i] == '|' && !(i > 0 && text[i - 1] == '\\'); wear(mut out.spans, i + 1, if bar || s.leaf() == TABLE && s.more() == 1 { MARK } else { 0 }) }
+        .Table => {
+            out.cells = cells_of(text, line.at)
+            if line.rule { wear(mut out.spans, all, MARK) } else {
+                b.row(text, out.cells, mut out.spans, mut out.pieces)
+                // A large one stays as it is written.
+                if line.raw { out.pieces.clear() } else if !line.goes_on { for z in mut out.spans { if z.style & MARK == 0 { z.style = z.style | BOLD } } }
+            }
+        }
         _ => wear(mut out.spans, all, 0)
     }
 }
@@ -312,12 +322,58 @@ priv fn Book.read_part(mut b: Book, t: monacula.text.Text, first: u64, n: u64, t
     b.part = move p
 }
 
+/// The styles of a row: each cell is read by itself.
+fn Book.row(mut b: Book, text: [u8], cells: [Cell], mut spans: Vec<Span>, mut pieces: Vec<Piece>) {
+    b.reader.cell = true
+    for c in cells {
+        if c.from > 0 && text[c.from - 1] == '|' { wear(mut spans, c.from - 1, 0); wear(mut spans, c.from, MARK) }
+        wear(mut spans, c.at, 0)
+        if c.at < c.end {
+            for x in b.styles(text[c.at..c.end]) { wear(mut spans, c.at + x.to, x.style) }
+            put_pieces(b.reader.pieces, 0, c.at, c.end, mut pieces)
+        }
+        wear(mut spans, c.to, 0)
+        if c.to < text.len { wear(mut spans, c.to + 1, MARK) }
+    }
+    wear(mut spans, text.len, 0)
+    b.reader.cell = false
+}
+
 fn Book.styles(mut b: Book, text: [u8]) -> Vec<Span> {
     let (r, out) = (std.mem.replace(mut b.reader, Reader {}), Vec.new<Span>())
     r.read(text, { key => b.keys.contains(key) }, mut out)
     b.reader = move r
     out
 }
+
+/// Can a line be a row of a table? Without a look at its text.
+fn Book.in_table(b: Book, t: monacula.text.Text, n: u64) -> bool { b.state(n).leaf() == TABLE || n + 1 < t.lines() && b.state(n + 1).leaf() == TABLE }
+
+/// The lines of the table with line `n`, which is `line`.
+fn Book.table(b: Book, t: monacula.text.Text, n: u64, line: Line) -> monacula.text.Range {
+    let head = if !line.goes_on { n } else if line.rule { n - 1 } else { b.run(n).from.saturating_sub(2) }
+    let (first, lines) = (head + 2, t.lines())
+    if first >= lines || b.state(first).leaf() != TABLE || b.state(first).more() != 2 { return monacula.text.Range { from: head, to: std.num.min(first, lines) } }
+    let end = b.run(first).to
+    // The line behind the last row has the same state before it. Only the last of the text can be a row.
+    let boxes: Vec<Box> = []
+    if end < lines || !read(b.state(end - 1), bytes_of(t, end - 1), [], mut boxes).0.goes_on { end -= 1 }
+    monacula.text.Range { from: head, to: end }
+}
+
+/// The lines around `n` with the same state before them.
+priv fn Book.run(b: Book, n: u64) -> monacula.text.Range {
+    let (s, x) = (b.state(n), b.tree.seek(.A, n))
+    let (from, to) = (x.before.a, x.before.a + x.item.a)
+    while from > 0 && b.state(from - 1) == s { from = b.tree.seek(.A, from - 1).before.a }
+    while to < b.tree.sum.a && b.state(to) == s { let y = b.tree.seek(.A, to); to = y.before.a + y.item.a }
+    monacula.text.Range { from, to }
+}
+
+/// A table with more rows or bytes stands in cells of one width, as it is written.
+const MOST_ROWS: u64 = 1000
+
+fn is_large(t: monacula.text.Text, r: monacula.text.Range) -> bool { r.to - r.from > MOST_ROWS + 2 || t.line(r.to - 1).to - t.line(r.from).from > WIDE }
 
 /// The lines whose styles can hang on line `n`: its paragraph.
 fn Book.around(b: Book, t: monacula.text.Text, n: u64) -> monacula.text.Range {

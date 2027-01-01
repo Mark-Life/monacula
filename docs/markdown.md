@@ -14,7 +14,7 @@
 | Lists with dots and numbers, checkboxes to click | Command and K: makes a link, or takes it away. The caret waits where the address goes |
 | Quotes with a bar, rules | Command and Enter: opens the link at the caret, else checks the boxes of the lines with a caret |
 | Blocks of code with the colors of their language | Enter in a list: the next item, with its number or an empty checkbox. In an empty item: the list ends |
-| Tables and HTML as they are written, in cells | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
+| Tables: [more below](#tables). HTML as it is written | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
 | Properties at the top of a file, between two lines of `---`, as code | Each of them is one step of undo |
 
 On Linux and Windows it is Ctrl in place of Command.
@@ -27,6 +27,7 @@ On Linux and Windows it is Ctrl in place of Command.
 | In a heading | Its `#`, left of the page, so the words stay |
 | In an item or a quote | Its `-` in place of the dot, its `>` beside the bar |
 | At a checkbox | `[ ]` in place of the box |
+| In a row of a table | The `\|` of this row, in the free room between its columns |
 | Elsewhere | None |
 
 - **The page stays calm.** A line with signs keeps its rows, as long as the words have room at the right. Else it wraps anew, as with a long address. The row of the caret stays where it is then, and the text around it moves. Only near the top of the text, where nothing is left to scroll away, the row you clicked can go up.
@@ -37,6 +38,34 @@ On Linux and Windows it is Ctrl in place of Command.
 - **A selection by mouse** from one side of a part to the other takes the signs at both ends, or none. One that ends in the middle of a part has one of them: you see it then. What you copy is the source.
 - **Find** shows the signs around what it found.
 - `Type { signs: true }` keeps all of them on the page, in a quiet ink.
+
+## Tables
+
+![Tables on the page, dark and light. The caret is in the first row, so its bars are seen](tables.png)
+
+- **A row is always one row,** as in the file. A column is as wide as its longest cell. `:---`, `:-:` and `---:` put its text left, in the middle and right.
+- **Without room** the widest columns get the same width, and longer cells end in `…`. The cell with the caret is whole, and moves those right of it in its own row only. If the row goes past the window then, it moves left until the caret is seen.
+- **Styles, links and code** are read in each cell by itself. Command and B, I, K work in a cell, and in each cell of a selection.
+
+| Key | In a table |
+|---|---|
+| Tab, Shift and Tab | The next cell, the one before. A row that lacks the cell gets it. Behind the last cell: a new row |
+| Enter | The cell below. In the last row: a new row. In an empty last row: the table ends, and you write below it |
+| Enter before the table | An empty line above it |
+| Enter before the first `\|` of a row, behind its last one | A new row above, below |
+| Up, Down | The text of the cell above, below, and out of the table at its ends |
+| Home, End | The text of the cell first, then the row |
+| Backspace at the start of a cell, Delete at its end | Only the caret moves, over the `\|`. Backspace in an empty row takes the row away |
+| Delete with a selection over cells of one row | Their text goes, the `\|` stay. Only a `\|` selected: that one goes |
+
+| Comes into a cell | In the file |
+|---|---|
+| `\|`, typed or pasted | `\\|`, which is a letter. Behind a row that has no `\|` at its end yet, a typed one is the sign, so a table can be written by hand |
+| A line break, pasted | `<br>`. One at the very end is left out |
+| Lines that all start and end with `\|` | New rows below this one, as they are |
+| `\\` right before a `\|` | Gets a blank behind it, so that the `\|` stays a sign. Is that blank deleted, the `\\` goes too |
+
+Each of them is one step of undo. Nothing of a paste is ever lost. With many carets, or a selection over lines, Tab and Enter do what they do in code.
 
 ## In your app
 
@@ -49,6 +78,7 @@ let page = monacula.markdown.Page.of(code, monacula.markdown.Type {}, host)     
 let look = page.look(width)                                                        // in the middle, at most about 70 letters wide
 let reply = page.on(mut editor, mut code, mut pane, look, event, now)              // in place of editor.on
 page.heard(code, mut pane, look, changes)                                          // after a change or an event that did not go through page.on
+let pasted = page.paste(mut editor, mut code, mut pane, look, text)                // in place of editor.paste, then page.heard; page.cut likewise
 let done = page.work(code, mut pane, look, 65_536)                                 // in spare time, beside pane.work
 monacula.markdown.edit(mut v, "pane", code, page, pane, look, theme, monacula.markdown.Inks.of(theme)) { move e => .At(move e) }
 ```
@@ -121,8 +151,11 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 
 ## Limits
 
-- Tables are not drawn yet, images neither: both are seen as they are written.
-- Styles in a table or in HTML keep their signs.
+- Images are not drawn yet: they are seen as they are written. Styles in HTML keep their signs.
+- A table with more than 1,000 rows or 256 KB stands as it is written, in letters of one width. Keys do what they do in code there.
+- Cells do not wrap. `<br>` is seen as it is written.
+- The line `|---|` is a thin line. Its signs are seen with a caret in it: Left, Right and a click get there, Up and Down go past it.
+- A row without a `|` at its start can become something else, as in Markdown: `* |` is an item.
 - Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
 - Where Markdown cannot read a style, such as `(a)` in the middle of `x(a)y`, Command and B does nothing.
 - A loose `*` right beside a sign can become a sign when the other goes, as in `**a*/ b /*<`. Then the text is still italic, and the key has to be pressed once more.

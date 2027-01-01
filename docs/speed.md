@@ -326,6 +326,9 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | The caret a word to the right | 0.058 / 0.10 | 0.036 / 0.15 |
 | In a paragraph of 10 KB | 0.28 / 0.30 | 0.44 / 0.75 |
 | In a paragraph of 100 KB | 2.1 / 2.2 | 5.2 / 7.8 |
+| In a table of 1,000 rows, a cell that is not the longest of its column | | 0.086 / 0.55 |
+| The same, a column gets wider with each key | | 0.36 / 0.59 |
+| Tab from cell to cell there | | 0.045 / 0.11 |
 | A fence that comes or goes: what is on screen | 0.15 / 0.63 | 0.44 / 1.9 |
 | The same, all lines below, in spare time | 7.7 | 17 |
 | In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
@@ -337,6 +340,8 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | Memory of the text and its colors | 1.4 MB | 1.4 MB |
 | 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 22 |
 | The same, after it | 40 | 40 |
+
+Tables were measured on the EPYC alone, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.17 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.0 ms, before 0.85 ms, and a scroll by a page 0.053 / 1.2 ms without the frame, before 0.043 / 0.74 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.81 ms (one run): all its rows are measured once.
 
 Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the M4, and 31 of 40 jumps. Of 2,010 steps of the caret a word to the right none changed the height of the page; in the file of 10 MB 4 of 2,010 did, where a line wrapped anew.
 

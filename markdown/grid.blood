@@ -9,34 +9,20 @@ struct Column { x: f32, w: f32, right: bool }
 struct Grid { head: u64, columns: Vec<Column> }
 
 /// Free points between two columns, above and below the text of a cell.
-priv const BETWEEN: f32 = 24.0
-priv const PAD: f32 = 7.0
+const BETWEEN: f32 = 24.0
+const PAD: f32 = 7.0
 /// A column is at least so wide, if there is room.
-priv const NARROW: f32 = 40.0
+const NARROW: f32 = 40.0
 priv const USUAL: [u8] = b"100,000"
 /// What stays free of `BETWEEN` beside a word that is too long.
 priv const BESIDE: f32 = 6.0
 /// So much of its width a column of numbers gets on top. The rest of the room is for the words of the others.
 priv const SPARE: f32 = 0.6
 
-/// The cells of a row, without the blanks around them. More than `most`: the last one has the rest.
+/// The texts of the cells of a row. More than `most`: the last one has the rest.
 priv fn cells_in(b: [u8], from: u64, most: u64) -> Vec<monacula.text.Range> {
-    let (i, end, out) = (from, b.len, Vec.new<monacula.text.Range>())
-    while end > i && is_blank(b[end - 1]) { end -= 1 }
-    if i < end && b[i] == '|' { i += 1 }
-    if end > i && b[end - 1] == '|' && b[end - 2] != '\\' { end -= 1 }
-    let first = i
-    loop {
-        if i >= end || (b[i] == '|' && out.len() + 1 < most) {
-            let (a, z) = (first, std.num.min(i, end))
-            while a < z && is_blank(b[a]) { a += 1 }
-            while z > a && is_blank(b[z - 1]) { z -= 1 }
-            out.push(monacula.text.Range { from: a, to: z })
-            if i >= end { return out }
-            first = i + 1
-        } else if b[i] == '\\' { i += 1 }
-        i += 1
-    }
+    let (all, out) = (cells_of(b, from), Vec.new<monacula.text.Range>())
+    for k in 0..std.num.min(all.len(), most) { out.push(monacula.text.Range { from: all[k].at, to: if k + 1 == most { all[all.len() - 1].end } else { all[k].end } }) }
     out
 }
 
@@ -51,10 +37,9 @@ priv fn start_of_row(mut p: Press, s: State, b: [u8]) -> (u64, f32) {
 priv fn Press.cut_cell(mut p: Press, cell: [u8], bold: bool) needs { Letters } {
     let c = std.mem.take(mut p.cutter)
     c.lines = [(0, 0)]
+    p.reader.cell = true
     p.reader.read(cell, { _ => false }, mut c.spans)
-    // `\|` is a bar, also in code, which the reader leaves as it is.
-    let n = p.reader.pieces.len()
-    for i in 1..cell.len { if cell[i] == '|' && cell[i - 1] == '\\' && !p.reader.starts(i - 1, n) { p.reader.pieces.push(Piece { from: i - 1, to: i + 1, text_from: i, text_to: i + 1, hides: true }) } }
+    p.reader.cell = false
     c.hide(p.reader.pieces)
     c.cut(cell, cell.len, 0, bold, mut p.w)
     p.cutter = move c
