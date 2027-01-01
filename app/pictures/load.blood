@@ -136,27 +136,21 @@ priv fn whole(at: str, read: |[u8]| -> Result<Seen, str>) -> Result<Seen, Bad> n
 
 /// By `curl`, which each of the three systems has. The request says nothing of the user or the text.
 priv fn from_web(url: str, tools: str) -> Result<Vec<u8>, str> needs { std.sys.Process } {
-    let c = std.sys.command(match std.os.target_os() { 1 => "/usr/bin/curl", 2 => "$tools\\System32\\curl.exe", _ => "curl" })
-    c.args = words_for_curl(url)
-    let child = match move try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: std.os.windows() }) { .Ok(x) => move x, .Err(_) => return .Err("The program curl is not here") }
-    let (out, wrong) = (std.bytes.Bytes.new(), "")
-    loop {
-        match try child.read_stdout_within(mut out, 1_000_000_000) {
-            .Ok(0) => break
-            .Ok(_) => if out.len() > WEB_BYTES { wrong = TOO_MUCH; break }
-            .Err(e) => if !(e.kind is .TimedOut) { wrong = "No answer"; break }
-        }
-    }
-    if !wrong.is_empty() { std.sys.IoChild.abort(move child); return .Err(wrong) }
-    match move try std.sys.IoChild.close(move child) {
-        .Ok(o) => match o.status { .Code { code: 0 } => .Ok(out.into_vec()), .Code { code: 22 } => .Err("The server does not give it"), .Code { code: 63 } => .Err(TOO_MUCH), .Code { code: 28 } => .Err("No answer in time"), _ => .Err("It did not come") }
-        .Err(_) => .Err("It did not come")
-    }
+    let out = std.bytes.Bytes.new()
+    let wrong = monacula.app.follow(monacula.app.curl(tools), words_for_curl(url), std.perf.now_ns() + PATIENCE, { => false }) { b => out.push_bytes(b); if out.len() > WEB_BYTES { "It has more than ${WEB_BYTES / 1_048_576} MB" } else { "" } }
+    if wrong.is_empty() { .Ok(out.into_vec()) } else { .Err(if wrong == monacula.app.MISSING { "The program curl is not here" } else { short(wrong) }) }
 }
 
-priv const TOO_MUCH: str = "More than ${WEB_BYTES / 1_048_576} MB"
+/// In nanoseconds.
+priv const PATIENCE: u64 = 40_000_000_000
+
+/// Without the name of the program, as in `curl: (22) The requested URL returned error: 404`.
+fn short(wrong: str) -> str { 
+    let at = wrong.find(") ") catch { _ => return wrong.clone() }
+    if wrong.starts_with("curl: (") { wrong[at + 2..wrong.len()].clone() } else { wrong.clone() }
+}
 
 /// `-q`: no settings of the user. `--globoff`: brackets in an address are letters.
 fn words_for_curl(url: str) -> Vec<str> {
-    ["-q", "-sS", "--fail", "--location", "--max-redirs", "5", "--globoff", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "$WEB_BYTES", "--user-agent", "Mozilla/5.0", "--", url.clone()]
+    ["-q", "-sS", "--fail", "--location", "--max-redirs", "5", "--globoff", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "30", "--user-agent", monacula.app.NAME.clone(), "--", url.clone()]
 }

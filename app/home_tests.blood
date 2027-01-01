@@ -1,0 +1,207 @@
+/// The swap, the trial of a new version and the way back, with folders and small scripts in the place of the app.
+/// The scripts need a shell. What Windows does instead is tested with the real app: update.sh.
+namespace monacula.app
+
+/// `old` and `fresh` are what the two programs do.
+priv fn bench(at: str, old: str, fresh: str) -> Home needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(at)?
+    let home = Home.at(0, "${std.sys.Fs.resolve(at)?}/app dir") ?? Home { app: "", room: "", os: 0 }
+    put_app(home.app, old)?
+    std.sys.Fs.create_dir_mode(home.room, 0o700)?
+    put_app(home.fresh(), fresh)?
+    home
+}
+
+priv fn put_app(at: str, does: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$at/lib")?
+    let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$at/lib/monacula"), .CreateNew, 0o755)?
+    defer std.sys.Fs.close(move f)?
+    std.sys.Fs.write_all(f, std.bytes.of_str("#!/bin/sh\nroom=$$(ls -d \"$$(dirname \"$$0\")\"/../../.*-update)\n$does\n"))?
+}
+
+/// Within five seconds.
+priv fn soon(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } { for _ in 0..500 { if is_there(path) { return true }; std.sys.Clock.sleep(std.time.millis(10)) }; false }
+
+priv const STANDS: str = "echo $$$$ 0 >\"$$room/begun\"; rm \"$$room/trial\"; sleep 1"
+
+test "where the app is, and where it cannot replace itself" {
+    provide { std.sys.Host, MayWrite } {
+        assert Home.of(0, "/opt/a b/lib/monacula", "") is .Some(h) && h.app == "/opt/a b" && h.room == "/opt/.a b-update" && h.fresh() == "/opt/.a b-update/new/monacula-linux-x64"
+        assert Home.of(0, "/work/.deps/build/app", "") is .None
+        let old = "/opt/.a b-update/new/a b/lib/monacula"
+        assert Home.of(0, old, "") is .Some(h) && h.app == "/opt/a b" && h.is_aside(old) && !h.is_aside("/opt/a b/lib/monacula")
+        assert Home.of(1, "", "/Applications/Monacula.app") is .Some(h) && h.room == "/Applications/.Monacula.app-update"
+        assert Home.of(1, "/work/.deps/build/app", "/work/.deps/build") is .None
+        for folder in ["current", "a", "b"] { assert Home.of(2, "C:\\U\\Programs\\Monacula\\$folder\\Monacula.exe", "") is .Some(h) && h.app == "C:\\U\\Programs\\Monacula\\current" && h.room == "C:\\U\\Programs\\Monacula\\update" }
+        assert Home.of(2, "C:\\Downloads\\Monacula\\Monacula.exe", "") is .None
+        for app in ["/Volumes/Monacula/Monacula.app", "/private/var/folders/x/AppTranslocation/1/d/Monacula.app"] { assert why_not(Home.at(1, app), 1).starts_with("Move $NAME") }
+        assert why_not(Home.at(1, "/Applications/Monacula.app"), 1) == ""
+        assert why_not(.None, 2).contains("not installed")
+    }
+}
+
+test "a file of the user in the folder of the app is never put away with it" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "", "")?
+        assert why_not(.Some(h.clone()), 0) == ""
+        put_file("${h.app}/lib/mine.txt", "x")
+        assert why_not(.Some(h.clone()), 0).contains("lib/mine.txt")
+        put_file("${h.app}/notes.md", "x")
+        assert why_not(.Some(h.clone()), 0).contains("notes.md")
+    }
+}
+
+test "a new version that runs well stays, and the old one goes" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "echo old", STANDS)?
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        assert file_of("${h.app}/lib/monacula").contains("sleep 1") && file_of("${h.fresh()}/lib/monacula").contains("echo old")
+        watch(h, 0)
+        assert h.trial() is .None && file_of("${h.app}/lib/monacula").contains("sleep 1")
+        assert h.tidy("0.2.0") == "" && !is_there(h.room)
+    }
+}
+
+test "one that ends at once, or is killed before it runs well: the old one is back and starts" {
+    if std.os.windows() { return }
+    for bad in ["exit 3", "echo $$$$ 0 >\"$$room/begun\"; kill -9 $$$$"] {
+        provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+            let t = std.r#test.TempDir.with_prefix("monacula-home")?
+            defer t.close()?
+            let h = bench(t.join("x")?, "touch \"$$room/../old-runs\"; sleep 1", bad)?
+            assert h.take_place("0.1.0", "0.2.0") == ""
+            watch(h, 0)
+            assert file_of("${h.app}/lib/monacula").contains("old-runs") && soon("${h.app}/../old-runs")
+            assert h.tidy("0.1.0") == "0.2.0" && !is_there(h.room)
+        }
+    }
+}
+
+test "two starts at once: the one that stays counts, not the one that the watcher has started" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "echo old", "(sleep 0.3; rm \"$$room/trial\"; sleep 1) & echo $$! 0 >\"$$room/begun\"")?
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        watch(h, 0)
+        assert h.trial() is .None && file_of("${h.app}/lib/monacula").contains("sleep 0.3")
+        // The other one was faster than the watcher.
+        let u = bench(t.join("y")?, "echo old", "touch \"$$room/../twice\"")?
+        assert u.take_place("0.1.0", "0.2.0") == ""
+        let child = std.sys.spawn_io(std.sys.Command { args: ["-c", "sleep 0.3; rm \"$$1/trial\"; sleep 1", "sh", u.room.clone()], ..std.sys.command("sh") }, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        put_file("${u.room}/begun", "${child.pid()} 0")
+        watch(u, 0)
+        assert u.trial() is .None && !is_there("${u.app}/../twice") && u.begins("0.2.0", [])
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+test "without a watcher the second start of a bad one puts the old one back" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "touch \"$$room/../old-$$1\"; sleep 1", "")?
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        // The first start, which writes its number, and then dies. No process has this number.
+        assert h.begins("0.2.0", [])
+        put_file("${h.room}/begun", "4194305 0")
+        assert !h.begins("0.2.0", ["word"]) && soon("${h.app}/../old-word")
+        assert h.begins("0.1.0", []) && h.tidy("0.1.0") == "0.2.0"
+    }
+}
+
+test "a second start beside a new version that runs changes nothing" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "", "")?
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        // Another process stands for the first start.
+        let child = std.sys.spawn_io(std.sys.Command { args: ["3"], ..std.sys.command("sleep") }, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        put_file("${h.room}/begun", "${child.pid()} 0")
+        assert h.begins("0.2.0", []) && h.trial() is .Some(_) && file_of("${h.room}/begun") == "${child.pid()} 0"
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+test "the number of a dead new version belongs to another program now: the old one comes back, also on a Mac" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "touch \"$$room/../old-$$1\"; sleep 1", "")?
+        let mac = Home { os: 1, ..bench(t.join("y")?, "", "")? }
+        put_app(mac.fresh(), "")?
+        let child = std.sys.spawn_io(std.sys.Command { args: ["3"], ..std.sys.command("sleep") }, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let other = child.pid().to_u64()
+        assert Rights.began(other) > 1 && Rights.began(4194305) == 0
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        put_file("${h.room}/begun", "$other 1")
+        assert !h.begins("0.2.0", ["word"]) && soon("${h.app}/../old-word") && file_of("${h.room}/failed") == "0.2.0"
+        // The same one still: on a Mac this start gives way to it.
+        assert mac.take_place("0.1.0", "0.2.0") == ""
+        put_file("${mac.room}/begun", "$other ${Rights.began(other)}")
+        assert !mac.begins("0.2.0", []) && mac.trial() is .Some(_)
+        put_file("${mac.room}/begun", "$other 1")
+        assert !mac.begins("0.2.0", []) && mac.trial() is .None
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+test "a folder for updates that others may write to, or have made, is no update of ours" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "echo old", "touch \"$$room/../planted\"")?
+        put_file("${h.room}/trial", "{\"from\":\"0.0.9\",\"to\":\"0.1.0\",\"by\":{\"pid\":4194305}}")
+        put_file("${h.room}/begun", "4194305 0")
+        assert Rights.owns(h.room) && h.is_tried("0.1.0")
+        for mode in ["777", "720", "702"] {
+            let _ = std.sys.Process.run(std.sys.Command { args: [mode.clone(), h.room.clone()], ..std.sys.command("chmod") })?
+            assert !Rights.owns(h.room) && h.trial() is .None && h.begins("0.1.0", []) && h.tidy("0.1.0") == ""
+        }
+        assert is_there("${h.room}/begun") && file_of("${h.app}/lib/monacula").contains("echo old") && !is_there("${h.app}/../planted")
+        // A folder of the system, a link, a file, nothing.
+        assert Rights.may_write("/usr") || !Rights.owns("/usr")
+        let _ = std.sys.Process.run(std.sys.Command { args: ["-s", h.app.clone(), t.join("link")?], ..std.sys.command("ln") })?
+        put_file(t.join("file")?, "x")
+        for name in ["link", "file", "none"] { assert !Rights.owns(t.join(name)?) }
+    }
+}
+
+test "killed between the files and the swap: the old one runs on and clears away" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "", "")?
+        put_file("${h.room}/trial", "{\"from\":\"0.1.0\",\"to\":\"0.2.0\",\"by\":{\"pid\":4194305}}")
+        assert h.begins("0.1.0", []) && h.tidy("0.1.0") == "" && !is_there(h.room) && is_there(h.app)
+        // Half a file says nothing.
+        std.sys.Fs.create_dir_mode(h.room, 0o700)?
+        put_app(h.fresh(), "")?
+        put_file("${h.room}/trial", "{\"from\":\"0.1")
+        assert h.begins("0.1.0", []) && h.tidy("0.1.0") == "" && !is_there(h.room)
+    }
+}
+
+test "no swap: nothing has changed, and it says why" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, RightsC, Rights.Real, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "echo old", "")?
+        std.sys.Fs.remove_tree(h.fresh())?
+        assert !h.take_place("0.1.0", "0.2.0").is_empty() && h.trial() is .None && file_of("${h.app}/lib/monacula").contains("echo old")
+    }
+}

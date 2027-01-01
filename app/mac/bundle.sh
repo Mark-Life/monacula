@@ -15,6 +15,8 @@ esac
 word() { sed -n "s/^pub const $1: str = \"\(.*\)\"/\1/p" app/name.blood; }
 name=${BUNDLE_NAME:-$(word NAME)} command=$(word COMMAND) id=${BUNDLE_ID:-$(word ID)} version=$(word VERSION)
 [ -n "$name" ] && [ -n "$command" ] && [ -n "$id" ] && [ -n "$version" ]
+# A build for app/update.sh says another version.
+[ -z "${MONACULA_TEST:-}" ] || version=${MONACULA_TEST%% *}
 app=$out/$name.app to=${APPLICATIONS:-/Applications}/$name.app
 not_running() { if pgrep -qf "^$to/Contents/MacOS/$command"; then echo "quit $name first"; exit 1; fi; }
 if [ $install = 1 ]; then
@@ -76,7 +78,7 @@ not_running
 rm -rf "${to:?}.new"
 ditto "$app" "$to.new"
 codesign --verify --strict "$to.new"
-rm -rf "${to:?}"
+rm -rf "${to:?}" "${APPLICATIONS:-/Applications}/.$name.app-update"
 mv "$to.new" "$to"
 rm -rf "${app:?}"
 echo "$to"

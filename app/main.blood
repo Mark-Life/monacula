@@ -38,7 +38,7 @@ const CAME: u64 = 4
 const PROMPT: u64 = 200_000_000
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.markdown.Letters.Live, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, monacula.markdown.Letters.Live, monacula.host.Refresh, monacula.host.User, monacula.host.Screen.Real, monacula.files.ExtrasC, monacula.files.Extras.Real, RightsC, Rights.Real, DefaultsC, Defaults.Real, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC, Slots } {
         Times.mark(MAIN)
         let args = std.os.args()
         let (theme, fixed) = (monacula.colors.Theme.dark(), false)
@@ -50,7 +50,17 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if option(args, own)? is .Some(code) { return code }
         let waits = args.len() > 1 && args[0] == "--wait"
         if waits { args = args.slice(1, args.len()) }
+        if args.len() == 3 && args[0] == "--after-update" {
+            if Home.at(std.os.target_os(), args[1]) is .Some(h) { watch(h, std.num.parse_u64(args[2]) ?? 0) }
+            return 0
+        }
+        let running = Running.here()
+        if running is .Some(me) && me.aside && me.home is .Some(h) { start_alone(program_in(h.os, h.app), std.os.args()); return 0 }
+        if running is .Some(me) && me.home is .Some(h) && !h.begins(me.me.version, std.os.args()) { return 0 }
         let s = State.new(theme)
+        s.update.tried = running is .Some(me) && me.home is .Some(h) && h.is_tried(me.me.version)
+        let running_home: Option<Home> = match running { .Some(me) => me.home.clone(), .None => .None }
+        s.update.app = running
         s.home = std.sys.Env.var(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? ""
         let picture = args.len() == 3 && (args[0] == "--shot" || args[0] == "--page-shot")
         let by_command = args.len() == 1 && args[0] == "--door"
@@ -64,6 +74,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if fixed && code == 0 { std.sys.Stdio.eprintln("$COMMAND: the app runs already, so --theme does not count") }
             return code
         }
+        if s.update.tried && running_home is .Some(h) { h.stays() }
         let texts: Vec<(Vec<u8>, u64)> = []
         if piped is .Some(b) { texts.push((b.clone(), 0)) }
         if waits { for f in files { s.visits.push((f.clone(), 0)) } }
@@ -84,8 +95,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             if !own.is_empty() { s.recent = join(own, "recent.json") }
             s.ask_own()
         }
+        let late: Vec<str> = if s.update.tried && !picture && !waits { std.mem.take(mut files) } else { [] }
         let wrong = s.open_all(mut x, files, if picture { std.u64.MAX } else { PROMPT }, !by_command)
         if !wrong.is_empty() { complain(wrong.trim()); Rights.leave_within(0); s.shut(move x); return 1 }
+        if !late.is_empty() { s.come_back(mut x); for f in late { s.ask_open(whole(f, here)) } }
         for (b, visit) in texts { let d = Doc.of_pipe(s.look, b.clone()); if waits || visit > 0 { d.visits.push(visit) }; let _ = s.put(move d) }
         if picture { for i in 0..s.docs.len() { s.docs[i].as_page = args[0] == "--page-shot" }; let code = shot(mut s, args[1]); s.shut(move x); return code }
         if !s.docs.is_empty() { Times.mark(FILE) }
