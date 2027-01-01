@@ -120,6 +120,8 @@ All else, median / slowest 1%. Less is better:
 | A frame at a far place in it | 117 µs / 151 µs | 252 µs / 405 µs |
 | Patch of 1,000 files, 15 MB: first picture | 487 µs / 487 µs | 911 µs / 911 µs |
 
+Since `bc9a542` a key costs less. EPYC, 100,000 lines, old and new in turns, four rounds: at a random place 4.0 to 4.4 µs before and 3.1 to 3.6 now, typing at one place 1.27 to 1.32 before and 0.88 to 1.0 now. Opening, all colors and the long lines take the same. Not run on the M4.
+
 Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
 
 "Slowest 1%" is the slowest of all where something ran fewer than 100 times: whole files, compares, all of a search.
@@ -543,7 +545,7 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 
 - Firefox and WebKit count whole milliseconds only. WebKit of Playwright is not Safari.
 - The letter costs more because more text is on screen: the stream has a block of Blood now. With the old text both versions take the same.
-- The first picture of Chromium: in another run of 21 pages it was 100 ms now and 104 ms before, so there is no difference that we can see. In WebKit it is slower, by 20 to 30 ms: the bar above the demo costs that.
+- The first picture of Chromium: in another run of 21 pages it was 100 ms now and 104 ms before, so there is no difference that we can see. In WebKit it was slower, by 20 to 30 ms. Cause: WebKit first shows a frame with the bar alone, and our picture waited for the next one. Since `e890331` the first picture does not wait. 21 pages in turns, before and after: WebKit 149 and 125 ms, Chromium 111 and 112, Firefox 135 and 134.
 - The review of this version added edits by a phone and Tab. Measured against the version just before the review, 15 pages and 450 letters in turns, nothing changed: a letter 3.9 and 3.8 ms in Chromium, 7 and 7 ms in Firefox, 5 and 5 ms in WebKit.
 - Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium: 666 ms now, 864 ms before. The program is smaller, and the page asks for it before its script is there.
 
@@ -551,6 +553,8 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 |---|---:|---:|
 | Program | 4,427,747 bytes, with gzip 1,619,452 | 3,405,837 bytes, with gzip 1,260,092 |
 | `page.js` | 11,998 bytes, with gzip 5,401 | 20,961 bytes, with gzip 9,381 |
+
+With selecting by a finger and the faster key: program 3,407,662 bytes, with gzip 1,260,397; `page.js` 24,938, with gzip 10,892. The part "Changes" has grown most, by its bar: from 3,637,484 to 3,655,258 bytes, with gzip from 1,351,275 to 1,358,971.
 
 M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.
 
@@ -598,9 +602,9 @@ The native program has its code in itself: its cold time has no loading in it.
 
 | 108,000 lines of TypeScript, for an editor | Open, all colors | A key in the middle | A backtick in line 3, all colors |
 |---|---:|---:|---:|
-| Monacula, native | 28.7 ms | 1.46 µs | 28.0 ms |
-| Monacula, WebAssembly in Bun | 46.7 ms | 2.71 µs | 45.2 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 92.1 ms | 1.43 µs | 56.4 ms |
+| Monacula, native | 28.7 ms | 0.86 µs | 28.0 ms |
+| Monacula, WebAssembly in Bun | 46.7 ms | 1.73 µs | 45.2 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 92.1 ms | 1.52 µs | 56.4 ms |
 | Lezer 1.5.8, of CodeMirror, in Bun | 676 ms | 0.32 ms | 86.9 ms |
 
 | Diff of two texts, time and lines in the answer | 100,000 lines, 3 changed | 1,000,000 lines, 1,000 changes | 500,000 lines, each one changed |
@@ -613,7 +617,7 @@ The native program has its code in itself: its cold time has no loading in it.
 | git, Myers, with reading the files | 64.9 ms, 5 | 932 ms, 3,511 | 447 ms, 1,000,000 |
 
 - **Our lexers come from Pierre, and as WebAssembly they are about as fast as Pierre's.** What makes the first row faster is the native program. For HTML Pierre was ahead in each run, by 20 to 28%.
-- **For one key Pierre is 1.9 times as fast as we are in the same Bun.** Our native program only draws level, and was 1.4 times slower in one of three runs. Lezer needs 0.3 ms. All three are far below one refresh of the screen.
+- **For one key we are level with Pierre in the same Bun, and our native program is 1.8 times as fast.** The three key numbers above Lezer are of a later run, commit `bc9a542`: three rounds in turns. Before it a key took us 1.9 times as long as Pierre. Old and new WebAssembly in turns, three rounds: 2.94 and 1.72 µs. The cause was ours, not the compiler: a search for the start of the line through 4 KB, nine allocations for each key, and moving the whole state in and out of its box. Lezer needs 0.3 ms. All are far below one refresh of the screen.
 - A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
 - The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
 

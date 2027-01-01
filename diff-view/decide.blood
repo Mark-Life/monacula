@@ -8,7 +8,7 @@ namespace monacula.diff_view
 pub struct Decision { pub file: u64, pub accept: bool, pub change: monacula.diff.Block, pub applied: bool }
 
 /// The change that is meant, in rows: those with the selection or the caret, else the current change.
-priv fn Review.meant(r: Review) -> Option<(u64, Vec<monacula.text.Range>)> {
+fn Review.meant(r: Review) -> Option<(u64, Vec<monacula.text.Range>)> {
     let d = r.sheets[r.current_file()].file.diff
     let list: Vec<monacula.text.Range> = []
     if r.writes is .Some(f) {
@@ -31,7 +31,7 @@ priv fn add_rows(mut list: Vec<monacula.text.Range>, x: monacula.text.Range) {
 }
 
 /// The rows of selected lines. Without a selection: those of the change at the caret, or of removed lines that touch its row.
-priv fn rows_of(d: monacula.diff.Diff, t: monacula.text.Text, at: monacula.text.Range, side: Side) -> monacula.text.Range {
+fn rows_of(d: monacula.diff.Diff, t: monacula.text.Text, at: monacula.text.Range, side: Side) -> monacula.text.Range {
     let first = t.line_of(at.from)
     let last = t.line_of(at.to)
     // A selection of whole lines ends at the start of the next one.
@@ -79,7 +79,6 @@ priv fn Review.carry_out(mut r: Review, f: u64, move list: Vec<monacula.diff.Blo
     let row = s.file.diff.row_of_old(list[0].old)
     let (cuts, bytes) = monacula.diff.swap_lines(s.old.text(), s.new.text(), list, accept)
     let (look, m) = (r.pane_look(), r.first_line())
-    r.last = .Some(f)
     if accept {
         let x = r.sheets[f].old.edit_all(cuts, bytes)
         r.sheets[f].remember(move x.undo)
@@ -89,6 +88,7 @@ priv fn Review.carry_out(mut r: Review, f: u64, move list: Vec<monacula.diff.Blo
         let _ = r.follow_text(f, .New, x.changes, m, if whole { .Some(.Old) } else { .None })
         out.changes.append_copy(x.changes)
     }
+    r.count_steps(f)
     if r.read_aloud { r.words = "${if accept { "accepted" } else { "rejected" }}${if list.len() == 1 { "" } else { ", ${list.len()} changes" }}" }
     if r.writes is .Some(_) { return }
     // On to the change that comes next in this file.
@@ -104,11 +104,12 @@ priv fn Sheet.remember(mut s: Sheet, move u: monacula.text.Undos) {
     s.taken.push(move u)
 }
 
-/// Takes an accepted change back, or accepts it again: the old text goes the way of the undo of the new one.
-fn Review.turn_old(mut r: Review, f: u64, id: u64, m: Mark) -> Mark {
-    if id >= r.sheets[f].taken.len() { return m }
+/// Takes an accepted change back, or accepts it again: the old text goes the way of the undo of the new one. Gives a line that changed too.
+fn Review.turn_old(mut r: Review, f: u64, id: u64, m: Mark) -> (Mark, Option<u64>) {
+    if id >= r.sheets[f].taken.len() { return (m, .None) }
     let u = std.mem.replace(mut r.sheets[f].taken[id], monacula.text.Undos.of_all([]))
     let x = r.sheets[f].old.undo_all(move u)
     r.sheets[f].taken[id] = move x.undo
-    r.follow_text(f, .Old, x.changes, m, .None)
+    let line = r.follow_text(f, .Old, x.changes, m, .None)
+    (line, if x.changes.is_empty() { .None } else { .Some(x.changes[x.changes.len() - 1].line) })
 }

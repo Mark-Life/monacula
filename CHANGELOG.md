@@ -15,7 +15,10 @@ Not released yet. For Blood 0.0.28.
 - Patches as models write them, without names or numbers: `diff.Options.loose`. A diff as one of many blocks: `diff_view.Review.in_block`.
 - `monacula.markdown`: Markdown as a page that can be edited. For it `view` has `Pane.turn_page`, `tell`, `uncounted`, `room`, `area`, `is_dragged`, `composes` and `Ask.draft`, and `editor` has `Editor.put` and `line_break`.
 - For a host of your own that talks to a screen reader: `view.Pane.field_text`, `diff_view.Review.field_text`, and `chat.Chat.read_aloud` is public.
-- The demo for a browser has changes, a chat, a Markdown page, themes, touch and words for a screen reader.
+- The demo for a browser has changes, a chat, a Markdown page, themes, touch and words for a screen reader. A finger selects, copies and pastes.
+- `diff_view.Review` below 600 points has its buttons in a bar below the changes, so they cover no code. With it: undo over all files, and the change before or after. Undo and redo without a caret go through all files too.
+- For a finger, which has to know what it touches before the press: `view.Pane.is_text`, `view.on_copy_button`, `diff_view.Review.under`, `markdown.Page.is_text`, `chat.Chat.is_text`. `editor.Editor.steps` counts the steps of undo and redo.
+- `text.Text.line_start`: the first byte of a line, without its end.
 - On that page signs hide where no caret is, links and checkboxes can be clicked, and keys make text bold, italic or a link: `Type.signs`, `Page.act`, `take_open`, `pointed`, `is_over`, `heading`, `Book.link`, `Book.style`. For it `view` has `Event.Visit`, `Pane.edges`, `letter_at`, `pointer`, `pin_caret`, `drags_words` and `Laid.home`, and `editor` has `Editor.rewrite`, `takes` and `erase`. A `match` over `view.Event` needs a case for `Visit`.
 - Tables on that page stand in columns, and keys go from cell to cell. An app pastes and cuts with `Page.paste` and `Page.cut`, in place of those of `Editor`. `Editor.killed_text` is what `Act.Yank` puts in.
 - The app shows Markdown files as a page: Command and E, settings `markdown`, `page_width`, `page_font`.
