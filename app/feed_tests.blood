@@ -1,0 +1,74 @@
+namespace monacula.app
+
+const SEED: [u8; 32] = [7; 32]
+const SUM: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+priv fn key() -> str { let k = std.crypto.ed25519_public(SEED); std.enc.hex_str(k[0..32]) }
+
+priv fn sealed(text: str, purpose: str) -> Vec<u8> {
+    let sign = std.crypto.ed25519_sign_bytes(SEED, std.bytes.of_str("$purpose$text"))
+    std.bytes.of_str("{ \"signature\": \"${std.enc.hex_str(sign[0..64])}\", \"release\": ${std.json.encode(text)} }")
+}
+
+priv fn list(version: str) -> Release { Release { version: version.clone(), channel: "stable", date: "2027-01-31", made: 100, notes: "Tables.\n\nMore.", files: [Parcel { system: "linux-x64", url: "https://example.com/a", size: 9, sha256: SUM.clone() }, Parcel { system: "other", url: "https://example.com/b", size: 9, sha256: SUM.clone() }] } }
+
+const ME: Mine = Mine { version: "0.1.0", system: "linux-x64", made: 50, own: false, local: false }
+
+priv fn taken(r: Release, me: Mine) -> str { match r.offer(me) { .Ok(.Some(p)) => p.url.clone(), .Ok(.None) => "nothing newer", .Err(why) => why.clone() } }
+
+test "a list with the right signature is read, each change of it is refused" {
+    let good = sealed(std.json.encode(list("0.2.0")), PURPOSE)
+    assert read_feed(good, key()) is .Ok(r) && r == list("0.2.0")
+    for at in 0..good.len() {
+        let bad = good.clone()
+        bad[at] = bad[at] ^ 1
+        if read_feed(bad, key()) is .Ok(r) { assert r == list("0.2.0") }
+    }
+    for n in 0..good.len() { assert read_feed(good.view_of()[0..n], key()) is .Err(_) }
+}
+
+test "no other key, no other purpose, and the placeholder takes nothing" {
+    let text = std.json.encode(list("0.2.0"))
+    let other = std.crypto.ed25519_public([8; 32])
+    assert read_feed(sealed(text, PURPOSE), std.enc.hex_str(other[0..32])) is .Err(_)
+    assert read_feed(sealed(text, ""), key()) is .Err(_)
+    for k in ["", "00", "zz", key()[0..62].clone()] { assert read_feed(sealed(text, PURPOSE), k) is .Err(_) }
+}
+
+test "strange answers are no list" {
+    for b in ["", "{}", "<html>", "[1]", "{ \"signature\": \"\", \"release\": \"\" }", "{ \"signature\": 1, \"release\": {} }"] { assert read_feed(std.bytes.of_str(b), key()) is .Err(_) }
+    assert read_feed([0xFF, 0xFE, 0], key()) is .Err(_)
+    // A later version of this list may say more.
+    assert read_feed(sealed("{\"version\":\"0.2.0\",\"channel\":\"stable\",\"date\":\"\",\"files\":[],\"new\":1}", PURPOSE), key()) is .Ok(_)
+}
+
+test "only a newer version, for this system" {
+    assert taken(list("0.2.0"), ME) == "https://example.com/a"
+    for v in ["0.1.0", "0.0.9"] { assert taken(list(v), ME) == "nothing newer" }
+    for v in ["0.1.1", "0.10.0", "1.0.0"] { assert taken(list(v), ME) == "https://example.com/a" }
+    for v in ["", "0.2", "0.2.0.1", "0.2.x", "0.02.0", "-1.0.0", "0.2.0-beta", "99999999999.0.0"] { assert taken(list(v), ME) == "The list of versions has no version." }
+    assert taken(list("0.2.0"), Mine { system: "macos-arm64", ..ME.clone() }) == "$NAME 0.2.0 is not there for this system."
+    let beta = list("0.2.0")
+    beta.channel = "beta"
+    assert taken(beta, ME) == "The list of versions is for \"beta\"."
+}
+
+test "a build of your own takes only a release of a later commit" {
+    let own = Mine { own: true, ..ME.clone() }
+    assert taken(list("0.2.0"), own) == "https://example.com/a"
+    assert taken(list("0.2.0"), Mine { made: 101, ..own.clone() }) == "nothing newer"
+    assert taken(list("0.2.0"), Mine { made: 101, ..ME.clone() }) == "https://example.com/a"
+}
+
+test "only https, and this computer itself only for a test" {
+    for u in ["http://example.com/a", "file:///etc/passwd", "ftp://a", "-o/etc/a", "https://a b", "http://127.0.0.1:80/a"] { assert !may_fetch(u, false); let r = list("0.2.0"); r.files[0].url = u.clone(); assert taken(r, ME) == "The file for this system is not described right." }
+    assert may_fetch("http://127.0.0.1:80/a", true) && !may_fetch("http://127.0.0.1.example.com/a", true) && !may_fetch("http://example.com/a", true)
+    for (size, sum) in [(0u64, SUM), (LARGEST_FILE + 1, SUM), (9, "aa"), (9, "")] { let r = list("0.2.0"); r.files[0].size = size; r.files[0].sha256 = sum.clone(); assert taken(r, ME) == "The file for this system is not described right." }
+}
+
+test "the first line of the notes" {
+    assert list("0.2.0").headline() == "Tables."
+    let r = list("0.2.0")
+    r.notes = ""
+    assert r.headline() == ""
+}

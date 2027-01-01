@@ -32,7 +32,12 @@ $script:steps = 0; $script:bad = 0
 $nl = "`n"
 
 function Rest([int]$ms = 120) { Start-Sleep -Milliseconds $ms }
-function Keys([string[]]$all) { foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Rest 60 } }
+# Windows may bring another window to the front, and keys for this console would do harm.
+function Front {
+  for ($i = 0; $i -lt 50; $i++) { if ([Win]::GetForegroundWindow() -eq $window) { return }; [void][Win]::SetForegroundWindow($window); Rest 100 }
+  throw 'the demo does not come to the front'
+}
+function Keys([string[]]$all) { Front; foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Rest 60 } }
 function Go([double]$x, [double]$y) {
   $p = New-Object Win+Point
   [void][Win]::ClientToScreen($window, [ref]$p)
@@ -42,7 +47,7 @@ function Press([bool]$down) { [Win]::mouse_event($(if ($down) { 2 } else { 4 }),
 function Click([double]$x, [double]$y, [int]$times = 1) { Rest 600; Go $x $y; 1..$times | ForEach-Object { Press $true; Press $false } }
 function Wheel([int]$notches) { 1..[Math]::Abs($notches) | ForEach-Object { [Win]::mouse_event(0x800, 0, 0, 120 * [Math]::Sign($notches), [UIntPtr]::Zero); Rest 50 }; Rest 300 }
 function Put([string]$s) { Set-Clipboard -Value $s; Rest 60 }
-function Copied([string]$key = '^c') { Put 'nothing was copied'; Keys $key; Rest 100; (Get-Clipboard -Raw) -replace "`r", '' }
+function Copied([string]$key = '^c') { Put 'nothing was copied'; Keys $key; Rest 100; for ($i = 0; $i -lt 20 -and (Get-Clipboard -Raw) -ceq 'nothing was copied'; $i++) { Rest 100 }; (Get-Clipboard -Raw) -replace "`r", '' }
 function All { Keys '^a'; Copied }
 function Fresh { Keys '^a', '{BACKSPACE}' }
 function Want([string]$name, [string]$expected, [string]$found) {
@@ -115,7 +120,7 @@ try {
   Click $left $top
   [Win]::keybd_event(16, 0, 0, [UIntPtr]::Zero); Click ($left + 33) ($top + 18); [Win]::keybd_event(16, 0, 2, [UIntPtr]::Zero)
   Want 'Shift and click' "alpha beta${nl}gamma" (Copied)
-  Rest 600; Go ($left + 39.6) $top; Press $true; Go ($left + 50) $top; Go ($left + 66) $top; Press $false
+  Rest 600; Go ($left + 39.6) $top; Press $true; Go ($left + 50) $top; Go ($left + 66) $top; Rest 200; Press $false; Rest 100
   Want 'drag' 'beta' (Copied)
 
   Click 100 ($top + 36) 3; Want 'third line of the file' "const line3 = 3$nl" (Copied)

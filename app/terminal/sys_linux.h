@@ -1,14 +1,30 @@
 // It lies in the folder of the app, with the app in `lib`. This program runs on each x86-64 processor and needs only the C library, so it can say what the app lacks.
+#include <sys/auxv.h>
 #include <sys/mman.h>
 
 static pid_t started;
 static int words = -1;
+
+// The folder of this program may have changed its place with a new version since its start: see ../home.blood. `/.NAME-update/new/NAME/` is `/NAME/` then.
+// Unless it was called there: so the app asks a new version for its number.
+static void to_place(char *path) {
+    static const char aside[] = "-update/new/";
+    const char *called = (const char *)getauxval(AT_EXECFN);
+    if (called && strstr(called, aside)) return;
+    char *at = strstr(path, aside), *dot = at;
+    while (dot && dot > path && *dot != '/') dot--;
+    if (!at || dot[1] != '.') return;
+    char *name = at + sizeof aside - 1;
+    size_t n = (size_t)(at - dot - 2);
+    if (!strncmp(dot + 2, name, n) && name[n] == '/') memmove(dot + 1, name, strlen(name) + 1);
+}
 
 static bool sys_find(void) {
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("bmi2") || !__builtin_cpu_supports("fma")) { fail("this computer", "its processor is too old: Monacula needs AVX2, which Intel has since 2013 and AMD since 2015"); return false; }
     ssize_t n = readlink("/proc/self/exe", app, PATH_MAX - 1);
     if (n <= 0) { fail("/proc/self/exe", strerror(errno)); return false; }
     app[n] = 0;
+    to_place(app);
     strcpy(strrchr(app, '/'), "/lib/monacula");
     if (access(app, X_OK)) { fail(app, "this file is missing. Unpack the whole folder again"); return false; }
     return true;

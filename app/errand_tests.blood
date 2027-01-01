@@ -1,0 +1,155 @@
+/// The way to a new version against a server on this computer that gives all kinds of answers. Whatever it says: the app stays as it is, and nothing is left behind.
+namespace monacula.app
+
+/// `late`: milliseconds before the end of the answer.
+priv struct Reply { head: str = "200 OK", body: Vec<u8> = [], size: Option<u64> = .None, late: i64 = 0 }
+
+priv linear struct Served { listener: std.os.Fd, replies: Vec<Reply> }
+
+/// Gives what it was asked.
+priv fn serves(move s: Served) -> Vec<str> needs { std.sys.Net, std.sys.Clock } {
+    let Served { listener, replies } = move s
+    let asked: Vec<str> = []
+    for r in replies { asked.push(try { replies_to(listener, r)? } catch { _ => "no request" }) }
+    std.sys.Net.close_quiet(move listener)
+    asked
+}
+
+priv fn replies_to(listener: std.os.Fd, r: Reply) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    let rx = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(rx.view_of()).contains("\r\n\r\n") && std.sys.Net.recv_upto(client, mut rx, 4096)? > 0 {}
+    std.sys.Net.send(client, std.bytes.of_str("HTTP/1.1 ${r.head}\r\nContent-Length: ${r.size ?? r.body.len()}\r\nConnection: close\r\n\r\n"))?
+    if r.late > 0 { std.sys.Clock.sleep(std.time.millis(r.late)) }
+    let _ = try std.sys.Net.send(client, r.body)
+    std.text.from_utf8_lossy(rx.view_of())
+}
+
+priv const SEED_HERE: [u8; 32] = [9; 32]
+priv fn public() -> str { let k = std.crypto.ed25519_public(SEED_HERE); std.enc.hex_str(k[0..32]) }
+priv fn signed(r: Release) -> Vec<u8> {
+    let text = std.json.encode(r)
+    let sign = std.crypto.ed25519_sign_bytes(SEED_HERE, std.bytes.of_str("$PURPOSE$text"))
+    std.bytes.of_str("{\"signature\":\"${std.enc.hex_str(sign[0..64])}\",\"release\":${std.json.encode(text)}}")
+}
+
+priv fn errand(wish: Wish, home: Option<Home>, port: u16) -> Errand { Errand { wish: wish.clone(), home: home.clone(), me: Mine { version: "0.1.0", system: "linux-x64", made: 0, own: false, local: true }, key: public(), feed: "http://127.0.0.1:$port/latest.json", tools: "C:\\Windows\\System32" } }
+
+priv fn parcel(port: u16, body: [u8]) -> Parcel { let sum: [u8; 32] = std.crypto.sha256(body); Parcel { system: "linux-x64", url: "http://127.0.0.1:$port/new", size: body.len, sha256: std.enc.hex_str(sum[0..32]) } }
+priv fn release(p: Parcel) -> Release { Release { version: "0.2.0", channel: CHANNEL.clone(), date: "2027-01-31", files: [p.clone()] } }
+
+/// The news of one way there, and what the server was asked.
+priv fn goes(port: u16, move listener: std.os.Fd, move replies: Vec<Reply>, e: Errand) -> (News, Vec<str>) needs { std.sys.Threads, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, Rights } {
+    let server = move std.sys.Thread.spawn(Served { listener: move listener, replies: move replies }, std.sys.Thread.Options {}, { move s => serves(move s) })
+    let news: News = match move Trip.start(e.clone()) { .Some(t) => t.end(false), .None => .Fetched { release: release(parcel(port, [])), wrong: "no thread" } }
+    let asked: Vec<str> = match move server { .Ok(t) => std.sys.Thread.join(move t), .Err(x) => { let std.sys.Thread.SpawnError { arg, error: _ } = move x; serves(move arg) } }
+    (move news, move asked)
+}
+
+priv fn listen() -> (u16, std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    match try std.sys.Net.local_port(l) { .Ok(p) => (p, move l), .Err(e) => { std.sys.Net.close_quiet(move l); fail move e } }
+}
+
+test "a list: the request has nothing of the user in it, and a strange answer is only words" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite } {
+        let (port, l) = listen()?
+        let good = signed(release(parcel(port, b"x")))
+        let (n, asked) = goes(port, move l, [Reply { body: good.clone() }], errand(.Look { says: false, looks: true }, .None, port))
+        assert n is .Looked { offer, .. } && offer is .Ok(.Some((r, _))) && r.version == "0.2.0"
+        assert asked == ["GET /latest.json HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUser-Agent: Monacula\r\nAccept: */*\r\n\r\n"]
+
+        let changed = good.clone()
+        changed[20] = if changed[20] == '0' { '1' } else { '0' }
+        let long = Vec.filled<u8>(300_000, ' ')
+        let cases: Vec<(str, Reply)> = [
+            ("404", Reply { head: "404 Not Found" }), ("short", Reply { body: good.view_of()[0..good.len() / 2].to_vec() }),
+            ("cut", Reply { body: good.clone(), size: .Some(good.len() + 9) }), ("empty", Reply {}), ("page", Reply { body: b"<html>Log in to this Wi-Fi</html>".to_vec() }),
+            ("signature", Reply { body: changed }), ("long", Reply { body: long }), ("file", Reply { head: "302 Found\r\nLocation: file:///etc/hosts" }), ("ftp", Reply { head: "302 Found\r\nLocation: ftp://127.0.0.1/x" }), ("no http", Reply { head: "\0\0\0" }),
+        ]
+        let taken: Vec<str> = []
+        for (name, reply) in cases {
+            let (port, l) = listen()?
+            let (n, _) = goes(port, move l, [reply.clone()], errand(.Look { says: true, looks: true }, .None, port))
+            if !(n is .Looked { offer, .. } && offer is .Err(why) && !why.is_empty()) { taken.push(name.clone()) }
+        }
+        assert taken.is_empty()
+    }
+}
+
+test "a slow server: the app can end at once" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite } {
+        let (port, l) = listen()?
+        let server = move std.sys.Thread.spawn(Served { listener: move l, replies: [Reply { late: 1500 }] }, std.sys.Thread.Options {}, { move s => serves(move s) })
+        let trip = move Trip.start(errand(.Look { says: true, looks: true }, .None, port))
+        std.sys.Clock.sleep(std.time.millis(200))
+        let from = std.perf.now_ns()
+        if (move trip) is .Some(t) { assert t.end(true) is .Looked { offer, .. } && offer is .Err(_) }
+        assert std.perf.now_ns() - from < 600_000_000
+        match move server { .Ok(t) => { let _ = std.sys.Thread.join(move t) }, .Err(x) => { let std.sys.Thread.SpawnError { arg, error: _ } = move x; let _ = serves(move arg) } }
+    }
+}
+
+/// The archive of a release, with scripts in the place of the programs.
+priv fn archive(dir: str, says: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let top = "$dir/monacula-linux-x64"
+    std.sys.Fs.make_dir_all("$top/lib")?
+    let _ = std.sys.Process.run_status(std.sys.Command { args: ["-c", "printf '#!/bin/sh\\necho \"$says\"\\n' >\"$$1/monacula\"; cp \"$$1/monacula\" \"$$1/lib/monacula\"; chmod +x \"$$1/monacula\" \"$$1/lib/monacula\"; tar -C \"$$2\" -czf \"$$2/new.tar.gz\" monacula-linux-x64", "sh", top.clone(), dir.clone()], ..std.sys.command("sh") })?
+    std.sys.Fs.read("$dir/new.tar.gz")?
+}
+
+test "a file: only the promised one is taken, and after all others nothing is left" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("monacula-way")?
+        defer t.close()?
+        let root = std.sys.Fs.resolve(t.path())?
+        let app = "$root/the app/monacula-linux-x64"
+        std.sys.Fs.make_dir_all("$app/lib")?
+        put_file("$app/lib/monacula", "old")
+        let home = Home.at(0, app)
+        let room = match home { .Some(h) => h.room.clone(), .None => "" }
+        let (good, other) = (archive("$root/good", "Monacula 0.2.0 (1234567)")?, archive("$root/other", "Monacula 0.2.1")?)
+        let bad = good.clone()
+        bad[good.len() / 2] = bad[good.len() / 2] ^ 1
+        let (half, text) = (good.view_of()[0..good.len() / 2].to_vec(), b"no archive at all".to_vec())
+        let odd: Vec<str> = []
+        for (name, sent, promised, size, want) in [
+            ("changed on the way", bad.clone(), good.clone(), Option<u64>.None, "not the one that was promised"), ("shorter", half.clone(), good.clone(), .None, "not the one that was promised"),
+            ("cut", half.clone(), good.clone(), .Some(good.len()), ""), ("longer", good.clone(), half.clone(), .None, "too long"),
+            ("no archive", text.clone(), text.clone(), .None, "cannot be unpacked"), ("another version inside", other.clone(), other.clone(), .None, "another version than promised: Monacula 0.2.1"), ("right", good.clone(), good.clone(), .None, "")] {
+            let (port, l) = listen()?
+            let p = parcel(port, promised)
+            let (n, _) = goes(port, move l, [Reply { body: sent.clone(), size: size.clone() }], errand(.Fetch { release: release(p), parcel: p }, home, port))
+            if !(n is .Fetched { wrong, .. } && wrong.contains(want) && wrong.is_empty() == (name == "right")) { odd.push("$name: ${if n is .Fetched { wrong, .. } { wrong } else { "" }}") }
+            if file_of("$app/lib/monacula") != "old" || is_there(room) != (name == "right") { odd.push("$name: something is left") }
+        }
+        assert odd == []
+        assert is_there("$room/new/monacula-linux-x64/lib/monacula") && !is_there("$room/new.tar.gz")
+    }
+}
+
+
+/// A disk that takes no more bytes of a file.
+priv layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(_fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io(.Other { code: std.os.ENOSPC }, "new") }
+    ..
+}
+
+test "a full disk: words, and nothing is left" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite } {
+        let t = std.r#test.TempDir.with_prefix("monacula-way")?
+        defer t.close()?
+        let app = "${std.sys.Fs.resolve(t.path())?}/monacula-linux-x64"
+        std.sys.Fs.make_dir_all("$app/lib")?
+        let (port, l) = listen()?
+        let p = parcel(port, b"all of it")
+        provide { FullDisk } {
+            let (n, _) = goes(port, move l, [Reply { body: b"all of it".to_vec() }], errand(.Fetch { release: release(p), parcel: p }, Home.at(0, app), port))
+            assert n is .Fetched { wrong, .. } && wrong == "The disk is full."
+        }
+        assert is_there(app) && std.sys.Fs.list(t.path())?.len() == 1
+    }
+}

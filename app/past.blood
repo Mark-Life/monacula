@@ -5,9 +5,9 @@ namespace monacula.app
 @derive(std.Json, Eq)
 pub struct Row { pub tabs: Vec<Kept> = [], pub shown: u64 = 0 }
 
-/// `draft`: the key of its unsaved text, if it had some.
+/// `draft`: the key of its unsaved text, if it had some. The selection and the place of the page are written at the end of the app only.
 @derive(std.Json, Eq)
-pub struct Kept { pub path: str = "", pub draft: str = "" }
+pub struct Kept { pub path: str = "", pub draft: str = "", pub from: u64 = 0, pub to: u64 = 0, pub top: f64 = 0.0 }
 
 pub struct Past {
     /// From the disk, the window in front first. None: it was not read yet.
@@ -105,7 +105,24 @@ fn State.put_back(mut s: State, move d: Doc) {
     let _ = try s.wins[w].tabs.insert(s.sorted(w, old), id)
     if !s.wins[w].used.contains(id) { s.wins[w].used.push(id) }
     if follows && s.face(w, old) is .Some(t) { s.show(t) } else { s.seat(w) }
+    s.to_old_place(id)
     let _ = s.color(PATIENCE)
+}
+
+/// The caret and the page of the last time. Not in a text that the user has used already.
+fn State.to_old_place(mut s: State, id: u64) {
+    let .Some(i) = s.place(id) else { return }
+    let .Some((w, n)) = s.docs[i].old else { return }
+    let rows = s.past.rows ?? []
+    if w >= rows.len() || n >= rows[w].tabs.len() || s.docs[i].pane.select.to > 0 { return }
+    let (t, look) = (rows[w].tabs[n].clone(), s.look_at(i))
+    if t.to > 0 || t.top > 0.0 { to_place(mut s.docs[i], look, t) }
+}
+
+priv fn to_place(mut d: Doc, look: monacula.view.Look, t: Kept) {
+    let text = d.code.text()
+    d.pane.top = t.top
+    d.pane.show_range(d.code, look, monacula.text.Range { from: sign_at(text, t.from), to: sign_at(text, t.to) })
 }
 
 /// Is the window in front one that stood behind this one?
@@ -170,7 +187,7 @@ fn State.rows(s: State) -> Vec<Row> {
                 let draft = if d.changed && !d.guard.is_empty() { d.guard[0].key.clone() } else { "" }
                 if d.path.is_empty() && draft.is_empty() { continue }
                 if t == w.shown { row.shown = row.tabs.len() }
-                row.tabs.push(Kept { path: d.path.clone(), draft })
+                row.tabs.push(if s.quitting is .Some(_) { Kept { path: d.path.clone(), draft, from: d.pane.select.from, to: d.pane.select.to, top: d.pane.top } } else { Kept { path: d.path.clone(), draft } })
                 old.push(d.old ?? NEW)
             }
             if !row.tabs.is_empty() { out.push(move row); olds.push(move old) }

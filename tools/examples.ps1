@@ -3,16 +3,21 @@
 param([string]$Out)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);' -Name Top -Namespace Win
+Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();' -Name Top -Namespace Win
 $script:steps = 0; $script:bad = 0
 
 function Want([string]$name, [string]$expected, [string]$found) {
   $script:steps++
   if ($expected -ceq $found) { "ok    $name" } else { $script:bad++; "WRONG ${name}: wanted '$expected', found '$found'" }
 }
+# Windows may bring another window to the front, and Ctrl and C in this console would end the check.
+function Front {
+  for ($i = 0; $i -lt 50; $i++) { if ([Win.Top]::GetForegroundWindow() -eq $app.MainWindowHandle) { return }; [void][Win.Top]::SetForegroundWindow($app.MainWindowHandle); Start-Sleep -Milliseconds 100 }
+  throw "$name does not come to the front"
+}
 # One string goes in without a pause.
-function Keys([string[]]$all) { foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 300 } }
-function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; (Get-Clipboard -Raw) -replace "`r", '' }
+function Keys([string[]]$all) { Front; foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 300 } }
+function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; for ($i = 0; $i -lt 20 -and (Get-Clipboard -Raw) -ceq 'nothing was copied'; $i++) { Start-Sleep -Milliseconds 100 }; (Get-Clipboard -Raw) -replace "`r", '' }
 function Text([string]$path) { [IO.File]::ReadAllText((Resolve-Path $path)) -replace "`r", '' }
 function Open([string]$name, [string[]]$with) {
   $script:name = $name

@@ -28,7 +28,8 @@ function Open([string[]]$with, [string]$title) {
   Start-Sleep 1; [void][Win.Top]::SetForegroundWindow($app.MainWindowHandle); Start-Sleep 1
 }
 function Ended { if ($app.WaitForExit(10000)) { "ended with $($app.ExitCode)" } else { $app.Kill(); 'still running' } }
-function OnDisk { [IO.File]::ReadAllText($file) }
+# The app may put a new file in its place just now.
+function OnDisk { foreach ($i in 1..20) { try { return [IO.File]::ReadAllText($file) } catch { Start-Sleep -Milliseconds 50 } }; [IO.File]::ReadAllText($file) }
 
 Open "`"$file`"" 'a.txt'
 Keys 'zero', '{ENTER}'
