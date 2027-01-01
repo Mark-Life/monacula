@@ -73,7 +73,13 @@ priv fn Page.new_row(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula
 
 /// What an event does in a table, or none if it does what it does everywhere.
 fn Page.in_cells(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
-    if pane.composes().is_some() { return .None }
+    if pane.composes().is_some() {
+        // The draft makes way for the text, as in `Editor.on`.
+        let .Type(s) = x else { return .None }
+        if e.read_only { return .None }
+        pane.drop_draft(c, look)
+        return p.writes(mut e, mut c, mut pane, look, s, false)
+    }
     let act = match x {
         .Down { x: left, y, clicks: 1, extend: false } => {
             let to = p.beside(c, pane, look, left, y)?
@@ -86,6 +92,8 @@ fn Page.in_cells(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.cod
     }
     if monacula.view.Act.Up == act || act == .Down { return p.past(mut e, mut c, mut pane, look, x, now) }
     if act is .DeleteLeft | .DeleteRight | .DeleteWordLeft | .DeleteWordRight | .DeleteToLineStart | .DeleteToLineEnd | .Kill { return if e.read_only { .None } else { p.rubs(mut e, mut c, mut pane, look, act, now) } }
+    if act == .Yank && !e.read_only { return p.writes(mut e, mut c, mut pane, look, e.killed_text(), true) }
+    if act == .Transpose { return if (std.slice.any(pane.carets().list.view_of()) { r => p.parts_a_sign(c.text(), r) }) { .Some(monacula.editor.Reply {}) } else { .None } }
     if !(act is .Enter | .Indent | .OutdentLines | .LineStart | .LineEnd) || pane.count_carets() > 1 { return .None }
     let (t, r) = (c.text(), pane.select)
     if r.to > t.line(t.line_of(r.from)).to { return .None }
@@ -108,6 +116,14 @@ fn Page.in_cells(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.cod
     if s.k > 0 && !s.line.rule { return .Some(p.to_cell(mut e, mut c, mut pane, look, s.n, if s.is_behind() { s.k } else { s.k - 1 }, now)) }
     if s.n == all.from { return .Some(monacula.editor.Reply {}) }
     .Some(p.to_last(mut e, mut c, mut pane, look, if s.n <= all.from + 2 { all.from } else { s.n - 1 }, now))
+}
+
+/// Would a swap of the letters beside this caret take one of them out of its cell, or a `\` from what is behind it?
+priv fn Page.parts_a_sign(mut p: Page, t: monacula.text.Text, r: monacula.view.Caret) -> bool {
+    if !r.is_empty() { return false }
+    let .Some(s) = p.book.seat(t, r.at.from) else { return false }
+    let c = s.cell()
+    !s.inside || s.at <= c.at || s.at >= c.end || s.text[s.at - 1] is '\\' | '|' || s.text[s.at] is '\\' | '|'
 }
 
 /// To the last cell of a row.

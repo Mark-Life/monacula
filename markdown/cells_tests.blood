@@ -94,6 +94,10 @@ test "a bar in a cell is a letter, and a sign behind a row that is not closed" {
         assert type_in("${HEAD}|c^|d|", "\\") == "${HEAD}|c\\^ |d|"
         assert type_in("${HEAD}| ^c\\| | d |", "\\") == "${HEAD}| \\^c\\| | d |" && type_in("${HEAD}| c^\\| | d |", "\\") == "${HEAD}| c\\^ \\| | d |"
         assert type_in("${HEAD}| c\\^| | d |", "x") == "${HEAD}| cx^\\| | d |"
+        // A `\|` that is selected by half goes as a whole, and so does a pair of `\` before a sign.
+        assert type_in("${HEAD}| c^\\^|x | d |", "") == "${HEAD}| c^x | d |" && type_in("${HEAD}| [c\\^]^| | d |", "x") == "${HEAD}| [c\\x^| | d |"
+        assert type_in("${HEAD}| ^[c\\^|] | d |", "x") == "${HEAD}| x^] | d |" && type_in("${HEAD}|^\\^\\|d|", "x") == "${HEAD}|x^|d|"
+        assert type_in("${HEAD}|\\^\\|d|", "x") == "${HEAD}|x^\\\\|d|"
         // Over a selection of more than one cell the others get empty.
         assert type_in("${HEAD}| ^c | d^ |", "x") == "${HEAD}| x^| |"
         assert type_in("a ^ b", "|") == "a |^ b"
@@ -110,6 +114,9 @@ test "a paste into a cell stays in it and loses nothing" {
         assert pasted("| a^ | b |\n|---|---|", "| 1 | 2 |") == "${HEAD}| 1 | 2 |^"
         assert pasted("x^", "a|b\nc") == "xa|b\nc^"
         assert pasted("${HEAD}| ^c^ | d |", "x\ny") == "${HEAD}| x<br>y^ | d |"
+        // One line is a row only with the cells of this table.
+        assert pasted(s, "||") == "${HEAD}| c\\|\\|^ | d |" && pasted(s, "|x|") == "${HEAD}| c\\|x\\|^ | d |" && pasted("| a |\n|---|\n| c^ |", "|x|") == "| a |\n|---|\n| c\\|x\\|^ |"
+        assert pasted(s, "| a | b |\n|---|---|\n| 1 | 2 |") == "${HEAD}| c | d |\n| a | b |\n| 1 | 2 |^"
     }
 }
 
@@ -220,5 +227,38 @@ test "a table with more than 1000 rows stands as it is written, and one row less
         d.edit(end, end + 16, "")
         while !d.page.work(d.c, mut d.pane, d.look, 100_000) {}
         assert d.pane.height(d.c, d.look) == high && d.page.sheet(2) is .Some(p) && !p.shape.line.raw
+    }
+}
+
+test "text of an input method is a letter in a cell, too" {
+    provide { Letters.Fake } {
+        let d = celled("${HEAD}| c^ | d |")
+        let _ = d.does(.Compose { text: "ni", caret: 2 })
+        let _ = d.does(.Type("\u{4f60}|\n."))
+        assert d.cells() == "${HEAD}| c\u{4f60}\\|<br>.^ | d |" && d.pane.composes() is .None
+        d.act(.Undo)
+        assert d.cells() == "${HEAD}| c^ | d |"
+    }
+}
+
+test "letters change places only in a cell, and what was killed comes back as text" {
+    provide { Letters.Fake } {
+        for s in ["|c^|d|", "| c | ^d |", "| c\\|^ | d |", "| c^\\| | d |", "| c\\|^x | d |", "| c | d |^"] { assert keyed("$HEAD$s", .Transpose) == "$HEAD$s" }
+        assert keyed("${HEAD}| a^b | d |", .Transpose) == "${HEAD}| ba^ | d |"
+        let d = celled("${HEAD}| c | d |\n\n^a|b")
+        d.act(.Kill)
+        d.pane.go(23, 23)
+        d.act(.Yank)
+        assert d.cells() == "${HEAD}| ca\\|b^ | d |\n\n"
+    }
+}
+
+test "a style takes the whole of a bar that is selected by half" {
+    provide { Letters.Fake } {
+        for (from, to) in [("| ^c\\^| x | d |", "| **c\\|** x | d |"), ("| c \\^|x^ | d |", "| c **\\|x** | d |"), ("| c\\^|x | d |", "| **c**\\|x | d |")] {
+            let d = celled("$HEAD$from")
+            let _ = d.does(.Key { key: .Char { ch: 'b' }, mods: monacula.view.CMD })
+            assert d.text() == "$HEAD$to"
+        }
     }
 }

@@ -187,6 +187,62 @@ fn Leaf.cells(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdo
     .None
 }
 
+/// One of the ways in which text comes in or goes.
+priv fn Leaf.puts(mut s: Leaf, what: u64, put: str) -> Option<str> needs { monacula.markdown.Letters } {
+    let look = s.look
+    if what == 5 {
+        s.does(.Compose { text: "ni", caret: 2 })
+        if s.fill() is .Some(w) { return .Some(w) }
+    }
+    match what {
+        0 | 1 => if !put.is_empty() { s.does(.Type(put.clone())) }
+        2 | 3 => { let x = s.page.paste(mut s.editor, mut s.c, mut s.pane, look, put); s.goal = LOST; s.page.heard(s.c, mut s.pane, look, x.changes) }
+        4 => { let x = s.page.cut(mut s.editor, mut s.c, mut s.pane, look); s.goal = LOST; s.page.heard(s.c, mut s.pane, look, x.changes) }
+        5 => s.does(.Type("\u{4f60}$put"))
+        6 => s.does(.Do { act: .Transpose, extend: false })
+        _ => s.does(.Do { act: if what == 7 { .DeleteLeft } else { .DeleteRight }, extend: false })
+    }
+    .None
+}
+
+/// A selection in one cell or over some, and what takes its place. All rows keep their cells, the text beside it stays, and one Undo brings all back.
+fn Leaf.cell_parts(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    if !s.pane.rows.folds.is_empty() { return .None }
+    s.pane.drop_draft(s.c, s.look)
+    let (m, lines) = (Model.of(s), Vec.new<u64>())
+    for n in 0..s.c.text().lines() { if s.row_at(mut m, n) is .Some(r) { if !r.rule && r.cells[0].from > 0 { lines.push(n) } } }
+    if lines.is_empty() { return s.fill() }
+    let n = lines[next(mut seed, lines.len())]
+    let Option.Some(r) = s.row_at(mut m, n) else { return .None }
+    let k = next(mut seed, r.cells.len())
+    let j = if one_in(mut seed, 3) { k + next(mut seed, r.cells.len() - k) } else { k }
+    let from = r.cells[k].from + next(mut seed, r.cells[k].to - r.cells[k].from + 1)
+    let to = std.num.max(r.cells[j].from + next(mut seed, r.cells[j].to - r.cells[j].from + 1), from)
+    // Only blanks and a `|`: then that sign is meant.
+    if k != j && from >= r.cells[k].end && to <= r.cells[j].at && !(std.slice.any(r.cells.view_of()[k + 1..j]) { z => z.at < z.end }) { return s.fill() }
+    s.pane.go(r.from + from, r.from + to)
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (was, text, face) = (s.counts(n), monacula.view.whole_text(s.c), s.chosen_line())
+    if text.byte(r.from + r.cells[0].from - 1) != '|' { return .None }
+    s.now += 2_000_000_000
+    // The last cell of a row that is not closed goes with its text, or gets a `|` by hand.
+    let open = j + 1 == r.cells.len() && r.cells[j].to == s_len(s.c.text(), n)
+    let what = next(mut seed, 9)
+    let put: str = ["x", "|", "\\", "", "||", "|x|", "a\\|b\\\\", "\\\n", "|"][next(mut seed, 9)].clone()
+    s.last = "selection $what of ${put}: $from to $to of $face"
+    if s.puts(what, put) is .Some(w) { return .Some(w) }
+    if s.fill() is .Some(w) { return .Some(w) }
+    let now = monacula.view.whole_text(s.c)
+    if now == text { return .None }
+    if s.is_wrong(mut seed) is .Some(w) { return .Some(w) }
+    // Backspace takes an empty row away.
+    let gone = from == to && what == 7 && !(std.slice.any(r.cells.view_of()) { z => z.at < z.end })
+    if !open && !gone && s.counts(n).1 != was.1 { return .Some("other cells: $face now ${s.chosen_line()}") }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text { .Some("Undo gives another text") } else { .None }
+}
+
 priv fn s_len(t: monacula.text.Text, n: u64) -> u64 { t.line(n).to - t.line(n).from }
 
 /// Has the text no broken letters?
