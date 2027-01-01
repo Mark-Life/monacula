@@ -421,9 +421,9 @@ Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML,
 
 | Program | Before | Now | More |
 |---|---:|---:|---:|
-| [print](../examples/print/README.md): colors only | 1,394,024 bytes | 1,556,032 bytes | 12% |
-| [show](../examples/show/README.md): a window with a file | 3,426,384 | 3,586,472 | 5% |
-| The demo, with all languages and the translated lexers | 6,639,224 | 6,992,352 | 5% |
+| [print](../examples/print/README.md): colors only | 1,394,024 bytes | 1,556,352 bytes | 12% |
+| [show](../examples/show/README.md): a window with a file | 3,426,384 | 3,586,664 | 5% |
+| The demo, with all languages and the translated lexers | 6,639,224 | 6,992,704 | 5% |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 
