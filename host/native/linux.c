@@ -1,6 +1,7 @@
 // Sees the input of each window before `ui` 0.0.28 does, and gives it what `ui` leaves out: the wheel to the side.
 #include "linux.h"
 #include "frame.h"
+#include "drop.h"
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,7 +113,7 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
         if (w) w->xwin = kind == XCB_FOCUS_IN ? f->event : 0;
         if (w && !w->xwin) linux_caret(w->host, 0, 0, 0, 0, 0);
     }
-    if (letters_key(c, e)) { free(e); return xcb_poll_for_event(c); }
+    if (letters_key(c, e) || drop_x11(c, e)) { free(e); return xcb_poll_for_event(c); }
     return e;
 }
 
@@ -160,6 +161,22 @@ void wl_display_disconnect(struct wl_display *d) {
     drop(NULL, d);
     if (real || (real = real_one("wl_display_disconnect"))) real(d);
 }
+
+// The same of the clipboard, which brings dropped files too.
+static const struct wl_data_device_listener *device;
+static struct wl_data_offer *over;
+static void *over_display;
+#define D_UI(call, ...) static void d_##call(void *w, struct wl_data_device *d __VA_OPT__(,) __VA_ARGS__)
+D_UI(data_offer, struct wl_data_offer *o) { device->data_offer(w, d, o); }
+D_UI(enter, uint32_t n, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {
+    device->enter(w, d, n, s, x, y, o);
+    for (int i = 0; i < count; i++) if (all[i].surface == s) over_display = all[i].display;
+    drop_over(over = o, n);
+}
+D_UI(leave) { over = NULL; device->leave(w, d); }
+D_UI(motion, uint32_t t, wl_fixed_t x, wl_fixed_t y) { device->motion(w, d, t, x, y); }
+D_UI(drop) { if (over_display) drop_here(over, over_display); over = NULL; device->drop(w, d); }
+D_UI(selection, struct wl_data_offer *o) { device->selection(w, d, o); }
 
 // The same of xdg-shell. `ui` gets the size without the bar.
 typedef struct { void (*configure)(void *, struct wl_proxy *, int32_t, int32_t, struct wl_array *), (*close)(void *, struct wl_proxy *); } Toplevel;
@@ -218,7 +235,7 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *dat
     if (!strcmp(kind, "wl_surface") && !w) {
         w = add(data, last);
         if (w && (w->select = calloc(1, sizeof *w->select))) { select_open(w->select, last); if (seat_of == data) select_seat(w->select, seat); }
-        if (w) w->frame = frame_open(last, (struct wl_surface *)p);
+        if (w) w->surface = p, w->frame = frame_open(last, (struct wl_surface *)p);
     }
     if (!strcmp(kind, "wl_seat")) { if (w && w->select) select_seat(w->select, p); else seat = p, seat_of = data; }
     if (!strcmp(kind, "wl_pointer") && (!pointer.ui || pointer.ui == (void *)listener)) {
@@ -227,6 +244,11 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *dat
             .axis_source = p_axis_source, .axis_stop = p_axis_stop, .axis_discrete = p_axis_discrete,
         };
         pointer.ui = (const void *)listener;
+        listener = (void (**)(void))&ours;
+    }
+    if (!strcmp(kind, "wl_data_device") && (!device || device == (void *)listener)) {
+        static const struct wl_data_device_listener ours = { d_data_offer, d_enter, d_leave, d_motion, d_drop, d_selection };
+        device = (const void *)listener;
         listener = (void (**)(void))&ours;
     }
     if (!strcmp(kind, "xdg_surface") && w && w->frame) frame_surface(w->frame, p);

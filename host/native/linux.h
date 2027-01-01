@@ -13,7 +13,7 @@ typedef struct {
 // A window of `ui`. Each has its own connection to the screen.
 typedef struct {
     const void *key;  // X11: the connection. Wayland: what `ui` gives to its listeners.
-    void *display;    // Wayland only
+    void *display, *surface; // Wayland only
     uint64_t host;    // the number that `ui` has for it, 0 while not known
     uint32_t xwin;    // X11 only, 0 without the focus
     Select *select;   // Wayland only
