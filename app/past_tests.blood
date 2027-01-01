@@ -118,3 +118,27 @@ test "a list that the disk gives after the first window still brings the tabs ba
         assert quit(mut s, move x)
     }
 }
+
+test "two texts with one path come back each into its own window" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, dir) = (t.join("drafts")?, t.join("recent.json")?, std.sys.Fs.resolve(t.path())?)
+        for n in ["a", "b"] { put_file(join(dir, n), n) }
+        let (s, x) = start_as([join(dir, "a"), join(dir, "b")], drafts, recent, "tab")
+        // As after a save under this name while the file was on its way.
+        let _ = s.put(Doc { id: 0, path: join(dir, "a"), code: monacula.code.Code.of(monacula.colors.PLAIN, b"a".to_vec()) })
+        kind(mut s, s.front, "second ")
+        does(mut s, .Act(s.front, .Tab(1)))
+        kind(mut s, s.front, "first ")
+        does(mut s, .Act(s.front, .MoveOut))
+        assert until(mut s, mut x, { s => s.docs.all({ d => d.guard.len() > 0 }) })
+        assert quit(mut s, move x)
+
+        let (s2, x2) = start_as([], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.past.whole && s.past.asked.is_empty() && s.docs.len() == 3 })
+        let texts = s2.wins.map({ w => std.text.join(w.tabs.map({ t => text_of(s2.docs[s2.place(t) ?? 0]) }), ", ") })
+        assert texts.contains("first a") && texts.contains("b, second a")
+        assert quit(mut s2, move x2)
+    }
+}
