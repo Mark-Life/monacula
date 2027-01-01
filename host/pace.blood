@@ -14,6 +14,7 @@ pub shareable extern service Refresh {
     fn wait(ms: u64, windows: u64) -> u64 = "idle_wait";
     /// Ends the sleep of the loop, or the next one. From any thread.
     fn ring() = "idle_ring";
+    fn window(host: u64) = "linux_window";
 }
 
 /// Ends the sleep of the loop, or the next one, for a thread that has news.
@@ -35,6 +36,8 @@ pub service Screen {
     fn sleep(until: u64) -> ()
     /// Until something comes for one of so many windows, or the time is over.
     fn idle(ms: u64, windows: u64) -> Came
+    /// A window that is open. Told in each turn, in the order in which they were opened.
+    fn open(window: u64) -> ()
 }
 
 /// What `Screen.idle` waited for.
@@ -50,6 +53,7 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
     fn work() -> u64 { Refresh.work() }
     fn sleep(until: u64) -> () { Refresh.sleep(until) }
     fn idle(ms: u64, windows: u64) -> Came { match Refresh.wait(ms, windows) { 1 => .Something, 0 => .Nothing, _ => .Unknown } }
+    fn open(window: u64) -> () { Refresh.window(window) }
 }
 
 /// Holds a frame back until the screen can show it, so that a key is seen soon.
@@ -154,9 +158,10 @@ fn Pace.idle<Id: std.Copy + std.Eq, Msg>(mut p: Pace, mut r: ui.app.Runner<Id, M
 /// `ui` 0.0.28 shows a frame by itself when the graphics card is done with it. The card has to be done before the refresh, and a frame that came too late holds up all that follow.
 /// With this field it shows the frame together with the window, as it does next to a native view: then it is enough to send it before the refresh while the card still draws, and a newer frame takes the place of one that waits.
 /// `ui` clears the field with each frame, so it is set in each turn. Not on macOS it changes nothing.
-fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) {
+fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) needs { Screen } {
     for i in 0..r.open_count() {
         if move r.take_slot(i) is .Some(w) {
+            Screen.open(w.sh.host_handle())
             w.sh.core.pending_onscreen.sync_surfaces = true
             r.restore_slot(i, move w)
         }
