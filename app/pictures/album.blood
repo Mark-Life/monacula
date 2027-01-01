@@ -1,0 +1,262 @@
+/// The pictures of one text: what is known of each, which of them have their pixels in the window, and what has to be fetched next. Files outside of the folder and the web need a click.
+namespace monacula.app.pictures
+
+/// Where an address leads.
+pub enum Goal { File(str), Web(str), Never(str) }
+
+/// In pixels.
+@derive(Copy, Eq)
+struct Size { w: u64 = 0, h: u64 = 0 }
+
+@derive(Eq)
+enum Stage { New, Ready, Waits(str), Fails(str) }
+
+struct Item {
+    address: str
+    goal: Goal
+    stage: Stage
+    /// The whole picture, and its pixels in the window.
+    w: u64 = 0
+    h: u64 = 0
+    image: ui.ImageId = ui.ImageId.none()
+    got: Size = Size {}
+    /// The pixels that it should have, and since when.
+    aim: Size = Size {}
+    since: u64 = 0
+    /// The user has clicked on it.
+    free: bool = false
+    busy: bool = false
+    /// Its file is another one now.
+    stale: bool = false
+    /// The page knows all this.
+    told: bool = false
+    stamp: Option<Stamp> = .None
+    /// What came from the web.
+    bytes: Vec<u8> = []
+    /// The turn in which it was near.
+    used: u64 = 0
+}
+
+/// `comes` and `falls`: work for the window, see `Album.hung`. `window`: where its pictures hang, by its number and its handle. 0: nowhere. `looked`: when its files were looked at last.
+pub struct Album { pub doc: u64, window: u64 = 0, host: u64 = 0, folder: str = "", items: Vec<Item> = [], places: Map<str, u64> = Map.new(), turn: u64 = 0, looked: u64 = 0, looking: bool = false, comes: Vec<(u64, Pixels)> = [], falls: Vec<ui.ImageId> = [], next: u64 = std.u64.MAX }
+
+/// How a page is shown. `always`: pictures of the web need no click. `tools`: see `Ask.Web`.
+pub struct Show { pub folder: str, pub scale: f32, pub always: bool, pub tools: str = "" }
+
+/// Pixels of pictures that are not near are given back from here on. The bytes from the web too.
+const MOST_BYTES: u64 = 67_108_864
+const MOST_HUNG: u64 = 256
+/// More than a page asks for.
+const MOST_ITEMS: u64 = 8192
+/// Files are looked at so often, in nanoseconds.
+const EACH: u64 = 2_000_000_000
+/// A window that changes its size gets sharp pixels when it is at rest.
+const REST: u64 = 200_000_000
+priv const BATCH: u64 = 64
+const CLICK: str = "Click to load"
+const OUTSIDE: str = "Not beside this text. Click to show"
+const NO_FOLDER: str = "Save this text first"
+
+pub fn Album.of(doc: u64) -> Album { Album { doc } }
+
+fn Album.find(a: Album, address: str) -> Option<u64> { a.places.get_cloned(address) }
+
+priv fn first_stage(g: Goal, folder: str) -> Stage { match g { .File(_) => if folder.is_empty() { .Fails(NO_FOLDER) } else { .New }, .Web(_) => .Waits(CLICK), .Never(why) => .Fails(why.clone()) } }
+
+priv fn Album.add(mut a: Album, address: str, move goal: Goal) -> u64 {
+    if a.items.len() >= MOST_ITEMS {
+        let turn = a.turn
+        a.items.retain() { x => x.busy || !x.image.is_none() || x.used + 1 >= turn }
+        a.places = Map.new()
+        for i in 0..a.items.len() { a.places.insert(a.items[i].address.clone(), i) }
+    }
+    let stage = first_stage(goal, a.folder)
+    a.items.push(Item { address: address.clone(), goal: move goal, stage: move stage })
+    a.places.insert(address.clone(), a.items.len() - 1)
+    a.items.len() - 1
+}
+
+/// A text that was saved elsewhere has other files beside it.
+priv fn Album.move_to(mut a: Album, folder: str) {
+    if a.folder == folder { return }
+    a.folder = folder.clone()
+    for x in mut a.items { if x.goal is .File(_) { x.stage = first_stage(x.goal, folder); x.free = false; x.stale = true; x.told = false } }
+}
+
+fn Album.click(mut a: Album, address: str) {
+    let .Some(i) = a.find(address) else { return }
+    if a.items[i].goal is .Never(_) || a.items[i].stage == .Fails(NO_FOLDER) { return }
+    a.items[i].free = true
+    a.items[i].stage = .New
+    a.items[i].told = false
+}
+
+/// An answer from a thread.
+fn Album.hear(mut a: Album, move x: Answer) {
+    if x.looked { a.looking = false }
+    for s in x.changed { if a.find(s) is .Some(i) { a.items[i].stale = true } }
+    for f in move x.found {
+        let at = a.find(f.address)
+        let pixels = a.learn(at, move f)
+        let .Some(i) = at else { continue }
+        if !(a.items[i].stage is .Ready) { a.drop(i) }
+        if a.window != 0 { for p in move pixels { a.comes.push((i, move p)) } }
+    }
+}
+
+/// Gives its pixels, if they came.
+priv fn Album.learn(mut a: Album, at: Option<u64>, move f: Found) -> Vec<Pixels> {
+    let Found { seen, stamp, bytes, .. } = move f
+    let .Some(i) = at else { return [] }
+    a.items[i].busy = false
+    a.items[i].stamp = stamp
+    a.items[i].bytes = move bytes
+    // Since it was asked for, the text has moved to another folder.
+    if a.items[i].stage == .Fails(NO_FOLDER) { return [] }
+    let (now, pixels) = match move seen {
+        .Ok(s) => { let Seen { w, h, pixels } = move s; a.items[i].measure(w, h); (Stage.Ready, move pixels) }
+        // It can have been clicked after it was asked for.
+        .Err(.Outside) => (if a.items[i].free { Stage.New } else { Stage.Waits(OUTSIDE) }, Vec.new<Pixels>())
+        .Err(.Words(why)) => (Stage.Fails(why.clone()), Vec.new<Pixels>())
+    }
+    if a.items[i].stage != now { a.items[i].told = false }
+    a.items[i].stage = move now
+    pixels
+}
+
+priv fn Item.measure(mut x: Item, w: u64, h: u64) { if x.w != w || x.h != h { x.told = false }; x.w = w; x.h = h }
+
+/// The pixels of an item are in the window now: once for each of `comes`, in their order.
+fn Album.hung(mut a: Album, i: u64, w: u64, h: u64, image: ui.ImageId) {
+    a.drop(i)
+    a.items[i].image = image
+    a.items[i].got = Size { w, h }
+    a.items[i].told = false
+}
+
+priv fn Album.drop(mut a: Album, i: u64) {
+    if a.items[i].image.is_none() { return }
+    a.falls.push(a.items[i].image)
+    a.items[i].image = ui.ImageId.none()
+    a.items[i].got = Size {}
+    a.items[i].told = false
+}
+
+/// All that hangs falls.
+fn Album.take_down(mut a: Album) { for i in 0..a.items.len() { a.drop(i) }; a.next = std.u64.MAX }
+
+/// One turn for a page that is seen: answers the page, and asks the threads for what is missing. True when something on the page is new: lay it out then.
+pub fn Album.turn(mut a: Album, mut p: monacula.markdown.Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, show: Show, now: u64, mut l: Loader, goal: |str| -> Goal) -> bool needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    a.turn += 1
+    a.next = std.u64.MAX
+    a.move_to(show.folder)
+    for s in p.new_pictures() { let i = a.find(s) ?? a.add(s, goal(s)); a.items[i].told = false }
+    if p.take_picture() is .Some(s) { a.click(s) }
+    if a.items.is_empty() { return false }
+    let near: Vec<u64> = []
+    for w in p.near_pictures(c, pane, look) {
+        let i = a.find(w.address) ?? a.add(w.address, goal(w.address))
+        near.push(i)
+        a.items[i].near(a.turn, w, show, now)
+    }
+    a.look_again(near, now, mut l)
+    a.fetch(near, show, now, mut l)
+    a.give_back()
+    let out = false
+    for x in mut a.items { if !x.told { x.told = true; out = true; p.give_picture(c, mut pane, look, x.address, x.picture()) } }
+    out
+}
+
+priv fn Item.near(mut x: Item, turn: u64, w: monacula.markdown.Want, show: Show, now: u64) {
+    x.used = turn
+    // While its address is typed, each letter would be another one.
+    if show.always && !w.edited && x.goal is .Web(_) && x.stage is .Waits(_) { x.stage = .New; x.told = false }
+    if x.stage is .Ready && w.w > 0.0 {
+        let (w, h) = within(x.w, x.h, pixels(w.w, show.scale), pixels(w.h, show.scale))
+        let aim = Size { w, h }
+        if x.aim != aim { x.aim = aim; x.since = now }
+    }
+}
+
+priv fn pixels(points: f32, scale: f32) -> u64 { std.num.clamp(std.f32.ceil(points * scale - 0.01).to_u64(), 1, SIDE) }
+
+/// Has a file changed, come or gone?
+priv fn Album.look_again(mut a: Album, near: Vec<u64>, now: u64, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if a.looking { return }
+    let files: Vec<(Beside, Option<Stamp>)> = []
+    for i in near { if !(a.items[i].stage is .New) && a.beside(i) is .Some(f) { files.push((f.clone(), a.items[i].stamp.clone())) } }
+    if files.is_empty() { return }
+    if now < a.looked + EACH { a.next = a.looked + EACH; return }
+    // Its end wakes the loop.
+    if !l.has_room(false) { return }
+    a.looked = now
+    a.looking = l.ask(.Look { doc: a.doc, files: move files })
+    a.next = now + EACH
+}
+
+priv fn Album.beside(a: Album, i: u64) -> Option<Beside> {
+    let x = a.items[i]
+    if x.stage == .Fails(NO_FOLDER) { return .None }
+    match x.goal { .File(path) => .Some(Beside { address: x.address.clone(), folder: a.folder.clone(), path: path.clone(), free: x.free }), _ => .None }
+}
+
+/// All sizes come first, so the page has its height soon: they take no time beside the pixels.
+priv fn Album.fetch(mut a: Album, near: Vec<u64>, show: Show, now: u64, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    a.fetch_sizes(near, mut l)
+    let rest: Vec<u64> = []
+    for i in 0..a.items.len() {
+        if !(a.items[i].stage is .New) || a.items[i].busy { continue }
+        if a.items[i].goal is .Web(_) { a.fetch_web(i, show.tools, mut l) } else if rest.len() < BATCH { rest.push(i) }
+    }
+    a.fetch_sizes(rest, mut l)
+    for i in near { a.fetch_pixels(i, now, mut l) }
+}
+
+priv fn Album.fetch_sizes(mut a: Album, some: Vec<u64>, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !l.has_room(false) { return }
+    let (files, asked) = (Vec.new<Beside>(), Vec.new<u64>())
+    for i in some {
+        let x = a.items[i]
+        if x.busy || !(x.stage is .New || (x.stale && !(x.stage is .Ready))) { continue }
+        if a.beside(i) is .Some(f) { files.push(f.clone()); asked.push(i) }
+    }
+    if files.is_empty() || !l.ask(.Sizes { doc: a.doc, files: move files }) { return }
+    for i in asked { a.items[i].busy = true; a.items[i].stale = false }
+}
+
+priv fn Album.fetch_web(mut a: Album, i: u64, tools: str, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let url = match a.items[i].goal { .Web(url) => url.clone(), _ => return }
+    if l.has_room(true) && l.ask(.Web { doc: a.doc, url: move url, address: a.items[i].address.clone(), tools: tools.clone() }) { a.items[i].busy = true }
+}
+
+priv fn Album.fetch_pixels(mut a: Album, i: u64, now: u64, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let x = a.items[i]
+    if x.busy || !(x.stage is .Ready) || x.aim.w == 0 || (!x.stale && x.got == x.aim) { return }
+    if !x.stale && !x.image.is_none() && now < x.since + REST { a.next = std.num.min(a.next, x.since + REST); return }
+    if !l.has_room(false) { return }
+    let Size { w, h } = x.aim
+    let source: Source = match a.beside(i) {
+        .Some(f) => .File(f.clone())
+        // Its bytes were given back: the user has wanted it once.
+        .None => if a.items[i].bytes.is_empty() { a.items[i].stage = .New; return } else { .Kept { address: a.items[i].address.clone(), bytes: std.mem.take(mut a.items[i].bytes) } }
+    }
+    if l.ask(.Paint { doc: a.doc, source: move source, w, h }) { a.items[i].busy = true; a.items[i].stale = false }
+}
+
+/// Those that were near longest ago go first.
+priv fn Album.give_back(mut a: Album) {
+    let (pixels, hung, bytes) = (0u64, 0u64, 0u64)
+    for x in a.items { pixels += x.got.w * x.got.h * 4; bytes += x.bytes.len(); if !x.image.is_none() { hung += 1 } }
+    if pixels <= MOST_BYTES && hung <= MOST_HUNG && bytes <= MOST_BYTES { return }
+    let old: Vec<(u64, u64)> = []
+    for i in 0..a.items.len() { if a.items[i].used != a.turn && (!a.items[i].image.is_none() || !a.items[i].bytes.is_empty()) { old.push((a.items[i].used, i)) } }
+    old.sort()
+    for (_, i) in old {
+        if pixels > MOST_BYTES || hung > MOST_HUNG { if !a.items[i].image.is_none() { pixels -= a.items[i].got.w * a.items[i].got.h * 4; hung -= 1; a.drop(i) } }
+        if bytes > MOST_BYTES { bytes -= a.items[i].bytes.len(); a.items[i].bytes = [] }
+    }
+}
+
+priv fn Item.picture(x: Item) -> monacula.markdown.Picture {
+    match x.stage { .New => .Comes, .Ready => .Sized { w: x.w, h: x.h, image: x.image }, .Waits(s) => .Waits(s.clone()), .Fails(s) => .Fails(s.clone()) }
+}

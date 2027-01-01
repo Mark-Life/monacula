@@ -1,0 +1,117 @@
+/// A picture from the bytes of its file, no larger than its place on the page. By the pure decoder of Blood: hostile bytes give words, never a crash.
+namespace monacula.app.pictures
+
+/// Straight red, green, blue and alpha, row by row.
+pub struct Pixels { w: u64, h: u64, rgba: Vec<u8> }
+
+/// The size of the whole picture, and its pixels: none or one.
+struct Seen { w: u64, h: u64, pixels: Vec<Pixels> = [] }
+
+const PICTURE_BYTES: u64 = 33_554_432
+priv const PICTURE_PIXELS: u64 = 40_000_000
+/// No graphics card gives up at this.
+priv const SIDE: u64 = 4096
+
+priv fn caps() -> image.Caps { image.Caps { max_pixels: PICTURE_PIXELS } }
+
+priv fn why(e: image.Error) -> str {
+    match e {
+        .Malformed => "This picture is broken"
+        .Unsupported => "No picture that Monacula can show"
+        .PixelLimit { .. } => "This picture has more than ${PICTURE_PIXELS / 1_000_000} million pixels"
+    }
+}
+
+/// Its size, from the start of the file.
+fn measured(file: [u8]) -> Result<Seen, str> {
+    match try image.inspect(file, caps()) {
+        .Ok(x) => { let (w, h) = upright(x.w.to_u64(), x.h.to_u64(), turned_by(file)); if w == 0 || h == 0 { .Err(why(.Malformed)) } else { .Ok(Seen { w, h }) } }
+        .Err(e) => .Err(why(e))
+    }
+}
+
+/// Decoded for a place of `w` by `h` pixels. It is never made larger than it is.
+fn decoded(file: [u8], w: u64, h: u64) -> Result<Seen, str> { match try { painted(file, w, h)? } { .Ok(x) => .Ok(move x), .Err(e) => .Err(why(e)) } }
+
+priv fn painted(file: [u8], w: u64, h: u64) -> Seen fails { image.Error } {
+    let (head, turn) = (image.inspect(file, caps())?, turned_by(file))
+    let (all_w, all_h) = upright(head.w.to_u64(), head.h.to_u64(), turn)
+    if all_w == 0 || all_h == 0 { fail image.Error.Malformed }
+    let (to_w, to_h) = within(all_w, all_h, std.num.clamp(w, 1, SIDE), std.num.clamp(h, 1, SIDE))
+    let (lie_w, lie_h) = upright(to_w, to_h, turn)
+    let whole = if head.format == .Jpeg { image.jpeg_decode_with(file, caps(), image.JpegOptions { scale: eighths(head.w.to_u64(), head.h.to_u64(), lie_w, lie_h) })? } else { image.decode(file, caps())? }
+    let fitted = if whole.w.to_u64() == lie_w && whole.h.to_u64() == lie_h { move whole } else { image.resample(whole, lie_w.to_u32(), lie_h.to_u32(), .Lanczos)? }
+    Seen { w: all_w, h: all_h, pixels: [Pixels { w: to_w, h: to_h, rgba: turned(move fitted.pixels, lie_w, lie_h, turn) }] }
+}
+
+/// The largest size with the same form that is in `most_w` by `most_h`, and not larger than it is.
+fn within(w: u64, h: u64, most_w: u64, most_h: u64) -> (u64, u64) {
+    if w <= most_w && h <= most_h { return (w, h) }
+    let by = std.num.min(most_w.to_f64() / w.to_f64(), most_h.to_f64() / h.to_f64())
+    (std.num.clamp(std.f64.round(w.to_f64() * by).to_u64(), 1, most_w), std.num.clamp(std.f64.round(h.to_f64() * by).to_u64(), 1, most_h))
+}
+
+/// A JPEG can be read at an eighth, a quarter or half of its size, which is much faster.
+priv fn eighths(w: u64, h: u64, to_w: u64, to_h: u64) -> u32 {
+    for n in [1u32, 2, 4] { if w * n.to_u64() / 8 >= to_w && h * n.to_u64() / 8 >= to_h { return n } }
+    8
+}
+
+/// Cameras lay a picture on its side and write down how to turn it: 1 to 8, as EXIF has it. 5 to 8 swap width and height.
+priv fn upright(w: u64, h: u64, turn: u8) -> (u64, u64) { if turn >= 5 { (h, w) } else { (w, h) } }
+
+/// The number that a JPEG has for that, or 1.
+fn turned_by(b: [u8]) -> u8 {
+    if b.len < 4 || b[0] != 0xFFu8 || b[1] != 0xD8u8 { return 1 }
+    let i: u64 = 2
+    while i + 4 <= b.len && b[i] == 0xFFu8 && b[i + 1] != 0xDAu8 {
+        let size = b[i + 2].to_u64() * 256 + b[i + 3].to_u64()
+        let end = i + 2 + size
+        if size < 2 || end > b.len { return 1 }
+        if b[i + 1] == 0xE1u8 && size >= 16 && b[i + 4..i + 10] == b"Exif\0\0" { return turn_in(b[i + 10..end]) }
+        i = end
+    }
+    1
+}
+
+priv fn turn_in(b: [u8]) -> u8 {
+    let small = b[0] == 'I'
+    let first = number(b, 4, 4, small)
+    if first + 2 > b.len { return 1 }
+    for k in 0..number(b, first, 2, small) {
+        let at = first + 2 + 12 * k
+        if at + 12 > b.len { return 1 }
+        if number(b, at, 2, small) == 0x0112 { let n = number(b, at + 8, 2, small); return if n >= 1 && n <= 8 { n.to_u8() } else { 1 } }
+    }
+    1
+}
+
+/// `n` bytes at `at`, which are there. `small`: the low one first.
+priv fn number(b: [u8], at: u64, n: u64, small: bool) -> u64 {
+    let x: u64 = 0
+    for k in 0..n { x = x * 256 + b[at + if small { n - 1 - k } else { k }].to_u64() }
+    x
+}
+
+/// `w` and `h` are those before it is turned.
+priv fn turned(move rgba: Vec<u8>, w: u64, h: u64, turn: u8) -> Vec<u8> {
+    if turn <= 1 { return rgba }
+    let (to_w, to_h) = upright(w, h, turn)
+    let out: Vec<u8> = Vec.with_capacity(rgba.len())
+    for y in 0..to_h {
+        for x in 0..to_w {
+            let (from_x, from_y) = match turn {
+                2 => (w - 1 - x, y)
+                3 => (w - 1 - x, h - 1 - y)
+                4 => (x, h - 1 - y)
+                5 => (y, x)
+                6 => (y, h - 1 - x)
+                7 => (w - 1 - y, h - 1 - x)
+                _ => (w - 1 - y, x)
+            }
+            let at = 4 * (from_y * w + from_x)
+            out.push_bytes(rgba.view_of()[at..at + 4])
+        }
+    }
+    out
+}

@@ -2,7 +2,7 @@
 namespace monacula.app
 
 
-fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC } {
+fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC, std.sys.Process } {
     // On a Mac the system names files after the start, and the app stays when its last window closes.
     let asked = Files.start() == 1
     if !asked && s.waiting { s.come_back(mut x); if s.docs.is_empty() { let _ = s.put(Doc.blank()) } }
@@ -13,6 +13,7 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     // The first turn only makes the window. It must not wait for a key.
     r.wake_now()
     // On Linux a clipboard goes with its window: whose it is, and the text.
+    let gallery = Gallery.new(std.sys.Env.var("SystemRoot") ?? "")
     let copied: Option<(u64, str)> = .None
     let code = loop {
         if copied is .Some((id, text)) && s.win(id) is .None { copied = if leave_clipboard(r, id, s.front, text) { .Some((s.front, text.clone())) } else { .None } }
@@ -57,14 +58,27 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
         if !asked || desk.menu { desk.dress(s, r) }
         if desk.menu { desk.tell(s, if r.is_open(s.front) { r.window_handle(s.front) } else { 0 }) }
         let _ = r.with_window(s.front) { mut sh => s.tell(mut sh) }
-        pace.due = s.due(x, std.perf.now_ns())
+        let changed = s.hang(mut gallery, std.perf.now_ns()) { id, deed => hang(mut r, id, deed) }
+        if !changed.is_empty() { s.lay_pages(); for id in changed { r.invalidate(id) } }
+        let end = std.perf.now_ns()
+        pace.due = std.num.min(s.due(x, end), gallery.due(end))
     }
     s.say_goodbye()
     r.close()
     let failed = s.left_open()
     s.shut(move x)
+    gallery.close()
     if code == 0 && failed { 1 } else { code }
 }
+
+/// Pixels into the window, or an image out of it. None: the window is not there.
+priv fn hang(mut r: ui.app.Runner<u64, Msg>, id: u64, x: Deed) -> ui.ImageId needs { ui.WindowHost } {
+    let out = ui.ImageId.none()
+    if r.is_open(id) { let _ = r.with_window(id) { mut sh => out = put(x, mut sh) } }
+    out
+}
+
+fn put(x: Deed, mut sh: ui.Window) -> ui.ImageId needs { ui.WindowHost } { match x { .Hang(p) => sh.upload_image(p.rgba, p.w, p.h), .Drop(image) => { sh.release_image(image); ui.ImageId.none() } } }
 
 /// Before that window goes, another one of ours takes the text. Not if somebody has copied something else since. True when it did.
 priv fn leave_clipboard(r: ui.app.Runner<u64, Msg>, from: u64, to: u64, text: str) -> bool needs { ui.WindowHost } {

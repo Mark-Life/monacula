@@ -1,0 +1,85 @@
+/// The pictures of all pages: threads fetch them, the windows get their pixels.
+namespace monacula.app
+
+/// Must be ended with `close`. `tools`: the folder of Windows, which has the program for the web.
+pub linear struct Gallery { loader: pictures.Loader, albums: Vec<pictures.Album>, tools: str, stirred: u64 }
+
+pub fn Gallery.new(tools: str) -> Gallery { Gallery { loader: pictures.Loader.new(), albums: [], tools: tools.clone(), stirred: 0 } }
+
+pub fn Gallery.close(move g: Gallery) { let Gallery { loader, .. } = move g; loader.close() }
+
+/// Nothing is on its way.
+fn Gallery.is_idle(g: Gallery) -> bool { g.loader.is_idle() }
+
+fn goal_of(address: str) -> pictures.Goal {
+    match way_of(address) {
+        .File(path) => .File(native(path))
+        .System(url) => if std.text.ascii_lower_str(url).starts_with("https://") { .Web(url) } else { .Never("Only https") }
+        _ => .Never("Monacula does not load this address")
+    }
+}
+
+pub enum Deed { Hang(pictures.Pixels), Drop(ui.ImageId) }
+
+/// Once a turn, with pages that are laid out. `window` does the work in the window with this number. Gives the windows with news: lay them out then, and draw them.
+fn State.hang(mut s: State, mut g: Gallery, now: u64, window: |u64, Deed| -> ui.ImageId) -> Vec<u64> needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let (albums, news, out) = (std.mem.take(mut g.albums), g.loader.answers(), Vec.new<u64>())
+    if !news.is_empty() { g.stirred = now }
+    for w in s.wins {
+        let .Some(i) = s.place(w.shown) else { continue }
+        if s.hangs_in(i, w) && !albums.any({ a => a.doc == s.docs[i].id }) { albums.push(pictures.Album.of(s.docs[i].id)) }
+    }
+    for a in mut albums {
+        let (to, host) = s.wall(a.doc)
+        if a.window != to || a.host != host { a.take_down(); rehang(mut a, window); a.window = to; a.host = host }
+    }
+    for x in move news { bring(mut albums, move x) }
+    albums.retain() { a => s.place(a.doc) is .Some(_) }
+    let was = g.loader.is_idle()
+    for a in mut albums {
+        let (.Some(i), .Some(w)) = (s.place(a.doc), s.win(a.window)) else { continue }
+        rehang(mut a, window)
+        let show = pictures.Show { folder: parent(s.docs[i].path) ?? "", scale: s.wins[w].scale, always: s.settings.web_images == "always", tools: g.tools.clone() }
+        let look = s.look_at(i)
+        if turn_album(mut s.docs[i], mut a, look, show, now, mut g.loader) { out.push(a.window) }
+        rehang(mut a, window)
+    }
+    g.albums = move albums
+    if was && !g.loader.is_idle() { g.stirred = now }
+    out
+}
+
+/// The window that shows this text as a page, and its handle.
+priv fn State.wall(s: State, doc: u64) -> (u64, u64) {
+    let .Some(i) = s.place(doc) else { return (0u64, 0u64) }
+    for w in s.wins { if w.shown == doc && s.hangs_in(i, w) { return (w.id, w.host) } }
+    (0u64, 0u64)
+}
+
+priv fn rehang(mut a: pictures.Album, window: |u64, Deed| -> ui.ImageId) {
+    for x in std.mem.take(mut a.falls) { let _ = window(a.window, .Drop(x)) }
+    let comes = std.mem.take(mut a.comes)
+    for x in move comes { let (i, p) = move x; let (w, h) = (p.w, p.h); let image = window(a.window, .Hang(move p)); a.hung(i, w, h, image) }
+    for x in std.mem.take(mut a.falls) { let _ = window(a.window, .Drop(x)) }
+}
+
+priv fn bring(mut all: Vec<pictures.Album>, move x: pictures.Answer) {
+    let .Some(k) = std.slice.find_index(all.view_of(), { a => a.doc == x.doc }) else { return }
+    all[k].hear(move x)
+}
+
+/// Is this text a page that can have pictures now?
+priv fn State.hangs_in(s: State, i: u64, w: Win) -> bool { let d = s.docs[i]; w.host != 0 && d.is_page() && d.measured_in == w.host && d.compare.is_empty() }
+
+priv fn turn_album(mut d: Doc, mut a: pictures.Album, look: monacula.view.Look, show: pictures.Show, now: u64, mut l: pictures.Loader) -> bool needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    d.page[0].show_pictures(true, show.scale)
+    a.turn(mut d.page[0], d.code, mut d.pane, look, show, now, mut l, { x => goal_of(x) })
+}
+
+/// The loop has to wake again after so many nanoseconds.
+fn Gallery.due(g: Gallery, now: u64) -> u64 {
+    let at = now + monacula.host.LONGEST
+    for a in g.albums { at = std.num.min(at, a.next) }
+    if !g.loader.is_idle() { at = std.num.min(at, now + if now < g.stirred + 500_000_000 { 5_000_000 } else { 100_000_000 }) }
+    std.num.max(at.saturating_sub(now), 1_000_000)
+}
