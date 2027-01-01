@@ -177,8 +177,7 @@ priv fn Item.near(mut x: Item, turn: u64, w: monacula.markdown.Want, show: Show,
     // While its address is typed, each letter would be another one.
     if show.always && !w.edited && x.goal is .Web(_) && x.stage == .Waits(CLICK) { x.stage = .New; x.told = false }
     if x.stage is .Ready && w.w > 0.0 {
-        let (w, h) = within(x.w, x.h, pixels(w.w, show.scale), pixels(w.h, show.scale))
-        let aim = Size { w, h }
+        let aim = Size { w: std.num.min(x.w, pixels(w.w, show.scale)), h: std.num.min(x.h, pixels(w.h, show.scale)) }
         if x.aim != aim { x.aim = aim; x.since = now }
     }
 }
@@ -211,10 +210,10 @@ priv fn Album.fetch(mut a: Album, near: Vec<u64>, show: Show, now: u64, mut l: L
     let rest: Vec<u64> = []
     for i in 0..a.items.len() {
         if !(a.items[i].stage is .New) || a.items[i].busy { continue }
-        if a.items[i].goal is .Web(_) { a.fetch_web(i, show.tools, mut l) } else if rest.len() < BATCH { rest.push(i) }
+        if a.items[i].goal is .Web(_) { a.fetch_web(i, show, mut l) } else if rest.len() < BATCH { rest.push(i) }
     }
     a.fetch_sizes(rest, mut l)
-    for i in near { a.fetch_pixels(i, now, mut l) }
+    for i in near { a.fetch_pixels(i, show, now, mut l) }
 }
 
 priv fn Album.fetch_sizes(mut a: Album, some: Vec<u64>, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
@@ -229,12 +228,16 @@ priv fn Album.fetch_sizes(mut a: Album, some: Vec<u64>, mut l: Loader) needs { s
     for i in asked { a.items[i].busy = true; a.items[i].stale = false }
 }
 
-priv fn Album.fetch_web(mut a: Album, i: u64, tools: str, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+/// The setting can be another one than when the picture came first.
+priv fn Item.may_ask(x: Item, show: Show) -> bool { x.free || show.always }
+
+priv fn Album.fetch_web(mut a: Album, i: u64, show: Show, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let url = match a.items[i].goal { .Web(url) => url.clone(), _ => return }
-    if l.has_room(true) && l.ask(.Web { doc: a.doc, url: move url, address: a.items[i].address.clone(), tools: tools.clone() }) { a.items[i].busy = true }
+    if !a.items[i].may_ask(show) { a.items[i].stage = .Waits(CLICK); a.items[i].told = false; a.drop(i); return }
+    if l.has_room(true) && l.ask(.Web { doc: a.doc, url: move url, address: a.items[i].address.clone(), tools: show.tools.clone() }) { a.items[i].busy = true }
 }
 
-priv fn Album.fetch_pixels(mut a: Album, i: u64, now: u64, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn Album.fetch_pixels(mut a: Album, i: u64, show: Show, now: u64, mut l: Loader) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let x = a.items[i]
     if x.busy || !(x.stage is .Ready) || x.aim.w == 0 || (!x.stale && x.got == x.aim) { return }
     if !x.stale && !x.image.is_none() && now < x.since + REST { a.next = std.num.min(a.next, x.since + REST); return }
@@ -242,8 +245,8 @@ priv fn Album.fetch_pixels(mut a: Album, i: u64, now: u64, mut l: Loader) needs 
     let Size { w, h } = x.aim
     let source: Source = match a.beside(i) {
         .Some(f) => .File(f.clone())
-        // Its bytes were given back: the user has wanted it once.
-        .None => if a.items[i].bytes.is_empty() { a.items[i].stage = .New; return } else { .Kept { address: a.items[i].address.clone(), bytes: std.mem.take(mut a.items[i].bytes) } }
+        // Its bytes were given back. Pixels for another place are better than a box.
+        .None => if a.items[i].bytes.is_empty() { if x.may_ask(show) || x.image.is_none() { a.items[i].stage = .New }; return } else { .Kept { address: a.items[i].address.clone(), bytes: std.mem.take(mut a.items[i].bytes) } }
     }
     if l.ask(.Paint { doc: a.doc, source: move source, w, h }) { a.items[i].busy = true; a.items[i].stale = false }
 }

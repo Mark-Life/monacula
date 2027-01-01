@@ -18,11 +18,14 @@ priv fn file_behind(k: u64) -> u64 { if k == 5 { 4 } else { k } }
 priv fn Tour.write(mut t: Tour, k: u64, mut r: std.rand.Rng) needs { std.sys.Fs } {
     let path = "${t.dir}/${if k == 4 { "4.ppm" } else if k == 3 { "n/3.ppm" } else { "n/${ADDRESSES[k]}" }}"
     t.count = if t.count == 250 { 1 } else { t.count + 1 }
-    let x = match r.below(5) { 0 => Truth {}, 1 => Truth { there: true, broken: true }, _ => Truth { there: true, w: 1 + r.below(40), h: 1 + r.below(40), n: t.count } }
+    let x = match r.below(5) { 0 => Truth {}, 1 => Truth { there: true, broken: true }, _ => { let (w, h) = random_size(mut r); Truth { there: true, w, h, n: t.count } } }
     t.log.push("file $k: ${x.there} ${x.broken} ${x.w} x ${x.h}")
     if x.there { put_bytes(path, if x.broken { b"P6\n9 9\n255\nhalf".to_vec() } else { plain_picture(x.w, x.h, x.n) }) } else { let _ = try std.sys.Fs.remove(path) }
     t.files[k] = x
 }
+
+/// Some are larger than their place on the page.
+priv fn random_size(mut r: std.rand.Rng) -> (u64, u64) { match r.below(6) { 0 => (1 + r.below(2400), 1 + r.below(400)), 1 => (1 + r.below(400), 1 + r.below(2400)), 2 => (600 + r.below(700), 600 + r.below(300)), _ => (1 + r.below(40), 1 + r.below(40)) } }
 
 priv fn random_page(mut r: std.rand.Rng) -> str {
     let out = ""
@@ -46,7 +49,7 @@ priv fn Tour.step(mut t: Tour, mut g: Gallery, mut r: std.rand.Rng) needs { mona
         7 => { let at = r.below(t.s.docs[i].code.text().len() + 1); t.log.push("caret $at"); go(mut t.s.docs[i], at, at) }
         8 => { let words = match r.below(4) { 0 => "x", 1 => "\n\n![](${ADDRESSES[r.below(8)]})\n\n", 2 => "ppm)", _ => "" }; t.log.push("type $words"); if words.is_empty() { does(mut t.s, .At(id, .Do { act: .DeleteLeft, extend: false })) } else { kind(mut t.s, id, words) } }
         9 => { t.log.push("undo"); does(mut t.s, .At(id, .Do { act: .Undo, extend: false })) }
-        10 => { let scale = [1.0f32, 1.5, 2.0][r.below(3)]; let wide = 400.0 + r.below(700).to_f32(); t.log.push("size $wide $scale"); does(mut t.s, .Size(id, ui.WindowInfo { w: wide, h: 300.0 + r.below(600).to_f32(), scale, focused: true })) }
+        10 => { let scale = [1.0f32, 1.25, 1.5, 1.75, 2.0][r.below(5)]; let wide = 400.0 + r.below(700).to_f32(); t.log.push("size $wide $scale"); does(mut t.s, .Size(id, ui.WindowInfo { w: wide, h: 300.0 + r.below(600).to_f32(), scale, focused: true })) }
         11 => { t.log.push("$id: turn"); does(mut t.s, .Act(id, .Page)) }
         12 => if t.s.docs.len() < 4 { t.log.push("new"); add_page(mut t.s, "${t.dir}/n/${["b", "c", "d"][r.below(3)]}.md", random_page(mut r)) }
         13 => { let a: Do = [Do.NextTab, .LastTab, .MoveOut][r.below(3)]; t.log.push("$id: $a"); does(mut t.s, .Act(id, a)) }
@@ -92,8 +95,7 @@ priv fn Tour.right(t: Tour, doc: u64, folder: str, k: u64) -> str {
 priv fn Tour.rest(mut t: Tour, mut g: Gallery) needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     for _ in 0..3u64 {
         t.now += 10_000_000_000
-        let still: u64 = 0
-        for _ in 0..20_000u64 { if !t.turn(mut g) && g.is_idle() { still += 1; if still > 2 { break } } else { still = 0; std.sys.Clock.sleep(std.time.nanos(100_000)) } }
+        if !rests({ => !t.turn(mut g) && g.is_idle() }) { t.blame("the pictures never come to rest") }
     }
     for a in g.albums {
         let (.Some(i), .Some(w)) = (t.s.place(a.doc), t.s.win(a.window)) else { continue }
@@ -105,7 +107,7 @@ priv fn Tour.rest(mut t: Tour, mut g: Gallery) needs { monacula.markdown.Letters
             let have = match y.stage { .New => "new", .Waits(w) => if w.ends_with(pictures.AGAIN) { "again" } else { "waits" }, .Fails(_) => "fails", .Ready => { let first: u8 = 0; for z in t.h.all { if z.window == a.window && slot_id(z.slot) == y.image { first = z.first[0] } }; "${y.w} ${y.h} $first" } }
             let want = t.right(a.doc, a.folder, k)
             if have != want { t.blame("${a.doc}: ${x.address} is $have, not $want") }
-            if y.stage is .Ready && (y.got != y.aim || (x.w * t.s.wins[w].scale - y.got.w.to_f32()).abs() > 1.5 && y.got.w != y.w) { t.blame("${x.address} is not sharp") }
+            if y.stage is .Ready && (y.got != y.aim || (x.w * t.s.wins[w].scale - y.got.w.to_f32()).abs() >= 1.0 && y.got.w != y.w || (x.h * t.s.wins[w].scale - y.got.h.to_f32()).abs() >= 1.0 && y.got.h != y.h) { t.blame("${x.address} of ${y.w} x ${y.h} is ${y.got.w} x ${y.got.h} for a place of ${x.w} x ${x.h} at ${t.s.wins[w].scale}") }
         }
     }
 }

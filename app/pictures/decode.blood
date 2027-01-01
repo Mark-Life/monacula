@@ -8,7 +8,8 @@ pub struct Pixels { w: u64, h: u64, rgba: Vec<u8> }
 struct Seen { w: u64, h: u64, pixels: Vec<Pixels> = [] }
 
 const PICTURE_BYTES: u64 = 33_554_432
-priv const PICTURE_PIXELS: u64 = 40_000_000
+/// More than this `image` does not make smaller.
+priv const PICTURE_PIXELS: u64 = image.DEFAULT_MAX_PIXELS
 /// No graphics card gives up at this.
 priv const SIDE: u64 = 4096
 
@@ -30,25 +31,18 @@ fn measured(file: [u8]) -> Result<Seen, str> {
     }
 }
 
-/// Decoded for a place of `w` by `h` pixels. It is never made larger than it is.
+/// Decoded for a place of `w` by `h` pixels: exactly so many, else it is not sharp and is asked for again. It is never made larger than it is.
 fn decoded(file: [u8], w: u64, h: u64) -> Result<Seen, str> { match try { painted(file, w, h)? } { .Ok(x) => .Ok(move x), .Err(e) => .Err(why(e)) } }
 
 priv fn painted(file: [u8], w: u64, h: u64) -> Seen fails { image.Error } {
     let (head, turn) = (image.inspect(file, caps())?, turned_by(file))
     let (all_w, all_h) = upright(head.w.to_u64(), head.h.to_u64(), turn)
     if all_w == 0 || all_h == 0 { fail image.Error.Malformed }
-    let (to_w, to_h) = within(all_w, all_h, std.num.clamp(w, 1, SIDE), std.num.clamp(h, 1, SIDE))
+    let (to_w, to_h) = (std.num.clamp(w, 1, std.num.min(all_w, SIDE)), std.num.clamp(h, 1, std.num.min(all_h, SIDE)))
     let (lie_w, lie_h) = upright(to_w, to_h, turn)
     let whole = if head.format == .Jpeg { image.jpeg_decode_with(file, caps(), image.JpegOptions { scale: eighths(head.w.to_u64(), head.h.to_u64(), lie_w, lie_h) })? } else { image.decode(file, caps())? }
     let fitted = if whole.w.to_u64() == lie_w && whole.h.to_u64() == lie_h { move whole } else { image.resample(whole, lie_w.to_u32(), lie_h.to_u32(), .Lanczos)? }
     Seen { w: all_w, h: all_h, pixels: [Pixels { w: to_w, h: to_h, rgba: turned(move fitted.pixels, lie_w, lie_h, turn) }] }
-}
-
-/// The largest size with the same form that is in `most_w` by `most_h`, and not larger than it is.
-fn within(w: u64, h: u64, most_w: u64, most_h: u64) -> (u64, u64) {
-    if w <= most_w && h <= most_h { return (w, h) }
-    let by = std.num.min(most_w.to_f64() / w.to_f64(), most_h.to_f64() / h.to_f64())
-    (std.num.clamp(std.f64.round(w.to_f64() * by).to_u64(), 1, most_w), std.num.clamp(std.f64.round(h.to_f64() * by).to_u64(), 1, most_h))
 }
 
 /// A JPEG can be read at an eighth, a quarter or half of its size, which is much faster.

@@ -91,7 +91,7 @@ An image on a line of its own is a picture: PNG, JPEG, GIF, WebP, BMP, TIFF, QOI
 
 `"web_images": "always"` loads those of the web without a click. The server then sees that somebody reads this text, and from where.
 
-A picture can have 32 MB (from the web 16 MB) and 40 million pixels. A broken one is a box with words. Pictures far from the screen give their memory back.
+A picture can have 32 MB (from the web 16 MB) and 32 million pixels. A broken one is a box with words. Pictures far from the screen give their memory back.
 
 More: [docs/markdown.md](../docs/markdown.md).
 

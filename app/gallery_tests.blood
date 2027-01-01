@@ -4,7 +4,8 @@ namespace monacula.app
 /// Stands for the pixels in the windows: the window, its slot, and what hangs there.
 struct Hung { window: u64, slot: u32, w: u64, h: u64, first: Vec<u8> }
 
-struct Hall { all: Vec<Hung> = [], wrong: str = "", most: u64 = 0 }
+/// `count`: all that were ever hung.
+struct Hall { all: Vec<Hung> = [], wrong: str = "", most: u64 = 0, count: u64 = 0 }
 
 priv fn slot_id(n: u32) -> ui.ImageId { match ui.ExternalSlot.new(n) { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() } }
 
@@ -21,6 +22,7 @@ fn Hall.work(mut h: Hall, window: u64, x: Deed) -> ui.ImageId {
             while h.all.any({ y => y.slot == slot }) { slot += 1 }
             if slot > 64 || p.rgba.len() != 4 * p.w * p.h { h.wrong = "too many pictures, or no whole one" }
             h.all.push(Hung { window, slot, w: p.w, h: p.h, first: p.rgba.view_of()[0..4].to_vec() })
+            h.count += 1
             h.most = std.num.max(h.most, h.bytes())
             slot_id(slot)
         }
@@ -50,9 +52,17 @@ fn hang_once(mut s: State, mut g: Gallery, mut h: Hall, now: u64) -> bool needs 
 fn hang_all(mut s: State, mut g: Gallery, mut h: Hall, mut now: u64) needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     for _ in 0..3u64 {
         now += 10_000_000_000
-        let still: u64 = 0
-        for _ in 0..20_000u64 { if !hang_once(mut s, mut g, mut h, now) && g.is_idle() { still += 1; if still > 2 { break } } else { still = 0; std.sys.Clock.sleep(std.time.nanos(200_000)) } }
+        if !rests({ => !hang_once(mut s, mut g, mut h, now) && g.is_idle() }) { h.wrong = "the pictures never come to rest" }
     }
+}
+
+/// Is there no news three times in a row, in about 20 seconds?
+fn rests(quiet: || -> bool) -> bool needs { std.sys.Clock } {
+    let still: u64 = 0
+    for _ in 0..100_000u64 {
+        if quiet() { still += 1; if still > 2 { return true } } else { still = 0; std.sys.Clock.sleep(std.time.nanos(200_000)) }
+    }
+    false
 }
 
 /// A page in this folder.
@@ -204,7 +214,48 @@ test "pictures are as sharp as the window, and made anew only when it is at rest
         for _ in 0..50u64 { now += 1_000_000; let _ = hang_once(mut s, mut g, mut h, now); assert h.all[0].w == (wide * 2.0).to_u64() }
         assert g.due(now) <= pictures.REST
         hang_all(mut s, mut g, mut h, mut now)
-        assert h.all.len() == 1 && h.all[0].w == wide.to_u64()
+        assert h.all.len() == 1 && h.all[0].w == wide.to_u64() && h.count == 2 && h.wrong.is_empty()
+        g.close()
+    }
+}
+
+test "a picture is made once for each scale of the window, whatever its size" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let sizes = [(1920u64, 1080u64), (1600, 900), (1280, 720), (2000, 301)]
+        for (w, h) in sizes { put_bytes(t.join("$w.ppm")?, plain_picture(w, h, 9)) }
+        let s = page_in(std.sys.Fs.resolve(t.path())?, "![](1920.ppm)\n\n![](1600.ppm)\n\n![](1280.ppm)\n\n![](2000.ppm)\n\nend")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        let most: u64 = 0
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            s.wins[0].scale = scale
+            hang_all(mut s, mut g, mut h, mut now)
+            most += sizes.len
+            assert h.wrong.is_empty() && h.all.len() == sizes.len && h.count <= most
+        }
+        g.close()
+    }
+}
+
+test "a picture of the web that the setting has loaded is not asked for again without it" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let url = "https://127.0.0.1:1/x.png"
+        let s = page_in("/nowhere", "![a]($url)\n\nend")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        for (always, clicked) in [(false, false), (true, false), (false, true)] {
+            s.settings.web_images = if always { "always" } else { "click" }
+            hang_all(mut s, mut g, mut h, mut now)
+            // It came once, and its bytes were given back.
+            let .Some(i) = g.albums[0].find(url) else { assert false; return }
+            g.albums[0].items[i].stage = .Ready
+            g.albums[0].items[i].w = 30
+            g.albums[0].items[i].h = 20
+            g.albums[0].items[i].told = false
+            g.albums[0].items[i].free = clicked
+            hang_all(mut s, mut g, mut h, mut now)
+            assert told_of(g, url).ends_with(if always || clicked { pictures.AGAIN } else { "waits: ${pictures.CLICK}" })
+        }
         g.close()
     }
 }
@@ -228,4 +279,21 @@ test "what curl is told: no settings of the user, only https, and the address la
     let w = pictures.words_for_curl("https://a.b/c[1].png")
     assert w[0] == "-q" && w[w.len() - 2] == "--" && w[w.len() - 1] == "https://a.b/c[1].png"
     assert w.contains("=https") && !w.any({ x => x.contains("http:") })
+}
+
+test "an address that climbs out of the folder asks no disk before a click" {
+    provide { std.sys.Host } {
+        // Blood makes no links on Windows.
+        if std.os.windows() { return }
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.make_dir_all("$dir/n")?
+        std.sys.Fs.symlink("$dir/n", "$dir/short")?
+        put_bytes("$dir/n/a.ppm", plain_picture(3, 3, 9))
+        // Only the disk knows that the second is in the folder after all.
+        for (path, free, good) in [("a.ppm", false, true), ("../n/a.ppm", false, false), ("../n/a.ppm", true, true), ("../short/a.ppm", false, true)] {
+            assert (pictures.place(pictures.Beside { address: "", folder: "$dir/short", path: path.clone(), free }) is .Ok(_)) == good
+        }
+    }
 }
