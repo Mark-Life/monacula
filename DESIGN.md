@@ -356,7 +356,9 @@ A trap ends the whole app, so nothing that comes from outside may cause one. "An
 3. At 48 MB it stops. That line is the edge: all above it keeps its colors, all from it on is plain. The edge moves with edits above it, and the 16 MB that are free are for these.
 4. An eighth of the text is taken out: the whole text is tried again.
 
-Size and order of the steps do not move the edge. Only with 48 to 64 MB can they decide whether there is one. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep.
+An edit above the place that step 3 has reached: when the 48 MB are full, the old states below the line in work go, and the search goes on from that line.
+
+Size and order of the steps do not move the edge, and neither does typing during step 3. An edit after it moves the edge only by the lines that come or go above it. Only with 48 to 64 MB can they decide whether there is one. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep.
 
 **How likely.** No real file came near. 10,523 files over 100 KB from working folders and packages of npm, 4.4 GB and 81 million lines, minified and generated ones too: the states of the worst one, 146,000 lines made by a compiler, take 0.8 MB, a bundle of 39 MB 0.7 MB. 99 of 100 need under 80 KB. Dropping states at 64 MB may take longer than a frame: not measured.
 

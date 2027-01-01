@@ -280,6 +280,24 @@ fn save_and_undo(mut s: State, mut x: Store, words: str) needs { std.sys.Threads
     does(mut s, .At(FIRST, .Do { act: .Undo, extend: false }))
 }
 
+test "a save that fails leaves the file as it was: with the change taken back nothing is unsaved" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let a = t.join("a.txt")?
+        put_file(a, "one")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        does(mut s, .Act(FIRST, .Encoding))
+        does(mut s, .Pick(FIRST, .Write(.Latin1)))
+        does(mut s, .Act(FIRST, .Save))
+        assert until(mut s, mut x, { s => !s.docs[0].changed })
+        save_and_undo(mut s, mut x, "漢")
+        assert until(mut s, mut x, { s => s.docs[0].saving is .None }) && said(s.docs[0]).contains("漢")
+        assert file_of(a) == "one" && text_of(s.docs[0]) == "one" && !s.docs[0].changed
+        assert quit(mut s, move x)
+    }
+}
+
 test "an undo while a save is on its way is unsaved: a close asks, and another save gives the file the text of now" {
     provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } { provide { Slow } {
         let t = std.r#test.TempDir.with_prefix("app")?
@@ -306,7 +324,7 @@ test "an undo while a save is on its way is unsaved: a close asks, and another s
         lose_file(wait)
         assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(a) == "one"
 
-        // The save fails, so the file has the text from before: nothing is unsaved.
+        // The file is another one by now: nothing is written, and it is loaded.
         put_file(a, "theirs")
         save_and_undo(mut s, mut x, "four ")
         assert until(mut s, mut x, { s => s.docs[0].saving is .None && !s.docs[0].changed && text_of(s.docs[0]) == "theirs" }) && file_of(a) == "theirs"

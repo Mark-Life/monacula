@@ -1,0 +1,75 @@
+/// Parts of changes that go over, against lists of lines: the last line of a text alone has no break.
+namespace monacula.diff.swaps
+
+const WORDS: [str; 5] = ["", "", "a", "b", "c"]
+const ENDS: [str; 3] = ["", "", "\r"]
+
+/// Few kinds of lines, empty ones too, some with the CR of their break or one of their own.
+priv fn some(mut seed: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..1 + monacula.diff.tests.next(mut seed, 7) {
+        let line = WORDS[monacula.diff.tests.next(mut seed, 5)].clone()
+        line.push(ENDS[monacula.diff.tests.next(mut seed, 3)])
+        out.push(move line)
+    }
+    out
+}
+
+priv fn edited(a: Vec<str>, mut seed: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a {
+        if monacula.diff.tests.next(mut seed, 3) > 0 { out.push(x.clone()) }
+        if monacula.diff.tests.next(mut seed, 4) == 0 { for y in some(mut seed) { out.push(y.clone()) } }
+    }
+    if out.is_empty() { out.push("") }
+    out
+}
+
+priv fn text(lines: Vec<str>) -> monacula.text.Text { monacula.text.Text.of(std.bytes.of_str(std.text.join(lines, "\n"))) }
+
+priv fn lines_of(t: monacula.text.Text) -> Vec<str> {
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    std.text.from_utf8_lossy(b).split("\n")
+}
+
+priv fn bare(s: str) -> str { if s.ends_with("\r") { s[0..s.len() - 1].clone() } else { s.clone() } }
+
+/// A line that gets a break may get one with CR. One that is the last now has lost its CR; that may stay when the other text ends with one.
+priv fn is_right(got: Vec<str>, want: Vec<(str, bool)>, keeps: bool) -> bool {
+    if want.is_empty() { return got.len() == 1 && got[0].is_empty() }
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        let (line, was_last) = (want[i].0.clone(), want[i].1)
+        let is_last = i + 1 == got.len()
+        let ok = if is_last == was_last { got[i] == line } else if is_last { got[i] == bare(line) || (keeps && got[i] == line) } else { got[i] == line || got[i] == "$line\r" }
+        if !ok { return false }
+    }
+    true
+}
+
+test "any part of the changes goes over with the bytes of its lines, and all others stay" {
+    for k in 0..6000u64 {
+        let seed = k * 7919 + 5
+        let a = some(mut seed)
+        let b = edited(a, mut seed)
+        let (old, new) = (text(a), text(b))
+        let d = monacula.diff.Diff.of(old, new, monacula.diff.Options { layout: if k % 2 == 0 { .One } else { .Two } })
+        let from = monacula.diff.tests.next(mut seed, d.rows())
+        let list = d.changes_in(monacula.text.Range { from, to: from + 1 + monacula.diff.tests.next(mut seed, d.rows() - from) })
+        let accept = monacula.diff.tests.next(mut seed, 2) == 0
+        let (source, target) = if accept { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+        let want: Vec<(str, bool)> = []
+        let at: u64 = 0
+        for x in list {
+            let (go, goes, come, comes) = if accept { (x.old, x.old_len, x.new, x.new_len) } else { (x.new, x.new_len, x.old, x.old_len) }
+            for i in at..go { want.push((target[i].clone(), i + 1 == target.len())) }
+            for i in come..come + comes { want.push((source[i].clone(), i + 1 == source.len())) }
+            at = go + goes
+        }
+        for i in at..target.len() { want.push((target[i].clone(), i + 1 == target.len())) }
+        let (cuts, bytes) = monacula.diff.swap_lines(old, new, list, accept)
+        let _ = if accept { old.edit_all(cuts, bytes) } else { new.edit_all(cuts, bytes) }
+        assert is_right(lines_of(if accept { old } else { new }), want, source[source.len() - 1].ends_with("\r"))
+    }
+}
