@@ -178,11 +178,13 @@ fn State.update_fails(mut s: State, why: str) {
 }
 
 /// All texts are in drafts, and the windows are still there. Does the new version have its place? If not, the app goes on.
-fn State.swaps(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Slots } {
+fn State.swaps(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Rights, Slots } {
     if s.update.stage != .Going { return false }
     let .Some((r, _)) = s.update.found else { return false }
     let .Some(me) = s.update.app else { return false }
-    let wrong = match me.home { .Some(h) => h.take_place(me.me.version, r.version), .None => "" }
+    // Since the fetch hours may have gone, and a file of the user may lie in the folder now.
+    let wrong = why_not(me.home, std.os.target_os())
+    if wrong.is_empty() && me.home is .Some(h) { wrong = h.take_place(me.me.version, r.version) }
     if wrong.is_empty() { return true }
     s.quitting = .None
     s.done = false
@@ -191,7 +193,7 @@ fn State.swaps(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.
 }
 
 /// Once a turn, behind the first picture: tells the version of before that this one runs, as soon as all drafts are here too, or some seconds later.
-fn State.stands(mut s: State, now: u64) needs { std.sys.Fs, Slots } {
+fn State.stands(mut s: State, now: u64) needs { std.sys.Fs, Rights, Slots } {
     let .Some(me) = s.update.app else { return }
     if s.update.since == 0 { s.update.since = now; s.update.due = now + LOOK_AFTER }
     if s.update.told || !(s.past.whole || now > s.update.since + LATEST) { return }
@@ -199,9 +201,9 @@ fn State.stands(mut s: State, now: u64) needs { std.sys.Fs, Slots } {
     if me.home is .Some(h) { h.runs_well(me.me.version) }
 }
 
-/// Behind the last window. For a new version the watcher goes on now. An end that the user has wanted, before the first picture, is no fault of this one.
-fn State.hands_on(s: State) needs { std.sys.Fs, std.sys.Process, Slots } {
+/// Behind the last window. For a new version the watcher goes on now. `wanted`: the user has ended it. Before the first picture that is no fault of this one, but an end for any other reason is.
+fn State.hands_on(s: State, wanted: bool) needs { std.sys.Fs, std.sys.Process, Rights, Slots } {
     let .Some(me) = s.update.app else { return }
     let .Some(h) = me.home else { return }
-    if s.update.stage == .Going { h.leave_to_watcher() } else if !s.update.told { h.runs_well(me.me.version) }
+    if s.update.stage == .Going { h.leave_to_watcher() } else if wanted && !s.update.told { h.runs_well(me.me.version) }
 }

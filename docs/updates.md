@@ -81,9 +81,11 @@ On macOS and Linux the new folder lies beside the app in a hidden one, and both 
 | The app or the computer stops before the swap | the old one starts, and deletes the rest |
 | It stops after the swap | the new one starts. If it has died before its first picture, the next start puts the old one back |
 | You open a file from the terminal while it changes | it opens in the new one, beside all your tabs |
-| The new one does not start | the old one is back within seconds, says so, and does not offer that version again |
+| The new one does not start, or cannot open its window | the old one is back within seconds, says so, and does not offer that version again |
+| The new one hangs | the same, after 20 or 60 seconds: see below |
+| The app lies in a folder where others may write, and somebody puts a false update beside it | it is ignored: the folder of an update has to be yours alone |
 
-"Hangs" means: not in its own code 20 s after its start, or without its first picture after 60 s.
+"Hangs" means: not in its own code 20 s after its start, or without its first picture after 60 s. It is ended then. Only on macOS one that hangs before its own code stays as a process, until you end it in Activity Monitor.
 
 **What this does not help against.** Blood's own guide calls its cryptography young and not reviewed by others, and that part checks our signature. HTTPS comes first, by the `curl` of your system. Whoever has the key of the owner can sign anything. And a server could keep the newest list from you: the app then does not know that it is old.
 
@@ -108,6 +110,6 @@ The signature above is ours, and only the app knows it. The systems do not:
 
 ## How it is tested
 
-`bash app/update.sh` builds 9.0.1 and 9.0.2 with a key for the test, serves them on this computer, and does it all with real windows on Linux, macOS and Windows: unsaved texts in two tabs, a second start in the middle, then a 9.0.3 that does not start. [app.yml](../.github/workflows/app.yml) runs it for each change of the app. The answers of strange servers, kills and the full table above: `app/{feed,errand,home,update}_tests.blood`.
+`bash app/update.sh` builds 9.0.1 and 9.0.2 with a key for the test, serves them on this computer, and does it all with real windows on Linux, macOS and Windows: unsaved texts in two tabs, a second start in the middle, then a 9.0.3 that does not start. On Linux also one that finds no screen, and one that hangs: `app/linux/trial.sh`. [app.yml](../.github/workflows/app.yml) runs it for each change of the app. The answers of strange servers, kills and the full table above: `app/{feed,errand,home,update}_tests.blood`.
 
 The code: `feed.blood` (the list), `errand.blood` (the way to the new one), `home.blood` (the swap), `trial.blood` (the way back), `update.blood` (what you see), `app/windows/setup.c`.

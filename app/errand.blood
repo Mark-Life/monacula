@@ -61,7 +61,7 @@ priv fn Errand.does(e: Errand, stop: std.sync.Shared<std.sync.Mutex<bool>>) -> N
         }
         .Fetch { release, parcel } => {
             let wrong = match e.home { .Some(h) => e.fetches(h, release, parcel, stop), .None => why_not(.None, std.os.target_os()) }
-            if !wrong.is_empty() && e.home is .Some(h) { let _ = try std.sys.Fs.remove_tree(h.room) }
+            if !wrong.is_empty() && e.home is .Some(h) && Rights.owns(h.room) { let _ = try std.sys.Fs.remove_tree(h.room) }
             .Fetched { release: release.clone(), wrong }
         }
     }
@@ -80,7 +80,8 @@ priv fn Errand.fetches(e: Errand, h: Home, r: Release, p: Parcel, stop: std.sync
     let here = why_not(.Some(h.clone()), h.os)
     if !here.is_empty() { return here }
     if h.trial() is .Some(_) { return "Another $NAME makes an update just now." }
-    if (try { std.sys.Fs.remove_tree(h.room)?; std.sys.Fs.make_dir_all(h.file("new"))? }) is .Err(x) { return trouble(x) }
+    if (std.sys.Fs.exists(h.room) catch { _ => false }) && !Rights.owns(h.room) { return "The folder ${h.room} is in the way, and not only yours. Delete it first." }
+    if (try { std.sys.Fs.remove_tree(h.room)?; std.sys.Fs.create_dir_mode(h.room, 0o700)?; std.sys.Fs.make_dir_all(h.file("new"))? }) is .Err(x) { return trouble(x) }
     let pack = h.file(if h.os == 0 { "new.tar.gz" } else { "new.zip" })
     let wrong = save(p, pack, e.road(), stop)
     if !wrong.is_empty() { return wrong }

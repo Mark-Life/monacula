@@ -38,6 +38,7 @@ case $file in
     *) $all/9.0.1/Monacula-Setup.exe //S; there="$LOCALAPPDATA/Programs/Monacula" name=current ;;
 esac
 if [ "$(uname)" = Linux ]; then
+    bash app/linux/trial.sh $all/9.0.1/$file $all/9.0.2/$file
     unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
     work=$PWD/$all/screen rules=; mkdir -p "$work"
     . tools/screen.sh

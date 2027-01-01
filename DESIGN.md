@@ -341,8 +341,10 @@ What the user sees, and what can go wrong: [docs/updates.md](docs/updates.md). W
 - **`curl` of the system fetches, `tar` or `ditto` unpacks.** Blood 0.0.28 has HTTPS of its own, and its guide says not to rely on it yet. The same guide says it of `std.crypto`, which checks our signature: a fault there alone is not enough for an attacker, who also has to break HTTPS. They run on a thread of their own, so no frame waits.
 - **The swap is one step of the disk:** two folders change names (`renameat2`, `renamex_np`), or a junction of Windows turns. There is no moment without a whole app.
 - **The old version watches the new one.** It starts it and waits for its word; only a program that still runs can bring itself back. If the watcher dies too, a file beside the app tells the next start.
-- **The word is the first picture, with all drafts read.** A start of the process alone would say nothing about the graphics card.
-- **Nothing of it costs the start:** the app reads only its own memory and looks for one file that is mostly not there. All else comes 3 s after the first picture.
+- **The word is the first picture, with all drafts read.** A start of the process alone would say nothing about the graphics card. One that ends without a picture has failed, unless the user has ended it.
+- **What lies beside the app is believed only if it is ours.** Else another user of a shared folder could put a program there that runs as you. So the folder of an update is made with mode 0700, and ignored with another owner or wider rights.
+- **A process is its number and the time it began.** After a power cut the number in the file can belong to any other program.
+- **Nothing of it costs the start:** the app reads only its own memory and looks for one folder that is mostly not there. All else comes 3 s after the first picture.
 
 ## What cannot stop the app
 
