@@ -342,24 +342,30 @@ Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the
 
 ## In a real window
 
-**Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 1 Jan 2027, on battery with Low Power Mode on, 108,251 lines:
+**Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 1 Jan 2027, on battery with Low Power Mode on, 108,251 lines, a window of 1440 x 840. "Before" is commit `445d3f8`. 4 runs of each build in turns, the lowest and the highest median:
 
 | Goal | The least that is possible | Now | Before |
 |---|---:|---:|---:|
-| From a single key to the screen, median, small window | 25.0 ms | **27.4 ms** | 29.2 ms |
-| The same in a large window | 25.0 ms | **27.8 ms** | 34.5 ms |
-| Keys 8 ms apart, large window | 24.7 ms | **29.4 ms** | 34.9 ms |
-| Steady scroll, large window | 32.8 ms | **32.8 ms** | 32.9 ms, one in ten 41.2 |
-| Refreshes without a new picture: keys, scroll and flings in the app | 0 | **0 of 682** | 1 of 682 |
-| The same, another theme at each refresh | 0 | **0 of 113** | 49 of 113 |
+| From a single key to the screen | 25.0 ms | **27.4 to 29.3 ms** | 34.2 to 35.6 ms |
+| Keys 8 ms apart | 24.7 ms | **30.3 ms, in 2 of the 4 runs 47** | 43.8 to 53.9 ms |
+| Steady scroll | 32.8 ms | **32.8 ms** | 49.5 to 66.2 ms |
+| Flings | 32.3 ms | **32.3 to 32.4 ms** | 49.0 ms |
+| Refreshes without a new picture: keys, scroll and flings | 0 | **1 of 1,363** | 7 of 1,364 |
+| The same, another theme at each refresh, the demo | 0 | **47 of 2,608** | 49 of 113 |
+
+**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; of the 16 parts of the 4 runs here 2, both with keys 8 ms apart. The goals are for the usual mode. [More](#limits).
 
 **Why 25 ms is the floor:** the screen takes a picture at a refresh, 60 times a second, and shows it at the next one. A key that comes between two refreshes waits 8.3 ms on average for the first and 16.7 ms more for the second. No program can be faster on this screen. Of the 2 to 4 ms above the floor our code takes 1.5, `ui` 0.4; the rest is the graphics card and a reserve. The way of each millisecond: [DESIGN.md](../DESIGN.md#in-a-real-window).
 
 Not in these numbers: the keyboard, the way of the key through the system, and the light of the screen. The program sends the keys to itself.
 
-"Now" and "before" are the app in windows of 800 x 500 and 1440 x 840, 40 single keys, 250 fast ones, 2 s each of steady scroll and flings. One run each, one after the other. The floor of scroll is higher, as its events come at a fixed place between two refreshes. The row with themes is the demo with three panes.
+One run is 40 single keys, 250 fast ones, 2 s each of steady scroll and flings. The floor of scroll is higher, as its events come at a fixed place between two refreshes. The row with themes is the demo with three panes, 13 runs of 2 to 4 s: in the median run 2 refreshes were empty, in the worst 16. "Before" is there one run of 2 s.
 
-Also measured, in the demo with three panes, 1440 x 820, median / slowest 1%, milliseconds:
+In a window of 800 x 500 a single key took 27.4 ms (before 29.2) and keys 8 ms apart 29.4 (35.2), one run each.
+
+Right after the start at most 2 pictures are made that no one sees. 100 keys, 8 ms apart, as the first thing the app gets, 3 runs of each: 145 pictures made and 4 not shown, before 141 and none.
+
+The tables from here to "Two windows" are from commit `5a6dd1f`, one or two runs each. Since then the loop waits a little longer when the work goes up and down. In the demo with three panes, 1440 x 820, median / slowest 1%, milliseconds:
 
 | Input | Blood's `ui` by itself | The loop before | Now |
 |---|---:|---:|---:|
@@ -638,5 +644,5 @@ On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 
 - **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
 - **On the EPYC, HTML can take 16% longer in one build than in the next, without a change to its lexer.** The cause is the place of its functions in the program file. A file of 11,328 lines took 1.38, 1.61, 1.62, 1.40 and 1.45 ms in five builds of this project, one after the other in its history (9 rounds in turns): it comes and goes. One program with the same functions in 8 other orders took 1.38 to 1.54 ms, the machine code the same each time. On the M4 there is none of it: 0.93 to 0.94 ms in four of these builds. Blood 0.0.28 gives no say in the order, so we left it.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
-- **Some runs are one refresh slower as a whole,** 16.7 ms for each delay. A second program, a few lines of Metal without our code, was slower in the same 3 of 6 runs and no other. So it is macOS that shows all programs later then; we do not know why. Such runs are not in the tables: the delay of each frame is compared with the refreshes, so they can be told apart.
+- **Some runs are one refresh slower as a whole,** 16.7 ms for each delay. A second program, a few lines of Metal without our code, was slower in the same 3 of 6 runs and no other, and alone on the screen in 2 of 6. So it is macOS that shows all programs later then; we do not know why. The goals table counts such runs and says so. The other tables leave them out: the delay of each frame is compared with the refreshes, so they can be told apart.
 - **Languages without a lexer by hand** use translated ones: MDX, patterns and the 152 of the add-on. In Markdown the tags of HTML, front matter and the marks of a quote with a fence use them too.

@@ -1127,11 +1127,11 @@ Measured: [docs/speed.md](docs/speed.md#in-a-real-window).
 | screen | one refresh more, until it is seen | 16.7 | 16.7 |
 | | All, the median | 34.5 | 27.8 |
 
-Each row is a median of its own, so they do not add up. Ours is 1.5 ms. The rest of the way belongs to the card, to `ui` and to the screen.
+One run each, commit `5a6dd1f`. In 4 later runs the card took 4 ms, and all 27.4 to 29.3. Each row is a median of its own, so they do not add up. Ours is 1.5 ms. The rest of the way belongs to the card, to `ui` and to the screen.
 
 **`ui` by itself** draws after each batch of input, and lets the graphics card show a frame when it is done. Two things cost time there:
 
-- The card has to be done with a frame before the refresh that takes it. Else the next refresh takes it. In a large window the card needs 7 to 8 ms for a single frame, as it runs slowly when there is little to do, so almost half of all single keys were seen one refresh later: 18 of 40.
+- The card has to be done with a frame before the refresh that takes it. Else the next refresh takes it. In a large window the card needs 4 to 8 ms for a single frame, as it runs slowly when there is little to do, so almost half of all single keys were seen one refresh later: 18 of 40, and 0 of 40 with the loop below. A small program of `ui` without our code shows the same: with 7.2 ms of work for the card none of 141 frames sent in the last 6 ms before a refresh was taken by it, with 0.4 ms of work 110 of 163.
 - Finished frames wait in line, up to three. One frame too many, and all that follow are seen one refresh later, as long as each refresh takes one and brings a new one. So a single late frame could make a whole run of scrolling 16.7 ms slower.
 
 **The loop of the demo and the app,** in `host`. `Pace.next` does what `ui.app.Runner.next` does, from its public parts, with two steps more:
@@ -1145,15 +1145,16 @@ refresh                                      12% before   refresh
 1. **The newest frame wins** (`newest`). `ui` 0.0.28 has a field for a frame that must be shown together with a native view: `pending_onscreen.sync_surfaces`. Then it hands the frame to the window in a transaction of macOS. The loop sets it for every frame. Measured: then a frame is in time if it was *sent* before the refresh, even if the card works on it for up to about 7 ms more, and a newer frame takes the place of one that waits. So no line builds up.
 2. **Sleep first, then read** (`rest`). After a frame the loop sleeps until the last moment at which the next one is still in time, and only then reads the input. Two events between two frames are in one frame.
 
-- The next frame is planned to be sent 12% of a refresh (2 ms at 60 Hz) before the one that takes it. With 4% or 8% keys are seen 1 to 4 ms sooner, but with a new theme at each refresh 14 and 7 of 113 refreshes had no new frame; with 12% none.
+- The next frame is planned to be sent 12% of a refresh (2 ms at 60 Hz) before the one that takes it. With 4% or 8% keys are seen 1 to 4 ms sooner, but with a new theme at each refresh 14 and 7 of 113 refreshes had no new frame, with 12% none in the same row of runs.
 - How long a frame takes is a guess from the last ones: their middle, and three times how far they stray from it, as the timers of TCP do it. The time counts from before the input is fetched: macOS looks through the menus for each key with Command, and that alone made every second refresh late when it was not counted.
-- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size. When the loop waited there, 34 of 179 refreshes had no new frame, without it 1 of 178.
+- A frame after a pause starts at once. So does each one while frames need about 90% of a refresh of CPU time or more, and those of the first three refreshes after a new window size. When the loop waited there, 34 of 179 refreshes had no new frame, without it 1 of 178.
+- Else no frame starts before the one before it is taken. It would take the place of that one, and the work would be for nothing. What the program does before its first frame is not part of the guess: it takes far longer than a frame, and so the loop did not wait for some tens of frames.
 - The times of the refreshes come from a small Objective-C file (`host/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh.
 - On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. The field changes nothing there. `demo --plain` does so everywhere.
 - `sync_surfaces` is public, but not made for this. When `ui` changes it, frames come as in `ui` by itself, and only the delay grows.
 - **No tearing:** a frame is taken whole at a refresh, as before, and every shown time falls on one. Nobody has looked at it with a camera.
 
-**In some runs every delay is one refresh longer,** with each kind of loop, also for single slow keys. It is not ours: a second program, 100 lines of Metal without `ui` or Monacula, ran beside the demo in 6 runs of 5 seconds. In 3 both were at the usual delay, in the other 3 both were one refresh later. So macOS shows the frames of all programs later then. What switches it, we do not know.
+**In some runs every delay is one refresh longer,** with each kind of loop, also for single slow keys. It is not ours: a second program, 100 lines of Metal without `ui` or Monacula, ran beside the demo in 6 runs of 5 seconds. In 3 both were at the usual delay, in the other 3 both were one refresh later. Alone on the screen that program was late in 2 of 6 runs. So macOS shows the frames of all programs later then. What switches it, we do not know.
 
 **The floor.** With 60 refreshes a second a key cannot be seen in less than 25 ms on average, whatever draws it. Only a screen with more refreshes brings it down: with 120 it would be 12.5. Steady scroll is at 32.8 and a fling at 32.4, because there the input comes at a fixed place between two refreshes.
 
