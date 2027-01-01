@@ -139,12 +139,22 @@ An image on a line of its own stands on the page: as wide as the rows at most, a
 **The package loads nothing.** Without `show_pictures` all images are words. That is so in the demo, here and in a browser. With it, the page gives each address once, and takes an answer:
 
 ```blood
-page.show_pictures(true, scale)                        // scale: pixels for a point
-for address in page.new_pictures() { ... }             // after each Page.heard; check it as you check a link
-let wants = page.near_pictures(code, pane, look)       // on screen or near it, with their size in points
-if page.take_picture() is .Some(address) { ... }       // a click on a box that waits, or Command and Enter in its line
-page.give_picture(code, mut pane, look, address, .Sized { w: 1200, h: 520, image })
-page.heard(code, mut pane, look, [])                   // then draw
+// Scale: pixels for a point.
+page.show_pictures(true, scale)
+
+// After each Page.heard. Check an address as you check a link.
+for address in page.new_pictures() { ... }
+
+// On screen or near it, with their size in points.
+let wants = page.near_pictures(code, pane, look)
+
+// A click on a box that waits, or Command and Enter in its line.
+if page.take_picture() is .Some(address) { ... }
+
+// Then draw.
+let now = .Sized { w: 1200, h: 520, image }
+page.give_picture(code, mut pane, look, address, now)
+page.heard(code, mut pane, look, [])
 ```
 
 | `Picture` | |
