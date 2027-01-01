@@ -661,6 +661,23 @@ Drafts of a text of 100 MB:
 
 Run it: `sh files/tools/check.sh .deps/files-check && .deps/files-check times`.
 
+### Drafts in a browser
+
+From the change until the text is flushed in the private store, and how long the page itself is busy, for it draws in the same thread. EPYC 9645, Linux, no window, all of the browser on one core, median of 7, ms, 2 Jan 2027:
+
+| Text | | Chromium 161 | Firefox 162 | WebKit 27.2 |
+|---|---|---:|---:|---:|
+| 5 MB | first draft: the page is busy | 5.3 | 3 | 5 |
+| | first draft: safe | 22 | 80 | 36 |
+| | one key after it: the page is busy | 0.2 | below 1 | 1 |
+| | one key after it: safe | 4.0 | 12 | 7 |
+| 50 MB | first draft: the page is busy | 20 | 15 | 43 |
+| | first draft: safe | 113 | 143 | 157 |
+| | one key after it: the page is busy | 0.2 | below 1 | below 1 |
+| | one key after it: safe | 5.8 | 11 | 7 |
+
+Firefox and WebKit give whole milliseconds only. The worker's program is 156 KB, 59 KB with gzip, and its script 4 KB. In WebKit a new draft seems to wait for the page: while it drew a field with 2 MB of text at each key, on a busy machine, one took up to 0.8 s. Run it: [browser.md](browser.md#for-developers).
+
 ## Program size
 
 An app that only colors a file, M4, build from an empty cache, 3 runs, median:

@@ -26,4 +26,5 @@ Not released yet. For Blood 0.0.28.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.
 - `view.Event.Drop { x, y }`: the mouse lets go there, and a drag ends there. `Event.Up` now means that the drag was broken off. An app that draws with the events of `view` sends `Drop` for a button that goes up, and a `match` over `view.Event` needs a case for it.
 - `vscode_theme.read_with`: a theme of several files, such as Dark+. Your closure gives each file that is included; the package opens none by itself.
+- Drafts in a browser, kept by a worker in the private store of the site: `files.Keeper.by_post`, `letter`, `heard`, `unheard`, `files.Desk`, `files.Drawer`. [What a browser can promise](docs/browser.md). A `match` over `files.News` needs cases for `Lost` and `Elsewhere`, which come only there. No app in the browser yet.
 - The app looks for new versions, asks, and replaces itself, with the way back if the new one does not start: [docs/updates.md](docs/updates.md). An installer for Windows. Its own list of what is new: [app/NEWS.md](app/NEWS.md).
