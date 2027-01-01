@@ -275,7 +275,8 @@ priv fn one_by_one(lang: monacula.colors.Lang, t: monacula.text.Text, mut e: mon
     all.p.set_carets(carets_in(all.c.text(), mut seed, 6))
     let x: monacula.view.Event = if one_in(mut seed, 2) { .Type(TYPED[next(mut seed, 22)].clone()) } else { .Do { act: EACH[next(mut seed, 11)], extend: false } }
     let list = all.p.carets().list
-    let now = text.clone()
+    // `seen`: where the text begins that a caret further down has changed.
+    let (now, seen) = (text.clone(), std.u64.MAX)
     for i in 0..list.len() {
         let c = list[list.len() - 1 - i]
         // Tab over many lines is for all of them.
@@ -285,10 +286,14 @@ priv fn one_by_one(lang: monacula.colors.Lang, t: monacula.text.Text, mut e: mon
         let look = one.look
         // What was typed behind this place can change the colors here, and they say whether a bracket closes by itself.
         if seen_as(one.c, c.at.from) != seen_as(all.c, c.at.from) { return .None }
-        for y in one.e.on(mut one.c, mut one.p, look, x, 0).changes {
+        let all_changes = one.e.on(mut one.c, mut one.p, look, x, 0).changes
+        for y in all_changes {
             // Two that touch each other's place do something else together.
             if (i + 1 < list.len() && y.from < list[list.len() - 2 - i].at.to + 2) || (i > 0 && y.old_to + 2 > list[list.len() - i].at.from) { return .None }
+            // A letter that was changed there can be one with the one here, such as a vowel sign.
+            if y.old_to > seen { return .None }
         }
+        for y in all_changes { seen = std.num.min(seen, y.from) }
         now = all_of(one.c.text())
     }
     let look = all.look

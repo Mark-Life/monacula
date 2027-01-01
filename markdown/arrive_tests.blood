@@ -1,0 +1,39 @@
+/// What is shown of a paragraph never looks another way later.
+/// More of it: `blood test monacula.markdown.arrive_tests --seeds 1000:20000`
+namespace monacula.markdown.arrive_tests
+
+const BITS: [str; 34] = ["a", "b ", " ", "*", "**", "_", "~~", "~", "`", "``", "[", "]", "(", ")", "](", "![", "<", ">", "\\", "!", "\n", ".", "https://a.b/c", "www.x.y", "中", "<b>", "</b>", "<a href=\"", "\"", "<!--", "-->", "x_y", "***", "](u)"]
+
+fn style_at(spans: [monacula.markdown.Span], at: u64) -> u8 { let k = std.slice.partition_point(spans) { x => x.to <= at }; if k < spans.len { spans[k].style } else { 0 } }
+
+fn reader() -> monacula.markdown.Reader { monacula.markdown.Reader.for_answers() }
+
+fn shown(s: str) -> str {
+    let (r, out) = (reader(), Vec.new<monacula.markdown.Span>())
+    s[0..r.arrive(s, mut out)].clone()
+}
+
+test "what may still become something else waits" {
+    for x in [("a **bo", "a "), ("a **bo** c", "a **bo** c"), ("a **bo**", "a "), ("a * b ", "a * b "), ("2*3 ", "2"), ("see [it", "see "), ("see [it](http", "see "), ("see [it] b", "see [it] b"), ("see [it](u) ", "see [it](u) "), ("`a", ""), ("`a` ", "`a` "), ("~5 min", "~5 min"), ("~~5 min", ""), ("snake_case b", "snake_case b"), ("a <b and, c", "a <b and, c"), ("a <b", "a "), ("a < b", "a < b"), ("a \\* b", "a \\* b"), ("*.ts a", "")] {
+        assert shown(x.0) == x.1
+    }
+}
+
+test "all that is shown keeps its style, however the paragraph goes on" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..60u64 {
+        let s = ""
+        for _ in 0..1 + r.below(16) { s.push(BITS[r.below(34)]) }
+        let (read, last, now) = (reader(), Vec.new<monacula.markdown.Span>(), Vec.new<monacula.markdown.Span>())
+        read.read(s, { _ => false }, mut last)
+        for n in 1..s.len() {
+            if !s.is_char_boundary(n) { continue }
+            let to = read.arrive(std.bytes.of_str(s).view_of()[0..n], mut now)
+            assert to <= n
+            // An address in the last word is not complete: it is shown with its end.
+            let word = n
+            while word > 0 && !(s.byte(word - 1) is ' ' | '\n') { word -= 1 }
+            for at in 0..std.num.min(to, word) { if s.byte(at) != ' ' && style_at(now, at) != style_at(last, at) { assert "${s[0..n]}|${s[n..s.len()]}|$at of $to" == "" } }
+        }
+    }
+}

@@ -23,7 +23,7 @@ Command and F5 turns VoiceOver on and off. VO is Control and Option.
 
 | Then start | Do | You should hear |
 |---|---|---|
-| `.deps/demo --chat docs/sample/fix.md` | VO and Right through a block | The language, its lines, a button "Copy code" that VO and Space presses |
+| `.deps/demo --chat docs/sample/reply.md` | VO and Right | Each paragraph, item and row of the table without its signs, "done:" or "to do:" before a checkbox. In the diff its lines, and a button "Copy code" that VO and Space presses |
 | `.deps/demo --diff docs/sample/before/queue.ts docs/sample/queue.ts` | VO and Right | "removed", "added" or "changed" before each such line |
 | the same | Option and Down | The next change |
 

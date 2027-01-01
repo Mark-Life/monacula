@@ -1,0 +1,218 @@
+/// The text of an answer under the hand of a reader: links, selection, copy, sizes.
+namespace monacula.chat.text_tests
+
+const T: str = "```"
+
+fn chat(answer: str, width: f32, high: f32) -> (monacula.chat.Chat, monacula.colors.Engine) needs { monacula.chat.Prose } {
+    let (c, e) = (monacula.chat.Chat.new(monacula.colors.Theme.dark()), monacula.colors.Engine.new())
+    c.look.cell = 8.0
+    c.set_fonts(0)
+    c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: width, h: high })
+    let a = c.begin()
+    c.push(mut e, a, std.bytes.of_str(answer))
+    c.finish(mut e, a)
+    while !c.settle(mut e) {}
+    (move c, move e)
+}
+
+/// The middle of the first word with these letters that is on screen, and its two ends.
+fn place(c: monacula.chat.Chat, word: str) -> (f32, f32, f32) {
+    for s in c.seats { for z in c.part(s.key).flow.leaves { for r in z.1.rows { for b in z.1.bits.view_of()[r.from..r.to] {
+        if z.1.letters(b.from, b.to) == word { return (c.side + b.x, c.side + b.x + b.w, (s.y + c.part(s.key).flow.blocks[z.0].top - s.from).to_f32() + r.y + 5.0) }
+    } } } }
+    (-1.0, -1.0, -1.0)
+}
+
+fn drag(mut c: monacula.chat.Chat, mut e: monacula.colors.Engine, from: str, to: str) needs { monacula.chat.Prose } {
+    let (a, b) = (place(c, from), place(c, to))
+    c.on(mut e, .At(.Down { x: a.0, y: a.2, clicks: 1, extend: false }))
+    c.on(mut e, .At(.Drag { x: b.1, y: b.2 }))
+    c.on(mut e, .At(.Up))
+}
+
+fn click(mut c: monacula.chat.Chat, mut e: monacula.colors.Engine, word: str, clicks: u32) needs { monacula.chat.Prose } {
+    let (a, b, y) = place(c, word)
+    c.on(mut e, .At(.Down { x: (a + b) / 2.0, y, clicks, extend: false }))
+    c.on(mut e, .At(.Up))
+}
+
+test "a click on a link gives its address once, a drag or a double click does not" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, e) = chat("See [the notes](https://a.b/c?d=1 \"Notes\") and https://e.f/g, or **[bold](h.md)**.\n", 600.0, 900.0)
+        for x in [("notes", "https://a.b/c?d=1"), ("https://e.f/g", "https://e.f/g"), ("bold", "h.md")] {
+            click(mut c, mut e, x.0, 1)
+            assert c.take_link() == .Some(x.1.clone()) && c.take_link().is_none()
+        }
+        click(mut c, mut e, "and", 1)
+        assert c.take_link().is_none()
+        click(mut c, mut e, "notes", 2)
+        assert c.take_link().is_none() && c.selected() == "notes"
+        drag(mut c, mut e, "the", "notes")
+        assert c.take_link().is_none() && c.selected() == "the notes"
+    }
+}
+
+fn step(mut c: monacula.chat.Chat, move e: monacula.chat.Event, move cmds: ui.Cmds<monacula.chat.Event>) -> ui.Cmds<monacula.chat.Event> needs { monacula.chat.Prose } { let lexers = monacula.colors.Engine.new(); c.on(mut lexers, e); move cmds }
+fn draw(c: monacula.chat.Chat, mut v: ui.View<monacula.chat.Event>) { c.draw(mut v, "chat", { move e => move e }) }
+
+test "the pointer says where a link is" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, _) = chat("See [the notes](https://a.b/c) for more\n", 600.0, 900.0)
+        let scene = ui.Scene.open<monacula.chat.Event>(256, 600.0, 900.0)
+        let sh = ui.FakeShell {}
+        for word in ["notes", "for", "the", "See"] {
+            let (a, _, y) = place(c, word)
+            let _ = scene.step_with(c, mut sh, ui.OutlineText {}, draw)
+            scene.input_with(mut c, .Move { x: a + 1.0, y }, draw, step)
+            assert c.over == (word == "notes" || word == "the")
+        }
+    }
+}
+
+test "the copy is Markdown: letters alone inside of one style, else with the signs" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let s = "## A *new* head\n\nSome **bold words** and [a link](https://a.b/c) here.\n\n- one `code`\n- two\n"
+        let (c, e) = chat(s, 600.0, 900.0)
+        drag(mut c, mut e, "bold", "words")
+        assert c.selected() == "bold words"
+        drag(mut c, mut e, "Some", "bold")
+        assert c.selected() == "Some **bold**"
+        drag(mut c, mut e, "words", "link")
+        assert c.selected() == "**words** and [a link](https://a.b/c)"
+        drag(mut c, mut e, "A", "two")
+        assert c.selected() == "## A *new* head\n\nSome **bold words** and [a link](https://a.b/c) here.\n\n- one `code`\n- two"
+        c.select_all()
+        assert c.selected() == s
+        let .Some(r) = c.rich(mut e) else { assert false; return }
+        assert r.html == "<h2>A <i>new</i> head</h2><p>Some <b>bold words</b> and <a href=\"https://a.b/c\">a link</a> here.</p><ul><li>one <code>code</code></li><li>two</li></ul>"
+        assert r.text == s
+    }
+}
+
+test "a drag from the blank behind a styled word, or up to the one before it, takes no sign along" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        for x in [("Some **bold** then more", "bold"), ("Some [link](https://a.b/c) then more", "link"), ("Some `code` then more", "code")] {
+            let (c, e) = chat("${x.0}\n", 600.0, 900.0)
+            let (a, b) = (place(c, x.1), place(c, "more"))
+            c.on(mut e, .At(.Down { x: a.1 + 1.0, y: a.2, clicks: 1, extend: false }))
+            c.on(mut e, .At(.Drag { x: b.1, y: b.2 }))
+            assert c.selected() == " then more"
+            b = place(c, "Some")
+            c.on(mut e, .At(.Down { x: b.0, y: b.2, clicks: 1, extend: false }))
+            c.on(mut e, .At(.Drag { x: a.0, y: a.2 }))
+            assert c.selected() == "Some "
+        }
+        // Nothing of the text is in it: no empty line comes along.
+        let (c, e) = chat("Some **bold**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n", 600.0, 900.0)
+        let (a, b) = (place(c, "bold"), place(c, "end"))
+        c.on(mut e, .At(.Down { x: a.1 + 1.0, y: a.2, clicks: 1, extend: false }))
+        c.on(mut e, .At(.Drag { x: b.1, y: b.2 }))
+        assert c.selected() == "${T}ts\nlet a = 1\n${T}\n\nits end\n"
+    }
+}
+
+test "only rows on screen are drawn" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, _) = chat(std.text.join(["Some **bold** words" for _ in 0..3000u64], " "), 600.0, 300.0)
+        c.select_all()
+        c.scroll(-5000.0)
+        let e = monacula.colors.Engine.new()
+        while !c.settle(mut e) {}
+        let scene = ui.Scene.new<monacula.chat.Event>(600.0, 300.0)
+        let host = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = scene.step_outline_with(c, mut host, ui.OutlineText {}, { c, mut v => draw(c, mut v) })
+        let fb = ui.engine.FrameBuffers.new()
+        fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+        ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+        let rows = c.part(c.seats[0].key).flow.leaves[0].1.rows.len()
+        assert rows > 500 && fb.runs.len() > 50 && fb.runs.len() < 300 && c.part(c.seats[0].key).flow.marks.len() < 20
+    }
+}
+
+test "a selection over text, code and two answers comes back as it was written" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, e) = chat("First **answer**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n", 600.0, 900.0)
+        let b = c.begin()
+        c.push(mut e, b, std.bytes.of_str("The *second* one\n"))
+        c.finish(mut e, b)
+        while !c.settle(mut e) {}
+        drag(mut c, mut e, "answer", "second")
+        assert c.selected() == "**answer**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n\nThe *second*"
+        // Upwards it is the same.
+        let (x, y) = (place(c, "second"), place(c, "answer"))
+        c.on(mut e, .At(.Down { x: x.1, y: x.2, clicks: 1, extend: false }))
+        c.on(mut e, .At(.Drag { x: y.0, y: y.2 }))
+        assert c.selected() == "**answer**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n\nThe *second*"
+    }
+}
+
+test "two clicks take a word, three a paragraph, and Shift with an arrow goes on" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, e) = chat("One **two** three four\n\nfive six\n", 600.0, 900.0)
+        click(mut c, mut e, "three", 2)
+        assert c.selected() == "three"
+        for _ in 0..3u64 { c.on(mut e, .At(.Key { key: .Right, mods: ui.Mods { shift: true } })) }
+        assert c.selected() == "three fo"
+        click(mut c, mut e, "three", 3)
+        assert c.selected() == "One **two** three four"
+    }
+}
+
+/// The first word in the row at the top edge.
+fn first(c: monacula.chat.Chat) -> str {
+    let s = c.seats[0]
+    for z in c.part(s.key).flow.leaves { for r in z.1.rows {
+        if c.part(s.key).flow.blocks[z.0].top + r.foot.to_f64() > s.from && r.to > r.from { let b = z.1.bits[r.from]; return z.1.letters(b.from, b.to) }
+    } }
+    ""
+}
+
+test "another width and another size keep the place of the reader" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let s = ""
+        for i in 0..60u64 { s.push("p$i-0"); for k in 1..40u64 { s.push(" p$i-$k") }; s.push("\n\n") }
+        let (c, e) = chat(s, 600.0, 400.0)
+        for top in [5000.0f64, 3123.0, 7711.0] {
+            c.scroll(-1.0e9)
+            let _ = c.settle(mut e)
+            c.scroll(top)
+            while !c.settle(mut e) {}
+            let was = first(c)
+            let paragraph = std.text.split(was, "-")[0].clone()
+            assert paragraph != "p0"
+            for w in [400.0f32, 900.0, 300.0, 600.0] {
+                c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w, h: 400.0 })
+                while !c.settle(mut e) {}
+                assert std.text.split(first(c), "-")[0] == paragraph
+            }
+            assert first(c) == was
+            for size in [16.0f32, 11.0, c.look.size_pt] {
+                c.look.size_pt = size
+                c.set_fonts(0)
+                let _ = c.settle(mut e)
+                while !c.settle(mut e) {}
+                assert std.text.split(first(c), "-")[0] == paragraph
+            }
+            assert first(c) == was
+        }
+    }
+}
+
+test "a list goes on behind a block that stands in it" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, _) = chat("1. one\n\n   ${T}ts\n   let a = 1\n   ${T}\n\n   still one\n2. two\n", 600.0, 900.0)
+        assert c.parts(0).len == 3
+        assert place(c, "still").0 == place(c, "one").0 && place(c, "two").0 == place(c, "one").0
+    }
+}
+
+test "an app that draws the text itself gives its height" {
+    provide { monacula.chat.Prose.Own } {
+        let (c, e) = chat("Some **words**\n\n${T}ts\nlet a = 1\n${T}\n", 600.0, 900.0)
+        c.set_high(monacula.chat.Key {}, 70.0)
+        let _ = c.settle(mut e)
+        assert c.parts(0)[0].high() == 70.0 && c.seats[1].y - c.seats[0].y == 84.0
+        c.select_all()
+        assert c.selected() == "Some **words**\n\n${T}ts\nlet a = 1\n${T}\n"
+    }
+}

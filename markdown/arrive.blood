@@ -1,0 +1,119 @@
+/// A paragraph that still arrives: what of it can be shown, as nothing behind it can change how that looks.
+namespace monacula.markdown
+
+/// For answers of a model: one `~` is no sign.
+fn Reader.for_answers() -> Reader { Reader { single: false } }
+
+/// Reads `b`, the start of a paragraph without half letters. Gives how many bytes of it can be shown. `out` has their styles, and `pieces` their parts.
+/// Names that get their address elsewhere are not links.
+fn Reader.arrive(mut r: Reader, b: [u8], mut out: Vec<Span>) -> u64 {
+    // One more of these would say something else.
+    let end = b.len
+    // A `\` ends a row only if another line follows.
+    if end > 1 && b[end - 1] == '\n' && b[end - 2] == '\\' { end -= 1 }
+    while end > 0 && b[end - 1] is '*' | '_' | '~' | '`' | '\\' | '!' { end -= 1 }
+    let stop = r.first_open(b[0..end])
+    r.read(b[0..if stop < end { stop + 1 } else { end }], { _ => false }, mut out)
+    r.first_row(b, stop, out)
+}
+
+/// A paragraph without an end: what is clear in its first `WIDE` bytes keeps its look for good, all behind that stands as it is written.
+fn Reader.begin(mut r: Reader, b: [u8], mut out: Vec<Span>) {
+    let most = WIDE
+    while (b[most] & 0xC0u8) == 0x80u8 { most -= 1 }
+    let end = r.arrive(b[0..most], mut out)
+    r.pieces.retain() { x => x.from < end }
+    while out.len() > 0 && (if out.len() > 1 { out[out.len() - 2].to } else { 0 }) >= end { let _ = out.try_pop() }
+    let n = out.len()
+    if n > 0 && out[n - 1].style != 0 { out[n - 1].to = end; n = 0 }
+    if n > 0 { out[n - 1].to = b.len } else { out.push(Span { to: b.len, style: 0 }) }
+}
+
+/// Does one of the first `n` pieces start at this byte?
+fn Reader.starts(r: Reader, at: u64, n: u64) -> bool { let k = std.slice.partition_point(r.pieces.view_of()[0..n]) { x => x.from < at }; k < n && r.pieces[k].from == at }
+
+/// The first code, link, image, tag or address that has begun and may still end.
+priv fn Reader.first_open(mut r: Reader, b: [u8]) -> u64 {
+    r.ticks.clear()
+    r.find_ticks(b)
+    let (i, stop, dead) = (0u64, b.len, 0u64)
+    let brackets: Vec<Bracket> = []
+    while i < b.len {
+        match b[i] {
+            '\\' => i += if i + 1 < b.len && (is_sign(b[i + 1]) || b[i + 1] == '\n') { 2 } else { 1 }
+            '`' => {
+                let n = run_of(b, i)
+                let to = r.next_ticks(i, n)
+                if to == NOWHERE { stop = i; break }
+                i = to + n
+            }
+            '<' => {
+                let to = angle_to(b, i)
+                if to == MORE { stop = i; break }
+                i = std.num.max(to, i + 1)
+            }
+            '!' => { if i + 1 < b.len && b[i + 1] == '[' { brackets.push(Bracket { at: i, image: true, rows: 0 }); i += 1 }; i += 1 }
+            '[' => { brackets.push(Bracket { at: i, image: false, rows: 0 }); i += 1 }
+            ']' => {
+                let .Some(x) = brackets.try_pop() else { i += 1; continue }
+                let k = brackets.len()
+                if !x.image && k < dead { dead = k; i += 1; continue }
+                dead = std.num.min(dead, k)
+                let to = if i + 1 >= b.len { MORE } else if b[i + 1] == '(' { target_to(b, i + 1) } else { 0 }
+                if to == MORE { stop = x.at; break }
+                if to > 0 && !x.image { dead = k }
+                i = std.num.max(to, i + 1)
+            }
+            'h' | 'w' | 'H' | 'W' if brackets.is_empty() && bare(b, i) > 0 => {
+                let end = i
+                while end < b.len && !is_space(b[end]) && b[end] != '<' { end += 1 }
+                if end == b.len { stop = i; break }
+                i = bare(b, i)
+            }
+            _ => i += 1
+        }
+    }
+    // Around a link only an image can still begin.
+    for k in 0..brackets.len() { if brackets[k].image || k >= dead { return std.num.min(brackets[k].at, stop) } }
+    stop
+}
+
+priv fn run_of(b: [u8], at: u64) -> u64 { let i = at; while i < b.len && b[i] == b[at] { i += 1 }; i - at }
+
+/// Behind a tag, a comment or an address in `<>`.
+priv fn angle_to(b: [u8], at: u64) -> u64 {
+    if at + 1 >= b.len { return MORE }
+    if b[at + 1] is '!' | '?' { let end = html(b, at, mut [false, false, false, false]); return if end > 0 { end } else { MORE } }
+    let (address, tag) = (address_to(b, at), tag_to(b, at))
+    if address > 0 && address != MORE { address } else if tag > 0 && tag != MORE { tag } else { std.num.max(address, tag) }
+}
+
+/// The first row of `*`, `_` or `~` before `stop` that may still open a style.
+priv fn Reader.first_row(r: Reader, b: [u8], stop: u64, spans: [Span]) -> u64 {
+    let (i, k, free) = (0u64, 0u64, 0u64)
+    while i < stop {
+        while k < spans.len && spans[k].to <= i { k += 1 }
+        if k >= spans.len { return stop }
+        let x = spans[k]
+        if x.style & (MARK | MONO | HTML_TAG | LINK | IMAGE) != 0 {
+            i = x.to
+            // The sign behind a `\`.
+            if x.style & MARK != 0 && b[i - 1] == '\\' { i += 1; free = i }
+            continue
+        }
+        if !(b[i] is '*' | '_' | '~') { i += 1; continue }
+        let (from, to) = (i, i)
+        while from > free && b[from - 1] == b[i] { from -= 1 }
+        while to < b.len && b[to] == b[i] { to += 1 }
+        if r.may_open(b, from, to) { return i }
+        i = to
+    }
+    stop
+}
+
+priv fn Reader.may_open(r: Reader, b: [u8], from: u64, to: u64) -> bool {
+    if b[from] == '~' && !(to - from == 2 || (to - from == 1 && r.single)) { return false }
+    let ((left_blank, left_sign), (right_blank, right_sign)) = (sort_of(b, from, true), sort_of(b, to, false))
+    let closes = !left_blank && (!left_sign || right_blank || right_sign)
+    !right_blank && (!right_sign || left_blank || left_sign) && (b[from] != '_' || !closes || left_sign)
+}
