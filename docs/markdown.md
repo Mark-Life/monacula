@@ -152,7 +152,7 @@ let wants = page.near_pictures(code, pane, look)
 if page.take_picture() is .Some(address) { ... }
 
 // Then draw.
-let now = .Sized { w: 1200, h: 520, image }
+let now: monacula.markdown.Picture = .Sized { w: 1200, h: 520, image }
 page.give_picture(code, mut pane, look, address, now)
 page.heard(code, mut pane, look, [])
 ```
