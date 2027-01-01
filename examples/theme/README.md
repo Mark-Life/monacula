@@ -1,31 +1,44 @@
-# Use a theme and switch it
+# Set a theme and switch it
 
-The space bar gives the next theme.
+Shows a file, and the space bar switches to the next theme.
 
 ```sh
 blood build theme.main -o .deps/theme && .deps/theme docs/sample/queue.ts
 ```
 
-The whole program: [main.blood](main.blood). A theme is a value: put another one into the page, and the next frame shows it.
+The whole program: [main.blood](main.blood). A theme is a value: give the page another one, and the next frame uses it.
 
 ## More to set
 
 ![One text in six themes](../../docs/themes.png)
 
-The core has one dark and one light theme. All others are add-ons: an app that does not use them does not grow by a byte.
+The core has one dark and one light theme. All others are in add-ons, which add nothing to an app that does not use them.
 
 ```blood
-let theme = monacula.colors.Theme.dark()                       // or Theme.light()
-theme.ground = .hex(0x000000)                                  // one part; the gutter follows unless it has a color of its own
-theme.recolor_text(.hex(0xffffff))                             // the text, and all kinds that looked like it
-let _ = theme.paint("string", monacula.colors.Ink { color: .hex(0xf1fa8c), italic: true })
+// There is also Theme.light().
+let theme = monacula.colors.Theme.dark()
 
-let theme = monacula.themes.dracula()                          // from the add-on
-let all = monacula.zed_theme.read(file)?                       // all themes of a Zed file
-let one = monacula.vscode_theme.read(file)?                    // the theme of a VS Code file, `None` if there is none in it
+// The background. The gutter follows, unless it has its own color.
+theme.ground = .hex(0x000000)
 
-let look = monacula.view.Look { size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block }
-look.face = ui.FACE_USER                                       // your fonts, as registered with the window
+// The text, and every kind of token that had the same color.
+theme.recolor_text(.hex(0xffffff))
+let yellow = monacula.colors.Ink { color: .hex(0xf1fa8c), italic: true }
+let _ = theme.paint("string", yellow)
+
+// From the add-on.
+let theme = monacula.themes.dracula()
+
+// All themes in a Zed file.
+let all = monacula.zed_theme.read(file)?
+
+// The theme in a VS Code file. `None` if the file has no theme.
+let one = monacula.vscode_theme.read(file)?
+
+let look = monacula.view.Look {
+    size_pt: 14.0, line_height: 1.6, numbers: false, pad_y: 8.0, caret: .Block
+}
+look.face = ui.FACE_USER  // your fonts, in the order you gave them to the window
 look.bold = ui.FACE_USER + 1
 look.italic = ui.FACE_USER + 2
 look.bold_italic = ui.FACE_USER + 3
@@ -45,7 +58,9 @@ Where each theme comes from, and which were left out: [themes/NOTICE.md](../../t
 A VS Code theme can take colors from a second file (`include`), as Dark+ does. The package opens no files, so you give it that one. The name is relative to the folder of the first file. `read` alone gives the error `Elsewhere` with that name:
 
 ```blood
-let one = monacula.vscode_theme.read_with(file, { name => .Some(std.sys.Fs.read(std.path.join(folder, name)) catch { _ => return .None }) })?
+let one = monacula.vscode_theme.read_with(file, { name =>
+    .Some(std.sys.Fs.read(std.path.join(folder, name)) catch { _ => return .None })
+})?
 ```
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
@@ -59,14 +74,27 @@ The lexer for Blood follows the compiler of Blood 0.0.28. `from`, `layer` or `de
 A style is a short list of inks for one language. It lies over your theme: ground and caret stay. Blood wears the look of its website in every theme, with its selection: white letters on red, where found words have a line around them.
 
 ```blood
-theme.wear(monacula.colors.BLOOD, monacula.colors.Style.compiler())    // or website(), vs_code(); for a menu: Style.for_blood()
-theme.wear(monacula.colors.BLOOD, monacula.colors.Style {})            // no style: the inks of the theme
-let whole = monacula.colors.Style.website().theme(true)                // a theme with the ground of the website, #0a0a0a
+// Also: website() and vs_code(). For a menu: Style.for_blood().
+theme.wear(monacula.colors.BLOOD, monacula.colors.Style.compiler())
+
+// No style: the colors of the theme.
+theme.wear(monacula.colors.BLOOD, monacula.colors.Style {})
+
+// A theme with the background of the website, #0a0a0a.
+let whole = monacula.colors.Style.website().theme(true)
 
 let rust = monacula.colors.Lang.named("rust") ?? monacula.colors.PLAIN
-theme.wear(rust, monacula.colors.Style { name: "Mine", rows: [monacula.colors.Row { kind: "keyword", dark: red, light: dark_red }] })
-theme.wear(rust, monacula.colors.Style { select: .Some(monacula.colors.Select { ground: .hex(0xffd60a), ink: .hex(0x000000) }) })   // or its selection alone
-theme.select_ink = .Some(.hex(0xffffff))                               // one ink for selected text in all languages without such a style
+theme.wear(rust, monacula.colors.Style {
+    name: "Mine"
+    rows: [monacula.colors.Row { kind: "keyword", dark: red, light: dark_red }]
+})
+
+// Or only its selection.
+let select = monacula.colors.Select { ground: .hex(0xffd60a), ink: .hex(0x000000) }
+theme.wear(rust, monacula.colors.Style { select: .Some(select) })
+
+// One color for selected text, in all languages without such a style.
+theme.select_ink = .Some(.hex(0xffffff))
 ```
 
 The next frame shows it, and no line is lexed again. It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`. Both `wear` and `refit` keep the contrast that `theme.sharpen` asked for.

@@ -1,6 +1,6 @@
 # Changelog
 
-All packages have the same version. Before 1.0 a new minor version may rename or remove public names: they are listed here.
+What is new in the packages. They all have the same version. Before 1.0, a new minor version may rename or remove public names: this page lists them.
 
 ## 0.1.0
 

@@ -1,25 +1,36 @@
 # Find and replace
 
-`monacula.find` searches, the view paints. A million lines take 6 to 50 ms for words, in steps of at most about 2 ms, and what is on screen comes first.
+`monacula.find` finds the hits, and the view paints them. Searching a million lines for a word takes 6 to 50 ms, in steps of about 2 ms at most. What is on the screen is searched first.
 
 ```blood
 let f = monacula.find.Find.new()
-let ok = f.set(text, monacula.find.Query { text: "return", whole_words: true })   // or same_case, regex; false: see f.error()
-f.go(pane.caret(), false)                                                         // the next hit, or with true the one before
 
-let done = f.work(text, pane.seen_bytes(code, look), 1_048_576)                   // before each frame
+// There is also same_case and regex. False means an error: see f.error().
+let ok = f.set(text, monacula.find.Query { text: "return", whole_words: true })
+
+// The next hit. With true: the previous one.
+f.go(pane.caret(), false)
+
+// Before each frame.
+let done = f.work(text, pane.seen_bytes(code, look), 1_048_576)
 if f.take() is .Hit { at, .. } { pane.show_range(code, look, at) }
-pane.set_marks(marks)                                                             // from f.hits(range)
 
-f.moved(text, change)                                                             // after each edit or chunk
+// The marks are made from f.hits(range).
+pane.set_marks(marks)
+
+f.moved(text, change)  // after each edit or piece of a stream
 ```
 
-Replace all, as one step of undo:
+Replace all, as one undo step:
 
 ```blood
-let r = f.replacing(monacula.find.Swap { with: "$1()", groups: true }, [])       // or keep_case; ranges instead of [] for a selection
-while !r.work(mut f, text, 1_048_576) {}                                         // about 1 ms each: or a step in each frame
-let reply = e.replace(mut code, mut pane, look, std.mem.take(mut r.cuts), std.mem.take(mut r.bytes))
+// There is also keep_case. Give ranges instead of [] to replace in a selection.
+let r = f.replacing(monacula.find.Swap { with: "$1()", groups: true }, [])
+
+// Each step takes about 1 ms. You can also do one step per frame.
+while !r.work(mut f, text, 1_048_576) {}
+let (cuts, bytes) = (std.mem.take(mut r.cuts), std.mem.take(mut r.bytes))
+let reply = e.replace(mut code, mut pane, look, move cuts, move bytes)
 ```
 
-`f.count()` counts so far, `f.is_done()` says if that is all, `f.number(at)` tells "3 of 12". The full example: [demo/search.blood](../demo/search.blood).
+`f.count()` is the number of hits so far, `f.is_done()` says whether the search is finished, and `f.number(at)` gives the 3 in "3 of 12". The full example: [demo/search.blood](../demo/search.blood).

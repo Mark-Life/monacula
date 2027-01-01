@@ -4,10 +4,10 @@ import type { Name, Worn } from './program.ts'
 type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
 
 const ABOUT: Record<Name, string> = {
-  code: 'A file, a text that streams in, and an editor: type on the right.',
-  changes: 'Click into the new text and write. Accept or reject a change with its buttons.',
-  chat: 'An answer while it arrives. Copy a block with its button.',
-  page: 'Markdown, still the same text while you write. Alt and E (Mac: Control and E) shows the source.',
+  code: 'A file, a streaming text, and an editor: type on the right.',
+  changes: 'Click into the new text and type. Accept or reject each change.',
+  chat: 'An answer as it arrives. Each block has a button to copy it.',
+  page: 'Click and write on the page. Alt and E (Mac: Control and E) shows the source.',
 }
 const isName = (s: string): s is Name => s in ABOUT
 const here = (): Name => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
@@ -16,7 +16,7 @@ const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
 export function menu({ themes, worn, wear, show, toDemo }: Of) {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!, style = document.querySelector<HTMLSelectElement>('#style')!
   const about = document.querySelector<HTMLElement>('#about')!
-  let chosen: [number, number] = [0, 0], last = ''
+  let chosen: [number, number] | undefined, last = ''
 
   const fill = () => {
     if (theme.options.length > 0) return
@@ -43,6 +43,14 @@ export function menu({ themes, worn, wear, show, toDemo }: Of) {
     root.setProperty('--ink', hex(w.ink))
     root.colorScheme = w.dark ? 'dark' : 'light'
   }
+  /** A part that comes up wears what was chosen before it. The first one: the first light theme, where the page is light. */
+  const dress = () => {
+    const w = worn()
+    if (!w) return
+    const light = document.documentElement.classList.contains('light') ? themes().split('\n').findIndex(line => line.startsWith('light\t')) : -1
+    chosen ??= [light < 0 ? w.theme : light, w.style]
+    if (w.theme !== chosen[0] || w.style !== chosen[1]) wear(...chosen)
+  }
   let pressed = false
   for (const list of [theme, style]) {
     list.addEventListener('pointerdown', () => { pressed = true })
@@ -60,9 +68,7 @@ export function menu({ themes, worn, wear, show, toDemo }: Of) {
     about.textContent = ABOUT[name]
     for (const a of document.querySelectorAll<HTMLAnchorElement>('nav a')) a.ariaCurrent = a.hash === `#${name}` ? 'page' : null
     await show(name)
-    const w = worn()
-    if (w && here() === name && (w.theme !== chosen[0] || w.style !== chosen[1])) wear(...chosen)
   }
   addEventListener('hashchange', start)
-  return { start, look, is: (name: Name) => here() === name }
+  return { start, look, dress, is: (name: Name) => here() === name }
 }

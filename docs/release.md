@@ -1,19 +1,29 @@
 # Releases
 
-Blood 0.0.28 has no place to publish packages of others. A release is a tag in this repository, and others name the tag. Nothing here is released yet: until then take `branch: "main"`, as the [start](../README.md#five-minute-start) does.
+There is no release yet. Until there is one, use `branch: "main"`, as the [five-minute start](../README.md#five-minute-start) does.
+
+This page is for the owner: how to make a release. Blood 0.0.28 has no registry for other people's packages, so a release is a tag in this repository, and other projects name that tag.
 
 ## Before
 
 ```sh
-bun tools/release.ts              # each package: name, version, license, what it needs; also the links in all texts
-bun tools/surface.ts              # each public name has a line that explains it
+# each package: name, version, license, what it needs; also the links in all
+# texts
+bun tools/release.ts
+
+# each public name has a line that explains it
+bun tools/surface.ts
 sh tools/test.sh
 sh tools/gate.sh
-sh tools/examples.sh              # Linux, with Xvfb: opens each example and uses it
-sh tools/outside.sh main          # fresh projects that take the packages from GitHub
+
+# Linux, with Xvfb: opens each example and uses it
+sh tools/examples.sh
+
+# fresh projects that take the packages from GitHub
+sh tools/outside.sh main
 ```
 
-All must end without an error. `Windows` under Actions must be green for the same commit.
+Each command must end without an error. `Windows` under Actions must be green for the same commit.
 
 ## Release
 
@@ -27,8 +37,9 @@ Then:
 git switch main && git pull
 git tag -a v0.1.0 -m "Monacula 0.1.0"
 git push origin v0.1.0
-sh tools/outside.sh v0.1.0        # the same check with the tag
-gh release create v0.1.0 --verify-tag --title "Monacula 0.1.0" --notes-file CHANGELOG.md
+sh tools/outside.sh v0.1.0  # the same check with the tag
+gh release create v0.1.0 --verify-tag --title "Monacula 0.1.0" \
+    --notes-file CHANGELOG.md
 ```
 
 The README itself keeps `branch: "main"`: its program and its packages are then always of the same commit, and the checks build them at the commit under test. A tag that is out is never moved: a mistake gets a new version.
@@ -42,7 +53,9 @@ The README itself keeps `branch: "main"`: its program and its packages are then 
 Installed apps take new versions of one key only. You make it, on your own computer, and it never leaves that computer but for your password manager.
 
 ```sh
-bun tools/app-release.ts key      # writes the key into ~/.config/monacula-release, and its public half into app/name.blood
+# writes the key into ~/.config/monacula-release, and its public half into
+# app/name.blood
+bun tools/app-release.ts key
 ```
 
 1. Put `~/.config/monacula-release/key.pem` into your password manager. **Without it no installed app takes a new version ever again.** Whoever else has it can put any program on the computers of all users.
@@ -51,8 +64,11 @@ bun tools/app-release.ts key      # writes the key into ~/.config/monacula-relea
 ### Each time
 
 ```sh
-bun tools/app-release.ts version 0.1.0          # for the first one all is there already
-$EDITOR app/NEWS.md                             # what is new; its first line stands in the question of the app
+# for the first one all is there already
+bun tools/app-release.ts version 0.1.0
+
+# what is new; its first line stands in the question of the app
+$EDITOR app/NEWS.md
 ```
 
 Commit both to `main` by a pull request, and wait until App is green. Then:
@@ -66,7 +82,10 @@ The job makes a **draft** with the four files and `SHA256SUMS`. Nobody else sees
 
 ```sh
 gh release download app-v0.1.0 --dir .deps/release
-bun tools/app-release.ts make .deps/release    # checks the sums, the key and the commit in each program, also in the installer; writes notes.md and latest.json
+
+# checks the sums, the key and the commit in each program, also in the
+# installer; writes notes.md and latest.json
+bun tools/app-release.ts make .deps/release
 ```
 
 Now start the app out of `.deps/release` on a Mac and on Windows, by hand. Then, in this order:

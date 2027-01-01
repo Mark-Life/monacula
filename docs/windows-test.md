@@ -1,25 +1,25 @@
 # Try Monacula on Windows
 
-Monacula is a small program to open and change text files. We tried it only on Windows machines without a screen. You see what we cannot: a real screen, keyboard, mouse and graphics card.
+Monacula is a small text editor. So far we have tested it only on Windows machines without a screen. You have what we do not: a real screen, keyboard, mouse and graphics card.
 
-You need Windows 10 or 11 and about 15 minutes. You do not need to know how to program. No setting of Windows changes unless a step below says so.
+You need Windows 10 or 11 and about 15 minutes. You do not need to know how to program. No Windows setting changes unless a step below says so.
 
 ## Get it
 
-You got two files from us, or a link to them. Take one:
+You have two files from us, or a link to them. Choose one:
 
-- **`Monacula-Setup.exe`**, to keep it. Double click it, then **Install**. It asks for no administrator. Monacula opens, and from then on it is in the Start menu.
-- **`Monacula-windows-x64.zip`**, only to try it. Nothing gets installed.
-  1. Right click on it, **Extract All**, **Extract**. You get a folder `Monacula-windows-x64`, and in it a folder `Monacula`. Do not start the program inside of the zip.
-  2. Open the folder `Monacula` and double click **Monacula** (the one with the icon, not the folder `bin`).
+- **`Monacula-Setup.exe`**, if you want to keep it. Double-click it, then click **Install**. You do not need to be an administrator. Monacula opens, and from then on it is in the Start menu.
+- **`Monacula-windows-x64.zip`**, if you only want to try it. Nothing is installed.
+  1. Right-click it, choose **Extract All**, then **Extract**. You get a folder `Monacula-windows-x64`, with a folder `Monacula` in it. Do not start the program from inside the zip.
+  2. Open the folder `Monacula` and double-click **Monacula** (the one with the icon, not the folder `bin`).
 
-**A blue box says "Windows protected your PC".** Windows shows it for each program from the net that few people have and that is not signed. A signature costs money, and we have none yet. Click **More info**, then **Run anyway**. If you do not want to, stop here: that is fine, just tell us.
+**If a blue box says "Windows protected your PC":** Windows shows it for programs from the internet that are not signed and that few people have. A signature costs money, and we do not have one yet. Click **More info**, then **Run anyway**. If you do not want to, stop here. That is fine: just tell us.
 
 If Windows blocks it without "Run anyway", that is Smart App Control. Please do not turn it off for us. Tell us, and stop here.
 
 ## Try these
 
-Take files that do not matter, or copies. For each step write "ok", or what you saw.
+Use files that do not matter, or copies. For each step, write "ok", or what you saw.
 
 1. **Start.** A window with an empty text comes within a second or two. There is no black window behind it.
 2. **Type** some lines, with your own keyboard: also `{ } [ ] @ \ |` and letters such as `é ü ñ`. Hold a letter down, then let go. Letters come at once, none twice, and they stop at once.

@@ -289,6 +289,7 @@ function run(ink: CanvasRenderingContext2D) {
       now = p
       log.part = name
       resize()
+      choice.dress()
       to(p.id, FOCUS)
       typed.focus()
       // A frame would show the bar alone first: in WebKit that costs 20 ms.
