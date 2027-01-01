@@ -57,10 +57,10 @@ priv fn spawn(program: str, args: Vec<str>) -> Option<std.sys.IoChild> needs { s
 
 priv fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } { if (move std.sys.IoChild.detach(move c)) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
 
-/// On macOS the system starts it, so that it has its own rights and its own place in the Dock.
-priv fn Home.start(h: Home) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Env } {
+/// On macOS the system starts it, so that it has its own rights and its own place in the Dock. `stays`: the child is there as long as the app.
+priv fn Home.start(h: Home, stays: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Env } {
     if h.os != 1 { return spawn(program_in(h.os, h.app), []) }
-    let (args, state): (Vec<str>, str) = (["-n"], std.sys.Env.var("MONACULA_STATE") ?? "")
+    let (args, state): (Vec<str>, str) = ([if stays { "-nW" } else { "-n" }], std.sys.Env.var("MONACULA_STATE") ?? "")
     if !state.is_empty() { args.push("--env"); args.push("MONACULA_STATE=$state") }
     args.push(h.app.clone())
     spawn("/usr/bin/open", args)
@@ -78,21 +78,21 @@ fn watch(h: Home, pid: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, 
     let from = std.perf.now_ns()
     while lives(pid) && std.perf.now_ns() < from + TO_END { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
     let child: Vec<std.sys.IoChild> = []
-    if (move h.start()) is .Some(c) { child.push(move c) }
+    if (move h.start(true)) is .Some(c) { child.push(move c) }
     from = std.perf.now_ns()
     while !h.is_decided(mut child, from) { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
     if h.trial() is .Some(_) {
         if h.begun() is .Some(p) { let _ = try std.sys.Process.kill(p, 9) }
-        if h.put_back() && (move h.start()) is .Some(c) { let_go(move c) }
+        if h.put_back() && (move h.start(false)) is .Some(c) { let_go(move c) }
     }
-    child.drain_with() { move c => let_go(move c) }
+    child.drain_with() { move c => if h.os == 1 { std.sys.IoChild.abort(move c) } else { let_go(move c) } }
 }
 
 /// It runs well, or has ended, or has taken too long. A program that has ended counts as alive until its parent has asked for its end.
 priv fn Home.is_decided(h: Home, mut child: Vec<std.sys.IoChild>, from: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
     let gone = child.is_empty() || has_ended(mut child[0])
     let passed = std.perf.now_ns() - from
-    let ended = match h.begun() { .Some(p) => !lives(p), .None => passed > TO_BEGIN || (gone && h.os != 1) }
+    let ended = match h.begun() { .Some(p) => !lives(p), .None => gone || passed > TO_BEGIN }
     ended || passed > TO_STAND || h.trial() is .None
 }
 

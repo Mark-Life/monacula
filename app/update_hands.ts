@@ -10,6 +10,8 @@ type Hands = {
   // As `mod+shift+p`, `enter`, `end`.
   press: (keys: string) => void
   front: (app: string) => void
+  // The process of the window in front.
+  owner: () => number
   // The numbers of the processes whose program lies in this folder.
   processes: (app: string) => number[]
   picture: (file: string) => void
@@ -25,6 +27,7 @@ const linux: Hands = {
     const named = ids.filter((id) => id && run('xdotool', 'getwindowname', id).stdout.trim())
     if (named[0]) run('xdotool', 'windowactivate', '--sync', named[0])
   },
+  owner: () => Number(run('xdotool', 'getactivewindow', 'getwindowpid').stdout),
   processes: (app) => run('pgrep', '-f', `^${app}/lib/`).stdout.trim().split('\n').filter(Boolean).map(Number),
   picture: (file) => run('ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-video_size', '1440x900', '-i', process.env.DISPLAY ?? '', '-frames:v', '1', file),
 }
@@ -39,6 +42,7 @@ const macos: Hands = {
     events(code ? `key code ${code}${key === 'end' ? ' using {command down}' : held}` : `keystroke "${key}"${held}`)
   },
   front: (app) => { const p = processes(app)[0]; if (p) events(`set frontmost of (first process whose unix id is ${p}) to true`) },
+  owner: () => Number(events('get unix id of first process whose frontmost is true').stdout),
   processes: (app) => run('pgrep', '-f', `^${app}/Contents/MacOS/`).stdout.trim().split('\n').filter(Boolean).map(Number),
   picture: (file) => run('screencapture', '-x', file),
 }
@@ -49,6 +53,7 @@ const windows: Hands = {
   type: (words) => send(words.replace(/[+^%~(){}[\]]/g, '{$&}')),
   press: (keys) => { const { key, mods } = split(keys); send(mods.map((m) => ({ mod: '^', shift: '+', alt: '%' })[m] ?? '').join('') + ({ enter: '{ENTER}', end: '{END}' }[key] ?? key)) },
   front: (app) => { const p = processes(app)[0]; if (p) shell(`Add-Type '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' -Name Top -Namespace Win; [void][Win.Top]::SetForegroundWindow((Get-Process -Id ${p}).MainWindowHandle)`) },
+  owner: () => Number(shell(`Add-Type '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);' -Name Top -Namespace Win; $p = 0; [void][Win.Top]::GetWindowThreadProcessId([Win.Top]::GetForegroundWindow(), [ref]$p); $p`).stdout),
   processes: (app) => shell(`Get-Process Monacula -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '${join(app, '..')}\\*' } | ForEach-Object { $_.Id }`).stdout.trim().split(/\s+/).filter(Boolean).map(Number),
   picture: (file) => shell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $s = [Windows.Forms.SystemInformation]::VirtualScreen; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen($s.X, $s.Y, 0, 0, $b.Size); $b.Save('${file}')`),
 }
@@ -60,5 +65,8 @@ export const type = async (words: string) => { hands.type(words); await nap(150)
 export const press = async (keys: string) => { hands.press(keys); await nap(200) }
 export const front = async (app: string) => { hands.front(app); await nap(500) }
 export const isRunning = (app: string) => processes(app).length > 0
+export const isInFront = (app: string) => processes(app).includes(hands.owner())
+// What the list of apps of Windows says.
+export const listed = () => run('reg', 'query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Monacula', '/v', 'DisplayVersion').stdout.trim().split(/\s+/).at(-1) ?? ''
 export const picture = (file: string) => { hands.picture(file) }
 export const kill = (app: string) => { for (const p of processes(app)) { try { process.kill(p, 'SIGKILL') } catch { /* it has ended */ } } }

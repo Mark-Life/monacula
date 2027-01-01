@@ -2,10 +2,10 @@
 // bun app/update.ts key FOLDER                       makes a key for the test, prints its public half
 // bun app/update.ts run FOLDER APP NEW NEWER BROKEN   APP runs as version 9.0.1. NEW, NEWER: the archives of 9.0.2 and of a 9.0.3 that does not start
 import { createPrivateKey } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { newKey, parcelOf, publicHex, seal } from '../tools/app-release.ts'
-import { front, isRunning, kill, picture, press, type } from './update_hands.ts'
+import { front, isInFront, isRunning, kill, listed, picture, press, type } from './update_hands.ts'
 
 const PORT = 8917
 const [what, where = '', given = '', good = '', broken = ''] = process.argv.slice(2)
@@ -45,7 +45,7 @@ const soon = async (is: () => boolean | Promise<boolean>, seconds = 30) => {
 }
 
 // The server. `offer` says what it has now.
-let offer = { version: '', archive: '', wait: 0 }
+let offer = { version: '', archive: '' }
 const asked: { path: string; words: string; at: number }[] = []
 Bun.serve({
   port: PORT, hostname: '127.0.0.1',
@@ -83,7 +83,7 @@ const main_ = async () => {
   writeFileSync(join(work, 'two.txt'), 'two\n')
   writeFileSync(join(work, 'three.txt'), 'three\n')
 
-  offer = { version: '', archive: '', wait: 0 }
+  offer = { version: '', archive: '' }
   const began = Date.now()
   want('the old version starts', '9.0.1, 0', `${version()}, ${open('one.txt', 'two.txt')}`)
   await front(app); await nap(1000)
@@ -94,7 +94,7 @@ const main_ = async () => {
 
   await type('mine '); await press('mod+1'); await nap(300)
   await press('mod+g'); await nap(300); await type('200'); await press('enter'); await press('end'); await type(' mine'); await nap(500)
-  offer = { version: '9.0.2', archive: good, wait: 0 }
+  offer = { version: '9.0.2', archive: good }
   want('asked: it looks', 'yes', (await look()) ? 'yes' : 'no')
   await nap(1500); picture(join(folder, 'question.png'))
   want('and installs nothing before the answer', '0, 9.0.1', `${was('/9.0.2')}, ${version()}`)
@@ -108,6 +108,9 @@ const main_ = async () => {
   want('the new version stands', 'yes', (await soon(() => stands('9.0.2'), 60)) ? 'yes' : `no: ${version()}`)
   console.log(`      ${Date.now() - clicked} ms from "Update"`)
   want('nobody has saved for the user', 'line 200, two', `${text('one.txt').split('\n')[199]}, ${text('two.txt').trim()}`)
+  await nap(1000)
+  want('its window stands in front', 'yes', isInFront(app) ? 'yes' : 'no')
+  if (os === 'windows') want('the list of apps shows the new number', '9.0.2', listed())
   // The third one came in front of them.
   await front(app); await nap(1500); picture(join(folder, 'after.png'))
   await press('mod+1'); await nap(500); await type('X'); await press('mod+s'); await has('one.txt', 'mineX')
@@ -119,7 +122,7 @@ const main_ = async () => {
   want('the old version is gone from the disk', 'yes', (await soon(() => !existsSync(room), 20)) ? 'yes' : 'no')
 
   await type('again '); await nap(500)
-  offer = { version: '9.0.3', archive: broken, wait: 0 }
+  offer = { version: '9.0.3', archive: broken }
   await look(); await nap(1500); await press('enter')
   await soon(() => was('/9.0.3') > 0, 10)
   want('one that does not start: tried', 'yes', (await soon(() => existsSync(join(room, 'trial')) || existsSync(join(room, 'failed')), 30)) ? 'yes' : 'no')
