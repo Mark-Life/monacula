@@ -1,4 +1,4 @@
-/// The screen of these tests refreshes every 100. A frame sent up to 60 after a refresh is taken by the next one, later by the one after it.
+/// The screen of these tests refreshes every 100. A frame is taken by the first one at or after the moment it was sent.
 namespace monacula.host
 
 const EVERY: u64 = 100
@@ -13,7 +13,7 @@ priv fn ride(events: Vec<u64>, work: u64) -> Ride {
     while r.shown.len() < events.len() {
         let start = std.num.max(at, events[r.shown.len()])
         let end = start + work
-        let first = (end + ahead(EVERY) + EVERY - 1) / EVERY * EVERY
+        let first = (end + EVERY - 1) / EVERY * EVERY
         let taken = if r.taken.len() == 0 { first } else { std.num.max(first, r.taken[r.taken.len() - 1] + EVERY) }
         r.starts.push(start)
         r.taken.push(taken)
@@ -35,7 +35,7 @@ test "one event for each refresh: each frame starts at its event, wherever that 
     for place in 0..100 {
         let e = events(60, EVERY, place)
         let r = ride(e, 10)
-        for i in 10..60 { assert r.shown[i] - e[i] <= (if place <= 50 { 200 } else { 300 }) - place }
+        for i in 10..60 { assert r.shown[i] - e[i] <= (if place <= 90 { 200 } else { 300 }) - place }
         assert missed(r) == 0
     }
 }
@@ -45,7 +45,7 @@ test "input faster than the screen: one frame for each refresh, and none waits" 
         let e = events(400, 12, 0)
         let r = ride(e, work)
         assert missed(r) <= 1
-        for i in 5..r.starts.len() { assert r.taken[i] - r.starts[i] == work + ahead(EVERY) + 15 }
+        for i in 5..r.starts.len() { assert r.taken[i] - r.starts[i] == work + ahead(EVERY) }
     }
 }
 
@@ -54,6 +54,16 @@ test "a frame that takes a whole refresh or more starts at once, as in `ui`" {
         let r = ride(events(400, 12, 0), work)
         for i in 1..r.starts.len() { assert r.starts[i] - r.starts[i - 1] <= work + 12 }
     }
+}
+
+test "the guess covers work that goes up and down, and one slow frame does not spoil it" {
+    let (g, ms) = (Guess {}, 1_000_000u64)
+    for _ in 0..20 { g.learn(2 * ms) }
+    assert g.most() == 2 * ms
+    g.learn(30 * ms)
+    assert g.most() < 5 * ms
+    for i in 0..200 { g.learn((if i % 2 == 0 { 2 } else { 4 }) * ms) }
+    assert g.most() >= 4 * ms && g.most() <= 8 * ms
 }
 
 test "a frame after a pause starts at once" {
@@ -103,10 +113,10 @@ priv fn sleeps(off: bool, frames: u64, resized: bool = false, turns: u64 = 20) -
     move got
 }
 
-test "the loop rests after each frame, until 35 after a refresh, and only then" {
+test "the loop rests after each frame, until 22 before a refresh, and only then" {
     provide { ui.WindowHost } {
         let at = sleeps(false, 12)
-        assert at.len() == 12 && at[0] == 1235
+        assert at.len() == 12 && at[0] == 1178
         for i in 1..12 { assert at[i] == at[0] + i * EVERY }
         assert sleeps(true, 12).len() == 0
     }
@@ -116,7 +126,7 @@ test "after a new size of the window it draws at once for three refreshes, then 
     provide { ui.WindowHost } {
         assert sleeps(false, 29, true, 60).len() == 0
         let at = sleeps(false, 35, true, 60)
-        assert at.len() == 6 && at[0] == 1535
+        assert at.len() == 6 && at[0] == 1478
     }
 }
 

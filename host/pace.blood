@@ -1,6 +1,7 @@
 /// At most one new frame for each refresh of the screen, with all input that came until its start.
 /// `ui` 0.0.28 draws after each batch of input. When input is faster than the screen, up to three finished frames wait for it.
 /// `Pace.next` is `ui.app.Runner.next` with one more step: after a frame, `rest` sleeps until the last moment at which the next one is still in time. Only then is the input read.
+/// The second step is `newest`: of two finished frames the screen takes the newer one.
 /// So a frame after a pause starts at once. So does one that takes a whole refresh of CPU time. Where the refreshes of the screen are not known it draws as `ui` does.
 namespace monacula.host
 
@@ -57,6 +58,7 @@ pub struct Pace {
     priv sent: u64 = 0
     /// The CPU time when the input was read.
     priv read: u64 = 0
+    priv guess: Guess = Guess {}
     /// Until then it does not wait: the window changed size a moment ago. `ui` hands such a frame over together with the window, at another time.
     priv resizing: u64 = 0
     /// The app wants a turn after so many nanoseconds, also when nothing comes.
@@ -78,14 +80,28 @@ priv const HELD: u64 = 1_000_000_000
 /// With `off` it draws as `ui` does.
 pub fn Pace.new(off: bool = false) -> Pace { Pace { off } }
 
-/// How long before a refresh `ui` 0.0.28 has to send a frame. Later, and the next refresh takes it. Measured at 60 Hz.
-fn ahead(every: u64) -> u64 { every * 40 / 100 }
+/// A frame is planned to be sent so long before the refresh. Sent just before it, it is still in time: this is only for work that takes longer than the last one.
+fn ahead(every: u64) -> u64 { every * 12 / 100 }
+
+/// How long a frame takes: the middle, and how far the last ones were from it.
+@derive(Copy)
+struct Guess { priv middle: u64 = 0, priv stray: u64 = 0 }
+
+/// One more. A single slow one counts for a part only.
+fn Guess.learn(mut g: Guess, took: u64) {
+    if g.middle == 0 { g.middle = took }
+    let off = std.num.min(std.num.max(took, g.middle) - std.num.min(took, g.middle), 4_000_000 + g.middle / 2)
+    g.middle = if took > g.middle { g.middle + off / 8 } else { g.middle - off / 8 }
+    g.stray = g.stray - g.stray / 8 + off / 8
+}
+
+/// What the next one will hardly exceed, as for the timers of TCP.
+fn Guess.most(g: Guess) -> u64 { g.middle + 3 * g.stray }
 
 /// A frame that took `work` was sent at `now`, and the refresh `taken` takes it. When should the next one start, to be sent in time for the refresh after that?
-/// `work` can differ from frame to frame, so it starts 15% of a refresh earlier.
 fn next_start(now: u64, work: u64, taken: u64, every: u64) -> u64 {
     if work > every * 9 / 10 { return now }
-    std.num.max(now, taken + every - ahead(every) - every * 15 / 100 - work)
+    std.num.max(now, taken + every - ahead(every) - work)
 }
 
 /// The window changed size: the next three refreshes are not waited for.
@@ -97,8 +113,9 @@ fn Pace.rest(mut p: Pace, window: u64) needs { Screen } {
     p.sent = sent
     let (now, every) = (Screen.now(), Screen.every())
     if now < p.resizing { return }
-    let taken = Screen.after(now + ahead(every))
-    if taken != 0 { Screen.sleep(next_start(now, Screen.work() - p.read, taken, every)) }
+    p.guess.learn(Screen.work() - p.read)
+    let taken = Screen.after(now)
+    if taken != 0 { Screen.sleep(next_start(now, p.guess.most(), taken, every)) }
 }
 
 /// `ui` 0.0.28 looks for input each 16 ms when there is more than one window, or none. This waits first, until there is some.
@@ -126,6 +143,18 @@ fn Pace.idle<Id: std.Copy + std.Eq, Msg>(mut p: Pace, mut r: ui.app.Runner<Id, M
     if Screen.idle(ms, count) == .Something { p.false_calls += 2 }
 }
 
+/// `ui` 0.0.28 shows a frame by itself when the graphics card is done with it. That has to be about 7 ms before a refresh, and a frame that came too late holds up all that follow.
+/// With this field it shows the frame together with the window, as it does next to a native view: then it is enough to send it before the refresh, and a newer frame takes the place of one that waits.
+/// `ui` clears the field with each frame, so it is set in each turn. Not on macOS it changes nothing.
+fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) {
+    for i in 0..r.open_count() {
+        if move r.take_slot(i) is .Some(w) {
+            w.sh.core.pending_onscreen.sync_surfaces = true
+            r.restore_slot(i, move w)
+        }
+    }
+}
+
 /// See `ui.app.Runner.next`.
 @inline
 pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
@@ -138,6 +167,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
     update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
 ) -> bool from {} needs { ui.WindowHost, Screen } {
     if r.should_exit() { return false }
+    if !p.off { newest(mut r) }
     let clean = false
     defer { if !clean { r.abort_turn() } }
     let tries: u8 = 0
@@ -187,8 +217,8 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 r.reconcile_wakes()
                 p.idle(mut r)
                 r.begin_post_route()
-                pump = r.poll_and_begin_route()
                 p.read = Screen.work()
+                pump = r.poll_and_begin_route()
             }
             .Draw { slot } => {
                 p.busy = true
