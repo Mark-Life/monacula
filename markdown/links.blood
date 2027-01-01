@@ -20,7 +20,7 @@ pub fn Book.link(mut b: Book, t: monacula.text.Text, at: u64) -> Option<str> {
     match found { .Name(key) => b.address_of(t, key), .Address(s) => if s.is_empty() { .None } else { .Some(s) }, .None => .None }
 }
 
-priv enum Goal { None, Address(str), Name(u64) }
+enum Goal { None, Address(str), Name(u64) }
 
 priv fn place_in(b: [u8], pieces: [Piece], at: u64) -> Goal {
     for style in [LINK, IMAGE] {
@@ -31,7 +31,7 @@ priv fn place_in(b: [u8], pieces: [Piece], at: u64) -> Goal {
     .None
 }
 
-priv fn goal_of(b: [u8], x: Piece) -> Goal {
+fn goal_of(b: [u8], x: Piece) -> Goal {
     let all = std.text.from_utf8_lossy(b[x.text_from..x.text_to])
     if b[x.from] == '<' { return .Address(if all.contains(":") { all } else { "mailto:$all" }) }
     if b[x.from] != '[' && b[x.from] != '!' { return .Address(if has(b, x.from, b"www.") { "https://$all" } else { all }) }
@@ -80,7 +80,7 @@ priv fn slug(b: [u8]) -> str {
 pub fn Page.is_over(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look) -> bool {
     if p.over.is_some() { return true }
     let .Some(at) = pane.pointer() else { return false }
-    p.box_at(c, pane, look, at.0, at.1).is_some()
+    p.box_at(c, pane, look, at.0, at.1).is_some() || p.waiting_at(c, pane, look, at.0, at.1).is_some()
 }
 
 /// The link under the pointer, looked up once for each letter.
@@ -109,9 +109,15 @@ fn Page.does(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Co
             // Without a link it is a click like others.
             .Some(if p.open.is_some() { monacula.editor.Reply {} } else { e.on(mut c, mut pane, look, .Down { x, y, clicks: 1u32, extend: false }, now) })
         }
+        .Down { x: left, y, extend: false, .. } if p.waiting_at(c, pane, look, left, y).is_some() => {
+            let address = p.waiting_at(c, pane, look, left, y)?
+            let out = p.settle(mut e, mut c, mut pane, look, x, now)
+            p.pictures.clicked = .Some(address)
+            .Some(move out)
+        }
         .Down { x: left, y, .. } if !e.read_only => {
             let at = p.box_at(c, pane, look, left, y)?
-            let out = e.settle(mut c, mut pane, look, x, now)
+            let out = p.settle(mut e, mut c, mut pane, look, x, now)
             // A draft that went in has moved the letters.
             if out.changes.is_empty() { join(mut out, toggle(mut e, mut c, mut pane, look, [at])) }
             .Some(move out)
@@ -123,12 +129,13 @@ fn Page.does(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Co
             .None
         }
         .Key { key: .Char { ch }, mods } if mods.cmd && !mods.shift && !mods.opt && (ch is 'b' | 'i' | 'k') && !e.read_only => {
-            let out = e.settle(mut c, mut pane, look, x, now)
+            let out = p.settle(mut e, mut c, mut pane, look, x, now)
             if out.changes.is_empty() { join(mut out, p.book.style(mut e, mut c, mut pane, look, match ch { 'b' => BOLD, 'i' => ITALIC, _ => LINK })) }
             .Some(move out)
         }
         .Key { key: .Enter, mods } if mods.cmd && !mods.shift && !mods.opt && pane.composes() is .None => {
             let at = pane.caret()
+            if p.waiting_in(c.text().line_of(at)) is .Some(address) { p.pictures.clicked = .Some(address); return .Some(monacula.editor.Reply {}) }
             let to = p.book.link(c.text(), at)
             if to is .None && at > 0 { to = p.book.link(c.text(), at - 1) }
             if to is .Some(s) { p.open = .Some(s); return .Some(monacula.editor.Reply {}) }

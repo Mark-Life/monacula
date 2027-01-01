@@ -1,0 +1,133 @@
+/// Images on lines of their own, with sizes that come late.
+namespace monacula.markdown
+
+fn gallery(s: str, w: f32 = 600.0) -> Desk needs { Letters } {
+    let d = desk(s, w)
+    d.page.show_pictures(true, 2.0)
+    d.settle_page()
+    d
+}
+
+fn Desk.settle_page(mut d: Desk) needs { Letters } { let look = d.look; d.page.heard(d.c, mut d.pane, look, []); while !d.page.work(d.c, mut d.pane, look, 100_000) {} }
+
+fn Desk.give(mut d: Desk, address: str, move x: Picture) needs { Letters } { let look = d.look; d.page.give_picture(d.c, mut d.pane, look, address, move x); d.page.heard(d.c, mut d.pane, look, []) }
+
+priv fn large() -> Picture { .Sized { w: 1000, h: 600, image: ui.ImageId.none() } }
+
+/// Where line `n` is on screen: the top of its text.
+priv fn Desk.y(d: Desk, n: u64) -> Option<f32> { for x in d.pane.shown(d.c, d.look) { if x.line == n && x.k == 0 { return .Some(x.y) } }; .None }
+
+priv fn Desk.caret(mut d: Desk, at: u64) needs { Letters } { d.pane.go(at, at); d.settle_page() }
+
+test "an image is a picture only on a line of its own" {
+    provide { Letters.Fake } {
+        let d = gallery("![one](a.png)\n\n  ![two](b.png \"title\")  \n\n> - ![three](<c d.png>)\n\nwords ![four](no.png)\n\n![](e.png)\n[![six](f.png)](page.md)\n\n![a](no.png) ![b](no.png)\n\n| ![x](no.png) |\n|---|\n\n`![y](no.png)`\n\n    ![z](no.png)\n\n![ref][r]\n\n# ![h](no.png)\n\n- [ ] ![t](g.png)\n\n[r]: no.png")
+        let all = d.page.new_pictures()
+        all.sort()
+        assert all == ["a.png", "b.png", "c d.png", "e.png", "f.png", "g.png"]
+        assert d.page.new_pictures().is_empty()
+        let plain = desk("![one](a.png)")
+        assert plain.page.new_pictures().is_empty() && plain.pane.height(plain.c, plain.look) < 120.0
+    }
+}
+
+test "a picture has the height of the page that is made for it, and a caret changes none" {
+    provide { Letters.Fake } {
+        let d = gallery("one\n\n![words of it](some/long/path/to/a/file/that/is/wider/than/a/row/of/the/page/and/goes/on/and/on/for/a/while.png)\n\ntwo")
+        let t = d.c.text()
+        d.give("some/long/path/to/a/file/that/is/wider/than/a/row/of/the/page/and/goes/on/and/on/for/a/while.png", large())
+        d.caret(0)
+        let (high, last) = (d.pane.height(d.c, d.look), d.y(4))
+        for at in t.line(2).from..t.line(2).to + 1 { d.caret(at); assert d.pane.height(d.c, d.look) == high && d.y(4) == last }
+        let room = d.pane.room(d.c, d.look)
+        let .Some(s) = d.page.sheet(2) else { assert false; return }
+        let .Some(f) = s.picture else { assert false; return }
+        assert f.w == room && f.h == std.f32.round(600.0 * room / 1000.0) && s.rows.len() > 1
+    }
+}
+
+test "a picture is never larger than it is, nor higher than the page lets it" {
+    provide { Letters.Fake } {
+        assert fit(20, 10, 500.0, 440.0) == (20.0, 10.0)
+        assert fit(1000, 4000, 500.0, 440.0) == (110.0, 440.0)
+        assert fit(100_000, 1, 500.0, 440.0) == (500.0, 1.0)
+        assert fit(0, 0, 500.0, 440.0) == (1.0, 1.0)
+    }
+}
+
+priv fn long_page(pictures: u64) -> str { let s = ""; for i in 0..pictures { s.push("![picture $i](p$i.png)\n\nWords of a paragraph below picture $i\n\n") }; s }
+
+test "a size that comes late moves nothing on screen: not the line at the top, nor that of the caret" {
+    provide { Letters.Fake } {
+        let d = gallery(long_page(60))
+        let t = d.c.text()
+        // The caret is not in sight: the line at the top stays.
+        let at = t.line(122).from
+        d.pane.show_range(d.c, d.look, monacula.text.Range { from: at, to: at })
+        d.pane.go(0, 0)
+        d.settle_page()
+        let (first, rest) = (d.pane.shown(d.c, d.look)[0].line, d.pane.shown(d.c, d.look)[0].y)
+        for i in 0..60u64 { if 4 * i < first || 4 * i > first + 40 { d.give("p$i.png", large()); let s = d.pane.shown(d.c, d.look); assert s[0].line == first && s[0].y == rest } }
+        // The caret is in sight: it stays, and what is above it goes up.
+        d.caret(t.line(first + 6).from + 2)
+        let y = d.y(first + 6)
+        assert y is .Some(_)
+        for i in 0..60u64 { d.give("p$i.png", large()); assert d.y(first + 6) == y }
+    }
+}
+
+test "after all sizes the page is as high as one that knew them from the start" {
+    provide { Letters.Fake } {
+        let (a, b) = (gallery(long_page(40)), gallery(long_page(40)))
+        for i in 0..40u64 { a.give("p$i.png", .Sized { w: 100 + 10 * i, h: 70, image: ui.ImageId.none() }) }
+        for i in 0..40u64 { let _ = b.page.give_picture(b.c, mut b.pane, b.look, "p${39 - i}.png", .Sized { w: 100 + 10 * (39 - i), h: 70, image: ui.ImageId.none() }) }
+        a.settle_page()
+        b.settle_page()
+        assert a.pane.height(a.c, a.look) == b.pane.height(b.c, b.look)
+        // One picture in many lines.
+        let s = ""
+        for _ in 0..500u64 { s.push("![x](same.png)\n\n") }
+        let d = gallery(s)
+        let low = d.pane.height(d.c, d.look)
+        d.give("same.png", large())
+        d.settle_page()
+        let one = gallery("![x](same.png)\n\n")
+        let was = one.pane.height(one.c, one.look)
+        one.give("same.png", large())
+        assert d.pane.height(d.c, d.look) - low == 500.0 * (one.pane.height(one.c, one.look) - was)
+    }
+}
+
+test "a click on a box that waits gives its address once, and another click goes into the text" {
+    provide { Letters.Fake } {
+        let d = gallery("one\n\n![words](https://a.b/c.png)\n\ntwo")
+        let y = (d.y(2) ?? 0.0) - 20.0
+        let _ = d.does(.Down { x: 60.0, y, clicks: 1u32, extend: false })
+        let _ = d.does(.Up)
+        assert d.page.take_picture() is .None && d.c.text().line_of(d.pane.caret()) == 2
+        d.caret(0)
+        d.give("https://a.b/c.png", .Waits("Click to load"))
+        y = (d.y(2) ?? 0.0) - 20.0
+        let _ = d.does(.Hover(.Some((60.0, y))))
+        assert d.page.is_over(d.c, d.pane, d.look)
+        let _ = d.does(.Down { x: 60.0, y, clicks: 1u32, extend: false })
+        let _ = d.does(.Up)
+        assert d.page.take_picture() == .Some("https://a.b/c.png") && d.page.take_picture() is .None && d.pane.caret() == 0
+        // The same by key.
+        d.caret(d.c.text().line(2).from + 3)
+        let _ = d.does(.Key { key: .Enter, mods: ui.Mods { cmd: true } })
+        assert d.page.take_picture() == .Some("https://a.b/c.png") && d.page.take_open() is .None
+    }
+}
+
+test "only what is near is wanted, and addresses that were typed are forgotten" {
+    provide { Letters.Fake } {
+        let d = gallery(long_page(200))
+        for a in d.page.new_pictures() { d.give(a, large()) }
+        let near = d.page.near_pictures(d.c, d.pane, d.look)
+        assert near.len() >= 5 && near.len() < 12 && near[0].address == "p0.png" && near[0].w > 300.0 && near[0].edited
+        for i in 0..5000u64 { d.edit(d.c.text().line(4).from, d.c.text().line(4).to, "![x](new$i.png)") }
+        assert d.page.pictures.known.len() <= MOST_PICTURES && d.page.pictures.spots.len() == 200
+        assert d.page.near_pictures(d.c, d.pane, d.look).any({ w => w.address == "new4999.png" })
+    }
+}

@@ -21,6 +21,7 @@ pub fn edit<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, page: Pag
     v.stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: ground }) { mut v =>
         let (side, shown) = (p.gutter(c, look), p.shown(c, look))
         v.stack("text-side", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => grounds(mut v, page, shown, side, inks); monacula.view.thumb(mut v, size.w, size.h.to_f64(), p.top, p.height(c, look) - size.h.to_f64(), theme) }
+        if !page.pictures.spots.is_empty() { v.stack("pictures", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => page.draw_pictures(mut v, p, c, shown, side, size, inks, monacula.view.color(theme.select)) } }
         let inner = v.style(ui.Style { pad: ui.Insets { left: side, right: 0.0, top: 0.0, bottom: 0.0 } })
         v.row("rows", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: inner }) { mut v =>
             v.stack("text", ui.Box { w: .Fixed(size.w - side), h: .Fixed(size.h) }) { mut v =>
@@ -75,22 +76,32 @@ priv fn Sheet.between(s: Sheet, w: Word, next: Word) -> f32 {
     std.num.max(next.x - w.x - w.w, 0.0)
 }
 
+/// `<br>` in a cell without a caret beside it: a sign stands for it, in the room that it has.
+fn Sheet.is_break(s: Sheet, w: Word) -> bool {
+    w.style & HTML_TAG != 0 && !s.shape.cells.is_empty() && (s.text[w.from..w.to] is "<br>" | "<br/>") && !(std.slice.any(s.edges.view_of()) { e => e >= w.from && e <= w.to })
+}
+
 /// The text of a row. `x`: its place.
 priv fn Sheet.draw<Msg>(s: Sheet, mut v: ui.View<Msg>, c: monacula.code.Code, page: Page, x: monacula.view.Shown, theme: monacula.colors.Theme, i: Inks, mut all: Vec<monacula.view.Run>) {
     let (t, kind, level) = (page.t, s.shape.line.kind, s.shape.level)
     // All fonts of a row stand on one line.
     let foot = x.y + std.f32.round(x.high * 0.5 + t.size(level) * 0.35)
     let sees = s.sees(t)
+    if s.picture is .Some(f) {
+        if x.k == 0 && !f.label.is_empty() { let z = page.w.fonts[0]; let _ = v.paint_text(f.label, ui.PaintText { at: ui.Rect { x: s.left + t.part(12.0), y: x.y - f.above(t).to_f32() + std.f32.round((f.h - z.high) / 2.0), w: f.w, h: z.high }, color: i.item, font: ui.Font.sized(z.size, z.face) }) }
+        if f.bare && !sees { return }
+    }
     for n in s.rows[x.k].from..s.rows[x.k].to {
         let w = s.words[n]
         if w.role == .Task && s.has_box(t) { if w.from == s.shape.line.task.from { s.check(mut v, t, w.x + (w.w - t.part(15.0)) / 2.0, x, i) }; continue }
         if !sees && s.stands_for(mut v, t, w, x, i) { continue }
         let f = page.w.fonts[w.font]
         if w.role == .Cut { let _ = v.paint_text("…", ui.PaintText { at: ui.Rect { x: w.x, y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: i.mark, font: ui.Font.sized(f.size, f.face) }); continue }
+        if s.is_break(w) { let _ = v.paint_text("↵", ui.PaintText { at: ui.Rect { x: w.x + std.num.max((w.w - f.size) / 2.0, 0.0), y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: i.mark, font: ui.Font.sized(f.size, f.face) }); continue }
         let wide = w.w + if n + 1 < s.rows[x.k].to { s.between(w, s.words[n + 1]) } else { 0.0 }
         if w.style & (MONO | MARK) == MONO { monacula.view.rect(mut v, w.x - 1.0, x.y + 3.0, wide + 2.0, x.high - 6.0, i.code, 0.0) }
-        let ink = if w.role == .Item { i.item } else if w.style & MARK != 0 { i.mark } else if w.style & (LINK | IMAGE) != 0 { i.link } else if level > 0 { i.head } else if w.style & HTML_TAG != 0 { i.mark } else { i.text }
-        if w.style & (LINK | IMAGE | MARK) == LINK { monacula.view.rect(mut v, w.x, foot + 2.0, wide, 1.0, i.bar, 0.0) }
+        let ink = if w.role == .Item { i.item } else if w.style & MARK != 0 { i.mark } else if s.picture.is_some() && w.style & IMAGE != 0 { i.item } else if w.style & (LINK | IMAGE) != 0 { i.link } else if level > 0 { i.head } else if w.style & HTML_TAG != 0 { i.mark } else { i.text }
+        if s.picture.is_none() && w.style & (LINK | IMAGE | MARK) == LINK { monacula.view.rect(mut v, w.x, foot + 2.0, wide, 1.0, i.bar, 0.0) }
         if w.style & (STRIKE | MARK) == STRIKE { monacula.view.rect(mut v, w.x, foot - std.f32.round(f.size * 0.27), wide, 1.0, ink, 0.0) }
         let _ = v.paint_text(s.text[w.from..w.to], ui.PaintText { at: ui.Rect { x: w.x, y: foot - f.foot, w: w.w + 40.0, h: f.high }, color: ink, font: ui.Font.sized(f.size, f.face) })
     }

@@ -58,12 +58,15 @@ fn Pane.pin(mut p: Pane, c: monacula.code.Code, look: Look) {
     p.keep(c, look, a)
 }
 
-/// The row of the caret stays where it is on screen while lines get other rows, not the one at the top edge. At the start of the text there is nothing to scroll away.
+/// The text of the caret's row stays where it is on screen while lines get other rows, not the one at the top edge. At the start of the text there is nothing to scroll away.
 pub fn Pane.pin_caret(mut p: Pane, c: monacula.code.Code, look: Look) {
-    if !p.rows.page.on || p.rows.page.hold.is_some() || p.draft.is_some() || !p.sees_caret(c, look) { return }
-    let (t, at) = (c.text(), p.here(c.text()))
-    let row = p.spot(t, look, at).row
-    p.keep(c, look, Anchor { at, off: 0.0 - p.y_of(look, row), top: p.top })
+    if !p.rows.page.on || p.rows.page.hold.is_some() || p.draft.is_some() { return }
+    let at = p.here(c.text())
+    let row = p.spot(c.text(), look, at).row
+    let (above, below) = p.rows.free(row)
+    let y = p.y_of(look, row) + above.to_f64()
+    if y < 0.0 || y + (row.high - above - below).to_f64() > p.size.h.to_f64() { return }
+    p.keep(c, look, Anchor { at, off: 0.0 - y, top: p.top })
     p.rows.page.still = true
 }
 
@@ -72,8 +75,15 @@ fn Pane.keep(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) { p.rows
 priv fn Pane.sees_caret(p: Pane, c: monacula.code.Code, look: Look) -> bool {
     if p.rows.page.hold.is_some() { return p.rows.page.seen }
     let row = p.caret_at(c, look).row
-    let y = p.y_of(look, row)
-    y >= 0.0 && y + row.high.to_f64() <= p.size.h.to_f64()
+    let (from, high) = p.needed(look, row)
+    let y = p.y_of(look, row) + from - row.top.to_f64()
+    y >= 0.0 && y + high <= p.size.h.to_f64()
+}
+
+/// What has to be on screen when the caret is in a row: where it starts, and how high. Of a row that is higher than the pane only its text, not the picture above it.
+fn Pane.needed(p: Pane, look: Look, row: RowAt) -> (f64, f64) {
+    let (above, below) = if row.high.to_f64() + 2.0 * look.above() > p.size.h.to_f64() { p.rows.free(row) } else { (0u64, 0u64) }
+    ((row.top + above).to_f64(), (row.high - above - below).to_f64())
 }
 
 /// The rows of a line, or none if it is not laid out. One that comes out of a fold has lost its height and is laid out again.
