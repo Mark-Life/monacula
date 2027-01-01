@@ -8,6 +8,7 @@ Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static
 $work = Join-Path ([IO.Path]::GetTempPath()) "monacula-app-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
 $env:MONACULA_STATE = "$work\state"
+New-Item -ItemType Directory -Force "$work\state" | Out-Null; [IO.File]::WriteAllText("$work\state\settings.json", '{ "open": "window" }')
 $file = "$work\a.txt"
 [IO.File]::WriteAllText($file, "one`r`ntwo`r`n")
 $script:steps = 0; $script:bad = 0
@@ -72,7 +73,7 @@ Open "--wait `"$file`"" 'a.txt'
 Keys '^s'; Start-Sleep 1; Keys '^q'
 Want 'and none with a save' "ended with 0, W$before" "$(Ended), $(OnDisk)"
 Open "`"$file`"" 'a.txt'
-Keys '^,'; Start-Sleep 2; Keys '^a', '{{}', ' "size": 20 ', '^s'; Start-Sleep 1
+Remove-Item "$work\state\settings.json"; Keys '^,'; Start-Sleep 2; Keys '^a', '{{}', ' "size": 20 ', '^s'; Start-Sleep 1
 Want 'the settings, in a window of their own' '{ "size": 20 }' ([IO.File]::ReadAllText("$work\state\settings.json"))
 Keys '^q'; Want 'and it ends' 'ended with 0' (Ended)
 "$($script:steps - $script:bad) of $($script:steps) right"

@@ -116,6 +116,11 @@ void menu_add(uint64_t n, const uint8_t *label, size_t len, uint64_t key, uint64
             stock(APP, [@"About " stringByAppendingString:app_name()], @selector(orderFrontStandardAboutPanel:), @"", 0);
             gap(APP);
         }
+        if (n == WINDOW && !menus[WINDOW]) {
+            stock(WINDOW, @"Minimize", @selector(performMiniaturize:), @"m", NSEventModifierFlagCommand);
+            stock(WINDOW, @"Zoom", @selector(performZoom:), @"", 0);
+            gap(WINDOW);
+        }
         NSString *title = [[NSString alloc] initWithBytes:label length:len encoding:NSUTF8StringEncoding];
         if (line) gap(n);
         unichar c = (unichar)key;
@@ -150,8 +155,6 @@ void menu_show(void) {
         stock(APP, [@"Quit " stringByAppendingString:app_name()], @selector(terminate:), @"q", NSEventModifierFlagCommand);
         gap(VIEW);
         stock(VIEW, @"Enter Full Screen", @selector(toggleFullScreen:), @"f", NSEventModifierFlagCommand | NSEventModifierFlagControl);
-        stock(WINDOW, @"Minimize", @selector(performMiniaturize:), @"m", NSEventModifierFlagCommand);
-        stock(WINDOW, @"Zoom", @selector(performZoom:), @"", 0);
         gap(WINDOW);
         stock(WINDOW, @"Bring All to Front", @selector(arrangeInFront:), @"", 0);
         [menus[HELP] setTitle:@"Help"];

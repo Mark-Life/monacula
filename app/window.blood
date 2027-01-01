@@ -5,7 +5,7 @@ namespace monacula.app
 fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, monacula.host.Refresh, monacula.host.User, monacula.host.Screen, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights, Panels, Files, Times, Menus, Dress, Door, Build, OpenWithC } {
     // On a Mac the system names files after the start, and the app stays when its last window closes.
     let asked = Files.start() == 1
-    if !asked && s.waiting { let _ = s.put(Doc.blank()) }
+    if !asked && s.waiting { s.come_back(mut x); if s.docs.is_empty() { let _ = s.put(Doc.blank()) } }
     let r = ui.app.Runner.open<u64, Msg>()
     r.set_quit_policy(.Explicit)
     r.set_fonts(font_set(monacula.host.faces_of(s.settings.font)))
@@ -15,12 +15,12 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
     // On Linux a clipboard goes with its window: whose it is, and the text.
     let copied: Option<(u64, str)> = .None
     let code = loop {
-        if copied is .Some((id, text)) && s.place(id) is .None { copied = if leave_clipboard(r, id, s.front, text) { .Some((s.front, text.clone())) } else { .None } }
+        if copied is .Some((id, text)) && s.win(id) is .None { copied = if leave_clipboard(r, id, s.front, text) { .Some((s.front, text.clone())) } else { .None } }
         s.place_new(first, r.open_count() > 0)
         // Linux takes the first title of a window for the name of the app.
-        for i in 0..s.docs.len() { s.docs[i].titled = std.os.target_os() != 0 || r.is_open(s.docs[i].id) }
+        for w in 0..s.wins.len() { s.wins[w].titled = std.os.target_os() != 0 || r.is_open(s.wins[w].id) }
         // A window has its keys before its first frame, so what is typed at once is not lost.
-        if s.docs.any({ d => !d.keyed }) {
+        if !s.fresh().is_empty() {
             r.sh.clear()
             declare(s, first, mut r.sh)
             r.reconcile_windows()
@@ -40,12 +40,15 @@ fn window(mut s: State, move x: Store, own: str) -> u8 needs { ui.WindowHost, mo
             if asked && seen { desk.show_menu() }
             x.start(if own.is_empty() { "" } else { "$own/drafts" })
         }
-        s.take_names()
+        s.take_names(mut x)
         if s.measured { s.take_requests() }
         s.take_paths()
         if asked { s.take_picks(mut r, mut board) }
         let now = std.perf.now_ns()
+        s.end_walks(now) { Dress.ctrl() }
+        let before = s.docs.len()
         if s.keep(mut x, now) || s.heed(monacula.host.Wants.now()) { r.invalidate_all() }
+        if s.docs.len() > before { Times.mark(CAME) }
         std.mem.take(mut s.todo).drain_with() { move t => s.carry(mut r, mut x, move t) }
         if s.done || (!asked && s.docs.is_empty() && s.awaited.is_empty()) { break 0u8 }
         s.give_keys(mut r)
@@ -71,12 +74,13 @@ priv fn leave_clipboard(r: ui.app.Runner<u64, Msg>, from: u64, to: u64, text: st
 
 priv fn declare(s: State, first: Frame, mut sh: ui.app.Shell<u64, Msg>) {
     if s.waiting { sh.window_with(FIRST, NAME, spec(s, first, false)) }
-    for d in s.docs {
+    for w in s.wins {
+        let .Some(i) = s.place(w.shown) else { continue }
         // On macOS a dot in the red button says that something is not saved.
-        sh.window_with(d.id, if !d.titled { NAME } else if std.os.target_os() == 1 { d.title() } else { d.marked() }, spec(s, d.born, true))
-        let id = d.id
-        sh.on_change() { w => .Size(id, w) }
-        sh.on_close(.Act(id, .Close))
+        sh.window_with(w.id, if !w.titled { NAME } else if std.os.target_os() == 1 { s.docs[i].title() } else { s.docs[i].marked() }, spec(s, w.born, true))
+        let id = w.id
+        sh.on_change() { x => .Size(id, x) }
+        sh.on_close(.Act(id, .CloseWindow))
     }
     sh.on_quit(.Quit)
 }
@@ -91,12 +95,12 @@ priv fn State.give_keys(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui
 }
 
 /// What the system asks for since the last turn: a double click, "Open With", a click in the Dock.
-priv fn State.take_names(mut s: State) needs { Files, Times } {
+priv fn State.take_names(mut s: State, mut x: Store) needs { Files, Times, std.sys.Threads, std.sys.Fs, std.sys.Clock, Rights } {
     let path = Vec.filled<u8>(PATH_ROOM, 0)
     loop {
         let n = Files.next(mut path.items.slice_mut(0, PATH_ROOM))
         if n == 0 { return }
-        if n == 1 { if s.docs.is_empty() && s.awaited.is_empty() { let _ = s.put(Doc.blank()) } } else { s.ask_open(std.text.from_utf8_lossy(path.view_of()[0..n - 1])) }
+        if n == 1 { if s.waiting && s.awaited.is_empty() { s.come_back(mut x) }; if s.docs.is_empty() && s.awaited.is_empty() { let _ = s.put(Doc.blank()) } } else { s.ask_open(std.text.from_utf8_lossy(path.view_of()[0..n - 1])) }
         Times.mark(FILE)
     }
 }
@@ -110,15 +114,18 @@ priv fn State.carry(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut x: Store, 
         .Site => Menus.site(std.bytes.of_str(SITE))
         .OpenWith(on) => s.tell_user(notice(open_with(on, starter(), data_folder()).1))
         .About => s.tell_user(notice("${full_name()}, a text editor. $SITE"))
-        .Save { id, path, over } => { s.start_save(x, id, path, over, now); r.invalidate(id) }
+        .Save { id, path, over } => { s.start_save(x, id, path, over, now); r.invalidate(s.window_of(id)) }
         .Front(id) => if r.is_open(id) {
             let _ = ui.WindowHost.set_visible(r.window_handle(id), 1)
-            if s.place(id) is .Some(i) { Dress.front(r.window_handle(id), std.bytes.of_str(s.docs[i].marked())) }
+            if s.seen_in(id) is .Some(i) { Dress.front(r.window_handle(id), std.bytes.of_str(s.docs[i].marked())) }
         }
-        .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id, r.window_handle(id)); r.invalidate(id) }
-        .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id, r.window_handle(id)); r.invalidate(id) }
+        .AskOpen(id) => { s.before_panel(mut x, now); s.pick_open(id, r.window_handle(s.window_of(id))); r.invalidate(s.window_of(id)) }
+        .AskSave(id) => { s.before_panel(mut x, now); s.pick_save(id, r.window_handle(s.window_of(id))); r.invalidate(s.window_of(id)) }
     }
 }
+
+/// The number of the window that has this text. 0: it has none.
+fn State.window_of(s: State, doc: u64) -> u64 { match s.home_of(doc) { .Some(w) => s.wins[w].id, .None => 0 } }
 
 /// The font of the settings, or the usual one if this machine does not know it.
 priv fn State.wear_fonts(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, monacula.host.User } {
@@ -204,7 +211,7 @@ fn State.ask_for_path(mut s: State, id: u64, saves: bool) {
 /// The windows whose keys have to go to another place, and that place.
 fn State.fresh(s: State) -> Vec<(u64, ui.Id)> {
     let out: Vec<(u64, ui.Id)> = []
-    for d in s.docs { if !d.keyed { out.push((d.id, d.target())) } }
+    for w in s.wins { if s.place(w.shown) is .Some(i) && !s.docs[i].keyed { out.push((w.id, s.docs[i].target())) } }
     out
 }
 
@@ -215,7 +222,7 @@ priv fn spec(s: State, f: Frame, visible: bool) -> ui.app.WindowSpec {
 
 /// Once a turn: the caret for input methods, and words for a screen reader.
 priv fn State.tell(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
-    if s.place(s.front) is .Some(i) { let look = s.look_at(i); tell(mut s.docs[i], look, mut sh) }
+    if s.at_front() is .Some(i) { let look = s.look_at(i); tell(mut s.docs[i], look, mut sh) }
 }
 
 priv fn tell(mut d: Doc, look: monacula.view.Look, mut sh: ui.Window) needs { ui.WindowHost } {

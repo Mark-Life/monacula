@@ -59,6 +59,7 @@ void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed
 }
 
 void dress_front(uint64_t host, const uint8_t *title, size_t n) { (void)host, (void)title, (void)n; }
+uint64_t dress_ctrl(void) { return GetAsyncKeyState(VK_CONTROL) & 0x8000 ? 1 : 0; }
 
 uint64_t dress_program(uint8_t *into, size_t room) {
     static wchar_t w[32768];
@@ -139,7 +140,20 @@ void dress_front(uint64_t host, const uint8_t *title, size_t n) {
     }
     xcb_disconnect(c);
 }
+
+// Nobody can ask that under Wayland.
+uint64_t dress_ctrl(void) {
+    static xcb_connection_t *c;
+    if (getenv("WAYLAND_DISPLAY") || !getenv("DISPLAY")) return 2;
+    if (!c) c = xcb_connect(NULL, NULL);
+    if (xcb_connection_has_error(c)) return 2;
+    xcb_query_pointer_reply_t *r = xcb_query_pointer_reply(c, xcb_query_pointer(c, xcb_setup_roots_iterator(xcb_get_setup(c)).data->root), NULL);
+    uint64_t held = r ? (r->mask & XCB_MOD_MASK_CONTROL ? 1 : 0) : 2;
+    free(r);
+    return held;
+}
 #else
 void dress_front(uint64_t host, const uint8_t *title, size_t n) { (void)host, (void)title, (void)n; }
+uint64_t dress_ctrl(void) { return 2; }
 #endif
 #endif

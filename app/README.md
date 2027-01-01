@@ -1,14 +1,14 @@
 # Monacula, the app
 
-A light native text editor on the packages of this repo. One window for each file.
+A light native text editor on the packages of this repo. Each file is a tab.
 
 ![A file in the app](../docs/app.png)
 
 ```sh
-monacula FILE...                 # no file: an empty text
+monacula FILE...                 # no file: the tabs of the last time
 monacula FILE:12:5               # line 12, column 5
 monacula -                       # what a pipe gives
-monacula --wait FILE             # ends when the window closes, with 1 if you quit without a save
+monacula --wait FILE             # ends when its tab closes, with 1 if you quit without a save
 monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood; see below
 monacula --shot PNG FILE         # a picture, no window
 monacula --version               # with the commit
@@ -28,7 +28,8 @@ There is no release yet. [Each run of this job](https://github.com/Mark-Life/mon
 
 Windows and Linux need a processor with AVX2, from about 2013 on. An older one gets a message.
 
-- **Quit asks nothing.** Unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing.
+- **Quit asks nothing.** Tabs and unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing. Started with a file, only the unsaved ones come back beside it. Files that cannot be read then, for their disk is away, stay in the list until you say "Forget them".
+- **Tabs.** With one file there is no row of tabs. A dot means not saved, "!" that it waits for an answer. Two files with one name show their folders. Pull a tab to move it; the middle button closes it. To close a window asks once for all its texts.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
 - **Cut deletes only what the clipboard has taken.** On Linux it takes 4 MB at most. Otherwise [the text stays and the status bar says so](../docs/app-cut.png).
 - **Quick open** finds recent files, then the files of the git root, or of the folder when there is none.
@@ -40,7 +41,14 @@ Windows and Linux need a processor with AVX2, from about 2013 on. An older one g
 |---|---|---|
 | New, open, save, save as | Command and N, O, S, Shift and S | Ctrl and N, O, S, Shift and S |
 | Quick open, all commands | Command and P, Shift and P | Ctrl and P, Shift and P |
-| Close the window, quit | Command and W, Q | Ctrl and W, Q (on Linux Q closes one window) |
+| New tab, new window | Command and T, Shift and N | Ctrl and T, Shift and N |
+| The tab used before | Control and Tab | Ctrl and Tab |
+| Next tab, the one before | Command, Shift and ], [ | Ctrl and Page Down, Page Up |
+| Move the tab right, left | Control, Shift and Page Down, Page Up | Ctrl, Shift and Page Down, Page Up |
+| Tab 1 to 8, the last one | Command and 1 to 8, 9 | Ctrl and 1 to 8, 9 |
+| The tab into a window of its own | Command, Shift and O | Ctrl, Shift and O |
+| Open the closed tab again | Command, Shift and T | Ctrl, Shift and T |
+| Close the tab, the window, quit | Command and W, Shift and W, Q | Ctrl and W, Shift and W, Q (on Linux Q closes one window) |
 | Find, next, the one before | Command and F, G, Shift and G | Ctrl and F, F3, Shift and F3 |
 | Replace | Command, Option and F | Ctrl and H |
 | Go to line | Command and L | Ctrl and G, or L |
@@ -59,6 +67,7 @@ One JSON file, opened in the app. It counts when you save it. If something in it
 | `light`, `dark` | `"light"`, `"dark"` | the theme for each: also an id from `themes/data.blood` |
 | `blood` | `"website"` | the style of Blood code: also `"vs-code"`, `"compiler"`, `"theme"` |
 | `font` | `""` | a font of this computer; empty: the usual one for code |
+| `open` | `"tab"` | a file is a tab of the window in front, or `"window"`: each in its own |
 | `size` | `12` | 6 to 72 |
 | `wrap` | `"text"` | only Markdown and plain text, or `"always"`, `"never"` |
 | `tab` | `4` | 1 to 16 |
@@ -82,7 +91,7 @@ sh app/mac/bundle.sh --install    # puts it into /Applications instead
 ```sh
 monacula FILE:12                                # into the app that runs
 git diff | monacula -
-git config --global core.editor "monacula --wait"    # git goes on when the window closes, and stops if you quit without a save
+git config --global core.editor "monacula --wait"    # git goes on when the tab closes, and stops if you quit without a save
 ```
 
 **Which app opens a file.** Drop any file on the window or on the Dock icon. "Open With" has Monacula for all that macOS knows as text or source code, such as `.py`, `.json`, `.md`, but not `.ts`, `.go`, `.rs`. It never makes itself the default. You can, for the endings you name:
@@ -130,13 +139,13 @@ bash app/windows/package.sh                                  # Windows
 
 | Check | |
 |---|---|
-| `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands |
+| `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
 | `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With" |
 | `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
 
 ## How long the start takes
 
-With `MONACULA_TIMES=FILE` the app writes when each step was done. This starts it 20 times in each way and prints a table; leave the Mac alone for some minutes:
+With `MONACULA_TIMES=FILE` the app writes when each step was done. This starts it 20 times in each way, opens a second file each time, as a tab and as a window in turns, and prints a table; leave the Mac alone for some minutes:
 
 ```sh
 bun app/mac/times.ts .deps/app/Monacula.app FILE

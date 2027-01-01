@@ -47,6 +47,8 @@ type() { xdotool type --clearmodifiers --delay 8 -- "$1"; sleep 0.2; }
 until_same() { tries=0; while [ "$(cat "$1" 2>/dev/null)" != "$2" ] && [ $((tries += 1)) -le 50 ]; do sleep 0.1; done; cat "$1" 2>/dev/null || echo 'no file'; }
 go() { "$app" "$@" >"$work/app.log" 2>&1 & run=$!; }
 
+# First a window for each file.
+mkdir "$work/state"; echo '{ "open": "window" }' >"$work/state/settings.json"
 go "$work/one.ts" "$work/two.md"
 window two.md
 keys ctrl+a; want 'the second file' "$(cat "$work/two.md")" "$(copied)"
@@ -102,14 +104,14 @@ sleep 0.3; want 'its name in the title' 'three.txt ' "$(titles)"
 type ' x'; sleep 0.2; before=$(ls "$work/state/drafts" | wc -l); keys ctrl+s; sleep 0.5
 keys ctrl+q; ends; want 'and it ends' 'ended well' "$end"
 want 'no draft is left' '' "$(find "$work/state/drafts" -type f -size +0 -name '*.draft')"
-mkdir -p "$work/p/.git" "$work/p/deep"; echo here >"$work/p/deep/needle.txt"; echo hay >"$work/p/hay.txt"
+rm "$work/state/settings.json"; mkdir -p "$work/p/.git" "$work/p/deep"; echo here >"$work/p/deep/needle.txt"; echo hay >"$work/p/hay.txt"
 want 'the settings are made only when somebody asks' none "$(ls "$work/state/settings.json" 2>/dev/null || echo none)"
 printf 'from a pipe' | "$app" - >"$work/app.log" 2>&1 & run=$!
 window Untitled; keys ctrl+a; want 'a text from a pipe' 'from a pipe' "$(copied)"
 keys ctrl+comma; window settings.json; keys ctrl+a; want 'the settings, with all names' '{|  "theme": "system",|  "dark": "dark",' "$(brief "$(copied | head -3)")"
-type '{ "size": 20 '; keys ctrl+s; sleep 1; want 'saved, and used' '{ "size": 20 }' "$(cat "$work/state/settings.json")"
+type '{ "size": 20, "open": "window" '; keys ctrl+s; sleep 1; want 'saved, and used' '{ "size": 20, "open": "window" }' "$(cat "$work/state/settings.json")"
 chmod 000 "$work/state/settings.json"; keys ctrl+shift+p; type 'light'; keys Return; sleep 1; chmod 600 "$work/state/settings.json"
-want 'settings that cannot be read stay' '{ "size": 20 }' "$(cat "$work/state/settings.json")"
+want 'settings that cannot be read stay' '{ "size": 20, "open": "window" }' "$(cat "$work/state/settings.json")"
 xdotool windowsize --sync "$id" 700 500; sleep 1
 kill -9 $run; wait $run 2>/dev/null || true; rm -r "$work/state/drafts"
 xdotool set_desktop 0; go "$work/p/hay.txt"; id=$(xdotool search --sync --onlyvisible --name '^hay.txt$' | head -1); xdotool windowfocus --sync "$id"
@@ -140,6 +142,47 @@ window slow.txt; keys ctrl+s; window well.txt; keys ctrl+a; type 'C'; keys ctrl+
 window slow.txt; keys ctrl+a; want 'the draft of the hanging one comes too' 'A slow' "$(copied)"
 rm "$HANG_FLAG"; keys ctrl+s; want 'the disk answers again: saved' 'A slow' "$(until_same "$work/far/slow.txt" 'A slow')"
 shut; window well.txt; shut; ends; want 'and it ends well' 'ended well' "$end"
+
+# The same files as tabs of one window.
+rm -r "$work/state"; cp "$work/one.before" "$work/one.ts"; echo two >"$work/two.md"; echo hay >"$work/hay.txt"
+go "$work/one.ts" "$work/two.md"; window two.md
+"$app" "$work/hay.txt"; window hay.txt; want 'tabs: one window for all files' 'hay.txt ' "$(titles)"
+keys ctrl+Tab; want 'Ctrl and Tab: the one before' 'two.md ' "$(titles)"
+keys ctrl+Tab; want 'and back again' 'hay.txt ' "$(titles)"
+xdotool keydown ctrl key --delay 60 Tab Tab; sleep 0.8; xdotool keyup ctrl; sleep 0.2; want 'Ctrl stays down: on to the third one' 'one.ts ' "$(titles)"
+keys ctrl+Tab; want 'and that one was used last' 'hay.txt ' "$(titles)"
+xdotool key --delay 0 ctrl+1 1 ctrl+2 2 ctrl+3 3 ctrl+1; sleep 0.5
+want 'keys at once go to three tabs, each has its mark' '• one.ts ' "$(titles)"
+xdotool mousemove --window "$id" 300 50 click 1; sleep 0.3; keys End; type 'mouse'; keys Home shift+End; want 'the mouse: a press, and the keys are in its text' '2twomouse' "$(copied)"
+"$app" "$work/one.ts:12"; window 'one.ts'; keys Home shift+End; want 'a file that is open: its tab comes' 'const line12 = 12' "$(copied)"
+keys ctrl+w; want 'close asks' '• one.ts ' "$(titles)"; keys Escape; sleep 6
+kill -9 $run; wait $run 2>/dev/null || true; go; window 'one.ts'
+keys ctrl+2 ctrl+a; want 'killed and started again: the tabs in their order' '2twomouse' "$(copied)"; keys ctrl+3 ctrl+a; want 'with their texts' '3hay' "$(copied)"
+keys ctrl+shift+o; sleep 1; want 'a tab gets a window of its own' '• hay.txt • two.md ' "$(titles)"
+[ -z "$png" ] || ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "${png%.png}-tabs.png"
+window 'hay.txt'; shut; keys Down Return; sleep 0.5; window 'two.md'; shut; want 'the window asks once for all' '• two.md ' "$(titles)"
+keys Return; ends; want 'and saves all' 'ended well, 1const line1 = 1, 2twomouse, hay' "$end, $(head -1 "$work/one.ts"), $(cat "$work/two.md" "$work/hay.txt" | tr '\n' ',' | sed 's/,/, /; s/,$//')"
+
+# The answer of a question is for what it has named. Another file came since, and has words.
+echo b >"$work/two.md"; echo keep >"$work/hay.txt"; rm -r "$work/state"
+go "$work/one.ts" "$work/two.md"; window two.md; type 'x'; keys ctrl+shift+w; sleep 0.3
+"$app" "$work/hay.txt"; window hay.txt; type 'an hour of work '; keys ctrl+2 Down Return; sleep 1
+want 'discard is only for what the question named' '• two.md ' "$(titles)"
+keys Return; ends; want 'the new question names both' 'ended well, xb, an hour of work keep' "$end, $(cat "$work/two.md"), $(cat "$work/hay.txt")"
+
+# The tabs of before while the disk hangs, or is away.
+rm -r "$work/state"; list() { grep -o '"windows".*' "$work/state/recent.json" | grep -o '[a-z]*\.[a-z]*"' | tr -d '"' | tr '\n' ' '; }
+go "$work/far/slow.txt" "$work/well.txt" "$work/hay.txt"; window hay.txt; keys ctrl+1; type 'my '; sleep 1; keys ctrl+shift+p; type 'quit'; keys Return; ends
+all='slow.txt well.txt hay.txt '; want 'the list of tabs' "$all" "$(list)"
+touch "$HANG_FLAG"; far; window slow.txt; sleep 3; want 'the disk hangs: the draft is in its tab' '• slow.txt ' "$(titles)"; kill -9 $run; wait $run 2>/dev/null || true
+want 'killed while the disk hangs: the list is whole' "$all" "$(list)"
+far; window slow.txt; sleep 2; rm "$HANG_FLAG"; sleep 1
+want 'a slow file with a draft is one tab' "$all" "$(list)"; type 'own '; sleep 0.3; keys ctrl+Home shift+End
+want 'and it takes letters' 'own my A slow' "$(copied)"
+keys ctrl+z ctrl+s; sleep 0.5; keys ctrl+2; sleep 0.3; keys ctrl+shift+p; type 'quit'; keys Return; ends
+mv "$work/far" "$work/away"; go; window well.txt; sleep 2; want 'the folder is away: its file stays in the list' "$all" "$(list)"
+kill -9 $run; wait $run 2>/dev/null || true; mv "$work/away" "$work/far"; go; window well.txt; sleep 2; keys ctrl+1; sleep 0.3
+want 'the folder is here again: its tab too' 'slow.txt ' "$(titles)"; kill -9 $run; wait $run 2>/dev/null || true
 
 mkfifo "$work/pipe"
 want 'a pipe does not hold it up' "monacula: $work/pipe: This is a device or a pipe, not a file." "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
