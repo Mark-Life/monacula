@@ -18,7 +18,6 @@ int letters_caret_of(uint64_t host, float into[4]) {
 
 #if __has_include(<xcb/xcb.h>)
 #include "bus.h"
-#include <dlfcn.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -193,12 +192,10 @@ static uint32_t sign(xcb_connection_t *c, const xcb_key_press_event_t *e, int fr
     static xcb_get_keyboard_mapping_reply_t *map;
     static uint8_t first;
     if (fresh || !map) {
-        xcb_get_keyboard_mapping_cookie_t (*want)(xcb_connection_t *, xcb_keycode_t, uint8_t) = dlsym(RTLD_DEFAULT, "xcb_get_keyboard_mapping");
-        xcb_get_keyboard_mapping_reply_t *(*reply)(xcb_connection_t *, xcb_get_keyboard_mapping_cookie_t, xcb_generic_error_t **) = dlsym(RTLD_DEFAULT, "xcb_get_keyboard_mapping_reply");
         free(map);
         map = NULL;
         first = 8;
-        if (fresh || !want || !reply || !(map = reply(c, want(c, first, 248), NULL))) return 0;
+        if (fresh || !(map = xcb_get_keyboard_mapping_reply(c, xcb_get_keyboard_mapping(c, first, 248), NULL))) return 0;
     }
     int per = map->keysyms_per_keycode, group = e->state >> 13 & 1, shift = e->state & XCB_MOD_MASK_SHIFT ? 1 : 0;
     const uint32_t *all = (const uint32_t *)(map + 1) + (e->detail - first) * per;

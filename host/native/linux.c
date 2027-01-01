@@ -1,13 +1,14 @@
 // Sees the input of each window before `ui` 0.0.28 does, and gives it what `ui` leaves out: the wheel to the side.
 #include "linux.h"
 #include <dlfcn.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { MOST = 64, NOTCH = 120 * 16 };
 static Window all[MOST];
 static int count;
 
-void *linux_real(const char *name) { return dlsym(RTLD_NEXT, name); }
+static void *real_one(const char *name) { return dlsym(RTLD_NEXT, name); }
 
 static Window *of(const void *key) {
     for (int i = 0; i < count; i++) if (all[i].key == key) return &all[i];
@@ -20,9 +21,15 @@ static Window *add(const void *key, void *display) {
     return &all[count++];
 }
 
+#if !__has_include(<wayland-client.h>)
+void select_close(Select *s) { (void)s; }
+void select_wayland_put(Select *s, const uint8_t *text, size_t n) { (void)s; (void)text; (void)n; }
+char *select_wayland_get(Select *s, size_t *n) { (void)s; (void)n; return NULL; }
+#endif
+
 static void drop(const void *key, const void *display) {
     for (int i = count - 1; i >= 0; i--)
-        if ((key && all[i].key == key) || (display && all[i].display == display)) { memmove(&all[i], &all[i + 1], (size_t)(--count - i) * sizeof *all); }
+        if ((key && all[i].key == key) || (display && all[i].display == display)) { if (all[i].select) { select_close(all[i].select); free(all[i].select); } memmove(&all[i], &all[i + 1], (size_t)(--count - i) * sizeof *all); }
 }
 
 static Window *at(uint64_t host) {
@@ -32,18 +39,37 @@ static Window *at(uint64_t host) {
 
 // In each turn, with the windows in the order in which they were opened: a new one belongs to the oldest connection without a window.
 void linux_window(uint64_t host) {
-    Window *free = NULL;
+    Window *next = NULL;
     for (int i = 0; i < count; i++) {
         if (all[i].host == host) return;
-        if (!all[i].host && !free) free = &all[i];
+        if (!all[i].host && !next) next = &all[i];
     }
-    if (free) free->host = host;
+    if (next) next->host = host;
 }
+
+// The text that the mouse has selected in a window: the middle button pastes it, here and in other programs.
+void linux_select(uint64_t host, const uint8_t *text, size_t n) {
+    const Window *w = at(host);
+    if (!w || !n) return;
+    if (w->select) select_wayland_put(w->select, text, n); else if (!w->display) select_x11_put(text, n);
+}
+
+static char *held;
+static size_t held_len;
+
+// How long it is, then the text itself.
+uint64_t linux_selected(uint64_t host) {
+    const Window *w = at(host);
+    free(held);
+    held_len = 0;
+    held = !w ? NULL : w->select ? select_wayland_get(w->select, &held_len) : w->display ? NULL : select_x11_get(&held_len);
+    return held ? held_len : 0;
+}
+void linux_selected_text(uint8_t *into, size_t room) { if (held && room >= held_len) memcpy(into, held, held_len); free(held); held = NULL; }
 
 static void sideways(const Window *w, int64_t by, uint64_t how) { if (w && w->host) blood_ui_post_event(w->host, EV_SCROLL, how, by, 0); }
 
 #if __has_include(<xcb/xcb.h>)
-#include <stdlib.h>
 #include <xcb/xcb.h>
 
 int letters_key(xcb_connection_t *, const xcb_generic_event_t *);
@@ -53,13 +79,13 @@ void idle_wake(void);
 void xcb_disconnect(xcb_connection_t *c) {
     static void (*real)(xcb_connection_t *);
     drop(c, NULL);
-    if (real || (real = linux_real("xcb_disconnect"))) real(c);
+    if (real || (real = real_one("xcb_disconnect"))) real(c);
 }
 
 // `ui` knows the wheel as the buttons 4 and 5. 6 and 7 are left and right.
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     static xcb_generic_event_t *(*real)(xcb_connection_t *);
-    if (!real && !(real = linux_real("xcb_poll_for_event"))) return NULL;
+    if (!real && !(real = real_one("xcb_poll_for_event"))) return NULL;
     if (!of(c)) add(c, NULL);
     xcb_generic_event_t *e = real(c);
     if (!e) return e;
@@ -89,12 +115,8 @@ void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) 
     memcpy(old, now, sizeof now);
     active = host;
     xcb_connection_t *c = (xcb_connection_t *)me->key;
-    xcb_get_geometry_cookie_t (*ask_size)(xcb_connection_t *, xcb_drawable_t) = linux_real("xcb_get_geometry");
-    xcb_get_geometry_reply_t *(*size)(xcb_connection_t *, xcb_get_geometry_cookie_t, xcb_generic_error_t **) = linux_real("xcb_get_geometry_reply");
-    xcb_translate_coordinates_cookie_t (*ask_place)(xcb_connection_t *, xcb_window_t, xcb_window_t, int16_t, int16_t) = linux_real("xcb_translate_coordinates");
-    xcb_translate_coordinates_reply_t *(*place)(xcb_connection_t *, xcb_translate_coordinates_cookie_t, xcb_generic_error_t **) = linux_real("xcb_translate_coordinates_reply");
-    xcb_get_geometry_reply_t *g = size(c, ask_size(c, me->xwin), NULL);
-    xcb_translate_coordinates_reply_t *t = g ? place(c, ask_place(c, me->xwin, g->root, 0, 0), NULL) : NULL;
+    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c, xcb_get_geometry(c, me->xwin), NULL);
+    xcb_translate_coordinates_reply_t *t = g ? xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, me->xwin, g->root, 0, 0), NULL) : NULL;
     if (t && wide > 0) {
         float scale = g->width / wide;
         letters_keys_to(host, t->dst_x + (int)(x * scale), t->dst_y + (int)(y * scale), (int)(w * scale + 1), (int)(h * scale), idle_wake);
@@ -110,16 +132,18 @@ void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) 
 #include <wayland-client.h>
 
 static struct wl_display *last;
+static const void *seat_of; // `ui` has the seat before the window
+static void *seat;
 
 struct wl_display *wl_display_connect(const char *name) {
     static struct wl_display *(*real)(const char *);
-    return real || (real = linux_real("wl_display_connect")) ? last = real(name) : NULL;
+    return real || (real = real_one("wl_display_connect")) ? last = real(name) : NULL;
 }
 
 void wl_display_disconnect(struct wl_display *d) {
     static void (*real)(struct wl_display *);
     drop(NULL, d);
-    if (real || (real = linux_real("wl_display_disconnect"))) real(d);
+    if (real || (real = real_one("wl_display_disconnect"))) real(d);
 }
 
 // Stands before the listener of `ui` for the pointer. `ui` leaves out the axis to the side.
@@ -129,7 +153,7 @@ static Pointer pointer;
 TO_UI(enter, uint32_t n, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) { pointer.ui->enter(w, p, n, s, x, y); }
 TO_UI(leave, uint32_t n, struct wl_surface *s) { pointer.ui->leave(w, p, n, s); }
 TO_UI(motion, uint32_t t, wl_fixed_t x, wl_fixed_t y) { pointer.ui->motion(w, p, t, x, y); }
-TO_UI(button, uint32_t n, uint32_t t, uint32_t b, uint32_t on) { pointer.ui->button(w, p, n, t, b, on); }
+TO_UI(button, uint32_t n, uint32_t t, uint32_t b, uint32_t on) { Window *x = of(w); if (x && x->select) x->select->serial = n; pointer.ui->button(w, p, n, t, b, on); }
 TO_UI(axis_stop, uint32_t t, uint32_t axis) { pointer.ui->axis_stop(w, p, t, axis); }
 TO_UI(frame) { pointer.notches = 0; pointer.ui->frame(w, p); }
 TO_UI(axis_source, uint32_t from) {
@@ -151,9 +175,14 @@ TO_UI(axis, uint32_t t, uint32_t axis, wl_fixed_t v) {
 
 int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *data) {
     static int (*real)(struct wl_proxy *, void (**)(void), void *);
-    if (!real && !(real = linux_real("wl_proxy_add_listener"))) return -1;
+    if (!real && !(real = real_one("wl_proxy_add_listener"))) return -1;
     const char *kind = wl_proxy_get_class(p);
-    if (!strcmp(kind, "wl_surface") && !of(data)) add(data, last);
+    Window *w = of(data);
+    if (!strcmp(kind, "wl_surface") && !w) {
+        w = add(data, last);
+        if (w && (w->select = calloc(1, sizeof *w->select))) { select_open(w->select, last); if (seat_of == data) select_seat(w->select, seat); }
+    }
+    if (!strcmp(kind, "wl_seat")) { if (w && w->select) select_seat(w->select, p); else seat = p, seat_of = data; }
     if (!strcmp(kind, "wl_pointer") && (!pointer.ui || pointer.ui == (void *)listener)) {
         static const struct wl_pointer_listener ours = {
             .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis, .frame = p_frame,

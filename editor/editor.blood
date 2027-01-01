@@ -46,9 +46,13 @@ pub struct Editor {
 /// An editor without a past.
 pub fn Editor.new() -> Editor { Editor {} }
 
-/// Work with the clipboard, which only the app can do. `Cut` has deleted nothing yet: when the clipboard has the text, the app calls `Editor.cut`. For `Paste` it calls `Editor.paste` with the text.
+/// Work with the clipboard, which only the app can do. `Select` and `PasteSelected` are for the selection of a Linux desktop, which the middle button pastes. `Cut` has deleted nothing yet: when the clipboard has the text, the app calls `Editor.cut`. For `Paste` it calls `Editor.paste` with the text.
 @derive(Eq)
-pub enum Need { Nothing, Copy(str), Cut(str), Paste }
+pub enum Need { Nothing, Copy(str), Cut(str), Paste, Select(str), PasteSelected }
+
+/// Only Linux desktops have a selection for all programs. A long one stays here.
+priv const SELECTS: bool = std.os.target_os() == 0
+priv const LONGEST: u64 = 200_000
 
 /// What came of it. `Refused`: the clipboard has not taken the text of a copy or a cut.
 @derive(Eq)
@@ -72,10 +76,19 @@ pub fn Editor.on(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.
         .Key { key, mods } => { let (act, extend) = p.act(key, mods); e.act(mut c, mut p, look, act, extend, now, mut out) }
         .Do { act, extend } => e.act(mut c, mut p, look, act, extend, now, mut out)
         .Compose { .. } if e.read_only => ()
+        .Middle { x, y } if !e.read_only => {
+            e.on(mut c, mut p, look, .Down { x, y, clicks: 1u32, extend: false }, now)
+            p.apply(c, look, .Up)
+            out.need = .PasteSelected
+        }
         _ => {
             if x is .Down { .. } | .Add { .. } | .Column { .. } { e.whole = false }
             p.apply(c, look, x)
             e.leave(p)
+            if x is .Drop { .. } && SELECTS {
+                let s = e.selected(c, p)
+                if !s.is_empty() && s.len() <= LONGEST { out.need = .Select(move s) }
+            }
         }
     }
     out

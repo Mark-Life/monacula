@@ -5,7 +5,7 @@
 /// So a frame after a pause starts at once. So does one that takes a whole refresh of CPU time. Where the refreshes of the screen are not known it draws as `ui` does.
 namespace monacula.host
 
-/// The clock of the screen. `main` provides it.
+/// The clock of the screen, and what `ui` leaves out of its windows on Linux. `main` provides it.
 pub shareable extern service Refresh {
     fn after(ns: u64) -> u64 = "refresh_after";
     fn every() -> u64 = "refresh_every";
@@ -15,6 +15,9 @@ pub shareable extern service Refresh {
     /// Ends the sleep of the loop, or the next one. From any thread.
     fn ring() = "idle_ring";
     fn window(host: u64) = "linux_window";
+    fn select(host: u64, text: [u8]) = "linux_select";
+    fn selected(host: u64) -> u64 = "linux_selected";
+    fn selected_text(mut into: [u8]) = "linux_selected_text";
     fn caret(host: u64, x: f32, y: f32, w: f32, h: f32, wide: f32) = "linux_caret";
 }
 
@@ -37,6 +40,9 @@ pub service Screen {
     fn sleep(until: u64) -> ()
     /// Until something comes for one of so many windows, or the time is over.
     fn idle(ms: u64, windows: u64) -> Came
+    /// The text that the mouse has selected last, for the middle button: of this window, or of any program. Linux only.
+    fn select(window: u64, text: [u8]) -> ()
+    fn selected(window: u64) -> Option<str>
     /// A window that is open, and its caret when it takes letters. Told in each turn, in the order in which they were opened.
     fn open(window: u64, caret: ui.ImeCursor, wide: f32) -> ()
 }
@@ -54,6 +60,14 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
     fn work() -> u64 { Refresh.work() }
     fn sleep(until: u64) -> () { Refresh.sleep(until) }
     fn idle(ms: u64, windows: u64) -> Came { match Refresh.wait(ms, windows) { 1 => .Something, 0 => .Nothing, _ => .Unknown } }
+    fn select(window: u64, text: [u8]) -> () { Refresh.select(window, text) }
+    fn selected(window: u64) -> Option<str> {
+        let n = Refresh.selected(window)
+        if n == 0 { return .None }
+        let b = Vec.filled<u8>(n, 0)
+        Refresh.selected_text(mut b.items.slice_mut(0, n))
+        .Some(std.text.from_utf8_lossy(b.view_of()))
+    }
     fn open(window: u64, caret: ui.ImeCursor, wide: f32) -> () {
         Refresh.window(window)
         Refresh.caret(window, caret.x, caret.y, caret.w, if caret.active == 0 { 0.0 } else { caret.h }, wide)
