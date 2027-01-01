@@ -42,8 +42,11 @@ priv struct Known {
 /// `unseen`: written by another program, and the user does not know of it yet.
 priv struct Place { path: str, may: Vec<str>, unseen: bool = false }
 
+/// A question for a whole window stands over this text, with this title. Only the texts that had changes when it came may go.
+priv struct Asked { doc: u64, title: str, may: Vec<u64> }
+
 /// `open`: as the settings have it. `goes`: these texts may go away without a save now, for the user has said so.
-priv struct World { s: State, open: str, goes: Vec<u64> = [], known: Vec<Known> = [], places: Vec<Place> = [], board: str = "", dir: str, count: u64 = 0, log: Vec<str> = [], bad: str = "" }
+priv struct World { s: State, open: str, goes: Vec<u64> = [], asked: Vec<Asked> = [], known: Vec<Known> = [], places: Vec<Place> = [], board: str = "", dir: str, count: u64 = 0, log: Vec<str> = [], bad: str = "" }
 
 const GONE: str = "no such file"
 
@@ -76,6 +79,14 @@ priv fn World.watch(mut w: World, at: Option<u64>) {
         w.known.push(k)
     }
     for o in old { if o.changed && !goes.contains(o.id) && w.knows(o.id) is .None && !w.places.any({ p => p.may.contains(o.text) }) { w.blame("a text with changes went away") } }
+    let asked = std.mem.take(mut w.asked)
+    for d in w.s.docs {
+        if d.box.is_empty() || !d.box[0].picks.any({ p => p.does is .DiscardAll }) { continue }
+        let .Some(h) = w.s.home_of(d.id) else { continue }
+        let now = Asked { doc: d.id, title: d.box[0].title.clone(), may: w.s.wins[h].tabs.filter({ t => w.known.any({ k => k.id == t && k.changed }) }) }
+        for a in asked { if a.doc == now.doc && a.title == now.title { now.may = a.may.clone() } }
+        w.asked.push(move now)
+    }
 }
 
 /// One turn of the loop, with what it does to files.
@@ -114,7 +125,7 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
         _ => ()
     } }
     w.watch(.None)
-    for d in w.s.docs { if d.theirs is .Changed(_) | .Gone || !d.changed && w.spot(d.path) is .Some(p) && w.places[p].may == [text_of(d)] { if w.spot(d.path) is .Some(p) { w.places[p].unseen = false } } }
+    for d in w.s.docs { if d.theirs is .Changed(_) | .Gone || !d.changed && w.spot(d.path) is .Some(p) && w.places[p].may[0] == text_of(d) { if w.spot(d.path) is .Some(p) { w.places[p].unseen = false } } }
     // A tab was closed during its save: nobody hears any more which text the file has, or when.
     for p in mut w.places { if p.may.len() > 1 && !w.s.docs.any({ d => d.saving is .Some(v) && v.path == p.path }) { p.unseen = false } }
     std.sys.Clock.sleep(std.time.Duration { ns: 200_000 })
@@ -212,9 +223,11 @@ priv fn World.reply(mut w: World, i: u64, mut r: std.rand.Rng) -> bool {
     }
     let news: Vec<Box> = if boxed { d.box.clone() } else if r.below(2) == 0 { [] } else if d.news() is .Some(b) { [b] } else { [] }
     if news.is_empty() || news[0].picks.is_empty() { return false }
+    // The user leaves the question for a while, and comes back to it later.
+    if boxed && news[0].picks.any({ p => p.does is .DiscardAll }) && r.below(2) == 0 { w.move_tabs(id, mut r); return true }
     let pick = news[0].picks[r.below(news[0].picks.len())]
     w.say("$id: '${news[0].title}' ${pick.label}")
-    if pick.does is .Discard { w.goes = [doc] } else if pick.does is .DiscardAll { for x in w.s.wins { if x.id == id { w.goes = x.tabs.clone() } } }
+    if pick.does is .Discard { w.goes = [doc] } else if pick.does is .DiscardAll { for a in w.asked { if a.doc == doc { w.goes = a.may.clone() } } }
     does(mut w.s, if boxed { .Pick(id, pick.does) } else { .PickStrip(id, pick.does) })
     w.watch(.Some(doc))
     true

@@ -192,6 +192,8 @@ fn State.take_out(mut s: State, doc: u64) {
 fn State.close(mut s: State, doc: u64) {
     let .Some(i) = s.place(doc) else { return }
     for v in s.docs[i].visits { s.left.push((v, true)) }
+    let path = s.docs[i].path.clone()
+    s.past.away.retain({ a => a.0 != path })
     s.let_go(i)
     s.remember(i)
     s.take_out(doc)
@@ -332,13 +334,21 @@ fn State.ask_to_close(mut s: State, i: u64) {
 /// A question for all its texts together.
 fn State.ask_to_close_all(mut s: State, w: u64) {
     if s.wins[w].tabs.len() == 1 { if s.place(s.wins[w].shown) is .Some(i) { s.ask_to_close(i) }; return }
-    let (names, tabs): (Vec<str>, Vec<u64>) = ([], s.wins[w].tabs.clone())
+    let (names, texts, tabs): (Vec<str>, Vec<u64>, Vec<u64>) = ([], [], s.wins[w].tabs.clone())
     let all = s.labels(tabs, 0, tabs.len())
-    for n in 0..tabs.len() { if s.place(tabs[n]) is .Some(i) && s.docs[i].changed { names.push(if all[n].1.is_empty() { all[n].0.clone() } else { "${all[n].1}/${all[n].0}" }) } }
+    for n in 0..tabs.len() { if s.place(tabs[n]) is .Some(i) && s.docs[i].changed { texts.push(tabs[n]); names.push(if all[n].1.is_empty() { all[n].0.clone() } else { "${all[n].1}/${all[n].0}" }) } }
     if names.is_empty() { s.close_all(w); return }
     let .Some(i) = s.place(s.wins[w].shown) else { return }
-    s.docs[i].box = [ask_close_all(names)]
+    s.docs[i].box = [ask_close_all(names, texts)]
     aim(mut s.docs[i], .Box)
+}
+
+/// Since the question another text of the window has unsaved words: then the answer does nothing, and a new question names all.
+fn State.asks_again(mut s: State, doc: u64, named: Vec<u64>) -> bool {
+    let .Some(w) = s.home_of(doc) else { return false }
+    if !s.wins[w].tabs.any({ t => !named.contains(t) && s.place(t) is .Some(i) && s.docs[i].changed }) { return false }
+    s.ask_to_close_all(w)
+    true
 }
 
 fn State.close_all(mut s: State, w: u64) {

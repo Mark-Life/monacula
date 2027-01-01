@@ -28,7 +28,7 @@ There is no release yet. [Each run of this job](https://github.com/Mark-Life/mon
 
 Windows and Linux need a processor with AVX2, from about 2013 on. An older one gets a message.
 
-- **Quit asks nothing.** Tabs and unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing. Started with a file, only the unsaved ones come back beside it.
+- **Quit asks nothing.** Tabs and unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing. Started with a file, only the unsaved ones come back beside it. Files that cannot be read then, for their disk is away, stay in the list until you say "Forget them".
 - **Tabs.** With one file there is no row of tabs. A dot means not saved, "!" that it waits for an answer. Two files with one name show their folders. Pull a tab to move it; the middle button closes it. To close a window asks once for all its texts.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
 - **Cut deletes only what the clipboard has taken.** On Linux it takes 4 MB at most. Otherwise [the text stays and the status bar says so](../docs/app-cut.png).

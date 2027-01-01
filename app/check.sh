@@ -163,6 +163,27 @@ keys ctrl+shift+o; sleep 1; want 'a tab gets a window of its own' '• hay.txt �
 window 'hay.txt'; shut; keys Down Return; sleep 0.5; window 'two.md'; shut; want 'the window asks once for all' '• two.md ' "$(titles)"
 keys Return; ends; want 'and saves all' 'ended well, 1const line1 = 1, 2twomouse, hay' "$end, $(head -1 "$work/one.ts"), $(cat "$work/two.md" "$work/hay.txt" | tr '\n' ',' | sed 's/,/, /; s/,$//')"
 
+# The answer of a question is for what it has named. Another file came since, and has words.
+echo b >"$work/two.md"; echo keep >"$work/hay.txt"; rm -r "$work/state"
+go "$work/one.ts" "$work/two.md"; window two.md; type 'x'; keys ctrl+shift+w; sleep 0.3
+"$app" "$work/hay.txt"; window hay.txt; type 'an hour of work '; keys ctrl+2 Down Return; sleep 1
+want 'discard is only for what the question named' '• two.md ' "$(titles)"
+keys Return; ends; want 'the new question names both' 'ended well, xb, an hour of work keep' "$end, $(cat "$work/two.md"), $(cat "$work/hay.txt")"
+
+# The tabs of before while the disk hangs, or is away.
+rm -r "$work/state"; list() { grep -o '"windows".*' "$work/state/recent.json" | grep -o '[a-z]*\.[a-z]*"' | tr -d '"' | tr '\n' ' '; }
+go "$work/far/slow.txt" "$work/well.txt" "$work/hay.txt"; window hay.txt; keys ctrl+1; type 'my '; sleep 1; keys ctrl+shift+p; type 'quit'; keys Return; ends
+all='slow.txt well.txt hay.txt '; want 'the list of tabs' "$all" "$(list)"
+touch "$HANG_FLAG"; far; window slow.txt; sleep 3; want 'the disk hangs: the draft is in its tab' '• slow.txt ' "$(titles)"; kill -9 $run; wait $run 2>/dev/null || true
+want 'killed while the disk hangs: the list is whole' "$all" "$(list)"
+far; window slow.txt; sleep 2; rm "$HANG_FLAG"; sleep 1
+want 'a slow file with a draft is one tab' "$all" "$(list)"; type 'own '; sleep 0.3; keys ctrl+Home shift+End
+want 'and it takes letters' 'own my A slow' "$(copied)"
+keys ctrl+z ctrl+s; sleep 0.5; keys ctrl+2; sleep 0.3; keys ctrl+shift+p; type 'quit'; keys Return; ends
+mv "$work/far" "$work/away"; go; window well.txt; sleep 2; want 'the folder is away: its file stays in the list' "$all" "$(list)"
+kill -9 $run; wait $run 2>/dev/null || true; mv "$work/away" "$work/far"; go; window well.txt; sleep 2; keys ctrl+1; sleep 0.3
+want 'the folder is here again: its tab too' 'slow.txt ' "$(titles)"; kill -9 $run; wait $run 2>/dev/null || true
+
 mkfifo "$work/pipe"
 want 'a pipe does not hold it up' "monacula: $work/pipe: This is a device or a pipe, not a file." "$(timeout 10 "$app" "$work/pipe" 2>&1 || true)"
 want 'a device does not either' 'monacula: /dev/zero: This is a device or a pipe, not a file.' "$(timeout 10 "$app" /dev/zero 2>&1 || true)"
