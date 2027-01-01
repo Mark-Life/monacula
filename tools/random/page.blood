@@ -2,7 +2,7 @@
 /// `laid_line` takes the place of a package that lays out Markdown: it needs no window, so the model can ask it again.
 namespace monacula.random
 
-struct Leaf { c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, editor: monacula.editor.Editor = monacula.editor.Editor.new(), now: u64 = 0, goal: f64 = -1.0, last: str = "" }
+struct Leaf { c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, editor: monacula.editor.Editor = monacula.editor.Editor.new(), now: u64 = 0, goal: f64 = -1.0, last: str = "", fenced: Vec<bool> = [] }
 
 /// After edits and moves with a selection the model does not follow the place that Up and Down keep.
 const LOST: f64 = -2.0
@@ -74,10 +74,10 @@ priv fn Leaf.strips(s: Leaf) -> Vec<Strip> {
     let (t, top) = (s.c.text(), 0u64)
     let fenced = fenced_lines(t)
     for n in 0..t.lines() {
+        if (std.slice.any(s.pane.rows.folds.view_of()) { f => f.line < n && n <= f.last }) { continue }
         let all = s.pane.rows.runs.number(n)
-        if all == 0 { continue }
         if s.pane.rows.laid(n).len == 0 {
-            let high = if all == monacula.text.tree.UNKNOWN { s.look.high() } else { all }
+            let high = if all == monacula.text.tree.UNKNOWN || all == 0 { s.look.high() } else { all }
             out.push(Strip { line: n, k: 0, top, high, above: 0, below: 0, ends: true, stops: [] })
             top += high
             continue
@@ -153,6 +153,7 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     let look = look_of(mut seed)
     let lang = monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN
     let s = Leaf { c: monacula.code.Code.of(lang, page_text(mut seed, next(mut seed, 120))), pane: monacula.view.Pane.page(), look }
+    s.fenced = fenced_lines(s.c.text())
     s.pane.platform = if one_in(mut seed, 2) { .Mac } else { .Pc }
     s.pane.apply(s.c, s.look, .Size(page_size(mut seed)))
     s.pane.apply(s.c, s.look, .Focus(true))
@@ -214,14 +215,14 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             let from = next(mut seed, len + 1)
             let x = s.c.edit(monacula.text.Range { from, to: std.num.min(from + next(mut seed, 40), len) }, page_text(mut seed, next(mut seed, 4)))
             s.editor.heard(s.c, mut s.pane, s.look, x.change)
-            s.heard()
+            s.heard([x.change])
             // A caret that was on screen stays there, and nothing else has to move.
             let (top, seen) = (s.top_line(), s.pane.rows.page.later.is_some())
             if s.fill() is .Some(w) { return .Some(w) }
             return if seen { s.caret_hides() } else { s.stays(top) }
         }
         7 => {
-            if one_in(mut seed, 3) { let now = look_of(mut seed); s.pane.restyle(s.c, s.look, now); if s.goal > 0.0 { s.goal = s.goal / s.look.cell.to_f64() * now.cell.to_f64() }; s.look = now } else { s.pane.apply(s.c, s.look, .Size(page_size(mut seed))) }
+            if one_in(mut seed, 3) { let now = look_of(mut seed); s.pane.restyle(s.c, s.look, now); if s.goal > 0.0 { s.goal = s.goal / s.look.cell.to_f64() * now.cell.to_f64() }; s.look = now } else { let size = page_size(mut seed); if one_in(mut seed, 2) { size.w = s.pane.size.w }; s.pane.apply(s.c, s.look, .Size(size)) }
             if s.fill() is .Some(w) { return .Some(w) }
             let first = s.pane.shown(s.c, s.look)[0]
             let l = s.c.text().line(first.line)
@@ -263,10 +264,24 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
     .None
 }
 
-priv fn Leaf.does(mut s: Leaf, x: monacula.view.Event) { if !(x is .Scroll { .. } | .Up) { s.goal = LOST }; let look = s.look; if s.editor.on(mut s.c, mut s.pane, look, x, s.now).changes.len() > 0 { s.heard() } }
+priv fn Leaf.does(mut s: Leaf, x: monacula.view.Event) { if !(x is .Scroll { .. } | .Up) { s.goal = LOST }; let look = s.look; let all = s.editor.on(mut s.c, mut s.pane, look, x, s.now).changes; if all.len() > 0 { s.heard(all) } }
 
-/// A fence changes all lines below it.
-priv fn Leaf.heard(mut s: Leaf) { s.goal = LOST; let look = s.look; s.pane.lay_again(s.c, look, monacula.text.Range { from: 0, to: std.u64.MAX }) }
+/// A fence that comes or goes changes all lines below it, and only then they are laid out again.
+priv fn Leaf.heard(mut s: Leaf, all: [monacula.text.Change]) {
+    s.goal = LOST
+    let was: Vec<Option<bool>> = []
+    for f in s.fenced { was.push(.Some(f)) }
+    for x in all {
+        let next: Vec<Option<bool>> = was[0..x.line].to_vec()
+        for _ in 0..x.new_lines { next.push(.None) }
+        for f in was[x.line + x.old_lines..was.len()] { next.push(f) }
+        was = move next
+    }
+    s.fenced = fenced_lines(s.c.text())
+    for n in 0..was.len() {
+        if was[n] is .Some(f) { if f != s.fenced[n] { let look = s.look; s.pane.lay_again(s.c, look, monacula.text.Range { from: n, to: std.u64.MAX }); return } }
+    }
+}
 
 /// The first press of Home or End.
 priv fn Leaf.end_of_row(s: Leaf, all: Vec<Strip>, end: bool) -> Option<u64> {

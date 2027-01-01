@@ -22,6 +22,7 @@ struct Page {
     /// Lines near the screen and the carets, in order, laid out for this look and width.
     lines: Vec<LaidLine> = []
     none: Vec<Laid> = []
+    nowhere: Vec<Stop> = []
     look: Look = Look {}
     width: f32 = 0.0
     /// What stands at the top edge as soon as the lines there are laid out.
@@ -36,9 +37,21 @@ priv const KEPT: u64 = 2000
 /// A place for a text whose lines somebody else lays out. Its rows are as wide as they say: it never scrolls to the right.
 pub fn Pane.page() -> Pane { let p = Pane {}; p.rows.page.on = true; p }
 
+/// The places between the letters of a row on screen, as they were told. For code there are none.
+pub fn Pane.stops(p: Pane, x: Shown) -> [Stop] from { p } {
+    let rows = p.rows.laid(x.line)
+    if x.k < rows.len { rows[x.k].stops.view_of() } else { p.rows.page.nowhere.view_of() }
+}
+
+/// Where a line is among those laid out, or belongs.
+priv fn Page.slot(p: Page, line: u64) -> u64 { std.slice.partition_point(p.lines.view_of()) { x => x.line < line } }
+
+/// What stands at the top edge stays there while lines get their heights: a guess of them could say that the text ends before.
+fn Pane.pin(mut p: Pane, t: monacula.text.Text, look: Look) { if p.rows.page.on { p.rows.page.hold = .Some(p.hold(t, look)) } }
+
 /// The rows of a line, or none if it is not laid out. One that comes out of a fold has lost its height and is laid out again.
 fn Rows.laid(r: Rows, line: u64) -> [Laid] from { r } {
-    let k = std.slice.partition_point(r.page.lines.view_of()) { x => x.line < line }
+    let k = r.page.slot(line)
     if k < r.page.lines.len() && r.page.lines[k].line == line && r.runs.number(line) != monacula.text.tree.UNKNOWN { r.page.lines[k].rows.view_of() } else { r.page.none.view_of() }
 }
 
@@ -63,13 +76,17 @@ fn Rows.page_row(r: Rows, line: u64, top: u64, k: u64, y: u64) -> RowAt {
 fn Rows.free(r: Rows, at: RowAt) -> (u64, u64) { let rows = r.laid(at.line); if at.k < rows.len { (rows[at.k].above, rows[at.k].below) } else { (0, 0) } }
 
 /// Other text in a line: it has its old height until it is laid out again.
-fn Rows.forget_line(mut r: Rows, line: u64) { r.page.lines.retain() { x => x.line != line } }
+fn Rows.forget_line(mut r: Rows, line: u64) {
+    let k = r.page.slot(line)
+    if k < r.page.lines.len() && r.page.lines[k].line == line { let _ = r.page.lines.remove(k) catch { _ => return } }
+}
 
 @overflow(wrap)
 fn Rows.change_page(mut r: Rows, x: monacula.text.Change) {
     let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
     r.page.lines.retain() { l => l.line < x.line || l.line >= end }
     for l in mut r.page.lines { if l.line >= end { l.line += by } }
+    if r.page.hold is .Some(a) { r.page.hold = .Some(Anchor { at: shifted(a.at, x), ..a }) }
 }
 
 fn Laid.from(l: Laid) -> u64 { l.stops[0].at }
@@ -135,7 +152,10 @@ pub fn Pane.asks(mut p: Pane, c: monacula.code.Code, look: Look) -> Vec<Ask> {
         let out: Vec<Ask> = []
         for n in near { if p.rows.laid(n).len == 0 { out.push(Ask { line: n, text: p.line_on_screen(t, n) }) } }
         if !out.is_empty() { return out }
-        if p.rows.page.lines.len() > KEPT { p.rows.page.lines.retain() { x => near.contains(x.line) } }
+        if p.rows.page.lines.len() > KEPT {
+            let k: u64 = 0
+            p.rows.page.lines.retain() { x => while k < near.len() && near[k] < x.line { k += 1 }; k < near.len() && near[k] == x.line }
+        }
         if std.mem.take(mut p.rows.page.hold) is .Some(_) { continue }
         let .Some(third) = std.mem.take(mut p.rows.page.later) else { return [] }
         if third { let r = p.select; p.show_range(c, look, r) } else { p.reveal(c, look) }
@@ -155,18 +175,17 @@ pub fn Pane.lay_again(mut p: Pane, c: monacula.code.Code, look: Look, lines: mon
 pub fn Pane.lay(mut p: Pane, c: monacula.code.Code, look: Look, line: u64, move rows: Vec<Laid>) {
     let t = c.text()
     if !p.rows.page.on || line >= t.lines() || p.rows.is_plain(t, look) || p.rows.of_line(t, look, line) == 0 { return }
-    let (first, held) = (p.first(t, look).line, p.rows.page.hold)
-    let a = held ?? p.hold(t, look)
+    let (first, held, a) = (p.first(t, look).line, p.rows.page.hold.is_some(), p.hold(t, look))
     rows.retain() { l => !l.stops.is_empty() }
     if rows.is_empty() { rows.push(Laid { stops: [Stop {}], high: look.high() }) }
     let high: u64 = 0
     for l in mut rows { l.high = std.num.max(l.high, l.above + l.below + 1); high += l.high }
     p.rows.runs.fill(line, line + 1, 1, high)
     p.rows.forget_line(line)
-    let k = std.slice.partition_point(p.rows.page.lines.view_of()) { x => x.line < line }
+    let k = p.rows.page.slot(line)
     p.rows.page.lines.insert(k, LaidLine { line, rows: move rows }) catch { _ => return }
     // A scroll back to the old `top` is another place now.
-    if line <= first || held.is_some() { p.put_back(t, look, p.rows.shown_for(t, look, t.line_of(a.at)), a) } else if p.kept is .Some(k) && k.top != p.top { p.kept = .None }
+    if line <= first || held { p.put_back(t, look, p.rows.shown_for(t, look, t.line_of(a.at)), a) } else if p.kept is .Some(k) && k.top != p.top { p.kept = .None }
 }
 
 /// Lines within a screen of what can be seen and of the main caret, and those beside the other carets, in order.

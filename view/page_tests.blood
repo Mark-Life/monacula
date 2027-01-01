@@ -143,3 +143,78 @@ test "a draft is laid out with its line" {
     p.apply(c, look(), .Compose { text: "", caret: 0 })
     assert p.asks(c, look())[0].text == "cd"
 }
+
+/// Each line is one row, 60 points high.
+fn high(s: str) -> Vec<monacula.view.Laid> { [monacula.view.Laid { stops: [monacula.view.Stop {}, monacula.view.Stop { at: s.len(), x: 9.0 }], high: 60 }] }
+
+fn fill_high(mut p: monacula.view.Pane, c: monacula.code.Code) {
+    loop {
+        let all = p.asks(c, look())
+        if all.is_empty() { return }
+        for a in all { p.lay(c, look(), a.line, high(a.text)) }
+    }
+}
+
+test "at the end of the text a taller window still shows the end" {
+    let c = code(std.text.repeat("a\n", 300))
+    let p = monacula.view.Pane.page()
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h: 100.0 }))
+    fill_high(mut p, c)
+    p.apply(c, look(), .Do { act: .Bottom, extend: false })
+    fill_high(mut p, c)
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h: 900.0 }))
+    fill_high(mut p, c)
+    let all = p.shown(c, look())
+    let last = all[all.len() - 1]
+    assert last.line == 300 && last.y + last.high == 900.0
+}
+
+test "at the end of the text other lines in place of those on screen leave the one at the top where it is" {
+    let c = code(std.text.repeat("a\n", 40))
+    let p = monacula.view.Pane.page()
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h: 300.0 }))
+    fill_high(mut p, c)
+    p.apply(c, look(), .Do { act: .Bottom, extend: false })
+    fill_high(mut p, c)
+    let was = p.shown(c, look())[0]
+    let from = c.text().line(was.line + 1).from
+    let x = c.edit(monacula.text.Range { from, to: c.text().len() }, std.bytes.of_str(std.text.repeat("b\n", 40 - was.line - 1)))
+    p.moved(c, look(), x.change)
+    fill_high(mut p, c)
+    let now = p.shown(c, look())[0]
+    assert now.line == was.line && now.y == was.y
+}
+
+test "a change by others in a folded line opens the fold and shows the line" {
+    let c = code("aa {\n  bb\n  cc\n}\nend\n")
+    let p = page(c, 300.0)
+    assert p.rows.close(c.text(), look(), monacula.view.Fold { line: 0, last: 2 })
+    let x = c.edit(monacula.text.Range { from: 7, to: 8 }, std.bytes.of_str("x"))
+    p.moved(c, look(), x.change)
+    let _ = fill(mut p, c)
+    let lines: Vec<u64> = []
+    for r in p.shown(c, look()) { lines.push(r.line) }
+    assert lines == [0, 1, 2, 3, 4, 5]
+}
+
+test "lines below a change keep their letters, and give them to who draws" {
+    let c = code("one\niii\n#wi\nwww")
+    let p = page(c, 300.0)
+    let x = c.edit(monacula.text.Range { from: 0, to: 3 }, std.bytes.of_str("a\nb\nc"))
+    p.moved(c, look(), x.change)
+    assert fill(mut p, c) == [0, 1, 2]
+    for r in p.shown(c, look()) {
+        let l = c.text().line(r.line)
+        assert p.stops(r).to_vec() == laid(monacula.view.whole_text(c)[l.from..l.to])[0].stops
+    }
+}
+
+test "a click into a draft means the place before it" {
+    let c = code("ab\ncd")
+    let p = page(c, 200.0)
+    p.go(4, 5)
+    p.apply(c, look(), .Compose { text: "iii", caret: 3 })
+    let _ = fill(mut p, c)
+    // `c` and one letter of the draft, in the place of `d`.
+    assert p.at(c, look(), 8.0 + 9.0 + 4.0, 25.0) == 4 && p.at(c, look(), 8.0 + 9.0 + 12.0, 25.0) == 5
+}
