@@ -1,0 +1,294 @@
+/// Dockerfiles, written by hand.
+/// Same tokens as `dockerfile.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const DOCKER_IMAGE: u32 = 0xf100_001b
+
+/// What a line leaves open: a string, or the text of `<<`.
+priv const DOCKER_STRING: u8 = 1
+priv const DOCKER_HEREDOC: u8 = 2
+
+/// Where a token stands: inside a line, at its start, or at the start of one that a `\` joins to the line before.
+priv const DOCKER_INSIDE: u8 = 0
+priv const DOCKER_HEAD: u8 = 1
+priv const DOCKER_JOINED: u8 = 2
+
+/// The instruction at hand: `FROM`, one with a command of a shell, any other, or `ONBUILD` in front of the one it holds.
+priv const DOCKER_FROM: u8 = 1
+priv const DOCKER_RUN: u8 = 2
+priv const DOCKER_OTHER: u8 = 3
+priv const DOCKER_WRAPS: u8 = 4
+/// No instruction: the `AS` of a name.
+priv const DOCKER_AS: u8 = 5
+
+priv const DOCKER_WORDS: [(str, u8, u8); 5] = [
+    ("run cmd entrypoint shell", 0, DOCKER_RUN)
+    ("from", 0, DOCKER_FROM)
+    ("add arg env copy user label expose volume workdir stopsignal maintainer", 0, DOCKER_OTHER)
+    ("as", 0, DOCKER_AS)
+    ("onbuild healthcheck", 0, DOCKER_WRAPS)
+]
+priv const DOCKER_MIX: u64 = 0xe409_3df8_432a_8be5
+priv const DOCKER_KEYS: [u64; 256] = group_keys(DOCKER_WORDS, DOCKER_MIX)
+priv const DOCKER_ROWS: [Word; 256] = group_rows(DOCKER_WORDS, DOCKER_MIX)
+
+struct Docker {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    head: u8 = DOCKER_HEAD
+    instruction: u8 = 0
+    /// The next word is a command.
+    command: bool = false
+    /// What joins two lines: `\`, or a backtick behind `# escape=`.
+    joiner: u8 = '\\'
+    /// The word that ends the text of `<<`, which starts behind this line. Blanks may stand in front of it.
+    label: Vec<u8> = []
+    loose: bool = false
+}
+
+fn Docker.rest(mut s: Docker) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Docker.save(s: Docker, mut image: std.bytes.Bytes) {
+    let bits = bit(s.command, 0) | bit(s.loose && s.label.len() > 0, 1) | bit(s.joiner == '`', 2)
+    image.push_u64_le(pair(DOCKER_IMAGE, s.mode.to_u32() | (s.head.to_u32() << 8) | (s.instruction.to_u32() << 16) | (bits.to_u32() << 24)))
+    image.push_bytes(s.label.view_of())
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Docker.load(mut s: Docker, image: [u8]) {
+    s = Docker {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != DOCKER_IMAGE { return }
+    s.mode = image[4]
+    s.head = image[5]
+    s.instruction = image[6]
+    s.command = image[7] & 1 != 0
+    s.loose = image[7] & 2 != 0
+    if image[7] & 4 != 0 { s.joiner = '`' }
+    s.label.push_bytes(image[8..image.len])
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Docker.run(mut s: Docker, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode == DOCKER_HEREDOC { s.lines(b, n, mut pen, mut out) } else if s.mode == DOCKER_STRING && n > 0 { s.string(b, n, 0, mut pen, mut out) }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    // Only a `\` carries the word of a `<<` over the end of a line.
+    if s.head != DOCKER_JOINED && s.mode != DOCKER_HEREDOC { s.label.clear() }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Docker.token(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let gap = s.at
+    if s.label.len() > 0 && s.enter_heredoc(b, n, mut pen, mut out) { return }
+    let from = space_end(b, n, s.at)
+    if from > s.at && line_end(b, from, s.at) < from {
+        if s.head != DOCKER_JOINED {
+            s.head = DOCKER_HEAD
+            s.instruction = 0
+            s.command = false
+        }
+        s.label.clear()
+    }
+    pen.to = from
+    s.at = from
+    if from >= n { return s.label.clear() }
+    let (c, c2) = (b[from], b[from + 1])
+    if c == '#' && s.head != DOCKER_INSIDE { return s.comment(b, n, mut pen, mut out) }
+    if starts_name(c) && (s.head == DOCKER_HEAD || s.instruction == DOCKER_WRAPS) { return s.instruct(b, n, mut pen, mut out) }
+    s.head = DOCKER_INSIDE
+    if c == s.joiner { return s.join(b, n, mut pen, mut out) }
+    if starts_name(c) && c != '$' {
+        let to = docker_word_end(b, n, from)
+        let named = s.instruction == DOCKER_FROM && docker_word(b, from, to) == DOCKER_AS
+        s.sign(b, to - from, if named { monacula.colors.kind.KEYWORD } else if s.command { monacula.colors.kind.FUNCTION } else { monacula.colors.kind.NONE }, mut pen, mut out)
+        s.command = false
+        return
+    }
+    match c {
+        '"' => {
+            s.string(b, n, from + 1, mut pen, mut out)
+            s.command = false
+        }
+        '\'' => {
+            let to = find4(b, n, from + 1, '\'', '\n', '\r', '\'')
+            s.sign(b, (if to < n && b[to] == c { to + 1 } else { to }) - from, monacula.colors.kind.STRING, mut pen, mut out)
+            s.command = false
+        }
+        '$' => {
+            let to = docker_variable_end(b, n, from)
+            s.sign(b, std.num.max(to, from + 1) - from, if to > from { monacula.colors.kind.VARIABLE } else { monacula.colors.kind.NONE }, mut pen, mut out)
+            s.command = s.command && to == from
+        }
+        '[' | ']' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        ',' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        '&' | ';' | '<' | '=' | '>' | '|' => if !(c == '<' && c2 == '<' && s.instruction != 0 && s.heredoc(b, n, mut pen, mut out)) {
+            let to = from + 1
+            while to < n && is_docker_sign(b[to]) { to += 1 }
+            s.sign(b, to - from, monacula.colors.kind.OPERATOR, mut pen, mut out)
+            s.command = s.command || (s.instruction == DOCKER_RUN && (c == '&' || c == '|' || c == ';'))
+        }
+        _ => {
+            if c == '-' && c2 == '-' && starts_name(b[from + 2]) { return s.option(b, n, mut pen, mut out) }
+            if is_digit(c) && from > gap && (b[from - 1] == ' ' || b[from - 1] == '\t') {
+                s.sign(b, number_run(b, n, from, c == '0' && (c2 | 32) == 'x') - from, monacula.colors.kind.NUMBER, mut pen, mut out)
+                s.command = false
+                return
+            }
+            s.sign(b, past_tail(b, from + 1, n) - from, monacula.colors.kind.NONE, mut pen, mut out)
+        }
+    }
+}
+
+@inline(always)
+priv fn Docker.sign(mut s: Docker, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn is_docker_sign(c: u8) -> bool { c == '&' || c == ';' || c == '<' || c == '=' || c == '>' || c == '|' }
+
+priv fn docker_word(b: [u8], from: u64, to: u64) -> u8 { word_in(b, from, to, DOCKER_KEYS, DOCKER_ROWS, DOCKER_MIX, SMALL_LETTERS).word }
+
+/// Past a word, in which `-` may stand, but no `$$`.
+priv fn docker_word_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = short_name_end(b, n, from)
+    while at < n && b[at] == '-' { at = short_name_end(b, n, at + 1) }
+    at
+}
+
+/// Past `$$a` or `$${a:-b}`, or `from`.
+priv fn docker_variable_end(b: [u8], n: u64, from: u64) -> u64 {
+    if b[from + 1] == '{' {
+        let to = find4(b, n, from + 2, '}', '\n', '\r', '}')
+        return if to < n && b[to] == '}' { to + 1 } else { to }
+    }
+    if starts_name(b[from + 1]) { short_name_end(b, n, from + 1) } else { from }
+}
+
+/// A comment, or `# escape=` and the byte that joins lines from here on.
+@inline(never)
+priv fn Docker.comment(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, to) = (s.at, line_end(b, n, s.at + 1))
+    s.sign(b, to - from, monacula.colors.kind.COMMENT, mut pen, mut out)
+    let name = blanks_end(b, n, from + 1)
+    if name + 6 >= to || (std.bytes.load_u64_le(b, name) | SMALL_LETTERS) & 0xffff_ffff_ffff != ESCAPE { return }
+    let at = blanks_end(b, n, name + 6)
+    if at >= n || b[at] != '=' { return }
+    let c = b[blanks_end(b, n, at + 1)]
+    if c == '`' || c == '\\' { s.joiner = c }
+}
+
+priv const ESCAPE: u64 = 0x6570_6163_7365
+
+/// The word that starts a line, or the one behind `ONBUILD`.
+priv fn Docker.instruct(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, to) = (s.at, name_end(b, n, s.at + 1, true))
+    let word = docker_word(b, from, to)
+    let known = word != 0 && word != DOCKER_AS
+    s.head = DOCKER_INSIDE
+    s.sign(b, to - from, if known { monacula.colors.kind.KEYWORD } else { monacula.colors.kind.NONE }, mut pen, mut out)
+    if known {
+        s.instruction = word
+        s.command = word == DOCKER_RUN
+    } else if s.instruction == DOCKER_WRAPS { s.instruction = DOCKER_OTHER }
+}
+
+/// A `\` at the end of a line, or an escape.
+priv fn Docker.join(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = blanks_end(b, n, from + 1)
+    if to < n && b[to] != '\n' && b[to] != '\r' { return s.sign(b, past_break(b, n, from) - from, monacula.colors.kind.STRING_ESCAPE, mut pen, mut out) }
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+    s.at = if to < n { after_break(b, n, to) } else { n }
+    pen.to = s.at
+    s.head = DOCKER_JOINED
+}
+
+/// `--from=a`. A command still starts behind it.
+@inline(never)
+priv fn Docker.option(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.sign(b, docker_word_end(b, n, s.at + 2) - s.at, monacula.colors.kind.VARIABLE_PARAMETER, mut pen, mut out)
+    if (!s.command && s.instruction == DOCKER_RUN) || s.at >= n || b[s.at] != '=' { return }
+    let (start, at) = (s.at, s.at + 1)
+    while at < n && !is_space(b[at]) {
+        let to = if b[at] == '$' { docker_variable_end(b, n, at) } else { at }
+        if to > at {
+            pen.emit_some(b, monacula.colors.kind.NONE, start, at, mut out)
+            pen.emit(b, monacula.colors.kind.VARIABLE, to, mut out)
+            start = to
+            at = to
+        } else { at += 1 }
+    }
+    pen.emit_some(b, monacula.colors.kind.NONE, start, at, mut out)
+    s.at = at
+}
+
+/// The rest of a string from `from` on; its token starts at `s.at`.
+priv fn Docker.string(mut s: Docker, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, end) = c_string(b, n, s.at, from, '"', monacula.colors.kind.STRING, mut pen, mut out, true)
+    s.at = at
+    s.mode = if end == .Open { DOCKER_STRING } else { 0 }
+}
+
+/// `<<A`, `<<-A` or `<<"A"`
+priv fn Docker.heredoc(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let loose = b[s.at + 2] == '-'
+    let word = s.at + if loose { 3 } else { 2 }
+    let quoted = b[word] == '"' || b[word] == '\''
+    let from = if quoted { word + 1 } else { word }
+    if !starts_name(b[from]) { return false }
+    let to = name_end(b, n, from, true)
+    s.loose = loose
+    s.label.clear()
+    s.label.push_bytes(b[from..to])
+    pen.emit(b, monacula.colors.kind.OPERATOR, word, mut out)
+    s.at = if quoted && to < n && b[to] == b[word] { to + 1 } else { to }
+    pen.emit(b, monacula.colors.kind.STRING_SPECIAL, s.at, mut out)
+    s.command = false
+    true
+}
+
+/// The line with a `<<` ends here: its text starts. False if more stands in the line.
+priv fn Docker.enter_heredoc(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    s.at = blanks_end(b, n, s.at)
+    if s.at >= n || (b[s.at] != '\n' && b[s.at] != '\r') { return false }
+    s.at = after_break(b, n, s.at)
+    pen.to = s.at
+    s.mode = DOCKER_HEREDOC
+    s.head = DOCKER_HEAD
+    s.instruction = 0
+    s.command = false
+    s.lines(b, n, mut pen, mut out)
+    true
+}
+
+/// Goes on in the text of `<<`.
+priv fn Docker.lines(mut s: Docker, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (to, closed) = label_end(b, n, s.at, s.label.view_of(), s.loose, false)
+    pen.emit_some(b, monacula.colors.kind.STRING, s.at, to, mut out)
+    s.at = to
+    if !closed { return }
+    s.mode = 0
+    s.label.clear()
+}
