@@ -1119,7 +1119,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 764 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 785 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 7 places broken on purpose: all fail |
+| `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors taken away on purpose: it tells |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |

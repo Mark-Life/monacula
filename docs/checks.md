@@ -50,7 +50,7 @@ One part alone:
 ```sh
 sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, notes, all
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, answers, people, editor, key, notes, all
 .deps/times .deps/texts file python FILE     # a file of your own
 .deps/times .deps/texts reviews              # edits, wrap and find in diffs
 .deps/times .deps/texts changes              # diffs; patches of your own may follow
@@ -70,6 +70,7 @@ bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
+- `VIEW=answers`, with the plan `stream 10`: a chat whose answers arrive, also on Linux. `RATE`, `ANSWERS`, `UP`: see [answers.blood](../bench/answers.blood). `bun bench/frames.ts` looks for flicker and jumps in a film of it.
 - `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
 - `theme 3` in the plan presses Command and T at each refresh for 3 seconds.
 - `STILL=1`: a caret that does not blink. `SHOT=file.png` with `people` keeps a picture.
