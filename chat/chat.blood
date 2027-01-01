@@ -1,6 +1,6 @@
 /// Answers of a model in one list, as they arrive: text, blocks of code, diffs and rows of the app.
 ///
-/// The app gives the bytes (`push`), the place (`put`) and the events (`on`), draws (`draw`) and calls `turn` once a turn.
+/// Text is a page of Markdown (`Prose`). The app gives the bytes (`push`), the place (`put`) and the events (`on`), draws (`draw`) and calls `turn` once a turn.
 namespace monacula.chat
 
 priv struct Answer { parts: Vec<Part> = [], split: Split = Split {}, high: f64 = 0.0, tail: str = "", done: bool = false }
@@ -22,8 +22,14 @@ pub struct Chat {
     pub limit: u64 = 0
     /// Free room left and right of the text.
     pub side: f32 = 24.0
-    /// The app draws the text, see `draw_with`, and gives its height to `set_high`.
-    pub own_text: bool = false
+    /// The app draws the text: see `Prose`.
+    own_text: bool = false
+    press: monacula.markdown.Press = monacula.markdown.Press.none(monacula.markdown.Type {})
+    /// The pointer is over a link; the link that was pressed, and the one to open.
+    over: bool = false
+    hand_on: bool = false
+    aim: Option<str> = .None
+    open: Option<str> = .None
     theme: monacula.colors.Theme
     /// Blocks lie on a ground of their own.
     inset: monacula.colors.Theme
@@ -81,9 +87,14 @@ pub fn Chat.restyle(mut c: Chat) {
 
 fn Chat.is_apps(c: Chat, p: Part) -> bool { p.kind is .Own || (p.kind is .Text && c.own_text) }
 
-/// The look of a part: text has no ground of its own, so it needs no room around it.
-fn Chat.look_of(c: Chat, kind: Kind) -> monacula.view.Look {
-    if kind is .Text { monacula.view.Look { numbers: false, folds: false, copy: false, wrap: true, pad_x: 0.0, pad_y: 0.0, ..c.look } } else { monacula.view.Look { numbers: false, folds: false, copy: false, wrap: c.wrap, pad_x: 6.0, pad_y: 10.0, ..c.look } }
+/// The look of a block.
+fn Chat.look_of(c: Chat) -> monacula.view.Look { monacula.view.Look { numbers: false, folds: false, copy: false, wrap: c.wrap, pad_x: 6.0, pad_y: 10.0, ..c.look } }
+
+/// The fonts for the text, in the window with this `host_handle()`. Until then no text is shown. `turn` does it; call it when you have no `turn`, and again after a change of `look`.
+pub fn Chat.set_fonts(mut c: Chat, host: u64) needs { Prose } {
+    c.own_text = Prose.is_own()
+    c.press = Prose.press(type_of(c.look), host)
+    c.restyle()
 }
 
 /// How many answers and rows of the app there are.
@@ -113,7 +124,7 @@ pub fn Chat.set_high(mut c: Chat, k: Key, high: f32) {
 }
 
 /// The next bytes of an answer, cut at any place. Old answers come in fastest before the first `put`.
-pub fn Chat.push<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64, bytes: [u8]) {
+pub fn Chat.push<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64, bytes: [u8]) needs { Prose } {
     if answer >= c.answers.len() || c.answers[answer].done { return }
     let steps = c.answers[answer].split.push(bytes)
     if steps.is_empty() { return }
@@ -122,7 +133,7 @@ pub fn Chat.push<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64, b
 }
 
 /// The answer is complete.
-pub fn Chat.finish<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64) {
+pub fn Chat.finish<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64) needs { Prose } {
     if answer >= c.answers.len() || c.answers[answer].done { return }
     let (steps, tail) = c.answers[answer].split.finish()
     c.take_steps(answer, move steps)
@@ -131,11 +142,12 @@ pub fn Chat.finish<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64)
     let _ = c.settle(mut e)
 }
 
-priv fn Chat.take_steps(mut c: Chat, answer: u64, move steps: Vec<Step>) {
+priv fn Chat.take_steps(mut c: Chat, answer: u64, move steps: Vec<Step>) needs { Prose } {
+    c.own_text = Prose.is_own()
     for x in move steps {
-        if x is .Open { .. } { let .Open { block, lead, fence } = move x else { continue }; c.answers[answer].parts.push(Part.of(block, move lead, move fence)); c.measure(Key { answer, part: c.answers[answer].parts.len() - 1 }); continue }
+        if x is .Open { .. } { let .Open { block, lead, fence } = move x else { continue }; let p = Part.of(block, move lead, move fence); if !block { c.go_on(answer, mut p) }; c.answers[answer].parts.push(move p); c.measure(Key { answer, part: c.answers[answer].parts.len() - 1 }); continue }
         let k = Key { answer, part: c.answers[answer].parts.len() - 1 }
-        let look = c.look_of(c.answers[answer].parts[k.part].kind)
+        let look = c.look_of()
         match move x {
             .More(b) => c.answers[answer].parts[k.part].add(b, look)
             .Close { close } => c.answers[answer].parts[k.part].end(move close, look)
@@ -145,9 +157,17 @@ priv fn Chat.take_steps(mut c: Chat, answer: u64, move steps: Vec<Step>) {
     }
 }
 
+/// A text goes on with the lists of the one before the block.
+priv fn Chat.go_on(c: Chat, answer: u64, mut p: Part) needs { Prose } {
+    for k in 0..c.answers[answer].parts.len() {
+        let x = c.answers[answer].parts[c.answers[answer].parts.len() - 1 - k]
+        if x.kind is .Text { p.flow = Prose.behind(x.flow, x.code.text()); return }
+    }
+}
+
 /// Bytes of all parts.
 pub fn Chat.memory(c: Chat) -> u64 {
-    let n: u64 = 0
+    let n = c.press.memory()
     for a in c.answers { n += std.mem.size_of<Answer>(); for p in a.parts { n += p.memory() } }
     n
 }

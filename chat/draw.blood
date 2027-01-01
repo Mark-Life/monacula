@@ -28,15 +28,16 @@ pub fn Chat.draw_with<Msg: std.Storable>(c: Chat, mut v: ui.View<Msg>, key: str,
     }
     v.describe_label(if c.answers.len() == 1 { "1 answer" } else { "${c.answers.len()} answers" })
     v.describe(ui.READ_ONLY, "")
-    v.on_input() { move e => reply(move e, c.drag.on, send) }
+    v.on_input() { move e => reply(move e, c, send) }
 }
 
-priv fn reply<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg) -> ui.Reply<Msg> {
+priv fn reply<Msg>(move e: ui.InputEvent, c: Chat, send: |move Event| -> Msg) -> ui.Reply<Msg> {
     let (x, y, mods) = (e.x, e.y, e.mods)
     match move e.kind {
         .Wheel { dx, dy, .. } => ui.Reply.Send(send(.Wheel { x, y, dx, dy }))
         .Down { button: .Left, clicks } => ui.Reply.Send(send(.At(.Down { x, y, clicks, extend: mods.shift })))
-        .Move => if down { ui.Reply.Send(send(.At(.Drag { x, y }))) } else { .Take }
+        .Move => if c.drag.on { ui.Reply.Send(send(.At(.Drag { x, y }))) } else if c.link_at(x, y).is_some() != c.over { ui.Reply.Send(send(.Over(!c.over))) } else { .Take }
+        .Leave if c.over => ui.Reply.Send(send(.Over(false)))
         .Up { .. } | .Cancel => ui.Reply.Send(send(.At(.Up)))
         .Key { key: .Tab, .. } => .Pass
         .Key { key, .. } => ui.Reply.Send(send(.At(.Key { key, mods })))
@@ -49,16 +50,16 @@ priv fn reply<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg)
 /// The part of a text, block or diff that can be seen.
 priv fn Chat.one<Msg: std.Storable>(c: Chat, mut v: ui.View<Msg>, s: Seat, send: |move Event| -> Msg) {
     let (p, w) = (c.part(s.key), c.width())
-    let look = c.look_of(p.kind)
+    let look = c.look_of()
     let theme = if p.kind is .Text { c.theme.clone() } else { c.inset.clone() }
     let bar = c.bar_of(s.key)
     let most = p.high - if bar.is_some() { BAR } else { 0.0 }
     let high = (std.num.min(s.to, most) - std.num.min(s.from, most)).to_f32()
-    let ground = v.style(ui.Style { bg: .Some(monacula.view.color(theme.ground)), clip_children: true, radius: if p.kind is .Text { 0.0 } else { 6.0 } })
+    let ground = v.style(ui.Style { bg: .Some(monacula.view.color(theme.ground)), clip_children: !(p.kind is .Text), radius: if p.kind is .Text { 0.0 } else { 6.0 } })
     v.col("part", ui.Box { w: .Fixed(w), h: .Fixed((s.to - s.from).to_f32()), style: ground }) { mut v =>
         if high > 0.0 {
             v.stack("text", ui.Box { w: .Fixed(w), h: .Fixed(high) }) { mut v =>
-                if p.kind is .Diff { c.diff(mut v, s, look, theme, w, high, send) } else { c.rows(mut v, p, look, theme, w, high) }
+                if p.kind is .Text { c.text(mut v, p, s, w, high) } else if p.kind is .Diff { c.diff(mut v, s, look, theme, w, high, send) } else { c.rows(mut v, p, look, theme, w, high) }
                 // Below the name of a file, which says how many lines have changed.
                 let top = if p.diff.is_empty() { 0.0f32 } else { let head = p.diff[0].head_high(); if head > 0.0 { head + std.num.max(look.above() - s.from, 0.0).to_f32() } else { 0.0 } }
                 if !(p.kind is .Text) { v.col("tools", ui.Box { w: .Fixed(w), h: .Fixed(high), style: v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top, bottom: 0.0 } }) }) { mut v => monacula.view.copy_button(mut v, ui.Size { w, h: std.num.max(high - top, 0.0) }, theme, send(.Copy(s.key))) } }
@@ -74,6 +75,12 @@ priv fn Chat.one<Msg: std.Storable>(c: Chat, mut v: ui.View<Msg>, s: Seat, send:
         }
     }
     if !(p.kind is .Text) { v.describe_label("${if p.kind is .Diff { "changes" } else { p.code.lang().name().clone() }}, ${p.code.text().lines()} lines") }
+}
+
+priv fn Chat.text<Msg>(c: Chat, mut v: ui.View<Msg>, p: Part, s: Seat, w: f32, high: f32) {
+    let chosen = if c.focused { c.theme.select } else { c.theme.select_idle }
+    p.flow.draw(mut v, c.press, monacula.markdown.Inks.of(c.theme), monacula.view.color(chosen), 0.0 - s.from)
+    if c.read_aloud { monacula.view.say(mut v, ui.Size { w, h: high }, p.flow.said(s.from)) }
 }
 
 priv fn Chat.rows<Msg>(c: Chat, mut v: ui.View<Msg>, p: Part, look: monacula.view.Look, theme: monacula.colors.Theme, w: f32, high: f32) {

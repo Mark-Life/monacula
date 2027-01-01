@@ -14,23 +14,33 @@ priv fn an_answer(t: monacula.text.Text, k: u64) -> Vec<u8> {
     }
     out.push_str("${FENCE}diff\n--- a/src/queue.ts\n+++ b/src/queue.ts\n@@ -1,8 +1,8 @@\n")
     for i in 0..12u64 { out.push_str(if i < 4 || i > 7 { " " } else if i < 6 { "-" } else { "+" }); t.read(monacula.text.Range { from: t.line(i + k % 500).from, to: t.line(i + k % 500 + 1).from }, mut out) }
-    out.push_str("$FENCE\n\nThen run the tests again.\n")
+    out.push_str("$FENCE\n\n## What is *new*\n\n- **Retries** wait `2` seconds and go on, see [the notes](https://example.com/notes/$k).\n- A job that fails three times is put aside, and the next one begins at once.\n\n| Case | Before | After |\n|---|--:|--:|\n| One job | 12 | 8 |\n| **Many** jobs | 340 | 96 |\n\nThen run the tests again.\n")
     out
 }
 
-priv fn chat_of(t: monacula.text.Text, n: u64, mut e: monacula.colors.Engine) -> monacula.chat.Chat {
+/// A picture with the fonts of a page: the widths of the letters come from the system.
+priv fn stage() -> ui.Window needs { ui.WindowHost } {
+    let w = ui.Window.open(900.0, 900.0, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w: 900.0, h: 900.0 } }.headless_mode(.Retina2x))
+    for f in monacula.host.faces() { let _ = w.font(f.0, f.1, 0u8) }
+    for f in monacula.markdown.faces() { let _ = w.font(f.0, f.1, 0u8) }
+    w
+}
+
+priv fn chat_of(t: monacula.text.Text, n: u64, host: u64, mut e: monacula.colors.Engine) -> monacula.chat.Chat needs { monacula.chat.Prose } {
     let c = monacula.chat.Chat.new(monacula.colors.Theme.dark())
+    c.set_fonts(host)
     for k in 0..n { let a = c.begin(); c.push(mut e, a, an_answer(t, k)); c.finish(mut e, a) }
     c
 }
 
-priv fn settled(mut c: monacula.chat.Chat, mut e: monacula.colors.Engine) { while !c.settle(mut e) {} }
+priv fn settled(mut c: monacula.chat.Chat, mut e: monacula.colors.Engine) needs { monacula.chat.Prose } { while !c.settle(mut e) {} }
 
-fn long_chat(small: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+fn long_chat(small: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost, monacula.chat.Prose } {
+    let host = stage()
     let (e, t) = (monacula.colors.Engine.new(), monacula.text.Text.of(small.clone()))
     for n in [1u64, 1000] {
         let a = now()
-        let c = chat_of(t, n, mut e)
+        let c = chat_of(t, n, host.host_handle(), mut e)
         note("$n answers: read all, us", (now() - a) / 1000)
         a = now()
         c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 900.0, h: 900.0 })
@@ -39,7 +49,6 @@ fn long_chat(small: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
         note("$n answers: all heights, us", (now() - a) / 1000)
         sizes(c, n)
         let scene = ui.Scene.new<monacula.chat.Event>(900.0, 900.0)
-        let host = ui.Window.headless(ui.tokens.Theme.Dark)
         let open = c.begin()
         c.push(mut e, open, std.bytes.of_str("Now the change:\n\n${FENCE}ts\n"))
         let (piece, scroll, drawn): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
@@ -61,6 +70,11 @@ fn long_chat(small: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
         note("$n answers: another width, the first frame, us", (now() - a) / 1000)
         settled(mut c, mut e)
         note("$n answers: another width, all heights, us", (now() - a) / 1000)
+        a = now()
+        c.look.size_pt = 15.0
+        c.set_fonts(host.host_handle())
+        settled(mut c, mut e)
+        note("$n answers: larger letters, all heights, us", (now() - a) / 1000)
     }
 }
 
@@ -80,8 +94,31 @@ priv fn sizes(c: monacula.chat.Chat, n: u64) needs { std.sys.Stdio } {
     note("$n answers: bytes in all", c.memory())
 }
 
+/// A text, a list and a table that get 8,000 pieces while they are on screen.
+priv fn long_text(host: u64) needs { std.sys.Stdio, monacula.chat.Prose } {
+    for x in [("text", "", "Words with **bold** and `code` in them, which go on. "), ("paragraphs", "", "Words with **bold** and `code` in them.\n\n"), ("a list", "", "- An item with [a link](https://a.b/c) and more\n"), ("a table", "| a | b |\n|---|---|\n", "| one cell of it | and **another** one |\n")] {
+        let (c, e) = (monacula.chat.Chat.new(monacula.colors.Theme.dark()), monacula.colors.Engine.new())
+        c.set_fonts(host)
+        c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 900.0, h: 900.0 })
+        let (a, b) = (c.begin(), std.bytes.of_str(x.2))
+        c.push(mut e, a, std.bytes.of_str(x.1))
+        for part in 0..4u64 {
+            let each: Vec<u64> = []
+            for i in 0..2000u64 {
+                let k = (part * 2000 + i) * 6 % b.len()
+                let t = now()
+                c.push(mut e, a, b.view_of()[k..std.num.min(k + 6, b.len())])
+                each.push(now() - t)
+            }
+            say("${x.0}: a piece, ${part * 2000} came before", mut each)
+        }
+    }
+}
+
 /// One block that gets 8,000 pieces while it is on screen: the cost of a piece must not grow with the block.
-fn long_answer() needs { std.sys.Stdio, ui.WindowHost } {
+fn long_answer() needs { std.sys.Stdio, ui.WindowHost, monacula.chat.Prose } {
+    let host = stage()
+    long_text(host.host_handle())
     for x in [("ts", "  const x = f(1)\n", false), ("ts", "  const x = f(1)\n", true), ("diff", "+ const x = f(1)\n", false), ("diff", "+ const x = f(1)\n", true)] {
         let (c, e) = (monacula.chat.Chat.new(monacula.colors.Theme.dark()), monacula.colors.Engine.new())
         c.wrap = x.2

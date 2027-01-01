@@ -23,6 +23,8 @@ pub struct Flow {
     priv done: u64 = 0
     priv at: u64 = 0
     priv state: State = State {}
+    /// Before its first line.
+    priv start: State = State {}
     /// A blank line stands before it.
     priv blank: bool = false
     /// Laid out blocks with their numbers, in order.
@@ -46,13 +48,27 @@ pub fn Press.kind(p: Press) -> Type { p.t }
 /// Without fonts nothing can be laid out.
 pub fn Press.is_ready(p: Press) -> bool { !p.w.fonts.is_empty() }
 
+/// Bytes of the widths of words that it has measured.
 pub fn Press.memory(p: Press) -> u64 { p.w.memory() }
+
+/// Nothing can be laid out with it.
+pub fn Press.none(t: Type) -> Press { Press { t } }
 
 /// Nothing in it yet.
 pub fn Flow.new() -> Flow { Flow {} }
 
 /// A flow goes on with the lists that the text before it has left open, as behind a block of code in an item.
-pub fn Flow.behind(before: Flow) -> Flow { Flow { state: before.state.cut(before.state.depth()) } }
+pub fn Flow.behind(before: Flow, t: monacula.text.Text) -> Flow {
+    let (b, s, boxes, at): (Vec<u8>, State, Vec<Box>, u64) = ([], before.start, [], 0)
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        s = read(s, b.view_of()[at..end], [], mut boxes).1
+        at = end + 1
+    }
+    let left = s.cut(s.depth())
+    Flow { start: left, state: left }
+}
 
 /// The points of all of it.
 pub fn Flow.high(f: Flow) -> f64 { let n = f.blocks.len(); if n == 0 { 0.0 } else { f.blocks[n - 1].top + f.blocks[n - 1].high } }
@@ -60,6 +76,7 @@ pub fn Flow.high(f: Flow) -> f64 { let n = f.blocks.len(); if n == 0 { 0.0 } els
 /// Nothing of it can be seen yet.
 pub fn Flow.is_empty(f: Flow) -> bool { f.blocks.is_empty() }
 
+/// Bytes of the heights of its blocks, and of those that are laid out.
 pub fn Flow.memory(f: Flow) -> u64 {
     let n = f.blocks.cap() * std.mem.size_of<Block>()
     for g in f.grids { n += std.mem.size_of<Grid>() + g.columns.cap() * std.mem.size_of<Column>() }
@@ -254,6 +271,9 @@ pub fn Flow.show(mut f: Flow, mut p: Press, t: monacula.text.Text, from: f64, to
     let edge = k.top + row.y.to_f64()
     f.pin = Pin { at: k.from + row.at, off: from - edge, edge }
 }
+
+/// Nothing of it is on screen: the places of its words go.
+pub fn Flow.rest(mut f: Flow) { f.leaves = [] }
 
 priv fn Flow.row_top(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64) -> f64 needs { Letters } {
     if f.blocks.is_empty() { return 0.0 }
