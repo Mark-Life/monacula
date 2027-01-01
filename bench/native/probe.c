@@ -14,6 +14,7 @@ static double began, cpu_before;
 static double clock_at(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
 
 uint64_t probe_start(void) { return 0; }
+uint64_t probe_heard(void) { return 0; }
 uint64_t probe_place(uint64_t cell, uint64_t row, uint64_t editor, uint64_t file, uint64_t lines) { (void)cell; (void)row; (void)editor; (void)file; (void)lines; return 0; }
 
 uint64_t probe_goes(void) {

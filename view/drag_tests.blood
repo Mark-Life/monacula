@@ -72,3 +72,53 @@ test "a mouse held below or beside the view scrolls, faster the further it is; o
     p.apply(c, look(), .Up)
     assert !p.pulls(c, look())
 }
+
+fn drop(mut p: monacula.view.Pane, c: monacula.code.Code, column: f32, row: f32) -> str {
+    p.apply(c, look(), .Drop { x: x(column), y: y(row) })
+    assert !p.drag.on
+    p.selected(c)
+}
+
+test "a drag ends where the mouse lets go, also when no move came before it" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    down(mut p, c, 2.0, 0.0, 1)
+    assert drop(mut p, c, 5.0, 0.0) == "e t"
+    down(mut p, c, 2.0, 0.0, 1)
+    assert drag(mut p, c, 3.0, 0.0) == "e"
+    assert drop(mut p, c, 4.0, 1.0) == "e two three\nfour"
+    // By words after a double click. Nothing is held any more: another one changes nothing.
+    down(mut p, c, 5.0, 0.0, 2)
+    assert drop(mut p, c, 9.0, 0.0) == "two three" && drop(mut p, c, 0.0, 0.0) == "two three"
+}
+
+test "a click that lets go at its place selects nothing and keeps what it chose" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    for column in [0.0f32, 2.4, 2.6, 40.0] {
+        down(mut p, c, column, 0.0, 1)
+        assert drop(mut p, c, column, 0.0) == ""
+    }
+    down(mut p, c, 5.0, 0.0, 2)
+    assert drop(mut p, c, 5.0, 0.0) == "two"
+    down(mut p, c, 2.0, 1.0, 3)
+    assert drop(mut p, c, 2.0, 1.0) == "four five\n"
+    // A break ends it where it was.
+    down(mut p, c, 2.0, 0.0, 1)
+    assert drag(mut p, c, 5.0, 0.0) == "e t"
+    p.apply(c, look(), .Up)
+    assert p.selected(c) == "e t" && !p.drag.on
+}
+
+test "columns and the newest of many carets follow the mouse to its last place" {
+    let c = monacula.view.wrap.code(TEXT)
+    let p = pane(c)
+    p.apply(c, look(), .Column { x: x(1.0), y: y(0.0) })
+    p.apply(c, look(), .Drop { x: x(3.0), y: y(1.0) })
+    assert p.carets().list.len() == 2 && p.selected(c) == "ne\nou" && p.corner is .None
+    p.apply(c, look(), .Key { key: .Escape, mods: ui.Mods {} })
+    down(mut p, c, 0.0, 3.0, 1)
+    p.apply(c, look(), .Add { x: x(0.0), y: y(0.0), clicks: 1 })
+    p.apply(c, look(), .Drop { x: x(3.0), y: y(0.0) })
+    assert p.carets().list.len() == 2 && p.carets().list[0].at == (monacula.text.Range { from: 0, to: 3 })
+}

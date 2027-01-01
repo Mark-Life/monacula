@@ -87,7 +87,7 @@ fn event(mut seed: u64) -> monacula.view.Event {
     match next(mut seed, 5) {
         0 => .Down { x, y, clicks: 1 + next(mut seed, 3).to_u32(), extend: one_in(mut seed, 3) }
         1 => .Drag { x, y }
-        2 => .Up
+        2 => if one_in(mut seed, 4) { .Up } else { .Drop { x, y } }
         _ => .Scroll { dx: (next(mut seed, 2000).to_f32() - 900.0) * (if one_in(mut seed, 8) { 40.0 } else { 0.3 }), dy: (next(mut seed, 2000).to_f32() - 900.0) * (if one_in(mut seed, 8) { 40.0 } else { 0.3 }) }
     }
 }
@@ -127,9 +127,15 @@ fn drag_turn(mut d: Doc, mut seed: u64) -> Option<str> {
     if d.pane.folds().len != folds { d.folds = d.pane.folds().to_vec(); return .None }
     let first = d.pane.select
     let (to, down) = (next(mut seed, 600).to_f32() - 50.0, next(mut seed, 900).to_f32() - 100.0)
-    d.pane.apply(d.c, d.look, .Drag { x: to, y: down })
+    // The last way of the mouse may come only with its end.
+    if one_in(mut seed, 2) { d.pane.apply(d.c, d.look, .Drag { x: to, y: down }) } else { d.pane.apply(d.c, d.look, .Drag { x, y }) }
     if d.pane.pulls(d.c, d.look) { d.pane.pull(d.c, d.look, 0.05) }
-    d.pane.apply(d.c, d.look, .Up)
+    if one_in(mut seed, 4) { d.pane.apply(d.c, d.look, .Up) } else {
+        let other = d.pane.clone()
+        other.apply(d.c, d.look, .Drag { x: to, y: down })
+        d.pane.apply(d.c, d.look, .Drop { x: to, y: down })
+        if d.pane.select != other.select { return .Some("the mouse let go: ${d.pane.select.from} to ${d.pane.select.to}, a drag to there: ${other.select.from} to ${other.select.to}") }
+    }
     let (now, t) = (d.pane.select, d.c.text())
     if clicks == 1u32 { return if now.from == first.from || now.to == first.from { .None } else { .Some("a drag lost its start") } }
     if now.from > first.from || now.to < first.to { return .Some("a drag lost what the clicks selected") }

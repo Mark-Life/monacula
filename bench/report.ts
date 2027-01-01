@@ -1,5 +1,5 @@
 // bun bench/report.ts FILE... : one row per app and case, all blocks in the files together, then the state of the Mac in each run.
-type Frame = { at: number; cpu: number; waited: number; shown: number; value: number }
+type Frame = { at: number; cpu: number; waited: number; shown: number; value: number; heard: number; drawn: number; sent: number; from: number; to: number }
 type Block = { app: string; mode: string; begin: number; end: number; tick: number; period: number; cpu: number; front: boolean; posts: [number, number][]; frames: Frame[] }
 
 const blocks: Block[] = []
@@ -13,7 +13,7 @@ for (const path of process.argv.slice(2)) {
     if (f[0] === 'B') blocks.push({ app, mode: f[1], begin: n[1], end: n[2], tick: n[3], period: (n[4] - n[3]) / Math.round((n[4] - n[3]) / n[5]), cpu: n[6], front: n[7] === 1, posts: [], frames: [] })
     if (f[0] === 'W' || (f[0] === 'N' && f[1].includes('Power'))) states.push([app, ...f.slice(1)].join('  '))
     if (f[0] === 'P') blocks.at(-1)?.posts.push([n[0], n[1]])
-    if (f[0] === 'F') blocks.at(-1)?.frames.push({ at: n[0], cpu: n[1], waited: n[2], shown: n[3], value: n[4] })
+    if (f[0] === 'F') blocks.at(-1)?.frames.push({ at: n[0], cpu: n[1], waited: n[2], shown: n[3], value: n[4], heard: n[5] ?? 0, drawn: n[6] ?? 0, sent: n[7] ?? 0, from: n[8] ?? 0, to: n[9] ?? 0 })
   }
 }
 
@@ -65,9 +65,23 @@ const row = (app: string, mode: string, all: Block[]) => {
   ].join('\t')
 }
 
+/** Where the time of an event goes, medians. The frame that is done is taken at a refresh and shown one later. */
+const parts = (all: Block[]) => {
+  const ways = all.flatMap(b => b.posts.flatMap(([t, want]) => {
+    const f = b.frames.filter(f => f.shown > 0).toSorted((x, y) => x.shown - y.shown).find(f => f.at >= t && f.value >= want - 0.6)
+    return f && f.to > 0 && f.heard > 0 ? [[Math.max(0, f.heard - t), (f.drawn || f.heard) - f.heard, f.at - (f.drawn || f.heard), f.sent - f.at, f.to - f.sent, f.to - f.from, f.shown - b.period - f.to, f.shown - t]] : []
+  }))
+  return ways.length ? [ways.length, ...ways[0].map((_, i) => ms(at(ways.map(w => w[i]), 0.5)))] : []
+}
+
 console.log(['app', 'case', 'blocks', 'in front', 'events', 'lost', 'p50', 'p90', 'p99', 'p50 of each block', 'frames', 'replaced', 'missed/refreshes', 'missed in each block', 'longest gap', 'even steps', 'off grid', 'cpu p50', 'cpu p99', 'cpu ms a second, all threads', 'waited over 5 ms', 'mean', 'least p50', 'least mean', 'slowest', 'cpu slowest', 'cpu over 16 ms'].join('\t'))
 for (const mode of new Set(blocks.map(b => b.mode))) for (const app of [...new Set(blocks.map(b => b.app))].toSorted()) {
   const all = blocks.filter(b => b.app === app && b.mode === mode)
   if (all.length) console.log(row(app, mode, all))
+}
+console.log(['\napp', 'case', 'events', 'until the app hears it', 'the app', 'layout and list', 'to the card', 'the card, with its queue', 'the card alone', 'until a refresh takes it, then 1 more', 'all'].join('\t'))
+for (const mode of new Set(blocks.map(b => b.mode))) for (const app of [...new Set(blocks.map(b => b.app))].toSorted()) {
+  const p = parts(blocks.filter(b => b.app === app && b.mode === mode))
+  if (p.length) console.log([app, mode, ...p].join('\t'))
 }
 console.log(states.join('\n'))

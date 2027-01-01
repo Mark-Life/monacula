@@ -77,6 +77,14 @@ STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"   
 
 - `VIEW=answers`, with the plan `stream 10`: a chat whose answers arrive, also on Linux. `RATE`, `ANSWERS`, `UP`: see [answers.blood](../bench/answers.blood). On Linux `RATE=500 ANSWERS=1 UP=0 sh bench/film.sh .deps/stock .deps/film.raw` films it and looks for flicker and jumps with [frames.ts](../bench/frames.ts), which also says what it does not see.
 - `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
+- `SIZE=800x500` sets the size of the window. The second table of `report.ts` says where the time went: until the app hears the event, its own work, layout and list, the hand-over, the graphics card, the refresh.
+- The same for a program that knows nothing of it, such as the app. Keys must go to a text, and the file stays unsaved:
+
+  ```sh
+  cc -std=c23 -fobjc-arc -O2 -dynamiclib -Ibench/native -o .deps/any.dylib bench/native/probe.m bench/native/input.m bench/native/any.m -framework AppKit -framework Metal -framework QuartzCore
+  MONACULA_STATE=.deps/state PLAN="single 40,fast 250,fling 2" DYLD_INSERT_LIBRARIES=.deps/any.dylib .deps/monacula a-long-file.ts >.deps/times.txt
+  bun bench/report.ts .deps/times.txt
+  ```
 - `theme 3` in the plan presses Command and T at each refresh for 3 seconds.
 - `STILL=1`: a caret that does not blink. `SHOT=file.png` with `people` keeps a picture.
 - `PLAIN=1` draws as `ui` does by itself, without the loop of the demo.
