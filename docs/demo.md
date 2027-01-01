@@ -44,10 +44,11 @@ A file as a page with its colors:
 .deps/demo --theme light --html page.html docs/sample/queue.ts
 ```
 
-An answer in Markdown that arrives bit by bit, with blocks of code:
+An answer in Markdown that arrives bit by bit, with blocks of code and a diff:
 
 ```sh
-.deps/demo --chat docs/sample/answer.md
+.deps/demo --chat docs/sample/fix.md
+.deps/demo --chat-shot docs/chat.png docs/sample/fix.md
 ```
 
 Changes of two files, or of a patch:

@@ -10,4 +10,6 @@ Not released yet. For Blood 0.0.28.
 - A view, an editor and a view of changes for Blood's `ui`, with find, notes, completion, language servers, themes, files and copy with colors as packages of their own.
 - Names colored by a language server, off by default: `lsp.Options.names`, `Client.names`, `Code.name`.
 - A cut deletes only what the clipboard has taken: `editor.Need.Cut`, then `Editor.cut` or `Review.cut`.
+- `monacula.chat`: answers of a model as they arrive, text, code and diffs in one list that does not jump.
+- Patches as models write them, without names or numbers: `diff.Options.loose`. A diff as one of many blocks: `diff_view.Review.in_block`.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

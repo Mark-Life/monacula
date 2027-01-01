@@ -36,6 +36,7 @@ demo, app ──> host ──> editor        (the loop of a window, the clipboar
 
 window ──> editor, host              (add-on: a whole window in a few lines; examples/ use it)
 diff-window ──> window, diff-view    (add-on: the same for changes)
+chat ──> window, diff-view, rich     (add-on: answers of a model as they arrive)
 ```
 
 | Folder | Package | May use | Never |
@@ -62,6 +63,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 | `host` | `monacula.host` | `view`, `editor`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `window` | `monacula.window` | `text`, `colors`, `code`, `view`, `editor`, `host`, `ui`, `ui.app` | own C code, `diff-view`, being used by the core |
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
+| `chat` | `monacula.chat` | `text`, `colors`, `code`, `diff`, `view`, `diff-view`, `rich`, `host`, `window`, `ui`, `ui.app` | own C code, drawing Markdown as a page, being used by the core |
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
@@ -99,6 +101,7 @@ An app with a loop of its own asks the clipboard in the event that wants it, as 
 | `diff_view.Sheet` | One changed file: its rows, and both texts as `Code` |
 | `diff_view.Review` | Many sheets in one scroll view, with the place of the reader. The app owns it |
 | `find.Find` | A search in one text: its hits, kept right under edits. The app owns it |
+| `chat.Chat`, `Part`, `Key` | A list of answers, one text, block or diff of it, and its numbers. The app owns the list |
 | `editor.Editor` | The steps of undo and what the user has switched on. The app owns it, one for each pane |
 | `files.Was` | What a file was when it was read or saved: a later look tells if somebody else changed it |
 | `files.Keeper` | Threads for the disk: one keeps drafts, one for each file being saved, one looks at what was left at the start. One for the app, which has to call `finish` |
@@ -800,6 +803,43 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 ### Find in a diff
 
 `look_for` has one `Find` for each side of each file, from one query. Files on screen come first. Hits in equal lines count once, in the new text; in the old text only those in removed lines count. How many each row has stands in one more `Runs`, so a key counts only the rows that it changed, however many changes there are. The first count of a file goes in steps, as part of the search. `find_next` goes in the order of the rows in one column, over all files, and opens files and folds on the way.
+
+## Chat
+
+`monacula.chat` takes the bytes of Markdown answers and shows them as one list of parts.
+
+```
+bytes ──> Split: fences ──> Part: text or code ──> Pane ──┐
+                       └──> Part: diff ──────────> Review ├──> Chat.settle: places, colors ──> draw
+                       └──> a row of the app ─────────────┘
+```
+
+**Nothing shown is taken back.** What can still change its place waits:
+
+| Waits | Until |
+|---|---|
+| A line that may become a fence, and the line breaks before it | It is a fence, or is none |
+| Bytes of half a letter | The letter is complete |
+| The last word, where lines wrap | A blank, a line break, the next Chinese or Japanese letter, or 64 bytes |
+| The color of a name | The name is complete: `Code.hold` |
+
+Signs such as `:` may change their color in the last line, as only the next word says what they are. Marks inside the changed lines of a diff come once, when the change is complete. All else stays as it is.
+
+**The place is a part and an offset,** not points from the start of the list. So what grows, comes or is measured above the screen cannot move it, and nobody has to correct a sum. While the list follows, it is laid out from its end up. It follows again when the reader scrolls down to the end.
+
+**Only what is seen costs time.** A frame asks the parts from the top edge on until the screen is full. Heights are kept; after another width the parts on screen come first, the others in steps of 1 ms. Sums over all answers are needed for the thumb only.
+
+**Colors far away go.** The 96 blocks seen last keep theirs; the others get them again in the frame that shows them. A block over 32 KB keeps its colors: to make them again could be seen.
+
+- One node takes all events. Else a drag would end at the edge of a block.
+- The selection is two bytes of two parts. A pane hears its piece when it comes on screen. Inside one diff the diff selects by itself, one side; with other parts it is taken as a whole.
+- The copy of all is the source again, but for carriage returns and the indent of a block inside of a list.
+- Fences after CommonMark, also in items of a list. Not in quotes: `> ``` ` stays text.
+- **Patches of models.** `diff.Options.loose`: a patch may begin anywhere, its counts may be wrong, a line without a sign is text that did not change. A patch of git reads the same with and without it, in a test.
+- `Review.in_block` is a review as high as its rows, in a list that scrolls. It shows no line numbers, as those of a model can be wrong.
+- `own_text` and `add_own` leave room for a page of rendered Markdown, which is not here.
+
+Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. At the end all is as if it had come in one piece. With each of these broken on purpose it fails: half words, half letters, names colored early, a place counted from the start, the rows of a cut diff. `bench/frames.ts` does the same with the pixels of a real window.
 
 ## Copy with colors
 
