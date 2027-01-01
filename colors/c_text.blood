@@ -7,14 +7,15 @@ namespace monacula.colors
 enum TextEnd { Closed, Cut, Open }
 
 /// The body of a string from `from` on; its token starts at `start`. Gives the place behind it.
+/// `short`: an escape is one character, as in Kotlin, Swift and others with no C in them.
 @inline(never)
-fn c_string(b: [u8], n: u64, start: u64, from: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>) -> (u64, TextEnd) {
+fn c_string(b: [u8], n: u64, start: u64, from: u64, quote: u8, kind: u8, mut pen: Pen, mut out: Vec<Token>, short: bool = false) -> (u64, TextEnd) {
     let (begin, at) = (start, from)
     while true {
         at = find4(b, n, at, quote, '\\', '\n', '\r')
         if at < n && b[at] == '\\' {
             pen.emit_some(b, kind, begin, at, mut out)
-            at = c_escape_end(b, n, at)
+            at = if short { past_break(b, n, at) } else { c_escape_end(b, n, at) }
             pen.emit(b, monacula.colors.kind.STRING_ESCAPE, at, mut out)
             begin = at
             if at == n && ends_line(b, n) { return (n, .Open) }
@@ -26,6 +27,12 @@ fn c_string(b: [u8], n: u64, start: u64, from: u64, quote: u8, kind: u8, mut pen
         return (at, if closed { .Closed } else { .Cut })
     }
     (n, .Cut)
+}
+
+/// Past a `\` and one character, with up to four hex digits behind `\u`.
+fn text_escape_end(b: [u8], n: u64, at: u64) -> u64 {
+    let to = past_break(b, n, at)
+    if b[to - 1] == 'u' { hex_end(b, n, to, 4) } else { to }
 }
 
 /// A text over any number of lines, where `\` takes the next character along. Gives the place behind it, and whether it is still open.
@@ -134,3 +141,10 @@ fn goes_on(c: u8) -> bool { starts_tag(c) || c >= 128 || is_digit(c) }
 /// A byte that starts a name.
 @inline(always)
 fn starts_name(c: u8) -> bool { starts_tag(c) || c >= 128 }
+
+/// Past a name without `$`.
+fn short_name_end(b: [u8], n: u64, from: u64) -> u64 {
+    let to = name_end(b, n, from, true)
+    for at in from..to { if b[at] == '$' { return at } }
+    to
+}
