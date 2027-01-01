@@ -1,7 +1,8 @@
-# For the window checks: an X server of its own without a screen, so that yours is not touched, and openbox.
+# For the window checks: an X server of its own without a screen, so that yours is not touched, and openbox. It hides the bus of your session too.
 # Set `work`, a folder, and `rules`, the settings of openbox or nothing, then `. tools/screen.sh`. Sets DISPLAY.
 # At the end it also stops the process with the number `run`, or `app`.
-unset WAYLAND_DISPLAY XAUTHORITY
+unset WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS
+export XDG_RUNTIME_DIR="$work"
 Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp 3>"$work/screen" >"$work/x.log" 2>&1 &
 server=$!
 manager=

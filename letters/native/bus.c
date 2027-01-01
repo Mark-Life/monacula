@@ -1,7 +1,9 @@
 #include "bus.h"
 #include <dlfcn.h>
 #include <pthread.h>
-#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static Bus bus;
 static int found;
@@ -21,6 +23,10 @@ const Bus *letters_bus(void) {
 }
 
 BusConnection *letters_session(const Bus *b) {
+    // Without one libdbus would start a bus.
+    const char *run = getenv("XDG_RUNTIME_DIR");
+    char path[200];
+    if (!getenv("DBUS_SESSION_BUS_ADDRESS") && (!run || snprintf(path, sizeof path, "%s/bus", run) >= (int)sizeof path || access(path, F_OK))) return NULL;
     BusConnection *c = b->bus_get_private(0, NULL);
     if (c) b->connection_set_exit_on_disconnect(c, 0);
     return c;
