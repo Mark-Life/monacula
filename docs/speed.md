@@ -210,6 +210,8 @@ A piece of 20 bytes of a patch that arrives, without its frame, takes longer: 0.
 | Now | 8.6 µs | 43 µs |
 | Now, with 80,000 names of the server as colors | 75.1 µs | 137 µs |
 
+The M4, on power, 3 runs, now: 5.0 µs / 23 µs, and with the names 46.2 µs / 66 µs.
+
 Most of the last row is laying the names over each line on screen again. The slowest turn while 80,000 names and 5,000 problems come takes 2.1 to 2.4 ms.
 
 At rest, a window of the demo under X11 with typescript-language-server connected, 20 s, three runs before and three now, EPYC with a Vulkan driver without a graphics card:
