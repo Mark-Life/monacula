@@ -326,6 +326,11 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | The caret a word to the right | 0.058 / 0.10 | 0.036 / 0.15 |
 | In a paragraph of 10 KB | 0.28 / 0.30 | 0.44 / 0.75 |
 | In a paragraph of 100 KB | 2.1 / 2.2 | 5.2 / 7.8 |
+| In a table of 1,000 rows, a cell that is not the longest of its column | | 0.087 / 0.55 |
+| The same, a column gets wider with each key | | 0.36 / 0.60 |
+| Tab from cell to cell there | | 0.045 / 0.11 |
+| In a row of 4,000 cells | | 1.7 / 1.8 |
+| In a row of 64,000 cells | | 20 / 22 |
 | A fence that comes or goes: what is on screen | 0.15 / 0.63 | 0.44 / 1.9 |
 | The same, all lines below, in spare time | 7.7 | 17 |
 | In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
@@ -335,8 +340,17 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | All lines read, counted and colored, in spare time | 46 ms in 9 steps | 70 ms |
 | Memory of the page | 4.1 MB | 4.1 MB |
 | Memory of the text and its colors | 1.4 MB | 1.4 MB |
-| 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 22 |
+| 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 27 |
 | The same, after it | 40 | 40 |
+
+Tables were measured on the EPYC alone, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.19 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.2 ms, before 0.94 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.53 ms (one run): all its rows are measured once.
+
+| Scroll by a page over tables and text, without the frame: median / slowest 1% / mean | Before | Now |
+|---|---:|---:|
+| 400 steps, the first 100 over a new part | 0.044 / 0.67 / 0.094 | 0.049 / 1.3 / 0.27 |
+| The same again | 0.040 / 0.074 / 0.042 | 0.035 / 0.075 / 0.038 |
+
+So the price is paid once: each new word in a cell is asked for at the font, letter by letter, as words of a paragraph are. Before, tables stood in letters of one width. The median says little here: most steps go over lines that are laid out already, and with another file it can fall on those that are not. How many jumps end at the same line before all is counted hangs on the file too.
 
 Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the M4, and 31 of 40 jumps. Of 2,010 steps of the caret a word to the right none changed the height of the page; in the file of 10 MB 4 of 2,010 did, where a line wrapped anew.
 

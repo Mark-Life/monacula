@@ -1,4 +1,4 @@
-/// Times of a page without a window, on the code that the window runs: median, 99 of 100, slowest, in microseconds.
+/// Times of a page without a window, on the code that the window runs: median, 99 of 100, slowest, mean, in microseconds.
 ///
 /// "Ready": the frame is described and laid out. "Given": it is also handed to the graphics card and drawn, as far as the system waits for that.
 namespace monacula.demo
@@ -9,8 +9,9 @@ priv fn us(ns: u64) -> str { let n = ns / 10; "${n / 100}.${n % 100 / 10}${n % 1
 
 priv fn row(name: str, mut v: Vec<u64>) needs { std.sys.Stdio } {
     v.sort()
-    let n = v.len()
-    std.sys.Stdio.eprintln("$name\t${us(v[n / 2])}\t${us(v[std.num.min(n * 99 / 100, n - 1)])}\t${us(v[n - 1])}\t$n")
+    let (n, all) = (v.len(), 0u64)
+    for x in v { all += x }
+    std.sys.Stdio.eprintln("$name\t${us(v[n / 2])}\t${us(v[std.num.min(n * 99 / 100, n - 1)])}\t${us(v[n - 1])}\t${us(all / n)}\t$n")
 }
 
 priv fn Film.frame(mut f: Film, s: Reading) -> (u64, u64) needs { ui.WindowHost } {
@@ -43,7 +44,7 @@ fn page_time(path: str, move file: Vec<u8>, theme: monacula.colors.Theme) -> u8 
     // Without a graphics card that takes 0.1 s.
     let f = Film { window: move window, scene: ui.Scene.open<PageMsg>(256, 980.0, 900.0), gives: std.os.target_os() == 1 }
     let look = monacula.host.with_faces(monacula.view.Look { size_pt: 13.0 }, f.window)
-    std.sys.Stdio.eprintln("${file.len()} bytes\tp50\tp99\tmax\truns")
+    std.sys.Stdio.eprintln("${file.len()} bytes\tp50\tp99\tmax\tmean\truns")
     let first: Vec<u64> = []
     for i in 0..11u64 {
         let b = file.clone()
@@ -62,7 +63,7 @@ fn page_time(path: str, move file: Vec<u8>, theme: monacula.colors.Theme) -> u8 
     std.sys.Stdio.eprintln("all lines read, counted and colored, ms\t${us((std.perf.now_ns() - a) / 1000)} in $steps steps")
     std.sys.Stdio.eprintln("memory KB: page, text and colors\t${s.page.memory() / 1024}\t${s.block.code.memory() / 1024}")
     jumps(mut s, "all counted")
-    for (name, dy) in [("scroll 3 rows", 78.0f32), ("scroll a page", 820.0)] {
+    for (name, dy) in [("scroll 3 rows", 78.0f32), ("scroll a page", 820.0), ("scroll a page, its words known", 820.0)] {
         s.event(.Do { act: .Top, extend: false })
         f.times(mut s, name, 400) { mut s, i => s.event(.Scroll { dx: 0.0, dy: if i % 200 < 100 { dy } else { 0.0 - dy } }); let _ = s.work() }
     }
@@ -84,6 +85,7 @@ fn page_time(path: str, move file: Vec<u8>, theme: monacula.colors.Theme) -> u8 
         f.times(mut s, "key in a paragraph of $kb KB", 60) { mut s, i => s.event(.Type(if i % 6 == 5 { " " } else { "n" })) }
         s.event(.Do { act: .DeleteLines, extend: false })
     }
+    tables(mut f, mut s)
     // A fence in the middle changes all lines below it.
     let (fence, rest): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..30u64 {
@@ -99,8 +101,42 @@ fn page_time(path: str, move file: Vec<u8>, theme: monacula.colors.Theme) -> u8 
     let turned: Vec<u64> = []
     for _ in 0..30u64 { let a = std.perf.now_ns(); s.turn(); let _ = f.frame(s); turned.push(std.perf.now_ns() - a); let _ = s.work() }
     row("source to page or back, with its frame", mut turned)
+    wide_rows(mut f, mut s)
     f.window.close()
     0
+}
+
+/// Keys in the middle of a table with 1,000 rows, in a short cell and in the longest one, whose column gets wider with each key.
+priv fn tables(mut f: Film, mut s: Reading) needs { ui.WindowHost, std.sys.Stdio, monacula.markdown.Letters } {
+    s.event(.Do { act: .Bottom, extend: false })
+    let from = s.block.code.text().len() + 2
+    let text = "\n\n| Name | Count | What it is for | State |\n|---|--:|---|:-:|\n"
+    for i in 0..1000u64 { text.push("| `name_$i` | ${i * 37 % 1000} | ${if i == 500 { "the longest cell of this column, " } else { "" }}some words about it | ${if i % 3 == 0 { "**ready**" } else { "open" }} |\n") }
+    s.pasted(text)
+    while !s.work() {}
+    for (name, row) in [("key in a table of 1000 rows", 501u64), ("key that widens a column of it", 500)] {
+        let n = s.block.code.text().line_of(from) + 2 + row
+        let at = s.block.code.text().line(n).from
+        s.block.pane.go(at, at)
+        for _ in 0..3u64 { s.event(.Do { act: .Indent, extend: false }) }
+        while !s.work() {}
+        f.times(mut s, name, 300) { mut s, i => if i % 64 < 32 { s.event(.Type("n")) } else { s.event(.Do { act: .DeleteLeft, extend: false }) } }
+    }
+    f.times(mut s, "from cell to cell", 300) { mut s, i => s.event(.Do { act: if i % 64 < 32 { .Indent } else { .OutdentLines }, extend: false }) }
+}
+
+/// Keys in one row with very many cells.
+priv fn wide_rows(mut f: Film, mut s: Reading) needs { ui.WindowHost, std.sys.Stdio, monacula.markdown.Letters } {
+    for count in [4000u64, 16_000, 64_000] {
+        let wide = "\n\n| a | b |\n|---|---|\n"
+        for _ in 0..count { wide.push("|c") }
+        s.event(.Do { act: .Bottom, extend: false })
+        s.pasted(wide)
+        s.event(.Do { act: .Left, extend: false })
+        while !s.work() {}
+        f.times(mut s, "key in a row of $count cells", 20) { mut s, _ => s.event(.Type("n")) }
+        f.times(mut s, "Left in a row of $count cells", 20) { mut s, _ => s.event(.Do { act: .Left, extend: false }) }
+    }
 }
 
 /// Word by word, so that signs come and go: how long a step takes, and how often the page gets another height by it.

@@ -81,6 +81,8 @@ priv fn World.watch(mut w: World, at: Option<u64>) {
         if d.saving is .None { k.sent = .None }
         w.known.push(k)
     }
+    // The user has emptied it, and the disk has refused what was on its way: nothing is left to lose.
+    old.retain() { o => !(o.text.is_empty() && o.sent is .Some(t) && !w.places.any({ p => p.may.contains(t) })) }
     for o in old { if o.sent is .Some(t) && t != o.text && !goes.contains(o.id) && w.knows(o.id) is .None { w.blame("a text that is not the one on its way to the disk went away") } }
     for o in old { if o.changed && !goes.contains(o.id) && w.knows(o.id) is .None && !w.places.any({ p => p.may.contains(o.text) }) { w.blame("a text with changes went away") } }
     let asked = std.mem.take(mut w.asked)
@@ -190,7 +192,7 @@ priv fn World.slow_save(mut w: World, mut x: Store, mut r: std.rand.Rng) needs {
     if path.is_empty() || !w.s.docs[i].box.is_empty() || w.s.docs[i].saving is .Some(_) { return }
     put_file("$path.wait", "")
     w.say("$id: slow save")
-    w.type_in(i, r.below(8), mut r)
+    w.type_in(i, r.below(10), mut r)
     does(mut w.s, .Act(id, .Save))
     w.turn(mut x, 0)
     for _ in 0..1 + r.below(4) {
@@ -199,7 +201,7 @@ priv fn World.slow_save(mut w: World, mut x: Store, mut r: std.rand.Rng) needs {
         match r.below(6) {
             0 => { w.say("$id: save again"); does(mut w.s, .Act(id, .Save)) }
             1 => { w.say("$id: close"); does(mut w.s, .Act(id, .Close)) }
-            2 => w.type_in(i, r.below(8), mut r)
+            2 => w.type_in(i, r.below(10), mut r)
             _ => w.type_in(i, 7, mut r)
         }
         w.watch(.None)
@@ -221,6 +223,15 @@ priv fn World.type_in(mut w: World, i: u64, what: u64, mut r: std.rand.Rng) {
         4 => { w.user(id, .At(id, .Do { act: .Cut, extend: false }), true); (before.clone(), "cut, refused") }
         5 if at.from < at.to => { w.user(id, .At(id, .Do { act: .Cut, extend: false }), false); if free && w.board != cut { w.blame("the clipboard has not what was cut") }; (rest, "cut") }
         6 if at.from < at.to => { w.user(id, .At(id, .Do { act: .DeleteLeft, extend: false }), false); (rest, "delete") }
+        8 | 9 => {
+            let n = at.from
+            while n > 0 && before.byte(n - 1) != '\n' { n -= 1 }
+            if before[n..at.from].contains("|") { w.user(id, .At(id, .Do { act: if r.below(2) == 0 { .Indent } else { .Enter }, extend: false }), false); (if letters(text_of(w.s.docs[i])) == letters(before) { before.clone() } else { rest }, "a key in a row") } else {
+                let t = "\n| ${w.news(mut r)} | b |\n|---|--:|\n| c | "
+                w.user(id, .At(id, .Type(t.clone())), false)
+                ("${before[0..at.from]}$t${before[at.to..before.len()]}", "a table")
+            }
+        }
         _ => {
             let redo = r.below(3) == 0
             w.user(id, .At(id, .Do { act: if redo { .Redo } else { .Undo }, extend: false }), false)
@@ -230,9 +241,13 @@ priv fn World.type_in(mut w: World, i: u64, what: u64, mut r: std.rand.Rng) {
         }
     }
     w.say("$doc: $what")
-    if text_of(w.s.docs[i]) != (if free { want } else { before }) { w.blame("$what of ${at.from}..${at.to} in '$before' gives '${text_of(w.s.docs[i])}'") }
+    let (now, good) = (text_of(w.s.docs[i]), if free { want } else { before.clone() })
+    if now != good && !(before.contains("|") && letters(now) == letters(good)) { w.blame("$what of ${at.from}..${at.to} in '$before' gives '${text_of(w.s.docs[i])}'") }
     w.watch(.Some(doc))
 }
+
+/// In a table the page writes `|` and breaks in another way, and puts rows below. All letters are there.
+priv fn letters(s: str) -> Vec<u8> { let b = std.bytes.of_str(s.replace("<br>", "")).filter { c => !(c is '|' | '\\' | ' ' | '\n' | '\r' | '\t') }; b.sort(); b }
 
 priv fn random_path(w: World, mut r: std.rand.Rng) -> str { let n = r.below(4); "${w.dir}/f$n.${if n < 2 { "md" } else { "txt" }}" }
 
@@ -304,7 +319,7 @@ priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
         13 | 14 | 15 => w.move_tabs(id, mut r)
         17 | 18 | 19 => { w.say("$id: page or source"); does(mut w.s, .Act(id, .Page)) }
         16 => { w.say("$id: close window"); does(mut w.s, .Act(id, .CloseWindow)) }
-        _ => w.type_in(i, r.below(8), mut r)
+        _ => w.type_in(i, r.below(10), mut r)
     }
 }
 

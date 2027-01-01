@@ -4,18 +4,24 @@ namespace monacula.markdown
 /// A word that is a part by itself goes with its signs. Before a longer part, of which a key would take one sign, it stops: then the signs are seen. Other keys never meet hidden signs.
 fn Page.erases(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
     let act = match x { .Key { key, mods } => pane.act(key, mods).0, .Do { act, .. } => act, _ => return .None }
-    if !(act is .DeleteWordLeft | .DeleteWordRight | .DeleteToLineStart | .DeleteToLineEnd | .Kill) || p.t.signs || e.read_only || pane.composes().is_some() { return .None }
+    let (letter, word) = (act is .DeleteLeft | .DeleteRight, act is .DeleteWordLeft | .DeleteWordRight)
+    if !letter && !word && !(act is .DeleteToLineStart | .DeleteToLineEnd | .Kill) || e.read_only || pane.composes().is_some() { return .None }
     let (t, all, edges) = (c.text(), pane.carets().list, pane.edges(c.text()))
     let (parts, changed) = (e.takes(c, look, all, act), false)
     for i in 0..all.len() {
         let (at, n) = (all[i].at.from, t.line_of(all[i].at.from))
         let l = t.line(n)
-        if !all[i].is_empty() || l.to - l.from > WIDE || at > l.to || parts[i].from < l.from || parts[i].to > l.to { continue }
+        let row = p.book.in_table(t, n)
+        if letter && !row || p.t.signs && !row { continue }
+        if !all[i].is_empty() || l.to - l.from > WIDE || at > l.to || !row && (parts[i].from < l.from || parts[i].to > l.to) { continue }
         let text = bytes_of(t, n)
         p.book.shape(t, n, text, false, mut p.shape)
-        let was = monacula.text.Range { from: parts[i].from - l.from, to: parts[i].to - l.from }
-        let r = p.shape.spared(text, edges_in(edges, n), was, parts[i].from < at, act is .DeleteWordLeft | .DeleteWordRight)
-        if r != was { changed = true; parts[i] = monacula.text.Range { from: l.from + r.from, to: l.from + r.to } }
+        let left = parts[i].from < at
+        let was = monacula.text.Range { from: std.num.max(parts[i].from, l.from) - l.from, to: std.num.min(parts[i].to, l.to) - l.from }
+        let r = was
+        if row { if p.book.seat(t, at) is .Some(s) { r = s.kept(r) } else if parts[i].from < l.from || parts[i].to > l.to { continue } }
+        if !letter && !p.t.signs && r.from < r.to { r = p.shape.spared(text, edges_in(edges, n), r, left, word) }
+        if r != was || row && (parts[i].from < l.from || parts[i].to > l.to) { changed = true; parts[i] = monacula.text.Range { from: l.from + r.from, to: l.from + r.to } }
     }
     if changed { .Some(e.erase(mut c, mut pane, look, act, parts, now)) } else { .None }
 }
