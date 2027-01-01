@@ -21,15 +21,24 @@ fn project_of(path: str) -> str needs { std.sys.Env, std.sys.Fs } {
 priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
 
 /// `line`: the program and its arguments, as the user typed them. Nothing in the folder of the file can change what runs.
-priv fn server_of(line: str, path: str) -> monacula.lsp_run.Server needs { std.sys.Env, std.sys.Fs } {
+pub fn server_of(line: str, path: str) -> monacula.lsp_run.Server needs { std.sys.Env, std.sys.Fs } {
     let words: Vec<str> = []
     for w in std.text.split(line, " ") { if !w.is_empty() { words.push(w.clone()) } }
     let program = if words.is_empty() { "" } else { words[0].clone() }
     monacula.lsp_run.Server.new(monacula.lsp_run.Spec { program, args: words.slice(std.num.min(1, words.len()), words.len()), folder: project_of(path) }, monacula.lsp_run.Options {}, std.perf.now_ns())
 }
 
+/// The thread of the server wakes the window.
+pub layer Ring: monacula.lsp_run.Bell needs { monacula.host.Doorbell } { fn ring() -> () { monacula.host.Doorbell.ring() } }
+
+/// How long the window can sleep if neither a key nor the server wakes it.
+pub fn Tools.due(s: Tools, server: monacula.lsp_run.Server, now: u64) -> u64 {
+    let next = server.due(s.client, now)
+    std.num.max(if s.over_since > 0 { std.num.min(next, (s.over_since + STILL + 1).saturating_sub(now)) } else { next }, 1_000_000)
+}
+
 /// One turn for the server. True when something new is to be drawn.
-fn Tools.listen(mut s: Tools, mut server: monacula.lsp_run.Server, now: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+pub fn Tools.listen(mut s: Tools, mut server: monacula.lsp_run.Server, now: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
     let ended = false
     if server.turn(mut s.client, now) is .Ended { why, again, .. } { s.status = "$why${if again { ", it starts again" } else { "" }}"; s.close_list(); s.close_box(); ended = true }
     s.heed_server(now) || ended
@@ -44,7 +53,7 @@ fn Tools.tell(mut s: Tools, mut sh: ui.Window) needs { ui.WindowHost } {
     for x in std.mem.take(mut s.words) { monacula.host.announce(sh, x) }
 }
 
-fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
     let server = server_of(line, path)
     let r = ui.app.Runner.open<u64, ToolsMsg>()
     defer r.close()
@@ -52,7 +61,7 @@ fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { u
     for f in monacula.host.faces() { fonts.add(f.0, f.1) }
     r.set_fonts(move fonts)
     let size = s.size
-    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").child("over").child("pane")), .Tick) { finish(mut s, move server); return 2 }
+    if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").child("over").child("pane")), .Tick) { s.finish(move server); return 2 }
     let ready = false
     let (pace, board) = (monacula.host.Pace.new(plain), monacula.host.Board.of(r.window_handle(WINDOW)))
     while pace.next(mut r, WINDOW, mut s, { s, mut sh =>
@@ -69,14 +78,15 @@ fn tools_window(mut s: Tools, line: str, path: str, plain: bool) -> u8 needs { u
         let now = monacula.host.Wants.now()
         if now != s.wants { s.wants = now; s.pane.read_aloud = now.read_aloud; r.invalidate(WINDOW) }
         if s.listen(mut server, std.perf.now_ns()) { r.invalidate(WINDOW) }
+        pace.due = s.due(server, std.perf.now_ns())
         let _ = r.with_window(WINDOW) { mut sh => s.tell(mut sh) }
     }
-    finish(mut s, move server)
+    s.finish(move server)
     if ready { 0 } else { 2 }
 }
 
 /// Two seconds for the server to end by itself.
-priv fn finish(mut s: Tools, move server: monacula.lsp_run.Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+pub fn Tools.finish(mut s: Tools, move server: monacula.lsp_run.Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
     let x = move server
     let end = std.perf.now_ns() + 2_000_000_000
     s.client.stop(std.perf.now_ns())
@@ -95,7 +105,7 @@ priv fn wait(end: u64, done: || -> bool) -> bool {
 }
 
 /// Opens the file, waits for its problems, types `letters` behind the last line that has text, waits for the list, looks at the first problem, and saves the frame. Says what came.
-fn tools_shot(mut s: Tools, line: str, path: str, letters: str, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+fn tools_shot(mut s: Tools, line: str, path: str, letters: str, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, monacula.lsp_run.Bell } {
     s.size = ui.Size { w: 900.0, h: 488.0 }
     s.lay_out()
     let server = server_of(line, path)
@@ -129,7 +139,7 @@ fn tools_shot(mut s: Tools, line: str, path: str, letters: str, png: str) -> u8 
     }
     let ok = window.screenshot(png)
     window.close()
-    finish(mut s, move server)
+    s.finish(move server)
     std.sys.Stdio.eprintln("saved $ok")
     if ok { 0 } else { 1 }
 }

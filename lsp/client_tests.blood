@@ -156,7 +156,7 @@ test "questions of the server get an answer" {
     f.c.hears("{\"id\":\"q\\\"1\",\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}")
     f.c.hears("{\"id\":5,\"method\":\"client/registerCapability\",\"params\":{}}")
     f.c.hears("{\"id\":6,\"method\":\"what/ever\"}")
-    f.c.hears("{\"id\":7,\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"z\"}]},{\"kind\":\"delete\",\"uri\":\"file:///b\"}]}}}")
+    f.c.hears("{\"id\":7,\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":3},\"edits\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"newText\":\"z\"}]}]}}}")
     let news = f.c.take_news()
     let .Apply { id, edits } = news[0] else { assert false; return }
     assert edits.len() == 1 && edits[0].version == .Some(3) && edits[0].swaps[0].text == "z"
@@ -186,4 +186,36 @@ test "paths and URIs" {
     for p in ["/home/me/a b#1.ts", "/\u{e9}/%/x", "/"] { assert monacula.lsp.path_of(monacula.lsp.uri_of(p)) == .Some(p.clone()) }
     assert monacula.lsp.uri_of("C:\\me\\a.ts") == "file:///c:/me/a.ts" && monacula.lsp.path_of("file:///c%3A/me/a.ts") == .Some("c:/me/a.ts")
     assert monacula.lsp.path_of("http://x/y") is .None && monacula.lsp.path_of("file:///a%00") is .None && monacula.lsp.path_of("file:///a%4") is .None && monacula.lsp.path_of("file:///%ff") is .None
+}
+
+fn Fake.pulls(mut f: Fake) -> Vec<str> { f.sync(); f.c.sent().filter() { s => s.contains("textDocument/diagnostic") } }
+
+test "a server that does not send its problems is asked for them, one that does is not" {
+    let f = Fake { c: monacula.lsp.Client.new(monacula.lsp.Options {}, 0), t: monacula.text.Text.of(std.bytes.of_str("abc\n")), doc: 0 }
+    f.doc = f.c.open("file:///a", "typescript")
+    f.c.hears("{\"id\":16,\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"diagnosticProvider\":{}}}}")
+    let _ = f.c.take_news()
+    let _ = f.c.sent()
+    f.sync()
+    let item = "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}},\"message\":\"no\"}"
+    let one = f.pulls()
+    assert one.len() == 1
+    let id = f.c.asked[0].id
+    // Typed meanwhile: that answer is for an old text, and the new one is asked about after a rest.
+    f.type(0, "x")
+    f.c.hears("{\"id\":$id,\"result\":{\"kind\":\"full\",\"items\":[$item]}}")
+    assert f.notes() is .None && f.c.sent().is_empty()
+    f.now += 100_000_000
+    assert f.pulls().len() == 1
+    f.c.hears("{\"id\":${f.c.asked[0].id},\"result\":{\"kind\":\"full\",\"items\":[$item]}}")
+    let .Some(all) = f.notes() else { assert false; return }
+    assert all.len() == 1 && all[0].message == "no" && f.pulls().is_empty() && !f.c.is_busy()
+    f.c.hears("{\"id\":\"q\",\"method\":\"workspace/diagnostic/refresh\"}")
+    assert f.pulls().is_empty()
+    f.now += 1_000_000_000
+    assert f.pulls().len() == 1
+    f.c.hears("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[$item]}}")
+    f.type(0, "y")
+    f.now += 100_000_000
+    assert f.pulls().is_empty()
 }

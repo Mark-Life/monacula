@@ -1,0 +1,106 @@
+/// Servers that call for questions, are slow with them, or want more than edits.
+namespace monacula.lsp.client_tests
+
+/// How many questions of a kind are sent in `turns` turns, `step` apart, to a server that wants to be asked again after each answer.
+fn Fake.called(mut f: Fake, k: monacula.lsp.Kind, method: str, answer: str, turns: u64, step: u64) -> u64 {
+    let count: u64 = 0
+    for _ in 0..turns {
+        f.now += step
+        f.sync()
+        let id = f.ticket(k)
+        let _ = f.c.take_out()
+        if id == 0 { assert step > 0 || f.c.due(f.now) > 0; continue }
+        count += 1
+        f.c.hears("{\"id\":\"q\",\"method\":\"workspace/$method/refresh\"}")
+        f.c.hears("{\"id\":$id,\"result\":$answer}")
+    }
+    count
+}
+
+test "a server that always wants to be asked again is asked each second" {
+    for (can, k, method, answer) in [
+        ("\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"class\"]}}", monacula.lsp.Kind.Names, "semanticTokens", "{\"data\":[0,0,1,0,0]}")
+        ("\"semanticTokensProvider\":{\"range\":true,\"legend\":{\"tokenTypes\":[\"class\"]}}", .Part, "semanticTokens", "{\"data\":[0,0,1,0,0]}")
+        ("\"diagnosticProvider\":{}", .Pull, "diagnostic", "{\"items\":[]}")
+    ] {
+        let f = able("abc", "\"textDocumentSync\":2,$can")
+        assert f.called(k, method, answer, 50, 0) == 1
+        let due = f.c.due(f.now)
+        assert due > 900_000_000 && due <= 1_000_000_000
+        assert f.called(k, method, answer, 100, 100_000_000) == 10
+        // A change does not wait for that.
+        f.type(0, "x")
+        f.now += 100_000_000
+        f.sync()
+        assert f.ticket(k) != 0
+    }
+}
+
+fn able(text: str, can: str) -> Fake {
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { names: true }, 0)
+    let doc = c.open("file:///a", "x")
+    c.show_names(doc, monacula.text.Range { from: 0, to: text.len() })
+    c.hears("{\"id\":16,\"result\":{\"capabilities\":{\"renameProvider\":true,$can}}}")
+    let f = Fake { c: move c, t: monacula.text.Text.of(std.bytes.of_str(text)), doc, now: 5_000_000_000 }
+    f.sync()
+    f
+}
+
+test "a server that gives only all names is asked again after it was too slow, and has more time then" {
+    let f = able("abc", "\"textDocumentSync\":2,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"class\"]}}")
+    for (call, patience) in [(false, 10u64), (false, 20), (true, 40)] {
+        assert f.ticket(.Names) != 0
+        f.now += patience * 1_000_000_000 - 1_000_000
+        let _ = f.c.tick(f.now)
+        assert f.ticket(.Names) != 0
+        f.now += 2_000_000
+        let _ = f.c.tick(f.now)
+        f.sync()
+        let _ = f.c.take_out()
+        assert f.ticket(.Names) == 0 && f.c.due(f.now) > 1_000_000_000
+        if call { f.c.hears("{\"id\":\"q\",\"method\":\"workspace/semanticTokens/refresh\"}") } else { f.type(0, "x"); f.now += 100_000_000 }
+        f.sync()
+    }
+    f.c.hears("{\"id\":${f.ticket(.Names)},\"result\":{\"data\":[0,0,3,0,0]}}")
+    f.sync()
+    assert f.seen() == "0-3type "
+}
+
+test "edits for an old text do not fit when its changes were never sent" {
+    let f = able("abc", "\"textDocumentSync\":2")
+    assert f.c.fits(f.doc, .Some(1))
+    f.c.ended()
+    f.c.restart(f.now)
+    assert f.c.fits(f.doc, .Some(1))
+    f.type(0, "x")
+    f.c.restart(f.now)
+    assert !f.c.fits(f.doc, .Some(1))
+    // A server that wants to hear of no change, and a text that is none for it.
+    for none in [true, false] {
+        let g = able("abc", if none { "\"textDocumentSync\":0" } else { "\"textDocumentSync\":2" })
+        if !none { g.c.options.most_text = 3 }
+        g.type(0, "x")
+        g.now += 1_000_000_000
+        g.sync()
+        assert !g.c.fits(g.doc, .Some(1))
+    }
+}
+
+test "edits are refused as a whole when files are to be made, renamed or deleted too" {
+    let f = able("abc", "\"textDocumentSync\":2")
+    let _ = f.c.take_news()
+    let _ = f.c.sent()
+    let some = "{\"textDocument\":{\"uri\":\"file:///a\",\"version\":1},\"edits\":[]}"
+    for other in ["", ",{\"kind\":\"create\",\"uri\":\"file:///b\"}", ",{\"kind\":\"delete\",\"uri\":\"file:///b\"}"] {
+        let edit = "{\"documentChanges\":[$some$other]}"
+        f.c.hears("{\"id\":\"q\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":$edit}}")
+        let sent = f.c.sent()
+        if other.is_empty() { assert sent.is_empty() && f.c.take_news()[0] is .Apply { .. } } else { assert f.c.take_news().is_empty() && sent[0].contains("\"id\":\"q\",\"result\":{\"applied\":false}") }
+        f.c.hears("{\"id\":${f.ask(.Rename { at: 0, name: "n" })},\"result\":$edit}")
+        let news = f.c.take_news()
+        assert if other.is_empty() { news[0] is .Answer { .. } } else { news[0] is .Failed { why: .No(_), .. } }
+        let .Answer { what: .Actions(list), .. } = monacula.lsp.read(std.bytes.of_str("{\"id\":${monacula.lsp.Kind.Actions.id(1)},\"result\":[{\"title\":\"a\",\"edit\":$edit}]}")) else { assert false; return }
+        assert list.len() == if other.is_empty() { 1 } else { 0 }
+        let _ = f.c.sent()
+    }
+}

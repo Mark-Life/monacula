@@ -1,0 +1,65 @@
+/// Colors for names from a source that knows more than the lexer, such as a language server. They are laid over those of the lexer.
+namespace monacula.code
+
+/// What the name at byte `at` of the text is.
+@derive(Copy, Eq)
+pub struct Named { pub at: u64, pub kind: monacula.colors.Kind }
+
+/// A longer line keeps the colors of the lexer.
+priv const NAMED_LINE: u64 = 4096
+
+@inline
+priv fn in_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b is '_' | '$' || b >= 0x80u8 }
+
+/// Lays names, in their order, over the lines `[from, to)`: call it before each frame, after `work`. It costs about a microsecond a line.
+/// The rule: the other source decides what a word is that the lexer takes for a name. Comments, strings, numbers, keywords and signs are the lexer's,
+/// and so is a constant that the other one calls a variable. A whole word has one color, so letters typed into it have it at once.
+/// True when a color has changed.
+pub fn Code.name(mut c: Code, lines: monacula.text.Range, names: [Named]) -> bool {
+    let (k, any, b): (u64, bool, Vec<u8>) = (0, false, [])
+    for line in lines.from..std.num.min(lines.to, c.text.lines()) {
+        let l = c.text.line(line)
+        while k < names.len && names[k].at < l.from { k += 1 }
+        let first = k
+        while k < names.len && names[k].at < l.to { k += 1 }
+        if first == k || l.to - l.from > NAMED_LINE || c.waits(line) { continue }
+        b.clear()
+        c.text.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
+        let new = named(c.pages.tokens(line), b, l.from, names[first..k])
+        if std.slice.eq(new.view_of(), c.pages.tokens(line)) { continue }
+        c.pages.dress(line, new)
+        any = true
+    }
+    any
+}
+
+/// These lines lose the colors of `name` with the next `work`, for when a name is none any more.
+pub fn Code.unname(mut c: Code, line: u64) { if line < c.text.lines() { c.todo.change(line, 1, 1) } }
+
+/// Walks over the tokens of a line: `done` bytes of token `t` are copied, and `at` bytes of the line.
+priv struct Copier { t: u64 = 0, done: u64 = 0, at: u64 = 0, out: Vec<monacula.colors.Token> }
+
+/// Copies the tokens up to byte `to`, those that give way in another kind.
+priv fn Copier.go(mut c: Copier, old: [monacula.colors.Token], to: u64, kind: Option<monacula.colors.Kind>) {
+    while c.at < to && c.t < old.len {
+        let (n, was) = (std.num.min(old[c.t].len() - c.done, to - c.at), old[c.t].kind())
+        add(match kind { .Some(k) if was.gives_way(k) => k, _ => was }, n, mut c.out)
+        c.at += n
+        c.done += n
+        if c.done == old[c.t].len() { c.t += 1; c.done = 0 }
+    }
+}
+
+priv fn named(old: [monacula.colors.Token], b: [u8], start: u64, names: [Named]) -> Vec<monacula.colors.Token> {
+    let c = Copier { out: Vec.with_capacity(old.len + 2 * names.len) }
+    for x in names {
+        let (from, to) = (x.at - start, x.at - start + 1)
+        while to < b.len && in_word(b[to]) { to += 1 }
+        if in_word(b[from]) { while from > c.at && in_word(b[from - 1]) { from -= 1 } }
+        if from < c.at { continue }
+        c.go(old, from, .None)
+        c.go(old, to, .Some(x.kind))
+    }
+    c.go(old, b.len, .None)
+    c.out
+}

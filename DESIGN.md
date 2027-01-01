@@ -577,6 +577,7 @@ news <──────── places in the text of now <── hear <── re
 |---|---|
 | Problems | They are for the last version that was sent, and nothing was typed since |
 | Items for completion | Only text behind the caret changed since |
+| Names, asked with the protocol's semantic tokens | Nothing changed since. Numbers for an older text are kept, as the next changes build on them |
 | All others | Nothing changed since |
 
 `fits` says whether edits are for the text of now. A server may leave the version out, also for a text that it was not asked about. Then the client puts in the version that this text had when the question was sent. A place in another open text, such as a definition, has no version: it can be a little off when that text has changed meanwhile.
@@ -584,6 +585,22 @@ news <──────── places in the text of now <── hear <── re
 **Fixes.** A server finds fixes only for the problems that come with the question. So the client keeps each problem as the server wrote it, and one change that stands for all edits since. `Actions` sends those that touch the range, with their places of now, 100 at most. Problems in the changed part are left out until the server sends them again.
 
 Problems without a version are taken for the last one. So a slow server that leaves the version out can show an old place until its next message, some milliseconds later.
+
+**Problems that have to be asked for.** TypeScript 7 sends none by itself. So a server that says it can be asked, and has never sent any for a text, is asked after each rest in typing. Once it has sent some it is not asked again: rust-analyzer says that it can be asked, sends them all the same, and gives fewer when asked.
+
+**Names as colors** (`Options.names`, off by default). The server tells what each name stands for; the lexer cannot know that `books` is a parameter.
+
+| The lexer says | The server says | Color |
+|---|---|---|
+| A name of any kind, or nothing | A kind of name | The server's |
+| Constant | Variable | Constant |
+| Comment, string, number, keyword, sign | Anything | The lexer's |
+
+- **No wait, no flicker.** The lexer colors at once as always. Names stand in a tree of gaps as the notes do, so an edit moves those behind it in one step. They stay until the next answer, also while the server starts again. A whole word has one color, so a letter typed into a name has the color of the name.
+- **Asked** after a rest in typing, one question for the whole text at a time. A server that sends only what has changed is asked for that. From any other the part on screen is asked first. Refused three times in a row: not before the next change. No answer in 10 s: from then on only the part on screen. A server that cannot give a part is asked for all again after the next change, with twice the time, 80 s at most.
+- **Laid over** by `Code.name`, before each frame, for the lines on screen. It writes into the same tokens that the lexer wrote, so the view knows nothing of it, and a program that does not call it does not hold it. A line over 4 KB keeps the colors of the lexer.
+
+**Changes that a server wants** come from a fix, a new name or the format. The demo makes all of them as one step of undo or none: not when the text has changed since, not when they overlap, and not when they touch another file, as it has one. A new name first shows each place with its line, and whatever closes that box ends it: Enter changes only what is on screen. News comes one by one (`Client.take_one`), so what came together with a change moves with it.
 
 **What a bad server can do.**
 
@@ -600,11 +617,14 @@ Problems without a version are taken for the last one. So a slow server that lea
 | Writes without end at the side | Read and thrown away but for the last 4 KB |
 | Sends wrong places, turned around or far behind the end | Cut to the text |
 | Sends edits that overlap | None is made |
+| Wants files made, renamed or deleted too | None of its edits is given to the app, and such a fix is not in the list. The client has said that it cannot do that |
+| Calls for new questions after each answer | It gets one a second, and after a change one as always |
 
 **Safety.** `Spec` names the program. A bare name is looked up in the folders of `PATH` outside of the project, a relative path never. A folder that holds the home of the user is not taken for a project, else no program of the user would be found. The demo takes the nearest folder with `.git` as the root, else the highest one below the home with a file such as `package.json`. The server gets a `PATH` without folders of the project too. Edits of other files and commands are handed to the app, which decides.
 
-- Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens, and 50 times a second when nothing has for three seconds.
-- Not built: semantic tokens. They would need a second set of tokens for each line that moves with edits, and our own colors do not wait for a server. Also not: work with several folders, files that the server wants to watch, progress.
+- Blood 0.0.28 cannot wait for a pipe and a channel at once. So the thread looks each millisecond while something happens. When nothing has for three seconds, it looks 50 times a second as long as an answer is awaited, else after an eighth of the time that the server was silent, each second at least. Something to send wakes it at once, and so do more than 4 KB at the side, else a long log would fill that pipe and stop the server.
+- The app need not look for news: the thread rings `lsp_run.Bell`, and `Client.due` with `Server.due` say how long the app can sleep. The bell rings when there is something where there was nothing, so after each turn `due` is 0 as long as the thread has more. The demo rings `host.Doorbell`.
+- Not built: work with several folders, files that the server wants to watch, progress, kinds of names that only one server has, the modifiers of names such as `readonly`.
 
 ## Diff
 
@@ -1023,6 +1043,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 ```sh
 sh tools/test.sh    # blood test, all packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
+sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts    # real language servers, into .deps only
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
 
@@ -1030,11 +1051,13 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 726 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 746 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
-| `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
+| `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
-| The demo with typescript-language-server 6.1.0 and TypeScript 5.9.3, and with `blood lsp` of 0.0.28, by hand on Linux | Problems with both. A list and words at the pointer with the first, also in a window under X11, and no process is left when it closes. Stopped by hand, it came back with its marks. The second has no list |
+| `tools/servers`: the demo without a window and eight real servers, each step compared with what a plain client of its own hears from the same server | Linux, macOS, on Windows two of them, 1 Jan 2027: all equal. See below |
+| The demo: random work against a server that keeps its own text, answers late or says no, 39 rounds of 250 steps | in each run of the tests: changes all or none, and at rest the same text, notes and names |
+| `lsp`: names under random edits against a list where each moves alone | in each run of the tests |
 | Fixes from typescript-language-server, by a program that is not in this repo: one line typed above, then a question for each of the 4 problems | A fix for the 3 that have one, and the fix of a spelling put in at the right place |
 | `lsp-run`, 6 s of lists for completion without end, 7.6 MB each, by a program that is not in this repo | 43 MB of memory at most, slowest turn 1.6 ms. With lists of 20,000 items 36 MB and 10.6 ms |
 | `files`: open and save with all encodings and line breaks, cut and random bytes; the power goes at each step of a save, also with writes that arrive in part | in each run of the tests: the old bytes or the new ones |
@@ -1069,6 +1092,19 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
+
+**Real language servers** (`tools/servers`). The program opens a small project of ours, types letter by letter, takes an item, asks about a name and a call, jumps in the file and out of it, makes an error and takes it back, types here and there, takes a fix, renames, is refused after a change, formats, and goes back with one undo each time. Then the server is killed and comes back. A plain client asks a second server for the same text and place. 1 Jan 2027, EPYC and M4, all equal, and so are the two for TypeScript in the Windows job:
+
+| Server | Units | Of its own way |
+|---|---|---|
+| typescript-language-server 6.1.0, TypeScript 5.9.3 | UTF-16 | Names of a part, no changes in names |
+| TypeScript 7.1.2, its own server | UTF-8 | Has to be asked for problems. No fix for a wrong spelling |
+| pyright 1.1.414 | UTF-16 | No names, no format |
+| basedpyright 1.40.3 | UTF-16 | Names of the whole text only |
+| rust-analyzer 2026-12-28 | UTF-8 | Sends changes in names. Problems of the compiler only after a save |
+| gopls 0.25.0 | UTF-16 | Names only with the setting `semanticTokens`, so not in the window of the demo |
+| clangd 23.1.8, on the M4 21.0.0 of Apple | UTF-8 | Sends changes in names |
+| `blood lsp` 0.0.28 | UTF-8 | Problems, hover and definitions. Knows nothing about a file with an error in it |
 
 `bench` also has a check in a real window, on macOS: 38 steps with keys, mouse and trackpad events (type, delete, arrows, words, select, undo, drag, double click, a wide letter, find, Escape, scroll to all four ends). All pass with the `ui` of 0.0.28, with and without the loop of the demo. Copy and paste are not in it: they would change the clipboard of the user.
 With the plan `people` it asks the window what the system asks: 16 steps with an input method (letters on their way, the place of the list, taken, undone, cancelled, a click elsewhere and in another pane, a real dead key, Escape behind it, a held key), and with `READER=1` 5 steps in the tree for screen readers. All pass. The dead key needs the ABC or U.S. keyboard; the check changes no setting.

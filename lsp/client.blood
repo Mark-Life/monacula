@@ -17,6 +17,8 @@ pub struct Options {
     pub start_patience: u64 = 60_000_000_000
     /// A longer text is not given to the server: it has to be written as JSON in one turn of the app.
     pub most_text: u64 = 16_777_216
+    /// Ask for the names of the text too, for colors: see `Client.names`. It costs the server time after each change.
+    pub names: bool = false
 }
 
 /// How far the talk with the server is.
@@ -65,6 +67,8 @@ pub enum News {
     /// The server wants to change files, as part of a command. Say with `applied` whether it was done.
     Apply { id: str, edits: Vec<FileEdit> }
     Said { level: monacula.notes.Level, text: str, log: bool }
+    /// Names came or went: see `Client.names`. `gone`: where there was one that is another now, or none.
+    Names { doc: u64, gone: Vec<u64> }
     /// This text is not given to the server: it is no UTF-8, a lone CR in it would make all places wrong, or it is longer than `Options.most_text`.
     Unfit { doc: u64 }
 }
@@ -99,7 +103,7 @@ priv fn Client.start(mut c: Client, now: u64) {
     let pid = match c.options.pid { .Some(n) => "$n", .None => "null" }
     let folders = if c.options.root.is_empty() { "null" } else { "[{\"uri\":$root,\"name\":\"project\"}]" }
     let id = c.wait_for(.Start, std.u64.MAX, 0, now.saturating_add(c.options.start_patience))
-    c.out.request(id, "initialize", json("{\"processId\":$pid,\"clientInfo\":{\"name\":\"monacula\"},\"rootUri\":$root,\"workspaceFolders\":$folders,\"capabilities\":$CAN,\"initializationOptions\":${c.options.settings}}"))
+    c.out.request(id, "initialize", json("{\"processId\":$pid,\"clientInfo\":{\"name\":\"monacula\"},\"rootUri\":$root,\"workspaceFolders\":$folders,\"capabilities\":${can_json(c.options.names)},\"initializationOptions\":${c.options.settings}}"))
 }
 
 /// The server ended and a new one runs. It gets all texts again with the next `sync`.
@@ -107,13 +111,17 @@ pub fn Client.restart(mut c: Client, now: u64) {
     c.ended()
     c.state = .Starting
     c.can = Can {}
-    for d in mut c.docs { d.told = false; d.pending = .None }
+    for d in mut c.docs {
+        // The number goes up here too: edits for the text without these changes must not fit.
+        if d.pending.is_some() { d.version += 1 }
+        d.told = false; d.pending = .None; d.pushed = false; d.pull_sent = 0; d.tint.anew()
+    }
     c.start(now)
 }
 
 /// The server ended: nothing that was asked gets an answer, and nobody looks after its notes any more, so they go.
 pub fn Client.ended(mut c: Client) {
-    for a in std.mem.take(mut c.asked) { if Kind.of(a.id) != .Start { c.news.push(.Failed { ticket: a.id, why: .TooLate }) } }
+    for a in std.mem.take(mut c.asked) { if Kind.of(a.id) != .Start && !Kind.of(a.id).is_own() { c.news.push(.Failed { ticket: a.id, why: .TooLate }) } }
     c.state = .Stopped
     c.refusal = .None
     c.out = Out {}
@@ -147,11 +155,32 @@ priv fn Client.is_full(c: Client) -> bool { c.out.bytes.len() > FULL }
 /// Bytes for the server, once.
 pub fn Client.take_out(mut c: Client) -> Vec<u8> { std.mem.take(mut c.out.bytes) }
 
-/// Use them before the text changes again: their places are those of the text now.
+/// All of them. Use them before the text changes again: their places are those of the text now.
 pub fn Client.take_news(mut c: Client) -> Vec<News> { std.mem.take(mut c.news) }
 
+/// One of them, the oldest: for an app that changes the text because of it. The others stay right, as `changed` looks after them.
+pub fn Client.take_one(mut c: Client) -> Option<News> { c.news.try_remove(0) }
+
 /// Is an answer on its way, or a change not sent yet? Then look again soon.
-pub fn Client.is_busy(c: Client) -> bool { c.asked.len() > 0 || c.out.bytes.len() > 0 || std.slice.any(c.docs.view_of(), { d => d.fresh || d.pending.is_some() }) }
+pub fn Client.is_busy(c: Client) -> bool { c.asked.len() > 0 || c.out.bytes.len() > 0 || std.slice.any(c.docs.view_of(), { d => d.fresh || d.pending.is_some() || d.tint.due || d.tint.has_places() }) }
+
+/// Is an answer on its way?
+pub fn Client.is_waiting(c: Client) -> bool { c.asked.len() > 0 }
+
+/// How long neither `take_out` nor `sync` nor `tick` has anything to do if nothing comes from the server, in nanoseconds.
+pub fn Client.due(c: Client, now: u64) -> u64 {
+    if c.out.bytes.len() > 0 { return 0 }
+    let at = std.u64.MAX
+    for a in c.asked { at = std.num.min(at, a.until) }
+    if c.state == .Ready {
+        for i in 0..c.docs.len() {
+            let d = c.docs[i]
+            if d.fresh || !d.told || d.tint.has_places() { return 0 }
+            at = std.num.min(at, if d.pending.is_some() { d.changed_at.saturating_add(c.options.rest) } else { std.num.min(c.names_at(i), c.pull_at(i)) })
+        }
+    }
+    at.saturating_sub(now)
+}
 
 /// A text that the user has opened. Its number stays the same when the server starts anew. `lang` is a name of the protocol, such as `typescript`.
 pub fn Client.open(mut c: Client, uri: str, lang: str) -> u64 {
@@ -178,6 +207,7 @@ pub fn Client.changed(mut c: Client, doc: u64, x: monacula.text.Change, now: u64
         match n {
             // Marks to take away are right for any text.
             .Notes { doc: other, notes } if other == doc && !notes.is_empty() => continue
+            .Names { doc: other, gone } if other == doc => c.news.push(.Names { doc, gone: gone.map() { at => if at >= x.old_to { at - x.old_to + x.new_to } else { at } } })
             .Answer { ticket, doc: other, at, .. } if other == doc => {
                 let a = Asked { id: ticket, doc, at, until: 0 }
                 a.changed(x)
@@ -191,12 +221,12 @@ pub fn Client.changed(mut c: Client, doc: u64, x: monacula.text.Change, now: u64
 priv fn Asked.changed(mut a: Asked, x: monacula.text.Change) { if x.from >= a.at { a.typed = true } else { a.late = true } }
 
 /// Is the answer right for the text of now? More letters behind the caret leave the list of words right. All else is about a text that is gone.
-priv fn Asked.fits(a: Asked) -> bool { match Kind.of(a.id) { .Run | .Rest => true, .Items => !a.late, _ => !a.late && !a.typed } }
+fn Asked.fits(a: Asked) -> bool { match Kind.of(a.id) { .Run | .Rest => true, .Items => !a.late, _ => !a.late && !a.typed } }
 
 /// Tells the server of all changes of one step.
 pub fn Client.changed_all(mut c: Client, doc: u64, xs: [monacula.text.Change], now: u64) { for x in xs { c.changed(doc, x, now) } }
 
-priv fn Client.index(c: Client, doc: u64) -> Option<u64> { std.slice.find_index(c.docs.view_of(), { d => d.id == doc }) }
+fn Client.index(c: Client, doc: u64) -> Option<u64> { std.slice.find_index(c.docs.view_of(), { d => d.id == doc }) }
 
 /// Once a turn for each open text: tells the server what has changed after a rest, and gives its notes their places, some in each call.
 pub fn Client.sync(mut c: Client, doc: u64, t: monacula.text.Text, now: u64) {
@@ -208,6 +238,9 @@ pub fn Client.sync(mut c: Client, doc: u64, t: monacula.text.Text, now: u64) {
         c.docs[i].shown = !notes.is_empty()
         c.show(doc, move notes)
     }
+    if !c.is_full() && c.docs[i].told && c.docs[i].pending is .None { c.ask_problems(i, now) }
+    if c.docs[i].tint.place(t, c.can.units, c.can.roles) is .Some(gone) { c.tell_names(i, move gone) }
+    if !c.is_full() && c.docs[i].told && c.docs[i].pending is .None { c.ask_names(i, t, now) }
 }
 
 /// Brings the server up to date with one text.
@@ -219,6 +252,8 @@ priv fn Client.tell(mut c: Client, i: u64, t: monacula.text.Text) {
     let told = c.docs[i].told
     let long = t.len() > c.options.most_text
     c.docs[i].told_at = c.next
+    c.docs[i].version += 1
+    let version = c.docs[i].version
     // Most changes touch little text. After a refusal all of it is looked at again.
     let part = if told && !c.docs[i].unfit && x is .Some(one) { c.docs[i].known.change(t, units, one) } else { Option<Send>.None }
     if told && c.can.sync == .Nothing { return }
@@ -226,13 +261,12 @@ priv fn Client.tell(mut c: Client, i: u64, t: monacula.text.Text) {
         c.wipe(i)
         if !c.docs[i].unfit { c.news.push(.Unfit { doc: c.docs[i].id }) }
         if told && !c.docs[i].unfit { c.out.notify("textDocument/didClose", json("{\"textDocument\":{\"uri\":$uri}}")) }
+        if c.docs[i].tint.drop() is .Some(gone) { c.tell_names(i, move gone) }
         c.docs[i].unfit = true
         c.docs[i].told = true
         return
     }
     let b = std.bytes.Bytes.new()
-    c.docs[i].version += 1
-    let version = c.docs[i].version
     if !told || c.docs[i].unfit {
         b.push_str("{\"textDocument\":{\"uri\":$uri,\"languageId\":${quoted(c.docs[i].lang)},\"version\":$version,\"text\":")
         push_text(mut b, t, whole)
@@ -247,6 +281,9 @@ priv fn Client.tell(mut c: Client, i: u64, t: monacula.text.Text) {
     c.docs[i].told = true
     c.docs[i].unfit = false
     c.docs[i].known = Known.of(t, units)
+    c.docs[i].pull = true
+    c.docs[i].pull_hold = 0
+    if c.options.names { c.docs[i].tint.told(c.can.part) }
 }
 
 /// The file was written.
@@ -298,7 +335,11 @@ pub fn Client.tick(mut c: Client, now: u64) -> Option<str> {
         if now < a.until { continue }
         if Kind.of(a.id) == .Start { why = .Some("it does not answer"); continue }
         c.cancel(a.id)
-        if Kind.of(a.id) != .Stop { c.news.push(.Failed { ticket: a.id, why: .TooLate }) }
+        match Kind.of(a.id) {
+            .Stop | .Part | .Pull => ()
+            .Names => if c.index(a.doc) is .Some(i) { let n = c.docs[i].tint.slow; c.docs[i].tint.anew(); c.docs[i].tint.slow = n + 1 }
+            _ => c.news.push(.Failed { ticket: a.id, why: .TooLate })
+        }
     }
     why
 }
@@ -325,15 +366,23 @@ pub fn Client.hear(mut c: Client, move m: Message) {
         }
         .Refused { id, why } => {
             let .Some(a) = c.answered(id) else { return }
+            if Kind.of(id) is .Names | .Part { c.named(a, .None); return }
+            if Kind.of(id) == .Pull { return }
             if Kind.of(id) == .Stop { c.out.notify("exit", json("null")) } else if Kind.of(id) == .Start { if c.state == .Starting { c.refusal = .Some("it does not want to start: $why") } } else { c.news.push(.Failed { ticket: a.id, why: if a.late || a.typed { .Changed } else { .No(why) } }) }
         }
         .Answer { id, what } => {
             let .Some(a) = c.answered(id) else { return }
             if Kind.of(id) == .Stop { c.out.notify("exit", json("null")); return }
+            if Kind.of(id) is .Names | .Part { c.named(a, .Some(move what)); return }
+            if Kind.of(id) == .Pull { c.pulled(a, move what); return }
             if !a.fits() { c.news.push(.Failed { ticket: id, why: .Changed }); return }
             // The answer to `Format` does not name the file.
             let home = if c.index(a.doc) is .Some(i) { c.docs[i].uri.clone() } else { "" }
-            let right = if what is .Edits(files) { Answer.Edits(c.dated(files, home, id)) } else { what.clone() }
+            let right = match what {
+                .Edits(files) => Answer.Edits(c.dated(files, home, id))
+                .Actions(list) => { let all = list.clone(); for x in mut all { x.edits = c.dated(x.edits, "", id) }; Answer.Actions(move all) }
+                _ => what.clone()
+            }
             c.news.push(.Answer { ticket: id, doc: a.doc, at: a.at, what: move right })
         }
         .Question { id, what } => match what {
@@ -344,6 +393,9 @@ pub fn Client.hear(mut c: Client, move m: Message) {
                 let dated = c.dated(edits, "", run)
                 c.news.push(.Apply { id: id.clone(), edits: move dated })
             }
+            .Names => { c.out.reply(id, "null"); if c.options.names { for d in mut c.docs { if d.told && !d.unfit { d.tint.called(c.can.part) } } } }
+            .Pull => { c.out.reply(id, "null"); for d in mut c.docs { if d.told { d.pull = true; d.pull_hold = d.pull_sent.saturating_add(AGAIN) } } }
+            .NotOurs => c.applied(id, false)
             .Nothing => c.out.reply(id, "null")
             .Unknown => c.out.refuse(id)
         }
@@ -380,6 +432,7 @@ priv fn Client.blame(mut c: Client, uri: str, version: Option<i64>, move list: V
     let .Some(i) = c.index_of(uri) else { return }
     let d = c.docs[i]
     if !d.told || d.unfit || d.pending.is_some() || (version ?? d.version) != d.version { return }
+    c.docs[i].pushed = true
     c.docs[i].blame(move list)
 }
 
