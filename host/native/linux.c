@@ -1,5 +1,6 @@
 // Sees the input of each window before `ui` 0.0.28 does, and gives it what `ui` leaves out: the wheel to the side.
 #include "linux.h"
+#include "frame.h"
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,11 +26,19 @@ static Window *add(const void *key, void *display) {
 void select_close(Select *s) { (void)s; }
 void select_wayland_put(Select *s, const uint8_t *text, size_t n) { (void)s; (void)text; (void)n; }
 char *select_wayland_get(Select *s, size_t *n) { (void)s; (void)n; return NULL; }
+void frame_close(Frame *f) { (void)f; }
+void frame_show(Frame *f, int w, int h, bool light, const uint8_t *title, size_t n) { (void)f; (void)w; (void)h; (void)light; (void)title; (void)n; }
 #endif
+
+static void let_go(Window *w) {
+    if (w->select) select_close(w->select);
+    free(w->select);
+    frame_close(w->frame);
+}
 
 static void drop(const void *key, const void *display) {
     for (int i = count - 1; i >= 0; i--)
-        if ((key && all[i].key == key) || (display && all[i].display == display)) { if (all[i].select) { select_close(all[i].select); free(all[i].select); } memmove(&all[i], &all[i + 1], (size_t)(--count - i) * sizeof *all); }
+        if ((key && all[i].key == key) || (display && all[i].display == display)) { let_go(&all[i]); memmove(&all[i], &all[i + 1], (size_t)(--count - i) * sizeof *all); }
 }
 
 static Window *at(uint64_t host) {
@@ -45,6 +54,12 @@ void linux_window(uint64_t host) {
         if (!all[i].host && !next) next = &all[i];
     }
     if (next) next->host = host;
+}
+
+// What the frame of a window says, where the desktop draws none.
+void linux_frame(uint64_t host, float w, float h, uint64_t light, const uint8_t *title, size_t n) {
+    const Window *x = at(host);
+    if (x && x->frame) frame_show(x->frame, (int)(w + 0.5f), (int)(h + 0.5f), light, title, n);
 }
 
 // The text that the mouse has selected in a window: the middle button pastes it, here and in other programs.
@@ -146,14 +161,36 @@ void wl_display_disconnect(struct wl_display *d) {
     if (real || (real = real_one("wl_display_disconnect"))) real(d);
 }
 
+// The same of xdg-shell. `ui` gets the size without the bar.
+typedef struct { void (*configure)(void *, struct wl_proxy *, int32_t, int32_t, struct wl_array *), (*close)(void *, struct wl_proxy *); } Toplevel;
+static const Toplevel *toplevel;
+static void t_configure(void *w, struct wl_proxy *t, int32_t wide, int32_t high, struct wl_array *states) {
+    const Window *x = of(w);
+    toplevel->configure(w, t, wide, x && x->frame ? frame_configure(x->frame, wide, high, states) : high, states);
+}
+static void t_close(void *w, struct wl_proxy *t) { toplevel->close(w, t); }
+
 // Stands before the listener of `ui` for the pointer. `ui` leaves out the axis to the side.
 typedef struct { const struct wl_pointer_listener *ui; int fine, notches; } Pointer;
 static Pointer pointer;
 #define TO_UI(call, ...) static void p_##call(void *w, struct wl_pointer *p __VA_OPT__(,) __VA_ARGS__)
-TO_UI(enter, uint32_t n, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) { pointer.ui->enter(w, p, n, s, x, y); }
-TO_UI(leave, uint32_t n, struct wl_surface *s) { pointer.ui->leave(w, p, n, s); }
-TO_UI(motion, uint32_t t, wl_fixed_t x, wl_fixed_t y) { pointer.ui->motion(w, p, t, x, y); }
-TO_UI(button, uint32_t n, uint32_t t, uint32_t b, uint32_t on) { Window *x = of(w); if (x && x->select) x->select->serial = n; pointer.ui->button(w, p, n, t, b, on); }
+static Frame *framed(void *w) { const Window *x = of(w); return x ? x->frame : NULL; }
+TO_UI(enter, uint32_t n, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
+    Frame *f = framed(w);
+    if (!f || !frame_enter(f, p, s, n, wl_fixed_to_double(x), wl_fixed_to_double(y))) pointer.ui->enter(w, p, n, s, x, y);
+}
+TO_UI(leave, uint32_t n, struct wl_surface *s) { Frame *f = framed(w); if (!f || !frame_leave(f)) pointer.ui->leave(w, p, n, s); }
+TO_UI(motion, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+    Frame *f = framed(w);
+    if (!f || !frame_motion(f, p, wl_fixed_to_double(x), wl_fixed_to_double(y))) pointer.ui->motion(w, p, t, x, y);
+}
+TO_UI(button, uint32_t n, uint32_t t, uint32_t b, uint32_t on) {
+    Window *x = of(w);
+    bool close = false;
+    if (x && x->select) x->select->serial = n;
+    if (!x || !x->frame || !frame_button(x->frame, x->select ? x->select->seat : NULL, n, t, b, on, &close)) pointer.ui->button(w, p, n, t, b, on);
+    if (close) toplevel->close(w, NULL);
+}
 TO_UI(axis_stop, uint32_t t, uint32_t axis) { pointer.ui->axis_stop(w, p, t, axis); }
 TO_UI(frame) { pointer.notches = 0; pointer.ui->frame(w, p); }
 TO_UI(axis_source, uint32_t from) {
@@ -181,6 +218,7 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *dat
     if (!strcmp(kind, "wl_surface") && !w) {
         w = add(data, last);
         if (w && (w->select = calloc(1, sizeof *w->select))) { select_open(w->select, last); if (seat_of == data) select_seat(w->select, seat); }
+        if (w) w->frame = frame_open(last, (struct wl_surface *)p);
     }
     if (!strcmp(kind, "wl_seat")) { if (w && w->select) select_seat(w->select, p); else seat = p, seat_of = data; }
     if (!strcmp(kind, "wl_pointer") && (!pointer.ui || pointer.ui == (void *)listener)) {
@@ -190,6 +228,13 @@ int wl_proxy_add_listener(struct wl_proxy *p, void (**listener)(void), void *dat
         };
         pointer.ui = (const void *)listener;
         listener = (void (**)(void))&ours;
+    }
+    if (!strcmp(kind, "xdg_surface") && w && w->frame) frame_surface(w->frame, p);
+    if (!strcmp(kind, "xdg_toplevel") && w && w->frame && (!toplevel || toplevel == (void *)listener)) {
+        static const struct { Toplevel ours; void *none[2]; } ours = { { t_configure, t_close }, { NULL, NULL } };
+        toplevel = (const void *)listener;
+        listener = (void (**)(void))&ours;
+        frame_toplevel(w->frame, p);
     }
     return real(p, listener, data);
 }

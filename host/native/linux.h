@@ -17,6 +17,7 @@ typedef struct {
     uint64_t host;    // the number that `ui` has for it, 0 while not known
     uint32_t xwin;    // X11 only, 0 without the focus
     Select *select;   // Wayland only
+    struct Frame *frame;
 } Window;
 
 // From ui_host_abi.h of `ui`.

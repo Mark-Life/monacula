@@ -15,6 +15,7 @@ pub shareable extern service Refresh {
     /// Ends the sleep of the loop, or the next one. From any thread.
     fn ring() = "idle_ring";
     fn window(host: u64) = "linux_window";
+    fn frame(host: u64, w: f32, h: f32, light: u64, title: [u8]) = "linux_frame";
     fn select(host: u64, text: [u8]) = "linux_select";
     fn selected(host: u64) -> u64 = "linux_selected";
     fn selected_text(mut into: [u8]) = "linux_selected_text";
@@ -45,6 +46,8 @@ pub service Screen {
     fn selected(window: u64) -> Option<str>
     /// A window that is open, and its caret when it takes letters. Told in each turn, in the order in which they were opened.
     fn open(window: u64, caret: ui.ImeCursor, wide: f32) -> ()
+    /// What the frame of a window shows, for a desktop that draws none: GNOME under Wayland.
+    fn frame(window: u64, w: f32, h: f32, dark: bool, title: [u8]) -> ()
 }
 
 /// What `Screen.idle` waited for.
@@ -72,6 +75,7 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
         Refresh.window(window)
         Refresh.caret(window, caret.x, caret.y, caret.w, if caret.active == 0 { 0.0 } else { caret.h }, wide)
     }
+    fn frame(window: u64, w: f32, h: f32, dark: bool, title: [u8]) -> () { Refresh.frame(window, w, h, if dark { 0 } else { 1 }, title) }
 }
 
 /// Holds a frame back until the screen can show it, so that a key is seen soon.
@@ -181,6 +185,13 @@ fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) needs { Scr
         if move r.take_slot(i) is .Some(w) {
             Screen.open(w.sh.host_handle(), w.sh.core.ime_cursor, w.session.scene.slab.v.vw)
             w.sh.core.pending_onscreen.sync_surfaces = true
+            r.restore_slot(i, move w)
+        }
+    }
+    for d in r.sh.items {
+        let .Some(i) = r.find_slot(d.id) else { continue }
+        if move r.take_slot(i) is .Some(w) {
+            Screen.frame(w.sh.host_handle(), w.session.scene.slab.v.vw, w.session.scene.slab.v.vh, d.spec.theme is .Dark, r.sh.title_bytes.view_of()[d.title_off..d.title_off + d.title_len])
             r.restore_slot(i, move w)
         }
     }

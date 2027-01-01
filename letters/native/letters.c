@@ -301,8 +301,8 @@ uint64_t letters_face(uint64_t host, uint64_t face, const uint8_t *text, size_t 
         if (!slot || !has(&fonts[slot], one)) { none->face = NONE; return face; }
         a->face = (uint8_t)slot;
     }
-    Window *w = window_of(host);
-    if (!w) return face;
+    Window *w = host ? window_of(host) : NULL;
+    if (!w) return a->face;
     if (!w->told[a->face]) {
         const Font *x = &fonts[a->face];
         w->told[a->face] = true;
@@ -453,4 +453,36 @@ uint64_t letters_picture(uint64_t host, const uint8_t *text, size_t n, uint64_t 
         w->count++;
         return image;
     }
+}
+
+// A line of text for the frame of a window, half bold, as a mask of `w` x `h` pixels. Answers how long it is.
+uint64_t letters_line(const uint8_t *text, size_t n, uint64_t size, uint8_t *into, uint64_t w, uint64_t h) {
+    static FT_Library ft;
+    if (!FcInit() || (!ft && FT_Init_FreeType(&ft))) return 0;
+    FT_Face font = NULL;
+    uint64_t face = SLOTS;
+    int x = 0, base = (int)(h / 2 + size * 36 / 100), len;
+    uint32_t c;
+    for (size_t i = 0; i < n && (len = FcUtf8ToUcs4(text + i, &c, (int)(n - i))) > 0; i += (size_t)len) {
+        uint64_t its = letters_face(0, 2, text + i, (size_t)len);
+        const Font *f = first((uint32_t)its);
+        if (its != face) {
+            if (font) FT_Done_Face(font);
+            font = NULL, face = its;
+            if (!f->file || FT_New_Face(ft, (const char *)f->file, f->index, &font)) { font = NULL; break; }
+            FT_Set_Pixel_Sizes(font, 0, (FT_UInt)size);
+        }
+        if (FT_Load_Char(font, c, FT_LOAD_RENDER)) continue;
+        const FT_GlyphSlot g = font->glyph;
+        int step = (int)(g->advance.x >> 6);
+        if (x + step > (int)w) break;
+        for (int y = 0; g->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && y < (int)g->bitmap.rows; y++) for (int k = 0; k < (int)g->bitmap.width; k++) {
+            int px = x + g->bitmap_left + k, py = base - g->bitmap_top + y;
+            uint8_t ink = g->bitmap.buffer[y * g->bitmap.pitch + k];
+            if (px >= 0 && px < (int)w && py >= 0 && py < (int)h && ink > into[(uint64_t)py * w + (uint64_t)px]) into[(uint64_t)py * w + (uint64_t)px] = ink;
+        }
+        x += step;
+    }
+    if (font) FT_Done_Face(font);
+    return (uint64_t)x;
 }
