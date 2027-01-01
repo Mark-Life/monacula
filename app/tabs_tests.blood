@@ -1,0 +1,283 @@
+/// Tabs without a screen: where a text goes, which one is seen, and what stays safe.
+namespace monacula.app
+
+priv fn three() -> State { with_tabs([("/a.ts", "a"), ("/b.ts", "b"), ("/c.ts", "c")], "tab") }
+
+priv fn names(s: State) -> str { std.text.join(s.wins.map({ w => std.text.join(w.tabs.map({ t => let name = s.docs[s.place(t) ?? 0].title(); if t == w.shown { "[$name]" } else { name } }), " ") }), " | ") }
+
+priv fn ask(mut s: State, a: Do) { let id = s.front; does(mut s, .Act(id, a)) }
+
+test "a file is a tab of the window in front, or has a window of its own: as the settings say" {
+    let s = three()
+    assert names(s) == "a.ts b.ts [c.ts]" && s.docs[2].tabbed && wrong_windows(s).is_empty()
+    ask(mut s, .Tab(1))
+    let _ = s.put(Doc { id: 0, path: "/d.ts", code: monacula.code.Code.of(monacula.colors.PLAIN, b"d".to_vec()) })
+    assert names(s) == "a.ts [d.ts] b.ts c.ts"
+    s.settings.open = "window"
+    let _ = s.put(Doc { id: 0, path: "/e.ts", code: monacula.code.Code.of(monacula.colors.PLAIN, b"e".to_vec()) })
+    assert names(s) == "a.ts [d.ts] b.ts c.ts | [e.ts]" && !s.docs[s.at_front() ?? 0].tabbed
+    ask(mut s, .NewTab)
+    ask(mut s, .NewWindow)
+    assert names(s) == "a.ts [d.ts] b.ts c.ts | e.ts [Untitled] | [Untitled]" && wrong_windows(s).is_empty()
+}
+
+test "files asked for together stand in the order of the question, whichever comes first" {
+    let s = three()
+    ask(mut s, .Tab(1))
+    for n in 0..4u64 { s.await_file("/$n") }
+    for (n, want) in [(2u64, "a.ts [2] b.ts c.ts"), (0, "a.ts 0 [2] b.ts c.ts"), (3, "a.ts 0 2 [3] b.ts c.ts"), (1, "a.ts 0 1 2 [3] b.ts c.ts")] {
+        let d = Doc { id: 0, path: "/$n", code: monacula.code.Code.of(monacula.colors.PLAIN, b"x".to_vec()) }
+        d.order = s.awaited[n].1
+        let _ = s.put(move d)
+        assert names(s) == want && wrong_windows(s).is_empty()
+    }
+    s.awaited.clear()
+    ask(mut s, .Tab(1))
+    s.await_file("/4")
+    assert s.turn == Turn { lot: 2, n: 1 }
+}
+
+test "the keys of tabs, and the way through the last ones while Ctrl is held" {
+    let s = three()
+    for (a, want) in [(Do.NextTab, "[a.ts] b.ts c.ts"), (.LastTab, "a.ts b.ts [c.ts]"), (.Tab(2), "a.ts [b.ts] c.ts"), (.Tab(9), "a.ts b.ts [c.ts]"), (.Tab(7), "a.ts b.ts [c.ts]"), (.TabLeft, "a.ts [c.ts] b.ts"), (.TabRight, "a.ts b.ts [c.ts]"), (.TabRight, "a.ts b.ts [c.ts]")] {
+        ask(mut s, a)
+        assert names(s) == want
+    }
+    // Used last: c, b, a. One step and back again, twice.
+    for _ in 0..2 {
+        ask(mut s, .Used)
+        assert names(s) == "a.ts [b.ts] c.ts"
+        s.end_walks(0) { 0 }
+        ask(mut s, .Used)
+        s.end_walks(0) { 0 }
+        assert names(s) == "a.ts b.ts [c.ts]"
+    }
+    // Ctrl stays down: on to the third one, and letters end it too.
+    for _ in 0..2 { ask(mut s, .Used); s.end_walks(0) { 1 } }
+    assert names(s) == "[a.ts] b.ts c.ts"
+    kind(mut s, s.front, "x")
+    ask(mut s, .Used)
+    assert names(s) == "a.ts b.ts [c.ts]"
+    // Nobody tells if Ctrl is up: a rest ends it.
+    s.end_walks(s.wins[0].walked + 1) { 2 }
+    assert s.wins[0].walk is .Some(_)
+    s.end_walks(s.wins[0].walked + 1_000_000_000) { 2 }
+    assert s.wins[0].walk is .None
+    ask(mut s, .UsedBack)
+    assert names(s) == "a.ts [b.ts] c.ts"
+}
+
+test "letters go to the tab that is seen, also in the moment of a key for tabs" {
+    let s = three()
+    let w = ui.Scene.open<Msg>(1024, SIZE.w, SIZE.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
+    w.input_with(mut s, .Down { x: 300.0, y: 300.0 }, show, step_on)
+    w.input_with(mut s, .Up { x: 300.0, y: 300.0 }, show, step_on)
+    w.input_with(mut s, .Commit { text: "1" }, show, step_on)
+    for (n, letter) in [(1u32, "x"), (2, "y"), (3, "z")] {
+        press(mut w, mut s, .Char { ch: '0' + n }, ui.Mods { cmd: true })
+        w.input_with(mut s, .Commit { text: letter.clone() }, show, step_on)
+    }
+    // Ctrl and Tab: no Tab goes into the text.
+    press(mut w, mut s, .Tab, if monacula.view.Platform.here() == .Mac { ui.Mods { ctrl: true } } else { ui.Mods { cmd: true } })
+    assert names(s) == "a.ts [b.ts] c.ts" && s.docs.map({ d => text_of(d) }) == ["xa", "yb", "c1z"]
+    // Find belongs to one tab: on the other one the letters are for the text.
+    press(mut w, mut s, .Char { ch: 'f' }, ui.Mods { cmd: true })
+    w.input_with(mut s, .Commit { text: "q" }, show, step_on)
+    press(mut w, mut s, .Char { ch: '1' }, ui.Mods { cmd: true })
+    w.input_with(mut s, .Commit { text: "w" }, show, step_on)
+    press(mut w, mut s, .Char { ch: '2' }, ui.Mods { cmd: true })
+    w.input_with(mut s, .Commit { text: "q" }, show, step_on)
+    assert s.docs[1].search.query().text == "qq" && text_of(s.docs[0]) == "xwa" && text_of(s.docs[1]) == "yb"
+}
+
+test "the mouse: a press shows the tab, a pull moves it, the cross and the middle button close it, and the keys stay with the text" {
+    let s = three()
+    let w = ui.Scene.open<Msg>(1024, SIZE.w, SIZE.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
+    let y = HEAD + TABS / 2.0
+    w.input_with(mut s, .Down { x: 40.0, y }, show, step_on)
+    assert names(s) == "[a.ts] b.ts c.ts"
+    w.input_with(mut s, .Move { x: 260.0, y }, show, step_on)
+    assert names(s) == "b.ts [a.ts] c.ts"
+    w.input_with(mut s, .Move { x: 900.0, y: 400.0 }, show, step_on)
+    w.input_with(mut s, .Up { x: 900.0, y: 400.0 }, show, step_on)
+    assert names(s) == "b.ts c.ts [a.ts]" && s.wins[0].held == 0
+    w.input_with(mut s, .Commit { text: "x" }, show, step_on)
+    assert text_of(s.docs[0]) == "ax" || text_of(s.docs[0]) == "xa"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, show)
+    w.input_with(mut s, .Down { x: 208.0, y }, show, step_on)
+    w.input_with(mut s, .Up { x: 208.0, y }, show, step_on)
+    assert names(s) == "c.ts [a.ts]"
+    w.input_with(mut s, .Commit { text: "y" }, show, step_on)
+    assert text_of(s.docs[0]).len() == 3
+    does(mut s, .Tab(s.front, .Close(s.docs[1].id)))
+    // One is left: the row goes, and the text has its place.
+    assert names(s) == "[a.ts]" && !s.docs[0].tabbed && s.docs[0].above() == HEAD && s.docs[0].fitted.h == SIZE.h - HEAD - FOOT
+    does(mut s, .Tab(s.front, .Close(s.docs[0].id)))
+    assert s.docs.len() == 1 && s.docs[0].box.len() == 1
+}
+
+test "a tab gets a window of its own, and the rest stays" {
+    let s = three()
+    ask(mut s, .Tab(1))
+    ask(mut s, .MoveOut)
+    assert names(s) == "b.ts [c.ts] | [a.ts]" && s.wins[1].id != s.wins[0].id && wrong_windows(s).is_empty()
+    kind(mut s, s.front, "x")
+    assert text_of(s.docs[0]) == "xa"
+    // It is the only one there: nothing to do.
+    ask(mut s, .MoveOut)
+    assert s.wins.len() == 2
+    // The number of the first window is that of a text in the second one: each gets its own letters.
+    kind(mut s, s.wins[0].id, "y")
+    assert text_of(s.docs[2]) == "yc" && text_of(s.docs[0]) == "xa"
+}
+
+test "names: the folder only where two are the same, and as much of it as it takes" {
+    let all = [("/p/a/mod.ts", "a"), ("/p/b/mod.ts", "b"), ("/p/one.ts", ""), ("", ""), ("/q/x/src/i.ts", "x/src"), ("/q/y/src/i.ts", "y/src"), ("/i.ts", "")]
+    let got = told_apart(all.to_vec().map({ x => native(x.0) }), 0, all.len())
+    for i in 0..all.len() { assert got[i].1 == native(all[i].1) }
+    assert got[3].0 == "Untitled" && told_apart(["/a/x", "/b/x"], 1, 2) == [("x", "b")]
+}
+
+test "many tabs: the row shows some of them, and always the one that is seen" {
+    let s = State.new(monacula.colors.Theme.dark())
+    for i in 0..100u64 { let _ = s.put_in(Doc { id: 0, path: "/$i", code: monacula.code.Code.of(monacula.colors.PLAIN, []) }, .Tab) }
+    let b = s.wins[0].bar()
+    assert b.to == 100 && b.to - b.from == 7 && b.each >= LEAST_TAB
+    for (a, from) in [(Do.NextTab, 0u64), (.NextTab, 0), (.LastTab, 0), (.LastTab, 93), (.Tab(5), 4), (.Tab(3), 2)] { ask(mut s, a); assert s.wins[0].bar().from == from }
+    does(mut s, .Tab(s.front, .Page(false)))
+    assert s.wins[0].bar().from == 9 && s.wins[0].shown == s.wins[0].tabs[2]
+    ask(mut s, .Tabs)
+    fill(mut s, s.front, "77")
+    does(mut s, .Enter(s.front))
+    assert s.wins[0].shown == s.wins[0].tabs[77] && s.wins[0].bar().from == 71
+}
+
+test "closing the window asks once with all names, and saves all or none" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, b, n) = (t.join("a.txt")?, t.join("b.txt")?, t.join("n.txt")?)
+        for p in [a.clone(), b.clone()] { put_file(p, "old") }
+        let (s, x) = start_as([a.clone(), b.clone()], t.join("drafts")?, "", "tab")
+        ask(mut s, .New)
+        for k in [3u64, 1] { ask(mut s, .Tab(k)); kind(mut s, s.front, "new ") }
+        ask(mut s, .CloseWindow)
+        assert s.docs[0].box[0].title == "Save \"a.txt\" and \"Untitled\" before the window closes?"
+        does(mut s, .Cancel(s.front))
+        assert s.docs.len() == 3 && !s.wins[0].closing
+        // No name for the new one: all stay.
+        ask(mut s, .CloseWindow)
+        does(mut s, .Enter(s.front))
+        assert until(mut s, mut x, { s => s.todo.any({ t => t is .AskSave(_) }) || s.wins[0].asked > 0 })
+        s.picked(s.wins[0].asked, true, 1, [])
+        assert until(mut s, mut x, { s => !s.wins[0].closing && !s.docs[0].changed }) && s.docs.len() == 3
+        ask(mut s, .CloseWindow)
+        assert s.docs[2].box[0].title == "Save \"Untitled\" before the window closes?"
+        does(mut s, .Pick(s.front, .SaveAll))
+        assert until(mut s, mut x, { s => s.wins[0].asked > 0 })
+        s.ask_for_path(s.wins[0].asked, true)
+        fill(mut s, s.front, n.clone())
+        does(mut s, .Enter(s.front))
+        assert until(mut s, mut x, { s => s.docs.is_empty() }) && s.wins.is_empty() && file_of(a) == "new old" && file_of(b) == "old" && file_of(n) == "new "
+        // The last one comes back first, and only files do.
+        ask(mut s, .Reopen)
+        assert until(mut s, mut x, { s => s.docs.len() == 1 && s.awaited.is_empty() })
+        s.shut(move x)
+    }
+}
+
+test "a closed tab comes back at its place, with its caret" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let all: Vec<str> = []
+        for n in ["a", "b", "c"] { let p = t.join("$n.txt")?; put_file(p, "one two three"); all.push(p) }
+        let (s, x) = start_as(all, t.join("drafts")?, "", "tab")
+        ask(mut s, .Tab(1))
+        s.docs[0].pane.go(4, 7)
+        assert !(names(s) == "") && s.can(.NextTab) && !s.can(.Reopen)
+        ask(mut s, .Close)
+        // The one that was seen before is seen now.
+        assert names(s) == "b.txt [c.txt]" && s.can(.Reopen)
+        ask(mut s, .Reopen)
+        assert until(mut s, mut x, { s => s.docs.len() == 3 }) && names(s) == "[a.txt] b.txt c.txt"
+        let i = s.at_front() ?? 9
+        assert s.docs[i].pane.selected(s.docs[i].code) == "two" && !s.can(.Reopen)
+        // The file is another one since: the caret is beside the emoji, not in it.
+        s.docs[i].pane.go(4, 4)
+        let path = s.docs[i].path.clone()
+        ask(mut s, .Close)
+        put_file(path, "ab😀")
+        ask(mut s, .Reopen)
+        assert until(mut s, mut x, { s => s.docs.len() == 3 })
+        kind(mut s, s.front, "x")
+        assert text_of(s.docs[s.at_front() ?? 9]) == "abx😀"
+        assert quit(mut s, move x)
+    }
+}
+
+test "quit and start again: the same tabs in the same order, the unsaved ones with their text" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent) = (t.join("drafts")?, t.join("recent.json")?)
+        let all: Vec<str> = []
+        for n in ["a", "b", "c", "d"] { let p = t.join("$n.txt")?; put_file(p, n); all.push(p) }
+        let (s, x) = start_as(all, drafts, recent, "tab")
+        // b and a new text have words that no file has. The new one and d go to a second window.
+        for (k, a) in [(2u64, Do.Save), (4, .MoveOut), (9, .New)] { ask(mut s, .Tab(k)); if a == .Save { kind(mut s, s.front, "B") } else { ask(mut s, a) } }
+        kind(mut s, s.front, "no name")
+        ask(mut s, .TabLeft)
+        assert names(s) == "a.txt [b.txt] c.txt | [Untitled] d.txt"
+        assert quit(mut s, move x)
+        let noted = Memory.read(file_of(recent)).windows
+        assert noted.len() == 2 && noted[0].shown == 0 && noted[1].shown == 1
+
+        // With a file only the unsaved texts come back, at their old sides of it.
+        let (s2, x2) = start_as([all[2].clone()], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.docs.len() == 3 })
+        assert names(s2) == "b.txt [c.txt] Untitled" && s2.docs.any({ d => text_of(d) == "Bb" })
+        s2.shut(move x2)
+
+        put_file(recent, std.json.encode(Memory { windows: [Row { tabs: [Kept { path: all[0].clone() }, Kept { path: all[1].clone() }, Kept { path: all[2].clone() }], shown: 1 }, Row { tabs: [Kept { path: all[3].clone() }, Kept { path: t.join("gone.txt")? }] }] }))
+        let (s3, x3) = start_as([], drafts, recent, "tab")
+        assert until(mut s3, mut x3, { s => s.docs.len() == 5 && s.docs.filter({ d => d.changed }).len() == 2 })
+        assert names(s3) == "a.txt [b.txt] c.txt Untitled | [d.txt]"
+        assert s3.notices.is_empty()
+        assert quit(mut s3, move x3)
+    }
+}
+
+test "a draft that takes the place of its file keeps the place among the tabs" {
+    let (file, draft) = (Doc { old: .Some((1, 2)), ..Doc.blank() }, Doc.blank())
+    draft.sit_for(file)
+    assert draft.old == .Some((1, 2))
+}
+
+test "--wait ends with its tab, and a file that is open comes to the front as a tab" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let all: Vec<str> = []
+        for n in ["a", "b"] { let p = t.join("$n.txt")?; put_file(p, n); all.push(p) }
+        let (s, x) = start_as(all, t.join("drafts")?, "", "tab")
+        s.visits.push((all[0].clone(), 7))
+        s.ask_open(all[0])
+        assert until(mut s, mut x, { s => s.awaited.is_empty() }) && names(s) == "[a.txt] b.txt"
+        // A tab in the back is looked at too.
+        put_file(all[1], "other words")
+        s.docs[1].looked = 0
+        assert until(mut s, mut x, { s => text_of(s.docs[1]) == "other words" }) && names(s) == "[a.txt] b.txt"
+        // And at once when the user goes to it.
+        s.docs[1].looked = std.perf.now_ns()
+        for a in [Do.NextTab, .LastTab] { ask(mut s, a) }
+        assert s.docs[1].looked == 0
+        ask(mut s, .Close)
+        assert s.left == [(7, true)] && names(s) == "[b.txt]"
+        assert quit(mut s, move x)
+    }
+}

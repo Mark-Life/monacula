@@ -2,8 +2,10 @@
 namespace monacula.app
 
 pub enum Msg {
+    /// The number is that of the window: what is typed goes to the text that it shows then.
     Size(u64, ui.WindowInfo), At(u64, monacula.view.Event), Work, Pull(u64), Blink(u64), Fresh(u64), Asked, Quit
     Act(u64, Do)
+    Tab(u64, Mouse)
     /// An answer of the box, or of the strip above the text.
     Pick(u64, Does), PickStrip(u64, Does), Cancel(u64), Enter(u64), Step(u64, bool)
     /// The user does this in a field.
@@ -12,11 +14,16 @@ pub enum Msg {
     PickNamed(u64, Does, str)
 }
 
+/// What the mouse does in the row of the tabs. `Over`: so many points from the left edge of the window.
+@derive(Copy, Eq)
+pub enum Mouse { Down(u64), Over(f32), Up, Close(u64), Page(bool) }
+
 /// Work for the loop.
 pub enum Todo {
-    /// The panel of the system for a path.
+    /// The panel of the system for a path, for this text.
     AskOpen(u64), AskSave(u64)
     Save { id: u64, path: str, over: bool }
+    /// This window.
     Front(u64)
     /// Other fonts for all windows.
     Fonts
@@ -28,6 +35,7 @@ pub struct State {
     pub theme: monacula.colors.Theme
     pub look: monacula.view.Look = monacula.host.expected(monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true })
     pub docs: Vec<Doc> = []
+    pub wins: Vec<Win> = []
     /// The first window is made before its file is known, and shown after that.
     pub waiting: bool = true
     pub measured: bool = false
@@ -50,7 +58,9 @@ pub struct State {
     /// The last time that the disk was asked for something.
     stirred: u64 = 0
     /// Files that were asked for and are not here yet.
-    awaited: Vec<str> = []
+    awaited: Vec<(str, Turn)> = []
+    /// That of the file asked for last.
+    turn: Turn = Turn {}
     /// A dialog of the desktop is open for this window: does it save?
     asking: Option<(u64, bool)> = .None
     /// Whose `~` it is.
@@ -81,7 +91,11 @@ pub struct State {
     /// Files that a command in a terminal has asked for, and the number of its visit. `left`: what is done, and if it went well. Visit 0 is the command line of this program itself.
     pub visits: Vec<(str, u64)> = []
     pub left: Vec<(u64, bool)> = []
-    priv next: u64 = FIRST
+    /// The tabs that were closed, the last one at the end, and those that are on their way back.
+    shut: Vec<Shut> = []
+    reopening: Vec<Shut> = []
+    past: Past = Past {}
+    next: u64 = FIRST
     priv working: bool = false
 }
 
@@ -99,27 +113,6 @@ pub fn State.shows(s: State, path: str) -> Option<u64> {
     .None
 }
 
-/// A text gets a window: that of an empty one in front, or its own. Gives the number of it.
-pub fn State.put(mut s: State, move d: Doc) -> u64 {
-    let old = s.place(s.front)
-    let takes = old is .Some(i) && (s.docs[i].is_blank() || (s.docs[i].loading && !d.loading && s.docs[i].path == d.path)) && !(d.is_blank())
-    d.pane.read_aloud = s.wants.read_aloud
-    d.pane.focused = true
-    d.wraps = s.settings.wraps(d.code.lang())
-    s.waiting = false
-    let id = if takes { s.front } else { let n = s.next; s.next += 1; n }
-    d.id = id
-    if takes && old is .Some(i) {
-        d.sit_for(s.docs[i])
-        s.let_go(i)
-        s.docs[i] = move d
-    } else { s.docs.push(move d) }
-    s.front = id
-    if s.place(id) is .Some(i) { let look = s.look_at(i); s.docs[i].shown_indent = s.docs[i].indent(); fit(mut s.docs[i], look) }
-    let _ = s.color(PATIENCE)
-    id
-}
-
 /// The draft of this text is not needed any more, unless only the draft is sure to stay.
 fn State.let_go(mut s: State, i: u64) {
     if s.docs[i].unsure && !s.docs[i].changed { return }
@@ -127,24 +120,6 @@ fn State.let_go(mut s: State, i: u64) {
 }
 
 priv fn take_guard(mut d: Doc) -> Option<monacula.files.Guard> { d.guard.try_pop() }
-
-fn State.close(mut s: State, id: u64) {
-    if s.place(id) is .Some(i) {
-        for v in s.docs[i].visits { s.left.push((v, true)) }
-        s.let_go(i)
-        let _ = try s.docs.remove(i)
-    }
-    if s.front == id && !s.docs.is_empty() { s.front = s.docs[s.docs.len() - 1].id }
-}
-
-fn State.ask_to_close(mut s: State, i: u64) {
-    let id = s.docs[i].id
-    if !s.docs[i].changed { s.close(id); return }
-    // Saved a moment ago: it closes when the disk has it. Asked twice, the disk may hang.
-    if s.docs[i].saving is .Some(_) && !s.docs[i].closing { s.docs[i].closing = true; return }
-    s.docs[i].box = [ask_close(s.docs[i].title())]
-    aim(mut s.docs[i], .Box)
-}
 
 /// Under its own name.
 fn State.save(mut s: State, i: u64) {
@@ -158,7 +133,7 @@ fn State.save(mut s: State, i: u64) {
 fn State.save_as(mut s: State, i: u64, path: str, over: bool) {
     let id = s.docs[i].id
     if path == s.docs[i].path && !over { s.save(i); return }
-    if s.shows(path) is .Some(other) && other != id { s.docs[i].closing = false; s.docs[i].strip = [notice("Not saved: this file is open in another window.")]; return }
+    if s.shows(path) is .Some(other) && other != id { s.docs[i].closing = false; s.docs[i].strip = [notice("Not saved: this file is open already.")]; return }
     s.todo.push(.Save { id, path: path.clone(), over })
 }
 
@@ -173,7 +148,7 @@ fn State.quit(mut s: State, now: u64) {
 fn State.at_home(s: State, path: str) -> str { if path.starts_with("~/") && !s.home.is_empty() { "${s.home}${path[1..path.len()]}" } else { path.clone() } }
 
 fn State.ask_open(mut s: State, path: str) {
-    s.awaited.push(path.clone())
+    s.await_file(path)
     s.asks.push(.Open { path: path.clone() })
 }
 
@@ -192,7 +167,7 @@ fn State.tell_user(mut s: State, move b: Box) { s.notices.push(move b) }
 /// Puts the first notice into the window in front, unless one shows it already. True when it did.
 fn State.post(mut s: State) -> bool {
     if s.notices.is_empty() || s.docs.any({ d => !d.notice.is_empty() }) { return false }
-    let .Some(i) = s.place(s.front) else { return false }
+    let .Some(i) = s.at_front() else { return false }
     s.docs[i].notice = [s.notices[0].clone()]
     true
 }
@@ -208,7 +183,7 @@ fn State.place(s: State, id: u64) -> Option<u64> {
 /// Colors what the windows show, then the rest, the one in front first. True when nothing is left.
 pub fn State.color(mut s: State, patience: u64) -> bool {
     let (look, end) = (s.look, std.perf.now_ns() + patience)
-    let first = s.place(s.front) ?? 0
+    let first = s.at_front() ?? 0
     for n in 0..s.docs.len() {
         let i = (first + n) % s.docs.len()
         let look = s.docs[i].seen(look)
@@ -252,7 +227,7 @@ priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> m
 }
 
 /// Text of an input method goes in before a command.
-priv fn settle(mut d: Doc, look: monacula.view.Look, at: Aim, e: monacula.view.Event) {
+fn settle(mut d: Doc, look: monacula.view.Look, at: Aim, e: monacula.view.Event) {
     let now = std.perf.now_ns()
     if d.field_at(at) is .Some(k) { d.fields[k].settle(look_of_fields(look), e, now); d.filled(k); return }
     let r = d.editor.settle(mut d.code, mut d.pane, look, e, now)
@@ -270,16 +245,15 @@ fn fit(mut d: Doc, look: monacula.view.Look) {
 }
 
 /// What has to go on by itself: a drag held outside, the caret of the window in front. `ui` draws all windows for each message, so the others stay still.
-priv fn tick(mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
+priv fn tick(mut w: Win, mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
     let field = d.field_at(d.aimed)
     let pulls = if field is .Some(k) { d.fields[k].pane.pulls(d.fields[k].code, look_of_fields(look)) } else if d.compare.is_empty() { d.pane.pulls(d.code, look) } else { d.compare[0].pulls() }
-    if !d.pulling && pulls { d.pulling = true; cmds.after(std.time.millis(16), .Pull(d.id)) }
+    if !w.pulling && pulls { w.pulling = true; cmds.after(std.time.millis(16), .Pull(w.id)) }
     let now = std.perf.now_ns()
-    if front && !d.blinking && (if field is .Some(k) { d.fields[k].pane.beat(now, beat) } else { d.pane.beat(now, beat) }) is .Some(ns) { d.blinking = true; cmds.after(std.time.nanos(ns), .Blink(d.id)) }
+    if front && !w.blinking && (if field is .Some(k) { d.fields[k].pane.beat(now, beat) } else { d.pane.beat(now, beat) }) is .Some(ns) { w.blinking = true; cmds.after(std.time.nanos(ns), .Blink(w.id)) }
 }
 
 priv fn pull(mut d: Doc, look: monacula.view.Look) {
-    d.pulling = false
     if d.field_at(d.aimed) is .Some(k) { d.fields[k].pull(look_of_fields(look), 0.016) } else if d.compare.is_empty() { d.pane.pull(d.code, look, 0.016) } else { d.compare[0].pull(0.016) }
 }
 
@@ -309,7 +283,7 @@ priv fn refusal(need: monacula.editor.Need) -> str {
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> monacula.editor.Got) {
     let sizing = m is .Size(_, _)
     let of: Option<u64> = match m {
-        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .In(id, _, _) | .PickNamed(id, _, _) => .Some(id)
+        .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Tab(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .In(id, _, _) | .PickNamed(id, _, _) => .Some(id)
         _ => .None
     }
     match move m {
@@ -317,17 +291,17 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.ed
         .Quit => s.quit(std.perf.now_ns())
         .Asked => ()
         // A menu of macOS works without a window too.
-        .Act(id, a) if s.place(id) is .None => { let _ = s.anywhere(id, a) }
-        m => if of is .Some(id) && s.place(id) is .Some(i) { s.on_doc(i, move m) }
+        .Act(id, a) if s.win(id) is .None => { let _ = s.anywhere(0, a) }
+        m => if of is .Some(id) && s.win(id) is .Some(w) { s.on_win(w, move m) }
     }
-    if of is .Some(id) && s.place(id) is .Some(i) {
+    if of is .Some(id) && s.win(id) is .Some(w) && s.place(s.wins[w].shown) is .Some(i) {
         let look = s.look_at(i)
         s.settle(i, look, board)
-        fit(mut s.docs[i], look)
-        let front = id == s.front
+        s.seat(w)
+        let front = s.wins[w].id == s.front
         // The next key can be in the same batch.
         if !s.docs[i].keyed && (s.docs[i].aimed == .Text || s.docs[i].aimed == .Box) { cmds.focus(s.docs[i].target()) }
-        tick(mut s.docs[i], look, s.wants.beat, front, mut cmds)
+        tick(mut s.wins[w], mut s.docs[i], look, s.wants.beat, front, mut cmds)
     }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let done = !sizing && s.color(PATIENCE)
@@ -337,19 +311,21 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.ed
     }
 }
 
-priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
-    let (look, id) = (s.look_at(i), s.docs[i].id)
+priv fn State.on_win(mut s: State, w: u64, move m: Msg) {
+    let .Some(i) = s.place(s.wins[w].shown) else { return }
+    let (look, win, id) = (s.look_at(i), s.wins[w].id, s.docs[i].id)
     match move m {
-        .Size(_, w) => {
+        .Size(_, x) => {
             // It comes to the front: look at the file at once.
-            if w.focused { if s.front != id || !s.docs[i].focused { s.docs[i].looked = 0 }; s.front = id }
-            s.docs[i].focused = w.focused
-            s.docs[i].size = ui.Size { w: w.w, h: w.h }
+            if x.focused { if s.front != win || !s.wins[w].focused { s.docs[i].looked = 0 }; s.front = win }
+            s.wins[w].focused = x.focused
+            s.wins[w].size = ui.Size { w: x.w, h: x.h }
         }
+        .Tab(_, x) => { s.front = win; s.on_tab(w, x) }
         .At(_, e) => s.input(i, look, .Text, e)
         .In(_, from, e) => s.input(i, look, from, e)
-        .Pull(_) => pull(mut s.docs[i], look)
-        .Blink(_) => s.docs[i].blinking = false
+        .Pull(_) => { s.wins[w].pulling = false; pull(mut s.docs[i], look) }
+        .Blink(_) => s.wins[w].blinking = false
         .Fresh(_) => s.docs[i].keyed = true
         .Act(_, a) => s.act(id, a)
         .PickStrip(_, x) => {
@@ -365,7 +341,8 @@ priv fn State.on_doc(mut s: State, i: u64, move m: Msg) {
 /// `from`: where the event was. Until the window has given the keys to another place, they still come from the one before.
 priv fn State.input(mut s: State, i: u64, look: monacula.view.Look, from: Aim, e: monacula.view.Event) {
     let (id, now) = (s.docs[i].id, std.perf.now_ns())
-    if !(e is .Focus(false)) { s.front = id }
+    if !(e is .Focus(false)) && s.home_of(id) is .Some(w) { s.front = s.wins[w].id; if e is .Type(_) | .Down { .. } | .Compose { .. } { s.stop_walk(w) } }
+    if e is .Type(_) | .Key { .. } | .Down { .. } { s.past.used = true }
     if e is .Focus(true) && s.docs[i].keyed { s.docs[i].aimed = from }
     let to = if !s.docs[i].keyed && e is .Type(_) | .Key { .. } | .Do { .. } | .Compose { .. } { s.docs[i].aimed } else { from }
     if e is .Key { key, mods } {
@@ -413,6 +390,7 @@ fn State.on_box(mut s: State, i: u64, move m: Msg) {
     }
     let .Some(b) = s.docs[i].box.try_pop() else { return }
     aim(mut s.docs[i], .Text)
+    if does is .Some(.SaveAll) | .Some(.DiscardAll) && s.asks_again(s.docs[i].id, b.texts) { return }
     // Saved under a new name first, then it closes.
     s.docs[i].closing = s.docs[i].closing && does is .Some(.SaveWords) && !b.words.is_empty()
     if does is .Some(x) { s.does(i, x, if path.is_empty() { b.path } else { path }, b.words) }

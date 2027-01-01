@@ -18,6 +18,8 @@ pub extern service Dress {
     /// Only on Linux and Windows.
     fn program(mut into: [u8]) -> u64 = "dress_program";
     fn front(host: u64, title: [u8]) = "dress_front";
+    /// 1: Ctrl is held. 0: it is not. 2: the system does not tell.
+    fn ctrl() -> u64 = "dress_ctrl";
     fn tell(words: [u8]) = "dress_tell";
 }
 
@@ -35,14 +37,14 @@ fn Desk.show_menu(mut k: Desk) needs { Menus } {
         // Of macOS itself.
         if c.act is .Quit | .About | .OpenWith | .NotOpenWith { continue }
         let (key, mods) = match c.act.key(.Mac) { .Some(x) => (code_of(x.0), bits_of(x.1)), .None => (0u64, 0u64) }
-        Menus.add(match c.menu { .App => 0, .File => 1, .Recent => 2, .Edit => 3, .Find => 4, .View => 5, .Theme => 6, .Help => 8 }, std.bytes.of_str(c.label), key, mods, if c.gap { 1 } else { 0 }, i + 1)
+        Menus.add(match c.menu { .App => 0, .File => 1, .Recent => 2, .Edit => 3, .Find => 4, .View => 5, .Theme => 6, .Window => 7, .Help => 8 }, std.bytes.of_str(c.label), key, mods, if c.gap { 1 } else { 0 }, i + 1)
     }
     Menus.show()
 }
 
 /// As AppKit counts keys without a letter.
 fn code_of(k: ui.KeyIn) -> u64 {
-    match k { .Char { ch } => ch.to_u64(), .Up => 0xF700, .Down => 0xF701, .Left => 0xF702, .Right => 0xF703, .F { n } => 0xF703 + n.to_u64(), .Backspace => 8, .Delete => 0xF728, _ => 0 }
+    match k { .Char { ch } => ch.to_u64(), .Up => 0xF700, .Down => 0xF701, .Left => 0xF702, .Right => 0xF703, .F { n } => 0xF703 + n.to_u64(), .Backspace => 8, .Delete => 0xF728, .Tab => 9, .PageUp => 0xF72C, .PageDown => 0xF72D, _ => 0 }
 }
 
 fn bits_of(m: ui.Mods) -> u64 { (if m.cmd { 1 } else { 0 }) + (if m.shift { 2 } else { 0 }) + (if m.opt { 4 } else { 0 }) + (if m.ctrl { 8 } else { 0 }) }
@@ -50,7 +52,8 @@ fn bits_of(m: ui.Mods) -> u64 { (if m.cmd { 1 } else { 0 }) + (if m.shift { 2 } 
 /// Once a turn: tells the menus what has changed. `front`: the window of the text in front.
 fn Desk.tell(mut k: Desk, s: State, front: u64) needs { Menus } {
     let (can, alone, marks) = (0u64, 0u64, 0u64)
-    for i in 0..COMMANDS.len {
+    // Behind the 64th are those that no menu has.
+    for i in 0..64u64 {
         let (a, bit) = (COMMANDS[i].act, 1u64 << i)
         if s.can(a) { can |= bit }
         if s.can_alone(a) is .Some(true) { alone |= bit }
@@ -68,10 +71,12 @@ fn Desk.tell(mut k: Desk, s: State, front: u64) needs { Menus } {
 /// The icon and the dot of each window.
 fn Desk.dress(mut k: Desk, s: State, r: ui.app.Runner<u64, Msg>) needs { Dress } {
     let now: Vec<(u64, str, bool)> = []
-    for d in s.docs {
-        if !r.is_open(d.id) { continue }
-        let look = (d.id, d.path.clone(), d.changed)
-        if !k.worn.contains(look) { Dress.window(r.window_handle(d.id), std.bytes.of_str(d.path), if d.changed { 1 } else { 0 }) }
+    for w in s.wins {
+        let .Some(i) = s.place(w.shown) else { continue }
+        if !r.is_open(w.id) { continue }
+        let (path, changed) = (s.docs[i].path.clone(), w.tabs.any({ t => s.place(t) is .Some(i) && s.docs[i].changed }))
+        let look = (w.id, path.clone(), changed)
+        if !k.worn.contains(look) { Dress.window(r.window_handle(w.id), std.bytes.of_str(path), if changed { 1 } else { 0 }) }
         now.push(move look)
     }
     k.worn = move now
@@ -79,10 +84,10 @@ fn Desk.dress(mut k: Desk, s: State, r: ui.app.Runner<u64, Msg>) needs { Dress }
 
 /// Where the windows are, so that the next one opens beside them, also after another start.
 fn State.see_frame(mut s: State, r: ui.app.Runner<u64, Msg>) needs { Dress } {
-    let .Some(i) = s.place(s.front) else { return }
+    let .Some(w) = s.win(s.front) else { return }
     if !r.is_open(s.front) { return }
     let f: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
-    if std.os.target_os() != 1 { s.frame = .Some(Frame { w: s.docs[i].size.w.to_f64(), h: s.docs[i].size.h.to_f64() }) } else if Dress.frame(r.window_handle(s.front), mut f) == 1 { s.frame = .Some(Frame { w: f[0], h: f[1], x: f[2], y: f[3] }) }
+    if std.os.target_os() != 1 { s.frame = .Some(Frame { w: s.wins[w].size.w.to_f64(), h: s.wins[w].size.h.to_f64() }) } else if Dress.frame(r.window_handle(s.front), mut f) == 1 { s.frame = .Some(Frame { w: f[0], h: f[1], x: f[2], y: f[3] }) }
 }
 
 /// The place of the first window, before anybody knows what is in it.
@@ -100,15 +105,14 @@ priv fn put_beside(f: Frame, beside: bool) -> Frame needs { Dress } {
 /// Before their windows are made. `open`: there are windows already.
 fn State.place_new(mut s: State, first: Frame, open: bool) needs { Dress } {
     let (last, beside) = (if open { s.frame ?? first } else { first }, open)
-    for i in 0..s.docs.len() {
-        if s.docs[i].placed { continue }
-        s.docs[i].placed = true
-        s.docs[i].born = if s.docs[i].id == FIRST { first } else if beside { put_beside(last, true) } else if s.frame is .Some(f) { put_beside(f, false) } else { first }
-        last = s.docs[i].born
+    for i in 0..s.wins.len() {
+        if s.wins[i].placed { continue }
+        s.wins[i].placed = true
+        s.wins[i].born = if s.wins[i].id == FIRST { first } else if beside { put_beside(last, true) } else if s.frame is .Some(f) { put_beside(f, false) } else { first }
+        last = s.wins[i].born
         beside = true
-        s.docs[i].size = ui.Size { w: last.w.to_f32(), h: last.h.to_f32() }
-        let look = s.look_at(i)
-        fit(mut s.docs[i], look)
+        s.wins[i].size = ui.Size { w: last.w.to_f32(), h: last.h.to_f32() }
+        s.seat(i)
     }
 }
 

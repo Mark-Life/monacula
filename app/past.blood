@@ -1,0 +1,177 @@
+/// The windows and tabs of the last time, also after a crash. The list is in the memory of the app, the unsaved texts are in their drafts.
+namespace monacula.app
+
+/// A window of before. `shown`: the place of the tab that was seen.
+@derive(std.Json, Eq)
+pub struct Row { pub tabs: Vec<Kept> = [], pub shown: u64 = 0 }
+
+/// `draft`: the key of its unsaved text, if it had some.
+@derive(std.Json, Eq)
+pub struct Kept { pub path: str = "", pub draft: str = "" }
+
+pub struct Past {
+    /// From the disk, the window in front first. None: it was not read yet.
+    rows: Option<Vec<Row>> = .None
+    /// The drafts of before are all here, so the list may be written anew.
+    whole: bool = false
+    /// The app was started without a file: all tabs come back, not only the unsaved ones.
+    all: bool = false
+    /// The user has done something: what comes back now does not come to the front.
+    used: bool = false
+    /// Files that the app itself has asked for.
+    asked: Vec<str> = []
+    /// Those that could not be read, and whether there was no such file. Like `asked` they stay in the list, until the user forgets them.
+    away: Vec<(str, bool)> = []
+    /// When the list was compared last.
+    told: u64 = 0
+}
+
+/// A window and a place in it. None: it was not open before.
+fn State.place_before(s: State, d: Doc) -> Option<(u64, u64)> {
+    let key = if d.guard.is_empty() { "" } else { d.guard[0].key.clone() }
+    let rows = s.past.rows ?? []
+    // Two texts can have one path, when a save meets an open. So the draft counts first.
+    for by_draft in [true, false] {
+        for w in 0..rows.len() { for n in 0..rows[w].tabs.len() { let t = rows[w].tabs[n]; if if by_draft { !key.is_empty() && t.draft == key } else { !d.path.is_empty() && t.path == d.path } { return .Some((w, n)) } } }
+    }
+    .None
+}
+
+/// The app was started without a file. The tab that was seen comes before the first picture, the others after it. A list that the disk gives later is for `come_late`.
+fn State.come_back(mut s: State, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, Rights } {
+    if s.past.all { return }
+    s.past.all = true
+    let first = s.ask_past()
+    if first.is_empty() { return }
+    let rest = std.mem.take(mut s.asks)
+    let _ = s.open_all(mut x, [first], PROMPT, false)
+    rest.drain_with() { move q => s.asks.push(move q) }
+}
+
+/// Asks for all files of the last time. Gives the one that was seen, for which nobody has asked yet.
+priv fn State.ask_past(mut s: State) -> str {
+    let (rows, first) = ((s.past.rows ?? []).clone(), "")
+    for w in 0..rows.len() {
+        let paths = rows[w].tabs.map({ t => t.path.clone() })
+        if rows[w].shown < paths.len() { paths.swap(0, rows[w].shown) }
+        for n in 0..paths.len() {
+            if paths[n].is_empty() { continue }
+            s.past.asked.push(paths[n].clone())
+            if w == 0 && n == 0 { first = paths[n].clone() } else { s.asks.push(.Open { path: paths[n].clone() }) }
+        }
+    }
+    first
+}
+
+/// The list came after the first window.
+fn State.come_late(mut s: State) {
+    if !s.past.all { return }
+    for i in 0..s.docs.len() { if s.docs[i].old is .None { let old = s.place_before(s.docs[i]); s.docs[i].old = old } }
+    let first = s.ask_past()
+    if !first.is_empty() { s.asks.push(.Open { path: first }) }
+}
+
+/// All files of before have answered. One that is missing where others of its folder are was deleted: no news. The others may be on a disk that is not here.
+fn State.tell_away(mut s: State) {
+    let here: Vec<str> = []
+    for d in s.docs { if !d.changed && !d.loading && parent(d.path) is .Some(p) { here.push(p) } }
+    s.past.away.retain({ a => !(a.1 && parent(a.0) is .Some(p) && here.contains(p)) })
+    let names: Vec<str> = []
+    for r in s.past.rows ?? [] { for t in r.tabs { if s.is_out(t.path) { names.push(name_in(t.path)) } } }
+    if !names.is_empty() { s.tell_user(not_back(names)) }
+}
+
+/// Did the app ask for this file by itself? Then nobody waits for it, and a file that is gone is no news.
+fn State.came_back(mut s: State, asked: str) -> bool { for i in 0..s.past.asked.len() { if s.past.asked[i] == asked { let _ = try s.past.asked.remove(i); return true } }; false }
+
+/// A text of before gets its old place among those that are here. It takes nothing away from the user.
+fn State.put_back(mut s: State, move d: Doc) {
+    s.make_ready(mut d)
+    let old = d.old
+    let seen = if old is .Some((w, n)) { s.past.all && (s.past.rows ?? [])[w].shown == n } else { false }
+    let id = match s.empty_front(d) {
+        .Some(i) => { s.sit_down(i, move d) }
+        .None => {
+            let id = s.number()
+            d.id = id
+            d.pane.focused = false
+            s.docs.push(move d)
+            id
+        }
+    }
+    let w = s.home_of(id) ?? s.window_for(old) ?? { s.wins.push(Win.of(id, id)); s.todo.push(.Front(s.front)); s.wins.len() - 1 }
+    take_id(mut s.wins[w].tabs, id)
+    let _ = try s.wins[w].tabs.insert(s.sorted(w, old), id)
+    if !s.wins[w].used.contains(id) { s.wins[w].used.push(id) }
+    if seen && !s.past.used { s.show(id) } else { s.seat(w) }
+    let _ = s.color(PATIENCE)
+}
+
+priv fn take_id(mut all: Vec<u64>, x: u64) { all.retain({ y => y != x }) }
+
+/// That of a neighbor of before. Behind a file that the user has asked for, all stand in its window.
+priv fn State.window_for(s: State, old: Option<(u64, u64)>) -> Option<u64> {
+    if old is .Some((k, _)) { for d in s.docs { if d.old is .Some((j, _)) && j == k && s.home_of(d.id) is .Some(w) { return .Some(w) } } }
+    if s.settings.open == "tab" && (old is .None || !s.past.all) { s.win(s.front) } else { .None }
+}
+
+/// Behind the last one that stood before it, else before the first one that stood behind it, else at the end.
+priv fn State.sorted(s: State, w: u64, old: Option<(u64, u64)>) -> u64 {
+    let tabs = s.wins[w].tabs
+    let .Some((k, n)) = old else { return tabs.len() }
+    let (after, before): (Option<u64>, Option<u64>) = (.None, .None)
+    for t in 0..tabs.len() {
+        if s.place(tabs[t]) is .Some(i) && s.docs[i].old is .Some((j, m)) && j == k { if m < n { after = .Some(t + 1) } else if before is .None { before = .Some(t) } }
+    }
+    after ?? before ?? tabs.len()
+}
+
+/// What is open now, and what is not back yet. An empty text that nobody has touched does not count.
+fn State.rows(s: State) -> Vec<Row> {
+    let (out, olds): (Vec<Row>, Vec<Vec<(u64, u64)>>) = ([], [])
+    for front in [true, false] {
+        for w in s.wins {
+            if (w.id == s.front) != front { continue }
+            let (row, old): (Row, Vec<(u64, u64)>) = (Row {}, [])
+            for t in w.tabs {
+                let .Some(i) = s.place(t) else { continue }
+                let d = s.docs[i]
+                let draft = if d.changed && !d.guard.is_empty() { d.guard[0].key.clone() } else { "" }
+                if d.path.is_empty() && draft.is_empty() { continue }
+                if t == w.shown { row.shown = row.tabs.len() }
+                row.tabs.push(Kept { path: d.path.clone(), draft })
+                old.push(d.old ?? NEW)
+            }
+            if !row.tabs.is_empty() { out.push(move row); olds.push(move old) }
+        }
+    }
+    let was = s.past.rows ?? []
+    for w in 0..was.len() { for n in 0..was[w].tabs.len() { if s.is_out(was[w].tabs[n].path) { add(mut out, mut olds, was[w].tabs[n], (w, n), was[w].shown == n && !s.past.used) } } }
+    out
+}
+
+/// The place of a tab that was not there before.
+priv const NEW: (u64, u64) = (std.u64.MAX, 0)
+
+priv fn State.is_out(s: State, path: str) -> bool { !path.is_empty() && (s.past.asked.contains(path) || s.past.away.any({ a => a.0 == path })) && !s.docs.any({ d => d.path == path }) }
+
+/// Between its neighbors of before, or as a window of its own.
+priv fn add(mut out: Vec<Row>, mut olds: Vec<Vec<(u64, u64)>>, t: Kept, at: (u64, u64), seen: bool) {
+    let r = out.len()
+    for k in 0..olds.len() { if r == out.len() && olds[k].any({ o => o.0 == at.0 }) { r = k } }
+    if r == out.len() { out.push(Row {}); olds.push([]) }
+    let (after, before): (Option<u64>, Option<u64>) = (.None, .None)
+    for k in 0..olds[r].len() { if olds[r][k].0 == at.0 { if olds[r][k].1 < at.1 { after = .Some(k + 1) } else if before is .None { before = .Some(k) } } }
+    let to = after ?? before ?? 0
+    if seen { out[r].shown = to } else if to <= out[r].shown && !olds[r].is_empty() { out[r].shown += 1 }
+    let _ = try out[r].tabs.insert(to, Kept { path: t.path.clone() })
+    let _ = try olds[r].insert(to, at)
+}
+
+/// At most once a second the list goes to the disk, if it has changed. Not before the old one was read.
+fn State.note_rows(mut s: State, now: u64) {
+    if !s.past.whole || s.waiting || (s.past.rows is .None && !s.recent.is_empty()) || now < s.past.told + 1_000_000_000 { return }
+    s.past.told = now
+    let rows = s.rows()
+    if rows != s.memory.windows { s.note(.Open(rows)) }
+}

@@ -413,6 +413,27 @@ The app waits for the system itself now, where `ui.app.Runner` looks for events 
 
 **The 13 ms did not come again.** On 1 Jan 2027, the same M4, on power, bundles in turns, blocks of 5 starts through `open`, median and range of the blocks: 234 ms (218 to 245, 5 blocks) for main before that branch, 230 (219 to 238, 5 blocks) now. Now without the icon 224 (224 to 229, 3 blocks), without the kind "any file" 227 (216 to 232, 3 blocks). So neither costs anything that can be seen beside the noise, and both stay. CPU at rest is the same: 20 ms in 15 s with one window, 20 to 30 with two.
 
+**A second file as a tab.** The same M4, 1 Jan 2027, on power, main and the branch with tabs in turns, 5 blocks of 8 starts each, median of the block medians and their range in ms. "On the glass" is the time that macOS gives for the picture itself; the rows above it end when the window server has the window:
+
+| | Main, a window | Now, a window | Now, a tab |
+|---|---:|---:|---:|
+| macOS asks the app, until the window server has the window | 44 (41 to 45) | 42 (33 to 46) | - |
+| The same, until the app begins to paint its picture | not measured | 12 (12 to 12) | 5 (5 to 6) |
+| The same, until it is on the glass | not measured | 44 (40 to 45) | 36 (32 to 40) |
+| From the call of `open` to the glass | not measured | 106 (104 to 110) | 100 (93 to 103) |
+
+The app itself needs 5 ms for a tab. The rest is the screen, as with each typed letter (34 ms): a picture is taken at one refresh and seen at the next. The 54 ms of the day before did not come again. The start is as before: the program itself 166 ms (157 to 171) for main and 163 (157 to 169) now, through `open` 230 (226 to 231) and 234 (227 to 237).
+
+**100 tabs,** each a file of 1,536 lines, in the window in front on the same Mac, one run for each row unless it says more:
+
+| | 1 or 2 tabs | 10 tabs | 10 windows | 100 tabs |
+|---|---:|---:|---:|---:|
+| Memory, as macOS counts it | 51 to 63 MB | 54 MB | 320 MB | 73, 74 MB |
+| CPU in 15 s at rest | 10, 20 ms | 20 ms | 50 ms | 50, 60 ms |
+| From the key for the next tab to the glass, 60 times, median / slowest | 35 / 49 ms | - | - | 36 / 43 ms |
+
+Main with one file: 63 and 64 MB, and 10 and 20 ms of CPU at rest.
+
 **Quick open** on the EPYC 9645, all files already in memory: the recent files stand there after 0.3 ms, 31,852 files are read in 53 and 55 ms, and each letter is answered in 0.15 to 1.8 ms, on its own thread.
 
 How to run it: [app/README](../app/README.md#how-long-the-start-takes).

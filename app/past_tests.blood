@@ -1,0 +1,144 @@
+/// What comes back when the disk is slow, or a file is not there. Nothing may go without a word.
+namespace monacula.app
+
+priv fn shown(s: State) -> str { std.text.join(s.wins.map({ w => std.text.join(w.tabs.map({ t => let name = s.docs[s.place(t) ?? 0].marked(); if t == w.shown { "[$name]" } else { name } }), " ") }), " | ") }
+
+priv fn listed_in(rows: Vec<Row>) -> str { std.text.join(rows.map({ r => "${r.shown}: ${std.text.join(r.tabs.map({ t => name_in(t.path) }), " ")}" }), " | ") }
+
+priv fn row_of(dir: str, names: [str], seen: u64) -> Row { Row { tabs: names.to_vec().map({ n => Kept { path: join(dir, n) } }), shown: seen } }
+
+test "the answer about a window is only for the texts that the question has named" {
+    let s = with_tabs([("/a.ts", "a"), ("/b.ts", "b")], "tab")
+    kind(mut s, s.front, "x")
+    does(mut s, .Act(s.front, .CloseWindow))
+    assert s.docs[1].box[0].title == "Save \"b.ts\" before the window closes?"
+    // Another file comes in front of it, and gets words.
+    let _ = s.put(Doc { id: 0, path: "/c.ts", code: monacula.code.Code.of(monacula.colors.PLAIN, b"c".to_vec()) })
+    kind(mut s, s.front, "y")
+    for answer in [Does.DiscardAll, .SaveAll] {
+        does(mut s, .Act(s.front, .Tab(2)))
+        s.docs[1].box = [ask_close_all(["b.ts"], [s.docs[1].id])]
+        does(mut s, .Pick(s.front, answer))
+        assert s.docs.len() == 3 && !s.wins[0].closing && s.todo.is_empty()
+        assert s.docs[1].box[0].title == "Save \"b.ts\" and \"c.ts\" before the window closes?"
+    }
+    does(mut s, .Pick(s.front, .DiscardAll))
+    assert s.docs.is_empty()
+}
+
+test "a slow file whose draft is here first: one tab, and it takes letters" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, dir) = (t.join("drafts")?, std.sys.Fs.resolve(t.path())?)
+        let (slow, other) = (join(dir, "slow.txt"), join(dir, "other.txt"))
+        for p in [slow.clone(), other.clone()] { put_file(p, "old") }
+        let (s, x) = start_as([slow.clone(), other.clone()], drafts, "", "tab")
+        does(mut s, .Act(s.front, .Tab(1)))
+        kind(mut s, s.front, "my ")
+        assert quit(mut s, move x)
+
+        let (s2, x2) = (State.new(monacula.colors.Theme.dark()), Store.new())
+        s2.past.rows = .Some([row_of(dir, ["slow.txt", "other.txt"], 0)])
+        s2.past.all = true
+        s2.past.asked = [slow.clone(), other.clone()]
+        s2.expect(slow)
+        s2.asks.push(.Open { path: other.clone() })
+        x2.start(drafts)
+        assert until(mut s2, mut x2, { s => s.docs.len() == 2 && s.docs.any({ d => d.changed }) }) && listed_in(s2.rows()) == "0: slow.txt other.txt"
+        s2.asks.push(.Open { path: slow.clone() })
+        assert until(mut s2, mut x2, { s => s.past.asked.is_empty() })
+        assert shown(s2) == "[• slow.txt] other.txt" && wrong_windows(s2).is_empty() && !s2.docs.any({ d => d.loading })
+        kind(mut s2, s2.front, "own ")
+        assert text_of(s2.docs[s2.at_front() ?? 0]) == "own my old"
+        assert quit(mut s2, move x2)
+    }
+}
+
+test "files that do not come back stay in the list, at their places, until the user forgets them" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, dir) = (t.join("drafts")?, t.join("recent.json")?, std.sys.Fs.resolve(t.path())?)
+        let far = join(dir, "far")
+        for n in ["a", "b"] { put_file(join(dir, n), n) }
+        // `gone` was deleted: its neighbors are there. The folder `far` is not.
+        let was = [row_of(dir, ["a", "far/1", "gone", "b"], 1), row_of(far, ["2", "3"], 1)]
+        put_file(recent, std.json.encode(Memory { windows: was.to_vec() }))
+        let (s, x) = start_as([], drafts, recent, "tab")
+        assert until(mut s, mut x, { s => s.past.asked.is_empty() && s.docs.len() == 2 && s.notices.len() == 1 })
+        assert s.notices[0].title == "Not open: \"1\", \"2\" and \"3\". These files cannot be read now." && shown(s) == "a [b]"
+        assert listed_in(s.rows()) == "1: a 1 b | 1: 2 3"
+        assert quit(mut s, move x)
+        assert listed_in(Memory.read(file_of(recent)).windows) == "1: a 1 b | 1: 2 3"
+
+        // The folder is there again.
+        let _ = try std.sys.Fs.make_dir_all(far)
+        for n in ["1", "2", "3"] { put_file(join(far, n), n) }
+        let (s2, x2) = start_as([], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.docs.len() == 5 }) && shown(s2) == "a [1] b | 2 [3]" && s2.notices.is_empty()
+        assert quit(mut s2, move x2)
+
+        // And away for good.
+        for n in ["1", "2", "3"] { lose_file(join(far, n)) }
+        let (s3, x3) = start_as([], drafts, recent, "tab")
+        assert until(mut s3, mut x3, { s => s.at_front() is .Some(i) && !s.docs[i].notice.is_empty() })
+        // One that the user opens and closes again is not wanted any more.
+        put_file(join(far, "2"), "2")
+        s3.ask_open(join(far, "2"))
+        assert until(mut s3, mut x3, { s => s.docs.len() == 3 })
+        does(mut s3, .Act(s3.front, .Close))
+        assert listed_in(s3.rows()) == "1: a 1 b | 0: 3"
+        does(mut s3, .Act(s3.front, .Tab(2)))
+        s3.does(s3.at_front() ?? 0, .Forget, "", "")
+        assert listed_in(s3.rows()) == "1: a b"
+        assert quit(mut s3, move x3)
+    }
+}
+
+test "a list that the disk gives after the first window still brings the tabs back, and is not written over before" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        for n in ["a", "b"] { put_file(join(dir, n), n) }
+        let (drafts, recent) = (t.join("drafts")?, t.join("recent.json")?)
+        let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+        s.recent = recent.clone()
+        s.come_back(mut x)
+        let _ = s.put(Doc.blank())
+        x.start(drafts)
+        assert until(mut s, mut x, { s => s.past.whole })
+        s.note_rows(std.u64.MAX)
+        assert s.notes.is_empty() && file_of(recent) == "no such file"
+        s.noted(.Some(Memory { windows: [row_of(dir, ["a", "b"], 1)] }))
+        // It waits for no answer, so each rest of the list counts.
+        assert listed_in(s.rows()) == "1: a b"
+        assert until(mut s, mut x, { s => s.docs.len() == 2 && s.past.asked.is_empty() }) && shown(s) == "a [b]"
+        assert quit(mut s, move x)
+    }
+}
+
+test "two texts with one path come back each into its own window" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, dir) = (t.join("drafts")?, t.join("recent.json")?, std.sys.Fs.resolve(t.path())?)
+        for n in ["a", "b"] { put_file(join(dir, n), n) }
+        let (s, x) = start_as([join(dir, "a"), join(dir, "b")], drafts, recent, "tab")
+        // As after a save under this name while the file was on its way.
+        let _ = s.put(Doc { id: 0, path: join(dir, "a"), code: monacula.code.Code.of(monacula.colors.PLAIN, b"a".to_vec()) })
+        kind(mut s, s.front, "second ")
+        does(mut s, .Act(s.front, .Tab(1)))
+        kind(mut s, s.front, "first ")
+        does(mut s, .Act(s.front, .MoveOut))
+        assert until(mut s, mut x, { s => s.docs.all({ d => d.guard.len() > 0 }) })
+        assert quit(mut s, move x)
+
+        let (s2, x2) = start_as([], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.past.whole && s.past.asked.is_empty() && s.docs.len() == 3 })
+        let texts = s2.wins.map({ w => std.text.join(w.tabs.map({ t => text_of(s2.docs[s2.place(t) ?? 0]) }), ", ") })
+        assert texts.contains("first a") && texts.contains("b, second a")
+        assert quit(mut s2, move x2)
+    }
+}

@@ -3,19 +3,24 @@ namespace monacula.app
 
 /// The menus of macOS from left to right. `Recent` is in File, `Theme` in View.
 @derive(Copy, Eq, Show)
-pub enum Menu { App, File, Recent, Edit, Find, View, Theme, Help }
+pub enum Menu { App, File, Recent, Edit, Find, View, Theme, Window, Help }
 
 /// `gap`: a line stands above it.
 pub struct Command { pub menu: Menu, pub label: str, pub act: Do, pub gap: bool = false }
 
-pub const COMMANDS: [Command; 55] = [
+/// Those that the menus do not have stand at the end, for a menu counts to 64.
+pub const COMMANDS: [Command; 65] = [
     Command { menu: .App, label: "Settings…", act: .Settings }
     Command { menu: .App, label: "Install the Terminal Command", act: .Install }
     Command { menu: .File, label: "New", act: .New }
+    Command { menu: .File, label: "New Tab", act: .NewTab }
+    Command { menu: .File, label: "New Window", act: .NewWindow }
     Command { menu: .File, label: "Open…", act: .Open }
     Command { menu: .File, label: "Open Quickly…", act: .Quick }
+    Command { menu: .File, label: "Open the Closed Tab", act: .Reopen }
     Command { menu: .Recent, label: "Clear Recent Files", act: .Forget }
     Command { menu: .File, label: "Close", act: .Close, gap: true }
+    Command { menu: .File, label: "Close Window", act: .CloseWindow }
     Command { menu: .File, label: "Save", act: .Save }
     Command { menu: .File, label: "Save As…", act: .SaveAs }
     Command { menu: .Edit, label: "Undo", act: .Text(.Undo) }
@@ -58,6 +63,12 @@ pub const COMMANDS: [Command; 55] = [
     Command { menu: .Theme, label: "Dark", act: .Look(.Dark) }
     Command { menu: .Theme, label: "Choose a Theme…", act: .Theme, gap: true }
     Command { menu: .Theme, label: "Style of Blood Code…", act: .Blood }
+    Command { menu: .Window, label: "Next Tab", act: .NextTab }
+    Command { menu: .Window, label: "Previous Tab", act: .LastTab }
+    Command { menu: .Window, label: "Move Tab Right", act: .TabRight, gap: true }
+    Command { menu: .Window, label: "Move Tab Left", act: .TabLeft }
+    Command { menu: .Window, label: "Move Tab to a New Window", act: .MoveOut }
+    Command { menu: .Window, label: "Tabs…", act: .Tabs, gap: true }
     Command { menu: .Help, label: "All Commands…", act: .Commands }
     Command { menu: .Help, label: "Monacula on GitHub", act: .Site }
     Command { menu: .Help, label: "Add to “Open With”", act: .OpenWith }
@@ -91,11 +102,12 @@ pub fn key_name(k: (ui.KeyIn, ui.Mods), p: monacula.view.Platform) -> str {
 /// Can it do anything now, also when no text is in front? None: it needs one.
 fn State.can_alone(s: State, a: Do) -> Option<bool> {
     match a {
-        .New | .Open | .Quit | .Settings | .Bigger | .Smaller | .Usual => .Some(true)
+        .New | .NewTab | .NewWindow | .Open | .Quit | .Settings | .Bigger | .Smaller | .Usual => .Some(true)
         .Look(_) => .Some(!s.fixed)
         .Install | .Site => .Some(std.os.target_os() == 1)
         .OpenWith | .NotOpenWith | .About => .Some(std.os.target_os() != 1)
         .Forget => .Some(!s.memory.files.is_empty())
+        .Reopen => .Some(!s.shut.is_empty())
         _ => .None
     }
 }
@@ -103,9 +115,10 @@ fn State.can_alone(s: State, a: Do) -> Option<bool> {
 /// Can it do anything now? The menu shows the others in grey.
 pub fn State.can(s: State, a: Do) -> bool {
     if s.can_alone(a) is .Some(yes) { return yes }
-    let .Some(i) = s.place(s.front) else { return false }
+    let .Some(i) = s.at_front() else { return false }
     let d = s.docs[i]
-    if a == .Close { return true }
+    if a is .Close | .CloseWindow { return true }
+    if a is .NextTab | .LastTab | .Used | .UsedBack | .MoveOut | .TabLeft | .TabRight && d.box.is_empty() { return d.tabbed }
     if d.loading { return false }
     // Behind a box only its own words can be changed.
     if !d.box.is_empty() { return !d.box[0].label.is_empty() && a is .Text(.Undo | .Redo | .Cut | .Copy | .Paste | .SelectAll) }
@@ -132,10 +145,10 @@ pub fn State.can(s: State, a: Do) -> bool {
 pub fn State.is_on(s: State, a: Do) -> bool {
     match a {
         .Look(l) => s.settings.theme == l.name()
-        .Wrap => s.place(s.front) is .Some(i) && s.docs[i].wraps
-        .SameCase => s.place(s.front) is .Some(i) && s.docs[i].search.find.query().same_case
-        .WholeWords => s.place(s.front) is .Some(i) && s.docs[i].search.find.query().whole_words
-        .Regex => s.place(s.front) is .Some(i) && s.docs[i].search.find.query().regex
+        .Wrap => s.at_front() is .Some(i) && s.docs[i].wraps
+        .SameCase => s.at_front() is .Some(i) && s.docs[i].search.find.query().same_case
+        .WholeWords => s.at_front() is .Some(i) && s.docs[i].search.find.query().whole_words
+        .Regex => s.at_front() is .Some(i) && s.docs[i].search.find.query().regex
         _ => false
     }
 }
