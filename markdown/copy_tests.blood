@@ -1,0 +1,87 @@
+/// A copy shows the letters that were selected, and no sign that was hidden.
+/// More of it: `blood test monacula.markdown.copy_tests --seeds 1000:2000`
+namespace monacula.markdown.copy_tests
+
+const LINES: [str; 31] = [
+    "Some **bold** then more", "Some [link](https://a.b/c) then more", "Some `code` then more", "**all of it**", "a *b* c ~~d~~ **e** f", "***both* then bold** and", "**bold *and italic* again** end", "[a **bold** link](https://a.b \"a title\") here", "**bold [link words](b.md) bold**",
+    "![an image](a.png) and [![inner](i.png) of a link](c)", "", "", "", "## A *new* head ##", "# Head **bold**", "- an item with **bold words**", "- [x] done `now`", "1. first **one**", "\n10. ten", "> a quote **with words**", "> and more", "more <https://c.d/e> and <a@b.c> end",
+    "star \\*no style\\* there", "ends here\\\n", "two blanks  ", "中文**字符**和更多的文字。", "a<br>b **c**", "wo**rd**s in one", "| a **b** | c \\| d |\n|---|--:|\n| one `two` | 3 |\n| four | [five](x) |\n", "https://x.y/z and ``a ` b`` end", "---",
+]
+
+/// Blanks and the lines of a table do not count.
+fn letters(s: str) -> str { let out: Vec<u8> = []; for c in std.bytes.of_str(s) { if !(c is ' ' | '\n' | '|' | '-' | ':') { out.push(c) } }; std.text.from_utf8_lossy(out) }
+
+fn flow(s: str, mut p: monacula.markdown.Press, width: f32) -> (monacula.markdown.Flow, monacula.text.Text) needs { monacula.markdown.Letters } {
+    let (f, t) = (monacula.markdown.Flow.new(), monacula.text.Text.of(std.bytes.of_str(s)))
+    f.measure(mut p, t, width)
+    f.grow(mut p, t, true)
+    let high = f.high()
+    f.show(mut p, t, 0.0, high)
+    (move f, move t)
+}
+
+/// What is seen of the bytes `from..to`.
+fn seen(f: monacula.markdown.Flow, from: u64, to: u64) -> str {
+    let out = ""
+    for z in f.leaves { for b in z.1.bits {
+        let at = f.blocks[z.0].from
+        let (a, e) = (std.num.max(at + b.from, from), std.num.min(at + b.to, to))
+        if a < e { out.push(z.1.letters(a - at, e - at)) }
+    } }
+    letters(out)
+}
+
+/// A place between two letters: its left and its right side are two places in the text when signs stand there.
+fn any(f: monacula.markdown.Flow, mut r: std.rand.Rng) -> u64 {
+    let z = f.leaves[r.below(f.leaves.len())]
+    let at = f.blocks[z.0].from
+    if z.1.bits.is_empty() { return at }
+    let b = z.1.bits[r.below(z.1.bits.len())]
+    match r.below(5) {
+        0 | 1 => at + b.from
+        2 | 3 => at + b.to
+        _ => { let k = b.from + r.below(b.to - b.from); while (z.1.src[k] & 0xC0u8) == 0x80u8 { k -= 1 }; at + k }
+    }
+}
+
+test "a copy shows what was selected" (seed: u64) {
+    provide { monacula.markdown.Letters.Fake } {
+        let (r, s, p) = (std.rand.seeded(seed), "", monacula.markdown.Press.of(monacula.markdown.Type {}, 0))
+        for _ in 0..1 + r.below(7) { s.push(LINES[r.below(31)]); s.push("\n") }
+        let (f, t) = flow(s, mut p, 120.0 + 60.0 * r.below(9).to_f32())
+        if f.blocks.is_empty() { return }
+        for _ in 0..20u64 {
+            let (a, b) = (any(f, mut r), any(f, mut r))
+            let (from, to) = (std.num.min(a, b), std.num.max(a, b))
+            let want = seen(f, from, to)
+            let copy = f.source(mut p, t, monacula.text.Range { from, to }, false)
+            let high = f.high()
+            f.show(mut p, t, 0.0, high)
+            // Letters of one style alone are only these letters.
+            if letters(copy) == want { continue }
+            let (g, _) = flow(copy, mut p, 600.0)
+            let got = seen(g, 0, std.u64.MAX)
+            if got != want { assert "$copy<<<\n$got" == want }
+        }
+    }
+}
+
+fn copied(s: str, from: str, to: str) -> str {
+    provide { monacula.markdown.Letters.Fake } {
+        let p = monacula.markdown.Press.of(monacula.markdown.Type {}, 0)
+        let (f, t) = flow(s, mut p, 600.0)
+        let (a, b) = (if from.is_empty() { 0 } else { std.bytes.find(std.bytes.of_str(s), 0, s.len(), std.bytes.of_str(from)) + from.len() }, std.bytes.find(std.bytes.of_str(s), 0, s.len(), std.bytes.of_str(to)))
+        f.source(mut p, t, monacula.text.Range { from: a, to: b }, false)
+    }
+}
+
+test "no sign is left alone at the ends of a copy" {
+    for x in [("Some **bold** then more", "bold", "!"), ("Some [link](https://a.b/c) then more", "link", "!"), ("Some `code` then more", "code", "!")] { assert copied("${x.0}!", x.1, x.2) == " then more" }
+    assert copied("Some **bold**\n\nNext one!", "bold", "!") == "Next one"
+    assert copied("Some words **bold**", "", "bold") == "Some words "
+    assert copied("Some words [link](b)", "", "link") == "Some words "
+    assert copied("One **two words** three!", "two", "!") == " **words** three"
+    assert copied("> One two\n> three!", "One", "!") == " two\nthree"
+    assert copied("## Two words ##\n\nNext", "Two", "Next") == " words"
+    assert copied("see <a@b.c> there!", "a@", "!") == "b.c there"
+}

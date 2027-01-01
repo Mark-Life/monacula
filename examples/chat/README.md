@@ -64,6 +64,6 @@ chat.set_high(key, points)                            // its height, as soon as 
 chat.draw_with(mut v, "chat", { move e => .At(move e) }, { mut v, key => my_row(mut v, key) })
 ```
 
-To draw the text too, provide `monacula.chat.Prose.Own` in place of `Prose.Page`, without `Letters.Live`. `draw_with` asks for its rows then, and your program is 129 KB smaller. Text of your own is not part of the selection on screen, but it is in the copy.
+To draw the text too, provide `monacula.chat.Prose.Own` in place of `Prose.Page`, without `Letters.Live`. `draw_with` asks for its rows then, and your program is 147 KB smaller. Text of your own is not part of the selection on screen, but it is in the copy.
 
 For one block in a list of your own there is `monacula.view.block`, with `Pane.height_for` and `Pane.show_part`.

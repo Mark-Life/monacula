@@ -1,4 +1,5 @@
 /// A table in a flow. Its columns are as wide as its head and its first row ask for, and stay so: what comes later wraps in its cell.
+/// Numbers grow: their columns have room for `USUAL`, and a word that is a little too long goes into the free room beside it.
 namespace monacula.markdown
 
 @derive(Copy)
@@ -12,6 +13,9 @@ priv const BETWEEN: f32 = 24.0
 priv const PAD: f32 = 7.0
 /// A column is at least so wide, if there is room.
 priv const NARROW: f32 = 40.0
+priv const USUAL: [u8] = b"100,000"
+/// What stays free of `BETWEEN` beside a word that is too long.
+priv const BESIDE: f32 = 6.0
 /// So much of its width a column of numbers gets on top. The rest of the room is for the words of the others.
 priv const SPARE: f32 = 0.6
 
@@ -48,8 +52,9 @@ priv fn Press.cut_cell(mut p: Press, cell: [u8], bold: bool) needs { Letters } {
     let c = std.mem.take(mut p.cutter)
     c.lines = [(0, 0)]
     p.reader.read(cell, { _ => false }, mut c.spans)
-    // `\|` is a bar, also in code.
-    for i in 1..cell.len { if cell[i] == '|' && cell[i - 1] == '\\' { p.reader.pieces.push(Piece { from: i - 1, to: i + 1, text_from: i, text_to: i + 1, hides: true }) } }
+    // `\|` is a bar, also in code, which the reader leaves as it is.
+    let n = p.reader.pieces.len()
+    for i in 1..cell.len { if cell[i] == '|' && cell[i - 1] == '\\' && !p.reader.starts(i - 1, n) { p.reader.pieces.push(Piece { from: i - 1, to: i + 1, text_from: i, text_to: i + 1, hides: true }) } }
     c.hide(p.reader.pieces)
     c.cut(cell, cell.len, 0, bold, mut p.w)
     p.cutter = move c
@@ -58,8 +63,22 @@ priv fn Press.cut_cell(mut p: Press, cell: [u8], bold: bool) needs { Letters } {
 /// How wide a cell is in one row, and its longest word.
 priv fn Press.wish(mut p: Press, cell: [u8], bold: bool) -> (f32, f32) needs { Letters } {
     p.cut_cell(cell, bold)
+    p.cutter.wish()
+}
+
+/// `12 ms`, `$5`, `~3%`. In the first column such a cell is mostly the number of the row.
+priv fn is_count(b: [u8]) -> bool {
+    let some = false
+    for c in b { if std.text.is_ascii_digit(c) { some = true }; if std.text.is_ascii_alpha(c) { return some && std.text.is_ascii_digit(b[0]) } }
+    some
+}
+
+/// There is no other column on the side where a long word could go.
+priv fn at_edge(k: u64, n: u64, right: bool) -> bool { if right { k == 0 } else { k + 1 == n } }
+
+priv fn Cutter.wish(c: Cutter) -> (f32, f32) {
     let (all, word, most) = (0.0f32, 0.0f32, 0.0f32)
-    for u in p.cutter.scraps {
+    for u in c.scraps {
         word = if u.starts { u.w } else { word + u.w }
         most = std.num.max(most, word)
         all += u.w + u.gap
@@ -77,15 +96,18 @@ fn Press.grid_of(mut p: Press, block: u64, s: State, head: [u8], below: [u8], wi
     let cut = std.bytes.find_byte(below, 0, below.len, '\n')
     let state = read(s, head, below[0..cut], mut p.cutter.boxes).1
     let next = read(state, below[0..cut], [], mut p.cutter.boxes).1
+    let counts = Vec.filled<bool>(n, false)
     let marks = cells_in(below[0..cut], start_of_row(mut p, state, below[0..cut]).0, n)
     for k in 0..marks.len() { let c = marks[k]; right[k] = c.to > c.from && below[c.to - 1] == ':' && below[c.from] != ':' }
     if cut + 1 < below.len {
         let row = below[cut + 1..below.len]
         if read(next, row, [], mut p.cutter.boxes).0.kind == .Table {
             let first = cells_in(row, start_of_row(mut p, next, row).0, n)
-            for k in 0..first.len() { let c = first[k]; let (a, b) = p.wish(row[c.from..c.to], false); wide[k] = std.num.max(wide[k], a); least[k] = std.num.max(least[k], std.num.min(b, 160.0)) }
+            for k in 0..first.len() { let c = first[k]; let (a, b) = p.wish(row[c.from..c.to], false); wide[k] = std.num.max(wide[k], a); least[k] = std.num.max(least[k], std.num.min(b, 160.0)); counts[k] = k > 0 && is_count(row[c.from..c.to]) }
         }
     }
+    let usual = std.f32.ceil(p.w.width(USUAL, 0)) + 1.0
+    for k in 0..n { if right[k] || counts[k] { let w = usual + if at_edge(k, n, right[k]) { p.t.part(BETWEEN - BESIDE) } else { 0.0 }; wide[k] = std.num.max(wide[k], w); least[k] = std.num.max(least[k], w) } }
     let between = p.t.part(BETWEEN)
     let (all, low) = (0.0f32, 0.0f32)
     for k in 0..n { all += wide[k]; low += least[k] }
@@ -117,7 +139,9 @@ fn Press.lay_row(mut p: Press, move src: Vec<u8>, x: Block, g: Grid, width: f32)
         let (col, cell) = (g.columns[k], out.src.view_of()[c.from..c.to].to_vec())
         p.cut_cell(cell, x.first)
         let cutter = std.mem.take(mut p.cutter)
-        cutter.place(cell, col.x, col.x + col.w, mut p.w)
+        let more = std.num.max(cutter.wish().1 - col.w, 0.0)
+        if more > p.t.part(BETWEEN - BESIDE) || at_edge(k, n, col.right) { more = 0.0 }
+        cutter.place(cell, col.x, col.x + col.w + more, mut p.w)
         cutter.lines = [(0, c.from)]
         for q in p.reader.pieces { out.pieces.push(cutter.at_home(q, 0)) }
         p.cutter = move cutter

@@ -17,6 +17,21 @@ fn Reader.arrive(mut r: Reader, b: [u8], mut out: Vec<Span>) -> u64 {
     r.first_row(b, stop, out)
 }
 
+/// A paragraph without an end: what is clear in its first `WIDE` bytes keeps its look for good, all behind that stands as it is written.
+fn Reader.begin(mut r: Reader, b: [u8], mut out: Vec<Span>) {
+    let most = WIDE
+    while (b[most] & 0xC0u8) == 0x80u8 { most -= 1 }
+    let end = r.arrive(b[0..most], mut out)
+    r.pieces.retain() { x => x.from < end }
+    while out.len() > 0 && (if out.len() > 1 { out[out.len() - 2].to } else { 0 }) >= end { let _ = out.try_pop() }
+    let n = out.len()
+    if n > 0 && out[n - 1].style != 0 { out[n - 1].to = end; n = 0 }
+    if n > 0 { out[n - 1].to = b.len } else { out.push(Span { to: b.len, style: 0 }) }
+}
+
+/// Does one of the first `n` pieces start at this byte?
+fn Reader.starts(r: Reader, at: u64, n: u64) -> bool { let k = std.slice.partition_point(r.pieces.view_of()[0..n]) { x => x.from < at }; k < n && r.pieces[k].from == at }
+
 /// The first code, link, image, tag or address that has begun and may still end.
 priv fn Reader.first_open(mut r: Reader, b: [u8]) -> u64 {
     r.ticks.clear()

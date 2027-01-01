@@ -41,7 +41,8 @@ struct Cutter { text: Vec<u8> = [], lines: Vec<(u64, u64)> = [], spans: Vec<Span
 /// A row of text has about so many letters at most, and a table may be wider.
 fn Press.widest(p: Press, width: f32) -> f32 { if p.t.letters == 0 { width } else { std.num.min(width, std.f32.round(p.t.letters.to_f32() * p.w.usual)) } }
 
-fn Type.indent(t: Type, b: Box) -> f32 { if b.quote { t.part(18.0) } else { t.part(28.0 + 10.0 * std.num.clamp(b.columns, 4, 12).to_f32() - 40.0) } }
+/// An item with a number, so with a sign of three letters or more, has room for two digits and a gap.
+fn Type.indent(t: Type, b: Box) -> f32 { if b.quote { t.part(18.0) } else if b.columns < 3 { t.part(28.0) } else { t.part(36.0 + 10.0 * (std.num.clamp(b.columns, 4, 12) - 4).to_f32()) } }
 
 /// What stands around the text of a block: quotes and items, of its first line.
 fn Press.around(mut p: Press, mut out: Leaf, s: State, width: f32) needs { Letters } {
@@ -65,7 +66,7 @@ fn Press.around(mut p: Press, mut out: Leaf, s: State, width: f32) needs { Lette
 }
 
 /// The lines of a paragraph without what is around them, one after the other, and where each comes from.
-priv fn Press.join(mut p: Press, src: [u8], s: State) {
+fn Press.join(mut p: Press, src: [u8], s: State) {
     let (at, now) = (0u64, s)
     let c = std.mem.take(mut p.cutter)
     c.text.clear()
@@ -137,6 +138,15 @@ fn Cutter.drop_last(mut c: Cutter) {
     c.scraps.truncate(n.saturating_sub(1))
 }
 
+/// So many of the `k` letters that fit go into the row: a number is cut behind a sign in it, if it has one, as `1,20` and `0` would say something else.
+priv fn between(b: [u8], all: [End], k: u64) -> u64 {
+    if k == 0 || k == all.len { return k }
+    let at = all[k - 1].at
+    if !std.text.is_ascii_digit(b[at - 1]) || !(std.text.is_ascii_digit(b[at]) || b[at] is ',' | '.') { return k }
+    for n in 1..k { let to = all[k - n - 1].at; if b[to - 1] is ',' | '.' && std.text.is_ascii_digit(b[to]) { return k - n }; if !(std.text.is_ascii_digit(b[to - 1]) || b[to - 1] is ',' | '.') { break } }
+    k
+}
+
 /// Puts the words into rows between `left` and `right`. A word wider than a row is cut between letters.
 fn Cutter.place(mut c: Cutter, b: [u8], left: f32, right: f32, mut w: Words) needs { Letters } {
     c.set.clear()
@@ -154,7 +164,7 @@ fn Cutter.place(mut c: Cutter, b: [u8], left: f32, right: f32, mut w: Words) nee
         }
         while x + u.w > right {
             let all = w.letters(b[u.from..u.to], u.font)
-            let k = std.slice.partition_point(all) { e => e.x <= right - x }
+            let k = between(b[u.from..u.to], all, std.slice.partition_point(all) { e => e.x <= right - x })
             let (to, wide) = if k > 0 { (all[k - 1].at, all[k - 1].x) } else if c.set.len() == first { (all[0].at, all[0].x) } else { (0u64, 0.0f32) }
             if u.from + to >= u.to { break }
             if to > 0 { c.set.push(Scrap { to: u.from + to, w: wide, x, blank: false, ends: false, ..u }) }
@@ -237,8 +247,7 @@ fn Press.lay(mut p: Press, move src: Vec<u8>, x: Block, over: bool, width: f32) 
     p.join(out.src, x.state)
     let (c, pieces) = (std.mem.take(mut p.cutter), Vec.new<Piece>())
     let text = c.text.clone()
-    let end = if over { p.reader.read(text, { _ => false }, mut c.spans); text.len() } else { p.reader.arrive(text, mut c.spans) }
-    if text.len() > WIDE { c.spans.clear(); p.reader.pieces.clear() }
+    let end = if text.len() > WIDE { p.reader.begin(text, mut c.spans); text.len() } else if over { p.reader.read(text, { _ => false }, mut c.spans); text.len() } else { p.reader.arrive(text, mut c.spans) }
     c.hide(p.reader.pieces)
     c.cut(text, end, out.level, false, mut p.w)
     if !over { c.drop_last() }

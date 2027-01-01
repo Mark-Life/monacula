@@ -67,7 +67,7 @@ pub fn Flow.select(mut f: Flow, mut p: Press, r: monacula.text.Range) needs { Le
         if b.to <= r.from || b.from >= r.to { continue }
         let (from, to) = (r.from.saturating_sub(b.from), r.to - b.from)
         for s in z.1.rows {
-            if s.end <= from || s.at >= to { continue }
+            if s.end <= from || s.at >= to || !f.sees(b.top + s.y.to_f64(), s.high) { continue }
             let (left, _) = if s.at >= from { (if s.from < s.to { z.1.bits[s.from].x } else { s.left }, s) } else { z.1.place(mut p, from) }
             let last = if s.from < s.to { z.1.bits[s.to - 1] } else { Bit { from: 0, to: 0, x: s.left, w: 0.0, font: 0, style: 0 } }
             let right = if s.end <= to { last.x + last.w + if b.from + s.end < r.to { 5.0 } else { 0.0 } } else { z.1.place(mut p, to).0 }
@@ -126,16 +126,20 @@ pub fn Flow.link(f: Flow, x: f32, y: f64) -> Option<str> {
         let down = (y - b.top).to_f32()
         for s in z.1.rows {
             if down < s.y || down >= s.y + s.high { continue }
-            for w in z.1.bits.view_of()[s.from..s.to] { if w.style & (LINK | IMAGE) != 0 && x >= w.x && x < w.x + w.w + (if w.blank { 4.0 } else { 0.0 }) { return z.1.goal(w.from) } }
+            for w in z.1.bits.view_of()[s.from..s.to] { if w.style & (LINK | IMAGE) != 0 && x >= w.x && x < w.x + w.w + (if w.blank { 4.0 } else { 0.0 }) { return z.1.goal(w.from, 0) } }
         }
     }
     .None
 }
 
-/// Where the link at a byte goes. Of an image in a link the link counts.
-fn Leaf.goal(l: Leaf, at: u64) -> Option<str> {
+/// Where the link at a byte goes, looked for from piece `k` on. Of an image in a link the link counts.
+fn Leaf.goal(l: Leaf, at: u64, k: u64) -> Option<str> {
     let best: Option<Piece> = .None
-    for q in l.pieces { if q.style is LINK | IMAGE && at >= q.text_from && at < q.text_to && !(best is .Some(x) && x.style == LINK) { best = .Some(q) } }
+    for q in l.pieces.view_of()[k..] {
+        if !(q.style is LINK | IMAGE) { continue }
+        if q.from > at || (best is .Some(x) && x.style == LINK) { break }
+        if at >= q.text_from && at < q.text_to { best = .Some(q) }
+    }
     let .Some(q) = best else { return .None }
     let all = l.letters(q.text_from, q.text_to)
     if l.src[q.from] == '<' { return .Some(if all.contains(":") { all } else { "mailto:$all" }) }

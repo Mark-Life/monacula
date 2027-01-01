@@ -1,0 +1,62 @@
+/// A hand that does anything at any time: mouse and keys in any order, while answers arrive. Nothing breaks, and what is copied is in the answers.
+/// More of it: `blood test monacula.chat.hand_tests --seeds 1000:2000`
+namespace monacula.chat.hand_tests
+
+const T: str = "```"
+const LINES: [str; 14] = ["Some words that go on for a while, so that they wrap", "**bold** and `code` and [a link](https://a.b/c)", "- an item", "1. first", "", "", "# A head", "| a | b |\n|---|--:|\n| one | 2 |", "---", "${T}ts", "${T}diff", "${T}", "+let a = 1", "中文字符"]
+const KEYS: [ui.KeyIn; 8] = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown]
+
+fn empty(mut e: monacula.colors.Engine) -> monacula.chat.Chat needs { monacula.chat.Prose } {
+    let c = monacula.chat.Chat.new(monacula.colors.Theme.dark())
+    c.look.cell = 8.0
+    c.set_fonts(0)
+    c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 600.0, h: 300.0 })
+    c
+}
+
+test "mouse and keys at any time" (seed: u64) {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (r, e) = (std.rand.seeded(seed), monacula.colors.Engine.new())
+        let c = empty(mut e)
+        for _ in 0..1 + r.below(3) { let _ = c.begin() }
+        for _ in 0..80u64 {
+            let (x, y, a) = (r.below(620).to_f32(), r.below(320).to_f32(), r.below(c.answers()))
+            let mods = ui.Mods { shift: r.below(3) > 0, cmd: r.below(4) == 0, opt: r.below(6) == 0 }
+            match r.below(12) {
+                0 | 1 | 2 => { let s = std.bytes.of_str("${LINES[r.below(14)]}\n"); c.push(mut e, a, s.view_of()[0..if r.below(4) == 0 { s.len() / 2 } else { s.len() }]) }
+                3 => if r.below(6) == 0 { c.finish(mut e, a) }
+                4 | 5 => c.on(mut e, .At(.Down { x, y, clicks: 1u32 + r.below(3).to_u32(), extend: r.below(3) == 0 }))
+                6 | 7 => c.on(mut e, .At(.Drag { x, y }))
+                8 => c.on(mut e, .At(.Up))
+                9 | 10 => c.on(mut e, .At(.Key { key: KEYS[r.below(8)], mods }))
+                _ => if r.below(3) == 0 { c.select_all() } else { c.scroll(r.below(300).to_f64() - 150.0) }
+            }
+            if c.pulls() && r.below(2) == 0 { c.pull(0.02) }
+            let text = c.selected()
+            let rich = c.rich(mut e)
+            assert rich.is_none() == text.is_empty()
+            while !c.settle(mut e) {}
+        }
+    }
+}
+
+test "Shift and two clicks while the first answer is still empty" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let e = monacula.colors.Engine.new()
+        let c = empty(mut e)
+        let _ = c.begin()
+        let b = c.begin()
+        c.push(mut e, b, std.bytes.of_str("Some words of the second answer\n"))
+        c.on(mut e, .At(.Down { x: 30.0, y: 25.0, clicks: 2, extend: true }))
+        assert c.selected() == "Some"
+        for _ in 0..3u64 { c.on(mut e, .At(.Key { key: .Right, mods: ui.Mods { shift: true } })) }
+        assert c.selected() == "Some wo"
+        c.select_all()
+        assert c.selected() == "Some words of the second answer"
+        c.on(mut e, .At(.Key { key: .Left, mods: ui.Mods { shift: true } }))
+        assert "Some words of the second answer\n".starts_with(c.selected())
+        c.select_all()
+        c.on(mut e, .At(.Key { key: .Right, mods: ui.Mods { shift: true } }))
+        assert c.selected().starts_with("Some words of the second")
+    }
+}

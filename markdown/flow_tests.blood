@@ -94,3 +94,55 @@ test "nothing that is seen moves or changes while more comes, and at the end all
         assert all(mut g, mut p, t) == now && g.high() == f.high()
     }
 }
+
+/// The rows of the last block, cells apart.
+fn rows(s: str, width: f32) -> Vec<str> {
+    provide { monacula.markdown.Letters.Fake } {
+        let (f, p, t) = flow(s, width)
+        let _ = all(mut f, mut p, t)
+        let z = f.leaves[f.leaves.len() - 1].1
+        [std.text.join([z.letters(b.from, b.to) for b in z.bits.view_of()[r.from..r.to]], " ") for r in z.rows]
+    }
+}
+
+test "a number that grows stays in one piece, and one that is far too long is cut behind a sign" {
+    let words = "a cell with so many words that it asks for all the room there is, and then for some more of it"
+    for line in ["--:", "---"] { for cost in ["1,200", "100,200", "1,234.56"] {
+        let cells = rows("| Option | What it does | Cost | End |\n|---|---|$line|---|\n| one | $words | 12 | x |\n| two | $words | $cost | x |\n", 700.0)
+        assert cells.contains(cost)
+    } }
+    assert rows("| What | Price |\n|---|---|\n| $words | $$5 |\n| a | $$1,299.0 |\n", 700.0).contains("$$1,299.0")
+    for r in rows("| a | b | c |\n|--:|--:|--:|\n| 1 | 2 | 3 |\n| 1 | 1,234,567,890,123 | 3 |\n", 150.0) { assert !r.contains(",") || r.ends_with(",") }
+}
+
+test "a number with two digits stands apart from its text" {
+    provide { monacula.markdown.Letters.Fake } {
+        let (f, p, t) = flow("9. nine\n10. ten\n", 600.0)
+        let _ = all(mut f, mut p, t)
+        for z in f.leaves { assert z.1.left == 36.0 }
+    }
+}
+
+test "a text that grows where nobody looks keeps few places, and a paragraph without an end keeps its look" {
+    provide { monacula.markdown.Letters.Fake } {
+        let (f, p, t) = (monacula.markdown.Flow.new(), press(), monacula.text.Text.of([]))
+        f.measure(mut p, t, 600.0)
+        for _ in 0..40u64 { let _ = t.push(std.bytes.of_str(std.text.join(["Some words.\n\n" for _ in 0..10u64], ""))); f.grow(mut p, t, false); assert f.leaves.len() <= 65 }
+        let (g, u, part) = (monacula.markdown.Flow.new(), monacula.text.Text.of([]), std.bytes.of_str(std.text.join(["Some **bold** and " for _ in 0..7000u64], "")))
+        g.measure(mut p, u, 600.0)
+        let (was, high): (str, f64) = ("", 0.0)
+        for _ in 0..3u64 {
+            let _ = u.push(part)
+            g.grow(mut p, u, false)
+            let _ = all(mut g, mut p, u)
+            let now = g.words(0)
+            assert now.starts_with(was) && g.high() > high
+            high = g.high()
+            was = now
+        }
+        assert was.starts_with("Some bold and Some bold")
+        g.grow(mut p, u, true)
+        let _ = all(mut g, mut p, u)
+        assert g.words(0).starts_with(was)
+    }
+}

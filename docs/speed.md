@@ -232,39 +232,51 @@ The same on the M4, on power, two runs each, 15 s. From `top`:
 
 ### A long chat
 
+The EPYC columns and the bytes were taken again after the last change, the M4 columns not.
+
 `times answers`: `monacula.chat` with 1,000 answers, each of text, two blocks of TypeScript with 24 lines, a diff of 12 lines, a heading, a list and a table. Median / slowest 1%, the middle one of three runs, 1 Jan 2027:
 
 | What | 1 answer, M4 | 1,000 answers, M4 | 1 answer, EPYC | 1,000 answers, EPYC |
 |---|---:|---:|---:|---:|
-| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.37 / 2.66 µs | 3.57 / 15.2 µs | 4.25 / 13.3 µs |
-| Describe a frame | 74.5 / 78.3 µs | 75.5 / 84.4 µs | 156 / 307 µs | 175 / 286 µs |
-| Scroll by 60 points | 0.45 / 1.91 µs | 1.50 / 7.75 µs | 0.91 / 13.5 µs | 3.38 / 24.4 µs |
-| Another width: the first frame | 17 µs | 1.0 ms | 55 µs | 1.0 ms |
-| The same: all heights | 22 µs | 6.4 ms | 58 µs | 16.4 ms |
-| Larger letters: all heights | 0.23 ms | 9.5 ms | 10.1 ms | 34.6 ms |
-| Read all answers in | 1.1 ms | 25.8 ms | 10.6 ms | 59.3 ms |
+| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.37 / 2.66 µs | 3.27 / 21.0 µs | 3.53 / 16.8 µs |
+| Describe a frame | 74.5 / 78.3 µs | 75.5 / 84.4 µs | 140 / 274 µs | 140 / 281 µs |
+| Scroll by 60 points | 0.45 / 1.91 µs | 1.50 / 7.75 µs | 0.97 / 11.2 µs | 3.34 / 21.7 µs |
+| Another width: the first frame | 17 µs | 1.0 ms | 94 µs | 1.0 ms |
+| The same: all heights | 22 µs | 6.4 ms | 98 µs | 18.1 ms |
+| Larger letters: all heights | 0.23 ms | 9.5 ms | 8.7 ms | 33.5 ms |
+| Read all answers in | 1.1 ms | 25.8 ms | 10.5 ms | 59.9 ms |
 
 The 1.0 ms is the limit for one turn: the heights of what is not on screen come in the turns after it. Most of the last two rows with one answer is the system that loads the fonts.
 
 | Memory | Bytes |
 |---|---:|
-| A finished block of 24 lines, far from the screen | 3,365 |
-| A finished diff of 12 lines, far from the screen | 6,400 |
-| All 1,000 answers, 2,543,915 bytes of text | 21,919,496 |
+| A finished block of 24 lines, far from the screen | 3,381 |
+| A finished diff of 12 lines, far from the screen | 6,416 |
+| All 1,000 answers, 2,543,915 bytes of text | 22,015,496 |
 | The same when their text was shown as source, before it was a page | 19,751,912 |
 
 One part that gets 8,000 pieces of 4 to 6 bytes, in the same runs. A piece costs the same at the end as at the start, medians:
 
 | The part | First 2,000, M4 | Last 2,000, M4 | First 2,000, EPYC | Last 2,000, EPYC |
 |---|---:|---:|---:|---:|
-| TypeScript | 1.00 µs | 1.04 µs | 1.94 µs | 2.10 µs |
-| TypeScript, lines wrap | 1.08 µs | 1.16 µs | 2.22 µs | 2.43 µs |
-| A diff with only added lines | 1.91 µs | 1.91 µs | 3.46 µs | 3.58 µs |
-| The same, lines wrap | 3.08 µs | 3.08 µs | 5.57 µs | 5.71 µs |
-| Text in short paragraphs | 0.87 µs | 0.91 µs | 2.05 µs | 2.18 µs |
-| A list with links | 0.79 µs | 0.83 µs | 1.85 µs | 1.84 µs |
-| A table | 0.37 µs | 0.37 µs | 0.82 µs | 0.86 µs |
-| One paragraph that never ends, 48 KB at last | 83 µs | 597 µs | 140 µs | 1,128 µs |
+| TypeScript | 1.00 µs | 1.04 µs | 2.14 µs | 2.69 µs |
+| TypeScript, lines wrap | 1.08 µs | 1.16 µs | 2.47 µs | 2.59 µs |
+| A diff with only added lines | 1.91 µs | 1.91 µs | 3.87 µs | 4.01 µs |
+| The same, lines wrap | 3.08 µs | 3.08 µs | 5.84 µs | 6.03 µs |
+| Text in short paragraphs | 0.87 µs | 0.91 µs | 2.21 µs | 2.30 µs |
+| A list with links | 0.79 µs | 0.83 µs | 1.98 µs | 1.79 µs |
+| A table | 0.37 µs | 0.37 µs | 0.86 µs | 0.94 µs |
+| One paragraph that never ends, 48 KB at last | 83 µs | 597 µs | 143 µs | 1,004 µs |
+
+Describing a frame of that paragraph costs the same at any length, as only its rows on screen are drawn. EPYC, medians, the middle one of three runs, both builds in turns:
+
+| Pieces that came before | All rows drawn, as it was | Now |
+|---|---:|---:|
+| 2,000, 12 KB | 289 µs | 60 µs |
+| 4,000, 24 KB | 388 µs | 60 µs |
+| 8,000, 48 KB | 715 µs | 61 µs |
+
+A copy with colors of a paragraph of 48 KB with 6,000 addresses: 0.53 ms, before 6.4 ms, when each word looked through all links.
 
 ### Notes, and the list for completion
 
@@ -574,8 +586,8 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 
 | Program | Linux x86-64 | M4 |
 |---|---:|---:|
-| [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,727,480 bytes | 3,692,465 bytes |
-| The same when the app draws the text: `Prose.Own` | 3,598,616 | not built |
+| [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,741,320 bytes | 3,709,009 bytes |
+| The same when the app draws the text: `Prose.Own` | 3,594,072 | not built |
 | [show](../examples/show/README.md) | 3,869,880 | 3,824,833 |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:

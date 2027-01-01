@@ -89,6 +89,46 @@ test "the copy is Markdown: letters alone inside of one style, else with the sig
     }
 }
 
+test "a drag from the blank behind a styled word, or up to the one before it, takes no sign along" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        for x in [("Some **bold** then more", "bold"), ("Some [link](https://a.b/c) then more", "link"), ("Some `code` then more", "code")] {
+            let (c, e) = chat("${x.0}\n", 600.0, 900.0)
+            let (a, b) = (place(c, x.1), place(c, "more"))
+            c.on(mut e, .At(.Down { x: a.1 + 1.0, y: a.2, clicks: 1, extend: false }))
+            c.on(mut e, .At(.Drag { x: b.1, y: b.2 }))
+            assert c.selected() == " then more"
+            b = place(c, "Some")
+            c.on(mut e, .At(.Down { x: b.0, y: b.2, clicks: 1, extend: false }))
+            c.on(mut e, .At(.Drag { x: a.0, y: a.2 }))
+            assert c.selected() == "Some "
+        }
+        // Nothing of the text is in it: no empty line comes along.
+        let (c, e) = chat("Some **bold**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n", 600.0, 900.0)
+        let (a, b) = (place(c, "bold"), place(c, "end"))
+        c.on(mut e, .At(.Down { x: a.1 + 1.0, y: a.2, clicks: 1, extend: false }))
+        c.on(mut e, .At(.Drag { x: b.1, y: b.2 }))
+        assert c.selected() == "${T}ts\nlet a = 1\n${T}\n\nits end\n"
+    }
+}
+
+test "only rows on screen are drawn" {
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (c, _) = chat(std.text.join(["Some **bold** words" for _ in 0..3000u64], " "), 600.0, 300.0)
+        c.select_all()
+        c.scroll(-5000.0)
+        let e = monacula.colors.Engine.new()
+        while !c.settle(mut e) {}
+        let scene = ui.Scene.new<monacula.chat.Event>(600.0, 300.0)
+        let host = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = scene.step_outline_with(c, mut host, ui.OutlineText {}, { c, mut v => draw(c, mut v) })
+        let fb = ui.engine.FrameBuffers.new()
+        fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
+        ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+        let rows = c.part(c.seats[0].key).flow.leaves[0].1.rows.len()
+        assert rows > 500 && fb.runs.len() > 50 && fb.runs.len() < 300 && c.part(c.seats[0].key).flow.marks.len() < 20
+    }
+}
+
 test "a selection over text, code and two answers comes back as it was written" {
     provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
         let (c, e) = chat("First **answer**\n\n${T}ts\nlet a = 1\n${T}\n\nits end\n", 600.0, 900.0)
