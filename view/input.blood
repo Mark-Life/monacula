@@ -18,6 +18,7 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
         .Focus(on) => p.focused = on
         .Scroll { dx, dy } => {
             p.around(c, look, whole(std.num.max(dy, 0.0 - dy).to_f64() / look.row().to_f64()))
+            p.rows.page.hold = .None
             p.top += dy.to_f64()
             p.follow = false
             p.settle(c, look)
@@ -30,7 +31,6 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
             let aim = std.mem.take(mut p.aim)
             if aim is .None { if p.sign_under(c, look, x, y) is .Some(line) { p.toggle_fold(c, look, line); return } }
             let r = match aim { .Some(at) => monacula.text.Range { from: at, to: at }, .None => p.pressed(c, look, x, y, clicks) }
-            p.goal = NO_GOAL
             let from = if extend && clicks <= 1u32 { p.anchor() } else { r.from }
             p.drag = Drag.of(clicks, if from == r.from { r } else { monacula.text.Range { from, to: from } }, x, y)
             p.held = []
@@ -116,7 +116,7 @@ priv fn Pane.step(mut p: Pane, c: monacula.code.Code, look: Look, x: Caret, act:
         _ => {
             let up = act is .Up | .PageUp
             let page = if act is .Up | .Down { 1 } else { std.num.max(p.screen(look), 2 * look.high()) - look.high() }
-            let (to, goal) = p.shifted_row(c, look, at, x.goal, page, up) ?? (if up { 0 } else { t.len() }, if x.goal == NO_GOAL { p.spot(c, look, at).goal(look) } else { x.goal })
+            let (to, goal) = p.shifted_row(c, look, at, x.goal, page, up) ?? (if up { 0 } else { t.len() }, if x.goal == NO_GOAL { p.spot(t, look, at).goal(look) } else { x.goal })
             return Caret { goal, ..Caret.of(if extend { x.anchor() } else { to }, to) }
         }
     }
@@ -126,7 +126,7 @@ priv fn Pane.step(mut p: Pane, c: monacula.code.Code, look: Look, x: Caret, act:
 /// The place `by` points up or down, but at least one row, at `goal`, or below or above its own place, and that goal. None past the first and the last row.
 fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, was: f64, by: u64, up: bool) -> Option<(u64, f64)> {
     let t = c.text()
-    let here = p.spot(c, look, at)
+    let here = p.spot(t, look, at)
     let goal = if was == NO_GOAL { here.goal(look) } else { was }
     let to = here.row
     loop {
@@ -134,7 +134,7 @@ fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, was
         to = p.rows.at(t, look, if up { row.top.saturating_sub(by) } else { row.top + std.num.max(by, row.high) })
         // The rows on the way have to be known.
         let (from, end) = (std.num.min(row.line, to.line), std.num.max(row.line, to.line) + 1)
-        if p.rows.runs.next_guess(from, end) is .Some(_) { p.survey(t, look, from, end); here = p.spot(c, look, at); continue }
+        if !p.rows.page.on && p.rows.runs.next_guess(from, end) is .Some(_) { p.survey(t, look, from, end); here = p.spot(t, look, at); continue }
         if to.top == row.top { return .None }
         break
     }

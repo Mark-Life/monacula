@@ -1,5 +1,5 @@
 /// How high each line is, in points: the rows it is cut into, or nothing when it is folded away. So a row and a point are found in log time.
-/// This is the only place that knows how high rows are. A line not measured yet counts as one row.
+/// Only a page has rows of its own heights. A line not measured yet counts as one row.
 namespace monacula.view
 
 /// Lines `line + 1` to `last` are hidden; `line` shows that.
@@ -10,17 +10,13 @@ pub struct Fold { pub line: u64 = 0, pub last: u64 = 0 }
 @derive(Copy, Eq)
 struct RowAt { line: u64 = 0, k: u64 = 0, top: u64 = 0, high: u64 = 0 }
 
-/// Who says how high the rows of a line are. `Uneven` is for tests: the length of the line, so that nearly each has another height.
-@derive(Copy, Eq)
-enum Form { Even, Uneven }
-
 /// Belongs to one text. While all lines are one row of the same height `runs` is empty.
 struct Rows {
     wrap: Wrap = Wrap {}
     rev: monacula.text.Rev = monacula.text.Rev {}
     /// In order; a fold can hold others.
     folds: Vec<Fold> = []
-    form: Form = .Even
+    page: Page = Page {}
     /// Points of each line.
     runs: monacula.text.tree.Runs = monacula.text.tree.Runs.new(18)
 }
@@ -37,28 +33,21 @@ fn Rows.is_plain(r: Rows, t: monacula.text.Text, look: Look) -> bool { r.runs.ro
 @inline
 fn Rows.height(r: Rows, t: monacula.text.Text, look: Look) -> u64 { if r.is_plain(t, look) { t.lines() * look.high() } else { r.runs.sum() } }
 
-/// Points of each row of a line.
-@inline
-fn Rows.high(r: Rows, t: monacula.text.Text, look: Look, line: u64) -> u64 { if r.form == .Even || r.is_plain(t, look) { look.high() } else { r.high_of(t.line(line), look) } }
-
-/// The same for a line that is not in the tree yet.
-@inline
-fn Rows.high_of(r: Rows, l: monacula.text.Line, look: Look) -> u64 { if r.form == .Even { look.high() } else { 7 + (l.to - l.from) * 11 % 40 } }
-
 /// The row at a point. Past the last row: the last one.
 fn Rows.at(r: Rows, t: monacula.text.Text, look: Look, y: u64) -> RowAt {
     let (plain, row) = (r.is_plain(t, look), look.high())
     let place = std.num.min(y, (if plain { t.lines() * row } else { r.runs.sum() }) - 1)
     let (line, top) = if plain { (place / row, place / row * row) } else { r.runs.at(place) }
-    let high = r.high(t, look, line)
-    let k = (place - top) / high
-    RowAt { line, k, top: top + k * high, high }
+    if r.page.on && !plain { return r.page_row(line, top, std.u64.MAX, place) }
+    let k = (place - top) / row
+    RowAt { line, k, top: top + k * row, high: row }
 }
 
 /// Row `k` of a line.
 fn Rows.row(r: Rows, t: monacula.text.Text, look: Look, line: u64, k: u64) -> RowAt {
-    let high = r.high(t, look, line)
-    RowAt { line, k, top: (if r.is_plain(t, look) { line * high } else { r.runs.above(line) }) + k * high, high }
+    let (high, plain) = (look.high(), r.is_plain(t, look))
+    if r.page.on && !plain { return r.page_row(line, r.runs.above(line), k, std.u64.MAX) }
+    RowAt { line, k, top: (if plain { line * high } else { r.runs.above(line) }) + k * high, high }
 }
 
 /// A look for the rows as they are: an app can have another one and not have called `Pane.restyle`.
@@ -68,11 +57,11 @@ fn Rows.own(r: Rows, look: Look) -> Look { if r.runs.guess == look.high() { look
 fn Rows.of_line(r: Rows, t: monacula.text.Text, look: Look, line: u64) -> u64 {
     if r.is_plain(t, look) { return 1 }
     let each = r.runs.number(line)
-    if each == 0 { 0 } else if each == monacula.text.tree.UNKNOWN { 1 } else { each / r.high(t, look, line) }
+    if each == 0 { 0 } else if r.page.on { std.num.max(r.laid(line).len, 1) } else if each == monacula.text.tree.UNKNOWN { 1 } else { each / look.high() }
 }
 
-/// Is it known that a line has one row?
-fn Rows.is_one(r: Rows, t: monacula.text.Text, look: Look, line: u64) -> bool { r.is_plain(t, look) || r.runs.number(line) == r.high(t, look, line) }
+/// Is it known that a line has one row? One of a page counts as one where its letters are in cells: that is until it is laid out.
+fn Rows.is_one(r: Rows, t: monacula.text.Text, look: Look, line: u64) -> bool { r.is_plain(t, look) || r.page.on || r.runs.number(line) == look.high() }
 
 /// The line that shows that this one is folded away.
 fn Rows.shown_for(r: Rows, t: monacula.text.Text, look: Look, line: u64) -> u64 {
@@ -98,21 +87,25 @@ fn Rows.follows(r: Rows, t: monacula.text.Text, x: monacula.text.Change) -> bool
 
 /// Rows of another height, each line with as many as before.
 fn Rows.stretch(mut r: Rows, high: u64) {
-    let (was, even) = (r.runs.guess, r.form == .Even)
-    r.runs.renumber(high) { x => if even { x / was * high } else { x } }
+    let was = r.runs.guess
+    r.runs.renumber(high) { x => x / was * high }
 }
 
 /// Forgets all heights. What is hidden stays hidden.
 fn Rows.restart(mut r: Rows, t: monacula.text.Text) {
     r.rev = t.rev()
     r.runs.forget()
+    r.page.lines.clear()
     if r.is_even() && r.folds.is_empty() { return }
     let list = r.hiding(0, 0, t.lines())
     r.runs.put(0, 0, list)
 }
 
 /// Lines that are shown are one row of the same height: there is nothing to measure.
-fn Rows.is_even(r: Rows) -> bool { r.wrap.cols == 0 && r.form == .Even }
+fn Rows.is_even(r: Rows) -> bool { !r.is_cut() }
+
+/// Lines end at the right edge, in one way or another, so they never scroll to the side.
+fn Rows.is_cut(r: Rows) -> bool { r.wrap.cols > 0 || r.page.on }
 
 /// Points of a line that is shown but not measured.
 fn Rows.unmeasured(r: Rows) -> u64 { if r.is_even() { r.runs.guess } else { monacula.text.tree.UNKNOWN } }
@@ -194,6 +187,7 @@ fn Rows.fold_at(r: Rows, line: u64) -> Option<Fold> {
 fn Rows.change(mut r: Rows, x: monacula.text.Change, items: [monacula.text.tree.Item]) {
     r.rev = x.rev
     if r.runs.is_empty() { return }
+    if r.page.on { r.change_page(x) }
     let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
     let same = x.old_lines == 1 && x.new_lines == 1
     r.open_all() { f => f.line < end && f.last >= x.line && !(same && f.line == x.line) }
@@ -240,7 +234,7 @@ fn Rows.measure(r: Rows, t: monacula.text.Text, lines: monacula.text.Range, rule
             rows = rows_of(t, n, l, rulers, look, w)
             left = left.saturating_sub(3 * size)
         }
-        let points = rows * (if r.form == .Even { high } else { r.high_of(t.line(n), look) })
+        let points = rows * high
         if points != each { r.runs.add(mut list, n - from, each); from = n; each = points }
         left = left.saturating_sub(size + 8)
         at = next

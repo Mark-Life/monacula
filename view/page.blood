@@ -1,0 +1,190 @@
+/// A page: letters of any width in rows of any height, such as a text with headings. The pane does not lay out its lines, as that takes the window;
+/// it says which ones it lacks (`Pane.asks`), is told where their letters stand (`Pane.lay`), and finds all places in what it was told.
+/// The package of the page draws the text; `Brush` draws the rest.
+namespace monacula.view
+
+/// A place between two letters of a line: its byte, and the points left of it.
+@derive(Copy, Eq)
+pub struct Stop { pub at: u64 = 0, pub x: f32 = 0.0 }
+
+/// A row of a laid out line: all places in it from left to right, the first at its start and the last at its end, where the next row starts.
+/// `high`: points, with those `above` and `below` its text.
+pub struct Laid { pub stops: Vec<Stop>, pub high: u64, pub above: u64 = 0, pub below: u64 = 0 }
+
+/// A line that has to be laid out, with its text as it is on screen: an input method can have a draft in it.
+pub struct Ask { pub line: u64, pub text: str }
+
+struct LaidLine { line: u64, rows: Vec<Laid> }
+
+/// `on`: this pane is a page. Without that all of it is empty.
+struct Page {
+    on: bool = false
+    /// Lines near the screen and the carets, in order, laid out for this look and width.
+    lines: Vec<LaidLine> = []
+    none: Vec<Laid> = []
+    look: Look = Look {}
+    width: f32 = 0.0
+    /// What stands at the top edge as soon as the lines there are laid out.
+    hold: Option<Anchor> = .None
+    /// The caret has to be shown then. True: with a third of the screen above it.
+    later: Option<bool> = .None
+}
+
+/// So many laid out lines are kept. Then those far from the screen go.
+priv const KEPT: u64 = 2000
+
+/// A place for a text whose lines somebody else lays out. Its rows are as wide as they say: it never scrolls to the right.
+pub fn Pane.page() -> Pane { let p = Pane {}; p.rows.page.on = true; p }
+
+/// The rows of a line, or none if it is not laid out. One that comes out of a fold has lost its height and is laid out again.
+fn Rows.laid(r: Rows, line: u64) -> [Laid] from { r } {
+    let k = std.slice.partition_point(r.page.lines.view_of()) { x => x.line < line }
+    if k < r.page.lines.len() && r.page.lines[k].line == line && r.runs.number(line) != monacula.text.tree.UNKNOWN { r.page.lines[k].rows.view_of() } else { r.page.none.view_of() }
+}
+
+/// The caret is shown later if the page lacks lines near it or the screen: they could push it off the screen again.
+fn Pane.puts_off(mut p: Pane, t: monacula.text.Text, look: Look, third: bool) -> bool {
+    if !p.rows.page.on { return false }
+    let waits = std.slice.any(p.near_lines(t, look).view_of()) { n => p.rows.laid(n).len == 0 }
+    if waits { p.rows.page.later = .Some(third || (p.rows.page.later ?? false)) } else { p.rows.page.hold = .None }
+    waits
+}
+
+/// Row `k` of a line, or the one at point `y` if that comes first. The line starts at `top`; one that is not laid out is one row.
+fn Rows.page_row(r: Rows, line: u64, top: u64, k: u64, y: u64) -> RowAt {
+    let (rows, all) = (r.laid(line), r.runs.number(line))
+    if rows.len == 0 { return RowAt { line, top, high: if all == monacula.text.tree.UNKNOWN { r.runs.guess } else { all } } }
+    let at = RowAt { line, top, high: rows[0].high }
+    while at.k < k && at.k + 1 < rows.len && at.top + at.high <= y { at = RowAt { line, k: at.k + 1, top: at.top + at.high, high: rows[at.k + 1].high } }
+    at
+}
+
+/// Free points above and below the text of a row.
+fn Rows.free(r: Rows, at: RowAt) -> (u64, u64) { let rows = r.laid(at.line); if at.k < rows.len { (rows[at.k].above, rows[at.k].below) } else { (0, 0) } }
+
+/// Other text in a line: it has its old height until it is laid out again.
+fn Rows.forget_line(mut r: Rows, line: u64) { r.page.lines.retain() { x => x.line != line } }
+
+@overflow(wrap)
+fn Rows.change_page(mut r: Rows, x: monacula.text.Change) {
+    let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
+    r.page.lines.retain() { l => l.line < x.line || l.line >= end }
+    for l in mut r.page.lines { if l.line >= end { l.line += by } }
+}
+
+fn Laid.from(l: Laid) -> u64 { l.stops[0].at }
+fn Laid.to(l: Laid) -> u64 { l.stops[l.stops.len() - 1].at }
+
+/// The number of the last stop that is not behind byte `at`, or behind point `x`.
+fn stop_at(stops: [Stop], at: u64) -> u64 { std.slice.partition_point(stops) { s => s.at <= at }.saturating_sub(1) }
+priv fn stop_under(stops: [Stop], x: f64) -> u64 { std.slice.partition_point(stops) { s => s.x.to_f64() <= x }.saturating_sub(1) }
+
+/// Row `k` of a line: its bytes.
+fn piece_of(rows: [Laid], k: u64) -> Piece { Piece { k, from: Spot { at: rows[k].from() }, to: if k + 1 == rows.len { std.u64.MAX } else { rows[k].to() } } }
+
+/// The row that shows byte `at` of the line.
+fn row_with(rows: [Laid], at: u64) -> u64 { std.slice.partition_point(rows) { l => l.from() <= at }.saturating_sub(1) }
+
+/// As `nearest`, for the row of a page.
+fn Pane.nearest_on_page(p: Pane, t: monacula.text.Text, at: RowAt, x: f64, past: bool) -> u64 {
+    let rows = p.rows.laid(at.line)
+    let s = rows[at.k].stops.view_of()
+    let i = stop_under(s, x)
+    if i + 1 < s.len && x - s[i].x.to_f64() >= s[i + 1].x.to_f64() - x { i += 1 }
+    // The end of a row that goes on is the start of the next one.
+    if !past && i > 0 && i + 1 == s.len && at.k + 1 < rows.len { i -= 1 }
+    p.in_text(t, at.line, s[i].at)
+}
+
+/// As `letter`: the character at a point, and if the point is behind the end of the row.
+fn Pane.letter_on_page(p: Pane, t: monacula.text.Text, at: RowAt, x: f64) -> (u64, bool) {
+    let s = p.rows.laid(at.line)[at.k].stops.view_of()
+    let i = stop_under(s, x)
+    (p.in_text(t, at.line, s[i].at), i + 1 == s.len)
+}
+
+/// A byte of a line as it is on screen, and back: a draft stands between the bytes of the text.
+fn Pane.on_screen(p: Pane, t: monacula.text.Text, line: u64, at: u64) -> u64 {
+    if p.composed(t) is .Some(d) { if d.line == line { return d.at(t.line(line).from + at) } }
+    at
+}
+
+fn Pane.in_text(p: Pane, t: monacula.text.Text, line: u64, at: u64) -> u64 {
+    let l = t.line(line)
+    if p.composed(t) is .Some(d) { if d.line == line { return if at <= d.from { l.from + at } else if at < d.to { l.from + d.from } else { std.num.min(d.rest + at - d.to, l.to) } } }
+    std.num.min(l.from + at, l.to)
+}
+
+/// The lines that are not laid out, or not any more: call after each event and before each frame, tell each with `Pane.lay`, and call again until there is none.
+/// What is on screen stays there. Only then the caret comes into view after a key.
+pub fn Pane.asks(mut p: Pane, c: monacula.code.Code, look: Look) -> Vec<Ask> {
+    let t = c.text()
+    if !p.rows.page.on { return [] }
+    p.fit(c, look)
+    loop {
+        if p.rows.page.hold is .Some(a) { p.put_back(t, look, a) } else { p.settle(c, look) }
+        let near = p.near_lines(t, look)
+        let out: Vec<Ask> = []
+        for n in near { if p.rows.laid(n).len == 0 { out.push(Ask { line: n, text: p.line_on_screen(t, n) }) } }
+        if !out.is_empty() { return out }
+        if p.rows.page.lines.len() > KEPT { p.rows.page.lines.retain() { x => near.contains(x.line) } }
+        if std.mem.take(mut p.rows.page.hold) is .Some(_) { continue }
+        let .Some(third) = std.mem.take(mut p.rows.page.later) else { return [] }
+        if third { let r = p.select; p.show_range(c, look, r) } else { p.reveal(c, look) }
+    }
+}
+
+/// Forgets how lines are laid out, where a change of others has changed them: as all lines below the start of a block of code.
+/// A caret on screen stays there.
+pub fn Pane.lay_again(mut p: Pane, c: monacula.code.Code, look: Look, lines: monacula.text.Range) {
+    let row = p.caret_at(c, look).row
+    let y = p.y_of(look, row)
+    if y >= 0.0 && y + row.high.to_f64() <= p.size.h.to_f64() { p.rows.page.later = .Some(p.rows.page.later ?? false) }
+    p.rows.page.lines.retain() { x => x.line < lines.from || x.line >= lines.to }
+}
+
+/// Tells where the letters of a line stand, for the width of the pane without its gutter.
+pub fn Pane.lay(mut p: Pane, c: monacula.code.Code, look: Look, line: u64, move rows: Vec<Laid>) {
+    let t = c.text()
+    if !p.rows.page.on || line >= t.lines() || p.rows.is_plain(t, look) || p.rows.of_line(t, look, line) == 0 { return }
+    let (first, held) = (p.first(t, look).line, p.rows.page.hold)
+    let a = held ?? p.hold(t, look)
+    rows.retain() { l => !l.stops.is_empty() }
+    if rows.is_empty() { rows.push(Laid { stops: [Stop {}], high: look.high() }) }
+    let high: u64 = 0
+    for l in mut rows { l.high = std.num.max(l.high, l.above + l.below + 1); high += l.high }
+    p.rows.runs.fill(line, line + 1, 1, high)
+    p.rows.forget_line(line)
+    let k = std.slice.partition_point(p.rows.page.lines.view_of()) { x => x.line < line }
+    p.rows.page.lines.insert(k, LaidLine { line, rows: move rows }) catch { _ => return }
+    // A scroll back to the old `top` is another place now.
+    if line <= first || held.is_some() { p.put_back(t, look, a) } else if p.kept is .Some(k) && k.top != p.top { p.kept = .None }
+}
+
+/// Lines within a screen of what can be seen and of the main caret, and those beside the other carets, in order.
+priv fn Pane.near_lines(p: Pane, t: monacula.text.Text, look: Look) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let high = whole(p.size.h.to_f64())
+    p.lines_between(t, look, p.place(look, 0.0), high, 2 * high, mut out)
+    let here = p.spot(t, look, p.here(t)).row
+    p.lines_between(t, look, here.top, high, high + here.high, mut out)
+    for x in p.others { let row = p.spot(t, look, std.num.min(x.head(), t.len())).row; p.lines_between(t, look, row.top, 1, row.high, mut out) }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The lines from `above` points above `y` to `below` points below it.
+priv fn Pane.lines_between(p: Pane, t: monacula.text.Text, look: Look, y: u64, above: u64, below: u64, mut out: Vec<u64>) {
+    let (first, last) = (p.rows.at(t, look, y.saturating_sub(above)), p.rows.at(t, look, y + below).line)
+    p.rows.each(t, look, first.top) { lines, _ =>
+        for n in std.num.max(lines.from, first.line)..std.num.min(lines.to, last + 1) { out.push(n) }
+        lines.to <= last
+    }
+}
+
+/// The text of a line with the draft in it.
+priv fn Pane.line_on_screen(p: Pane, t: monacula.text.Text, line: u64) -> str {
+    if p.composed(t) is .Some(d) { if d.line == line { return read_line(d.text, d.text.line(0), 0, d.text.line(0).to) } }
+    read_line(t, t.line(line), 0, t.line(line).to - t.line(line).from)
+}

@@ -196,7 +196,8 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
     if !p.rows.follows(t, x) { p.fit(c, look) } else if p.rows.runs.is_empty() { p.rows.rev = x.rev } else {
         if now && x.new_lines == 1 { p.rule(t, x.line, look) }
         let new: Vec<monacula.text.tree.Item> = []
-        if now && x.new_lines <= FEW { new = p.rows.measure(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, std.u64.MAX).0 } else { p.rows.runs.add(mut new, x.new_lines, p.rows.unmeasured()) }
+        // One line of a page that is another one keeps its height until it is laid out again.
+        if p.rows.page.on && x.old_lines == 1 && x.new_lines == 1 { p.rows.runs.add(mut new, 1, p.rows.runs.number(x.line)) } else if now && !p.rows.page.on && x.new_lines <= FEW { new = p.rows.measure(t, monacula.text.Range { from: x.line, to: x.line + x.new_lines }, p.rulers, look, std.u64.MAX).0 } else { p.rows.runs.add(mut new, x.new_lines, p.rows.unmeasured()) }
         p.rows.change(x, new)
     }
     p.wake()
@@ -224,7 +225,7 @@ pub fn Pane.restyle(mut p: Pane, c: monacula.code.Code, was: Look, now: Look) {
     let t = c.text()
     let a = p.hold_for(t, was, now)
     p.left = p.left / was.wide().to_f64() * now.wide().to_f64()
-    p.cut_for(t, now, p.wrap(c, now), a)
+    p.cut_for(c, now, a)
     p.ready(c, now)
     p.measure(c, now)
 }
@@ -233,7 +234,7 @@ pub fn Pane.restyle(mut p: Pane, c: monacula.code.Code, was: Look, now: Look) {
 fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
     let low = p.lowest(c, look)
     p.top = if p.follow { low } else { std.num.min(p.scroll(true), low) }
-    p.left = if p.rows.wrap.cols > 0 { 0.0 } else { p.scroll(false) }
+    p.left = if p.rows.is_cut() { 0.0 } else { p.scroll(false) }
     let was = p.select
     p.select = p.chosen(c.text())
     if p.others.len() > 0 { p.keep_inside(c.text().len(), p.select != was) }
@@ -242,6 +243,7 @@ fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
 /// Selects from `anchor` to `caret`. There is one caret then.
 pub fn Pane.go(mut p: Pane, anchor: u64, caret: u64) {
     p.others.clear()
+    p.goal = NO_GOAL
     p.back = caret < anchor
     p.select = monacula.text.Range { from: std.num.min(anchor, caret), to: std.num.max(anchor, caret) }
 }

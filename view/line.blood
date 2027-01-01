@@ -18,7 +18,7 @@ fn Slot.x(s: Slot, look: Look, column: u64) -> f32 { (column.to_f64() * look.wid
 
 /// The part of a row that can be seen, read once for all that is drawn of it: `y` points below the top edge.
 /// It ends before column `last`.
-pub struct Part { line: u64, at: monacula.text.Line, look: Look, slot: Slot, y: f32, start: Spot, text: str, to: u64, last: u64, turns: Vec<Turn> = [] }
+pub struct Part { line: u64, at: monacula.text.Line, look: Look, slot: Slot, y: f32, start: Spot, text: str, to: u64, last: u64, turns: Vec<Turn> = [], stops: Vec<Stop> = [] }
 
 /// Row `x` as a part to draw, of line `line` of this text.
 pub fn Part.of(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look, x: Shown) -> Part {
@@ -35,6 +35,13 @@ pub fn Part.of(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, look: Look,
         return Part { line, at, look, slot, y, start: more.0, text: more.1, to: at.from + to, last, turns }
     }
     Part { line, at, look, slot, y, start, text, to: at.from + to, last, turns }
+}
+
+/// A row of a page that is laid out like this.
+fn Part.laid(t: monacula.text.Text, line: u64, row: Laid, look: Look, x: Shown) -> Part {
+    let at = t.line(line)
+    let to = std.num.min(row.to(), at.to - at.from)
+    Part { line, at, look, slot: x.slot, y: x.y, start: Spot { at: row.from() }, text: read_line(t, at, row.from(), to), to: at.from + to, last: std.u64.MAX, stops: row.stops.clone() }
 }
 
 priv fn read_part(t: monacula.text.Text, line: u64, at: monacula.text.Line, rulers: Vec<Ruler>, look: Look, slot: Slot, to: u64, columns: (u64, u64)) -> (Spot, str) {
@@ -71,19 +78,22 @@ pub fn Part.shows(p: Part, r: monacula.text.Range) -> bool { let seen = p.seen()
 /// The place of a byte of the text; those off the screen give one near its edge. A wide letter that starts before `last` ends one column behind it.
 fn Part.spot(p: Part, at: u64) -> Spot {
     if at <= p.at.from + p.start.at { return p.start }
+    if p.stops.len() > 0 { return Spot { at: p.stops[stop_at(p.stops, at - p.at.from)].at } }
     walk(p.text, p.start, p.look.stop(), std.num.min(at, p.to) - p.at.from, p.last + 1)
 }
 
 /// The left edge of a byte of the text.
-fn Part.x(p: Part, at: u64) -> f32 { p.slot.x(p.look, p.spot(at).column) }
+fn Part.x(p: Part, at: u64) -> f32 { if p.stops.len() > 0 { p.stops[stop_at(p.stops, at.saturating_sub(p.at.from))].x } else { p.slot.x(p.look, p.spot(at).column) } }
 
 /// Where bytes `r` stand, each part from its left edge on and how wide it is. A line break has one cell. What is far left of the screen is left out.
 fn Part.boxes(p: Part, r: monacula.text.Range, f: |f32, f32| -> ()) {
-    p.placed(p.spot(r.from).column, p.spot(r.to).column + (if p.to == p.at.to && r.to > p.at.to { 1 } else { 0 }), f)
+    let break_too = p.to == p.at.to && r.to > p.at.to
+    if p.stops.len() > 0 { let x = p.x(r.from); f(x, p.x(r.to) - x + (if break_too { p.look.wide() } else { 0.0 })); return }
+    p.placed(p.spot(r.from).column, p.spot(r.to).column + (if break_too { 1 } else { 0 }), f)
 }
 
 /// The cell at a byte.
-fn Part.cell(p: Part, at: u64, f: |f32, f32| -> ()) { let column = p.spot(at).column; p.placed(column, column + 1, f) }
+fn Part.cell(p: Part, at: u64, f: |f32, f32| -> ()) { if p.stops.len() > 0 { f(p.x(at), p.look.wide()); return }; let column = p.spot(at).column; p.placed(column, column + 1, f) }
 
 @inline
 priv fn Part.placed(p: Part, from: u64, to: u64, f: |f32, f32| -> ()) {
@@ -161,6 +171,12 @@ struct Under { from: u64, to: u64, x: f32, wide: f32, edge: f32 }
 /// None if byte `at` of the line is right of the screen.
 fn Part.under(p: Part, t: monacula.text.Text, rulers: Vec<Ruler>, at: u64) -> Option<Under> {
     let (l, stop) = (p.at, p.look.stop())
+    if p.stops.len() > 0 {
+        let i = stop_at(p.stops, at)
+        let (here, x) = (p.stops[i], p.stops[i].x)
+        let next = if i + 1 < p.stops.len() { p.stops[i + 1] } else { Stop { at: here.at, x: x + p.look.wide() } }
+        return .Some(Under { from: here.at, to: next.at, x, wide: std.num.max(next.x - x, 2.0), edge: x })
+    }
     let start = seek_in(rulers, t, p.line, l, p.look, at, p.last)
     // Past that column the search stops before the caret.
     if snap(t, l.from + at) != l.from + start.at { return .None }

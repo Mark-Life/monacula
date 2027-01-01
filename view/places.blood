@@ -60,10 +60,12 @@ fn letter(t: monacula.text.Text, line: u64, row: Piece, rulers: Vec<Ruler>, look
 
 /// What one, two or three clicks at a point of a row select: nothing, a word, the line.
 pub fn clicked(t: monacula.text.Text, line: u64, row: Piece, rulers: Vec<Ruler>, look: Look, x: f64, clicks: u32) -> monacula.text.Range {
+    picked(t, line, clicks, if clicks == 2u32 { letter(t, line, row, rulers, look, x).0 } else { nearest(t, line, row, rulers, look, x, false) })
+}
+
+priv fn picked(t: monacula.text.Text, line: u64, clicks: u32, at: u64) -> monacula.text.Range {
     if clicks >= 3u32 { let l = t.line(line); return monacula.text.Range { from: l.from, to: l.next } }
-    if clicks == 2u32 { return word_at(t, letter(t, line, row, rulers, look, x).0) }
-    let at = nearest(t, line, row, rulers, look, x, false)
-    monacula.text.Range { from: at, to: at }
+    if clicks == 2u32 { word_at(t, at) } else { monacula.text.Range { from: at, to: at } }
 }
 
 /// The column of the text that is drawn at a point of a row.
@@ -83,17 +85,27 @@ fn Pane.cuts(p: Pane, t: monacula.text.Text, line: u64, look: Look) -> Cuts {
     Cuts.of(t, line, t.line(line), p.rulers, look, p.rows.wrap)
 }
 
-fn Pane.piece(p: Pane, t: monacula.text.Text, at: RowAt, look: Look) -> Piece { p.cuts(t, at.line, look).piece(t, at.line, t.line(at.line), p.rulers, look, at.k) }
+fn Pane.piece(p: Pane, t: monacula.text.Text, at: RowAt, look: Look) -> Piece {
+    let rows = p.rows.laid(at.line)
+    if rows.len > 0 { return piece_of(rows, at.k) }
+    p.cuts(t, at.line, look).piece(t, at.line, t.line(at.line), p.rulers, look, at.k)
+}
 
 /// Where a byte is. One in a folded line is where its fold is.
-fn Pane.spot(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> At { p.spot_in(c, look, at, false).0 }
+fn Pane.spot(p: Pane, t: monacula.text.Text, look: Look, at: u64) -> At { p.spot_in(t, look, at, false).0 }
 
 /// The same with the row that it is in. `caret`: the edge of the letter at which a caret stands, which is the right one of a letter that goes to the left.
-fn Pane.spot_in(p: Pane, c: monacula.code.Code, look: Look, at: u64, caret: bool) -> (At, Piece) {
-    let t = c.text()
+fn Pane.spot_in(p: Pane, t: monacula.text.Text, look: Look, at: u64, caret: bool) -> (At, Piece) {
     let line = t.line_of(at)
     let shown = p.rows.shown_for(t, look, line)
     let l = t.line(shown)
+    let rows = p.rows.laid(shown)
+    if rows.len > 0 {
+        let byte = p.on_screen(t, shown, (if shown == line { at } else { l.to }) - l.from)
+        let k = row_with(rows, byte)
+        let s = rows[k].stops.view_of()
+        return (At { row: p.rows.row(t, look, shown, k), x: s[stop_at(s, byte)].x.to_f64() }, piece_of(rows, k))
+    }
     let (row, x) = stand(t, shown, p.rulers, p.cuts(t, shown, look), look, (if shown == line { at } else { l.to }) - l.from, caret)
     (At { row: p.rows.row(t, look, shown, row.k), x }, row)
 }
@@ -111,19 +123,26 @@ priv fn stand(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, cuts: Cuts, 
 fn Pane.caret_at(p: Pane, c: monacula.code.Code, look: Look) -> At {
     let t = c.text()
     if p.composed(t) is .Some(d) {
+        let (line, rows) = (d.line, p.rows.laid(d.line))
+        if rows.len > 0 { let k = row_with(rows, d.caret); let s = rows[k].stops.view_of(); return At { row: p.rows.row(t, look, line, k), x: s[stop_at(s, d.caret)].x.to_f64() } }
         let (row, x) = stand(d.text, 0, [], d.cuts(look, p.rows.wrap), look, d.caret, true)
         return At { row: p.rows.row(t, look, p.rows.shown_for(t, look, d.line), row.k), x }
     }
-    let .Some(d) = p.draft else { return p.spot_in(c, look, p.here(t), true).0 }
-    let at = p.spot(c, look, d.place(t).from)
+    let .Some(d) = p.draft else { return p.spot_in(t, look, p.here(t), true).0 }
+    let at = p.spot(t, look, d.place(t).from)
     At { row: at.row, x: at.x + look.left_of(width(d.text[0..d.caret])) }
 }
 
 /// The place in a row that is nearest to a point.
-fn Pane.nearest(p: Pane, t: monacula.text.Text, look: Look, at: RowAt, x: f64, past: bool) -> u64 { nearest(t, at.line, p.piece(t, at, look), p.rulers, look, x, past) }
+fn Pane.nearest(p: Pane, t: monacula.text.Text, look: Look, at: RowAt, x: f64, past: bool) -> u64 { if p.rows.laid(at.line).len > 0 { p.nearest_on_page(t, at, x, past) } else { nearest(t, at.line, p.piece(t, at, look), p.rulers, look, x, past) } }
+
+/// The same for the character at a point: see `letter`.
+fn Pane.letter(p: Pane, t: monacula.text.Text, look: Look, at: RowAt, x: f64) -> (u64, bool) { if p.rows.laid(at.line).len > 0 { p.letter_on_page(t, at, x) } else { letter(t, at.line, p.piece(t, at, look), p.rulers, look, x) } }
 
 /// The place at which a caret that comes from another row goes on, and if the row reaches that far.
 fn Pane.cross(p: Pane, t: monacula.text.Text, look: Look, at: RowAt, goal: f64) -> (u64, bool) {
+    let rows = p.rows.laid(at.line)
+    if rows.len > 0 { let x = goal * look.left_of(1); let s = rows[at.k].stops.view_of(); return (p.nearest_on_page(t, at, x, false), s[s.len - 1].x.to_f64() + look.left_of(1) / 2.0 >= x) }
     let (row, l, column) = (p.piece(t, at, look), t.line(at.line), whole(goal + 0.5))
     let s = p.seek(t, at.line, l, look, std.u64.MAX, (column + row.base).saturating_sub(row.hang))
     let ends = l.from + s.at >= l.to || s.at >= row.to
@@ -146,5 +165,6 @@ fn Pane.under(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, past: 
 /// What a press selects: nothing, a word, a line.
 fn Pane.pressed(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clicks: u32) -> monacula.text.Range {
     let (at, x) = p.row_under(c, look, x, y)
-    clicked(c.text(), at.line, p.piece(c.text(), at, look), p.rulers, look, x, clicks)
+    let t = c.text()
+    picked(t, at.line, clicks, if clicks == 2u32 { p.letter(t, look, at, x).0 } else { p.nearest(t, look, at, x, false) })
 }

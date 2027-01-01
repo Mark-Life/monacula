@@ -68,6 +68,7 @@ fn Pane.compose(mut p: Pane, c: monacula.code.Code, look: Look, text: str, caret
     for x in mut b { if x == '\n' || x == '\r' { x = ' ' } }
     p.draft = .Some(Draft { at, text: lossy(move b), caret: std.text.floor_char_boundary(text, std.num.min(caret, text.len())) })
     p.follow = false
+    if p.rows.page.on { p.rows.forget_line(p.rows.shown_for(c.text(), look, c.text().line_of(at.from))) }
     p.reveal(c, look)
 }
 
@@ -76,6 +77,7 @@ pub fn Pane.drop_draft(mut p: Pane, c: monacula.code.Code, look: Look) {
     let t = c.text()
     let .Some(d) = std.mem.take(mut p.draft) else { return }
     let line = t.line_of(d.place(t).from)
+    p.rows.forget_line(line)
     p.set_rows(t, look, line, Cuts.of(t, line, t.line(line), p.rulers, look, p.rows.wrap).rows)
     p.settle(c, look)
 }
@@ -90,7 +92,7 @@ fn Pane.compose_rows(mut p: Pane, t: monacula.text.Text, look: Look) {
 priv fn Pane.set_rows(mut p: Pane, t: monacula.text.Text, look: Look, line: u64, rows: u64) {
     if p.rows.wrap.cols == 0 || p.rows.is_plain(t, look) || p.rows.of_line(t, look, line) == 0 { return }
     let (first, was) = (p.first(t, look).line, p.rows.runs.sum().to_f64())
-    p.rows.runs.fill(line, line + 1, 1, rows * p.rows.high(t, look, line))
+    p.rows.runs.fill(line, line + 1, 1, rows * look.high())
     if line < first { p.push(p.rows.runs.sum().to_f64() - was) }
 }
 
@@ -115,14 +117,16 @@ pub fn Pane.caret_rect(p: Pane, c: monacula.code.Code, look: Look) -> ui.Rect {
 }
 
 /// The same for any byte: there a list or a message can open.
-pub fn Pane.rect_of(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> ui.Rect { p.rect_at(c, look, p.spot(c, look, std.num.min(at, c.text().len()))) }
+pub fn Pane.rect_of(p: Pane, c: monacula.code.Code, look: Look, at: u64) -> ui.Rect { p.rect_at(c, look, p.spot(c.text(), look, std.num.min(at, c.text().len()))) }
 
 priv fn Pane.rect_at(p: Pane, c: monacula.code.Code, look: Look, at: At) -> ui.Rect {
     let x = p.gutter(c, look).to_f64() + at.x - p.scroll(false)
+    let (above, below) = p.rows.free(at.row)
+    let h = (at.row.high - above - below).to_f32()
     ui.Rect {
         x: std.num.clamp(x, 0.0, std.num.max(p.size.w - 1.0, 0.0).to_f64()).to_f32()
-        y: std.num.clamp(p.y_of(look, at.row), 0.0, std.num.max(p.size.h - at.row.high.to_f32(), 0.0).to_f64()).to_f32()
-        w: 1.0, h: at.row.high.to_f32()
+        y: std.num.clamp(p.y_of(look, at.row) + above.to_f64(), 0.0, std.num.max(p.size.h - h, 0.0).to_f64()).to_f32()
+        w: 1.0, h
     }
 }
 
