@@ -30,6 +30,7 @@ Windows and Linux need a processor with AVX2, from about 2013 on. An older one g
 
 - **Quit asks nothing.** Unsaved texts come back at the next start, also after a crash: at most the last 5 seconds are missing.
 - **Another program changes the file:** the app loads it. With unsaved text you pick: keep yours, load theirs, or compare both.
+- **Cut deletes only what the clipboard has taken.** On Linux it takes 4 MB at most. Otherwise [the text stays and the status bar says so](../docs/app-cut.png).
 - **Quick open** finds recent files, then the files of the git root, or of the folder when there is none.
 - **The list of commands** has all that the app can do now, each with its key.
 - **The status bar** shows line, language, encoding, line breaks and indent. A click changes them.
