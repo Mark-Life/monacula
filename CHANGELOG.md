@@ -13,4 +13,6 @@ Not released yet. For Blood 0.0.28.
 - `monacula.chat`: answers of a model as they arrive, text, code and diffs in one list that does not jump.
 - Patches as models write them, without names or numbers: `diff.Options.loose`. A diff as one of many blocks: `diff_view.Review.in_block`.
 - `monacula.markdown`: Markdown as a page that can be edited. For it `view` has `Pane.turn_page`, `tell`, `uncounted`, `room`, `area`, `is_dragged`, `composes` and `Ask.draft`, and `editor` has `Editor.put` and `line_break`.
+- On that page signs hide where no caret is, links and checkboxes can be clicked, and keys make text bold, italic or a link: `Type.signs`, `Page.act`, `take_open`, `pointed`, `is_over`, `heading`, `Book.link`, `Book.style`. For it `view` has `Event.Visit`, `Pane.edges`, `letter_at`, `pointer` and `Laid.home`, and `editor` has `Editor.rewrite`. A `match` over `view.Event` needs a case for `Visit`.
+- The app shows Markdown files as a page: Command and E, settings `markdown`, `page_width`, `page_font`.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

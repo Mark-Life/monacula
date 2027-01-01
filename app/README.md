@@ -11,6 +11,7 @@ monacula -                       # what a pipe gives
 monacula --wait FILE             # ends when its tab closes, with 1 if you quit without a save
 monacula --theme dracula FILE    # dark, light, or an id from themes/data.blood; see below
 monacula --shot PNG FILE         # a picture, no window
+monacula --page-shot PNG FILE    # the same of a Markdown file as a page
 monacula --version               # with the commit
 ```
 
@@ -55,7 +56,25 @@ Windows and Linux need a processor with AVX2, from about 2013 on. An older one g
 | Undo, redo | Command and Z, Shift and Z | Ctrl and Z, Shift and Z |
 | Bigger, smaller, usual size | Command and =, -, 0 | Ctrl and =, -, 0 |
 | Wrap lines | Control, Command and W | Alt and Z |
+| Markdown as a page, and back | Command and E | Ctrl and E |
 | Settings | Command and , | Ctrl and , |
+
+## Markdown
+
+![A Markdown file as a page, dark and light](../docs/page.png)
+
+Command and E makes a page out of a Markdown file, and the source again: same place, same carets, same undo. The next Markdown file opens the way you left the last one. "Page" in the status bar does the same.
+
+| On the page | |
+|---|---|
+| Signs such as `**` and `#` | hidden, but for those where your caret is |
+| Checkbox | a click checks it; Command and Enter does it for the line |
+| Link | the status bar shows its address. Command and a click opens it, or Command and Enter |
+| Bold, italic, link | Command and B, I, K, in the source too |
+
+**Where a link may go.** `http`, `https` and `mailto` to the system; `#part` to that heading; a path such as `notes/a.md` or `../README.md` into a tab, as text. All else, such as `file:` or a path from the root, is refused with a line that says so. Nothing is ever run.
+
+More: [docs/markdown.md](../docs/markdown.md).
 
 ## Settings
 
@@ -71,6 +90,9 @@ One JSON file, opened in the app. It counts when you save it. If something in it
 | `size` | `12` | 6 to 72 |
 | `wrap` | `"text"` | only Markdown and plain text, or `"always"`, `"never"` |
 | `tab` | `4` | 1 to 16 |
+| `markdown` | `"source"` | how Markdown files open: also `"page"`. Command and E changes it |
+| `page_width` | `70` | a row of the page ends after about so many letters, 20 to 400; 0: the whole window |
+| `page_font` | `""` | a font of this computer for the page; empty: Verdana, on Linux DejaVu Sans |
 
 Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
 

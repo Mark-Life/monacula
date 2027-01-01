@@ -454,6 +454,8 @@ event ──> Pane.apply ──┐
 - **An event never waits.** A line that is not laid out counts as one row of cells. Its real height comes with `lay`, and what stands at the top edge stays there, also where the guess says that the text ends before. Only when nothing near is missing the caret comes into view: else the line above it could push it off again.
 - The pane keeps the letters of each line, and moves them along with an edit above. `Pane.stops` gives those of a row on screen to who draws the text.
 - Several places of the text can stand at one point, as around a sign without a width. A click means the last of them.
+- `edges`, `letter_at` and `pointer` say which letters the carets and the mouse touch. A click with Command is an event of its own, `Visit`: the pane does nothing with it.
+- The second click of two means the letter that the first one hit, also if that moved in between.
 - `turn_page` makes a page out of a pane of code, and back. The line at the top edge and all carets stay.
 - `lay_again` forgets lines that look different although their text has not changed, as all lines below the start of a block of code.
 - **Limits:** no text from right to left. Lines far from the screen are as high as somebody told with `tell`, counted or as a guess: what is on screen stays there. Without it each counts as one row. A draft in a line of 16 KB or more lies over the text, as in code.
@@ -596,6 +598,11 @@ spare time ──> Setter.count ──> Pane.tell                  (heights of a
 - **An empty item is an item at once.** `- a`, Enter, Tab gives a line with only `-` below `a`. CommonMark reads that as the line below a heading until the first letter comes. The page does not.
 - **Properties** at the top are a fence without signs. Only line 0 has to know that the block ends somewhere, so an edit in the first 256 lines looks there again.
 - **Lists.** Enter and Tab change the text with one call of `Editor`, so undo takes one step. With a selection or many carets they do what they do in code.
+- **Signs hide by layout, not by text.** `marks.blood` gives the parts of a line with the places of their signs. `Pane.edges` says where carets and ends of selections are. `turn_signs` compares both after each event, and lays out only the lines where the answer has changed. A hidden sign has no width and one place.
+- **Nothing moves because signs come.** Those of headings, quotes and items stand in the free space left of the text. In the text the words keep their rows, and the longer row goes into the free space at the right. Only when that is too small the line wraps anew. Not while the mouse is held: what you aim at would move.
+- **A caret is never beside a hidden sign,** so no key needs a rule of its own. Left, Delete and a selection by keys do what they do in code. Only the mouse can select between signs that are not seen: `even` then takes those at both ends, or none.
+- **Styles** (`styles.blood`): the signs go around the words of each line or item, never around a `-`, a fence, or half of a link. So what was made can be read again, and the same key takes it away.
+- **Links are data.** A click gives the address as it is written. Who opens it decides what is let through: `way_of` in `app/page.blood`.
 
 ## Notes
 
