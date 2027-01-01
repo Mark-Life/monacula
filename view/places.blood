@@ -92,27 +92,19 @@ fn Pane.piece(p: Pane, t: monacula.text.Text, at: RowAt, look: Look) -> Piece {
 }
 
 /// Where a byte is. One in a folded line is where its fold is.
-fn Pane.spot(p: Pane, t: monacula.text.Text, look: Look, at: u64) -> At { p.spot_of(t, look, at, false) }
+fn Pane.spot(p: Pane, t: monacula.text.Text, look: Look, at: u64) -> At { p.spot_in(t, look, p.rows.shown_for(t, look, t.line_of(at)), at, false) }
 
-/// The same. `caret`: the edge of the letter at which a caret stands, which is the right one of a letter that goes to the left.
-priv fn Pane.spot_of(p: Pane, t: monacula.text.Text, look: Look, at: u64, caret: bool) -> At {
-    let line = t.line_of(at)
-    let shown = p.rows.shown_for(t, look, line)
-    let l = t.line(shown)
-    let rows = p.rows.laid(shown)
-    if rows.len > 0 {
-        let byte = p.on_screen(t, shown, (if shown == line { at } else { l.to }) - l.from)
-        let k = row_with(rows, byte)
-        let s = rows[k].stops.view_of()
-        return At { row: p.rows.row(t, look, shown, k), x: s[stop_at(s, byte)].x.to_f64() }
-    }
-    let (k, x) = stand(t, shown, p.rulers, p.cuts(t, shown, look), look, (if shown == line { at } else { l.to }) - l.from, caret)
-    At { row: p.rows.row(t, look, shown, k), x }
+/// The same for a line on screen that is known to show the byte. `caret`: the edge of the letter at which a caret stands, which is the right one of a letter that goes to the left.
+fn Pane.spot_in(p: Pane, t: monacula.text.Text, look: Look, line: u64, at: u64, caret: bool) -> At {
+    let l = t.line(line)
+    let byte = std.num.min(at, l.to) - l.from
+    if p.rows.laid(line).len > 0 { return p.on_page(t, look, line, p.on_screen(t, line, byte)) }
+    let (k, x) = stand(t, line, l, p.rulers, p.cuts(t, line, look), look, byte, caret)
+    At { row: p.rows.row(t, look, line, k), x }
 }
 
 /// The number of the row that shows byte `at` of a line, and where the byte stands there.
-priv fn stand(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, cuts: Cuts, look: Look, at: u64, caret: bool) -> (u64, f64) {
-    let l = t.line(line)
+priv fn stand(t: monacula.text.Text, line: u64, l: monacula.text.Line, rulers: Vec<Ruler>, cuts: Cuts, look: Look, at: u64, caret: bool) -> (u64, f64) {
     let s = seek_in(rulers, t, line, l, look, at, std.u64.MAX)
     let k = cuts.holds(s)
     let (base, hang) = cuts.edge(k)
@@ -124,12 +116,11 @@ priv fn stand(t: monacula.text.Text, line: u64, rulers: Vec<Ruler>, cuts: Cuts, 
 fn Pane.caret_at(p: Pane, c: monacula.code.Code, look: Look) -> At {
     let t = c.text()
     if p.composed(t) is .Some(d) {
-        let (line, rows) = (d.line, p.rows.laid(d.line))
-        if rows.len > 0 { let k = row_with(rows, d.caret); let s = rows[k].stops.view_of(); return At { row: p.rows.row(t, look, line, k), x: s[stop_at(s, d.caret)].x.to_f64() } }
-        let (k, x) = stand(d.text, 0, [], d.cuts(look, p.rows.wrap), look, d.caret, true)
+        if p.rows.laid(d.line).len > 0 { return p.on_page(t, look, d.line, d.caret) }
+        let (k, x) = stand(d.text, 0, d.text.line(0), [], d.cuts(look, p.rows.wrap), look, d.caret, true)
         return At { row: p.rows.row(t, look, p.rows.shown_for(t, look, d.line), k), x }
     }
-    let .Some(d) = p.draft else { return p.spot_of(t, look, p.here(t), true) }
+    let .Some(d) = p.draft else { let at = p.here(t); return p.spot_in(t, look, p.rows.shown_for(t, look, t.line_of(at)), at, true) }
     let at = p.spot(t, look, d.place(t).from)
     At { row: at.row, x: at.x + look.left_of(width(d.text[0..d.caret])) }
 }
