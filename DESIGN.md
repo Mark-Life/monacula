@@ -1124,7 +1124,7 @@ Each row is a median of its own, so they do not add up. Ours is 1.5 ms. The rest
 
 **`ui` by itself** draws after each batch of input, and lets the graphics card show a frame when it is done. Two things cost time there:
 
-- The card has to be done about 40% of a refresh (6.7 ms at 60 Hz) before the refresh that takes the frame. Else the next refresh takes it.
+- The card has to be done with a frame before the refresh that takes it. Else the next refresh takes it. In a large window the card needs 7 to 8 ms for a single frame, as it runs slowly when there is little to do, so almost half of all single keys were seen one refresh later: 18 of 40.
 - Finished frames wait in line, up to three. One frame too many, and all that follow are seen one refresh later, as long as each refresh takes one and brings a new one. So a single late frame could make a whole run of scrolling 16.7 ms slower.
 
 **The loop of the demo and the app,** in `host`. `Pace.next` does what `ui.app.Runner.next` does, from its public parts, with two steps more:
@@ -1135,7 +1135,7 @@ refresh                                      12% before   refresh
    sleep ...                   read input, draw   sent       takes the newest frame
 ```
 
-1. **The newest frame wins** (`newest`). `ui` 0.0.28 has a field for a frame that must be shown together with a native view: `pending_onscreen.sync_surfaces`. Then it hands the frame to the window in a transaction of macOS. The loop sets it for every frame. Measured: then a frame is in time if it was *sent* before the refresh, even if the card works on it for some milliseconds more, and a newer frame takes the place of one that waits. So no line builds up.
+1. **The newest frame wins** (`newest`). `ui` 0.0.28 has a field for a frame that must be shown together with a native view: `pending_onscreen.sync_surfaces`. Then it hands the frame to the window in a transaction of macOS. The loop sets it for every frame. Measured: then a frame is in time if it was *sent* before the refresh, even if the card works on it for up to about 7 ms more, and a newer frame takes the place of one that waits. So no line builds up.
 2. **Sleep first, then read** (`rest`). After a frame the loop sleeps until the last moment at which the next one is still in time, and only then reads the input. Two events between two frames are in one frame.
 
 - The next frame is planned to be sent 12% of a refresh (2 ms at 60 Hz) before the one that takes it. With 4% or 8% keys are seen 1 to 4 ms sooner, but with a new theme at each refresh 14 and 7 of 113 refreshes had no new frame; with 12% none.

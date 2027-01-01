@@ -356,31 +356,33 @@ Also measured, in the demo with three panes, 1440 x 820, median / slowest 1%, mi
 
 | Input | Blood's `ui` by itself | The loop before | Now |
 |---|---:|---:|---:|
-| Single keys | 34.3 / 46.7 | 35.7 / 43.4 | 27.9 / 35.4 |
-| Keys 8 ms apart | 72.9 / 80.9 | 35.5 / 43.5 | 31.9 / 41.3 |
+| Single keys | 34.3 / 46.7 | 35.7 / 43.4 | 27.1 / 43.5 |
+| Keys 8 ms apart | 72.9 / 80.9 | 35.5 / 43.5 | 29.7 / 37.8 |
 | Flings | 46.9 / 65.7 | 30.3 / 42.8 | 30.3 / 32.4 |
 | Very long lines: keys 8 ms apart | not run | 41.5 / 64.8 | 34.0 / 44.7 |
 | Very long lines: steady scroll | not run | 41.3 / 58.0 | 33.0 / 41.3 |
 | 10 ms more CPU in each frame: steady scroll | not run | 49.6 / 49.6 | 33.0 / 41.3 |
 | 12 ms more of the graphics card: steady scroll | 91.1 / 107.8 | 74.4 / 91.1 | 49.5 / 66.1 |
-| A page of Markdown, 63 KB: single keys | not run | 35.5 / 43.2 | 32.3 / 40.8 |
-| The same: keys 8 ms apart | not run | 45.3 / 67.3 | 38.7 / 70.7 |
+| A page of Markdown, 63 KB: single keys | not run | 35.5 / 43.2 | 32.7 / 43.4 |
+| The same: keys 8 ms apart | not run | 45.3 / 67.3 | 39.1 / 55.8 |
 
 Refreshes for which no new picture was ready:
 
 | What | `ui` by itself | The loop before | Now |
 |---|---:|---:|---:|
-| The window gets another size at each refresh | 5 of 179 | 4 of 180 | 1 of 178 |
+| The window gets another size at each refresh | 5 of 179 | 4 of 180 | 2 of 179 |
 | Very long lines: keys 8 ms apart | not run | 3 of 50 | 0 of 50 |
 | Very long lines: steady scroll | not run | 2 of 114 | 0 of 114 |
 | 12 ms more of the graphics card: keys 8 ms apart | 1 of 50 | 0 of 50 | **1 of 50** |
-| A page of Markdown: keys 8 ms apart | not run | 8 of 41 | 0 of 41 |
+| A page of Markdown: keys 8 ms apart | not run | 8 of 41 | 0 of 113 |
+| The same: steady scroll | not run | 0 of 53 | **2 of 114** |
+| A diff of two small files: steady scroll and flings | not run | not run | 0 of 228 |
 
 "Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest the app takes 2 ms of CPU a second, as before.
 
 **Still slow: the page of Markdown.** A single key costs 5 to 6 ms of CPU there, the app 2.
 
-**Two windows side by side:** single keys 29.4 ms (before 33.6), keys 8 ms apart 31.2 (36.1), and 1 of 113 refreshes without a new picture.
+**Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest both together take 2 ms of CPU a second.
 
 Large diffs and patches, and text that streams in, were last measured on 31 Dec with the loop before: 0 to 2 of 113 to 468 refreshes without a new picture.
 
