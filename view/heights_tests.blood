@@ -101,3 +101,52 @@ test "Page Up from a caret far off screen goes as far as when all rows are count
     }
     assert all[0] == all[1] && all[0] < at
 }
+
+fn wrapped(lines: u64) -> monacula.code.Code {
+    let s = ""
+    for i in 0..lines { s.push("${std.text.repeat("some words ", i * 7 % 13)}$i\n") }
+    code(s)
+}
+
+test "another line height keeps all rows counted, and the place" {
+    let c = wrapped(2000)
+    let was = monacula.view.Look { wrap: true, folds: true, ..look() }
+    let now = monacula.view.Look { line_height: 2.0, ..was }
+    for told in [true, false] {
+        let p = pane(c, was, 300.0)
+        p.rows.form = .Even
+        p.rows.restart(c.text())
+        while !p.count_more(c, was, 1_000_000) {}
+        let _ = p.rows.close(c.text(), was, monacula.view.Fold { line: 20, last: 90 })
+        let rows = p.height(c, was) / was.row().to_f64()
+        p.apply(c, was, .Scroll { dx: 0.0, dy: 5409.0 })
+        let first = p.shown(c, was)[0]
+        if told { p.restyle(c, was, now) } else { p.apply(c, now, .Focus(true)) }
+        let next = p.shown(c, now)[0]
+        assert p.is_counted() && p.height(c, now) == rows * now.row().to_f64()
+        assert next.line == first.line && next.k == first.k && next.line > 90 && p.rows.of_line(c.text(), now, 50) == 0
+        assert next.y / now.row() == first.y / was.row()
+        p.restyle(c, now, was)
+        assert p.height(c, was) == rows * was.row().to_f64()
+    }
+}
+
+test "a change that cannot be true counts as a missed one" {
+    for wrap in [false, true] {
+        for (line, old_lines, new_lines) in [(0u64, 1u64, 1_100_000_000_000_000_000u64), (0, 1, std.u64.MAX), (0, 1, 5), (std.u64.MAX, 1, 1), (0, std.u64.MAX, 1), (7, 0, 0)] {
+            for early in [0u64, 1] {
+                let c = code("one\ntwo\nthree\nfour\nfive\n")
+                let look = monacula.view.Look { wrap, folds: true, ..look() }
+                let p = pane(c, look, 300.0)
+                p.rows.form = .Even
+                let _ = p.rows.close(c.text(), look, monacula.view.Fold { line: 1, last: 3 })
+                let high = 6.0 * look.row().to_f64()
+                let _ = c.edit(monacula.text.Range { from: 0, to: 1 }, std.bytes.of_str("O"))
+                if early == 1 { let _ = c.edit(monacula.text.Range { from: 0, to: 1 }, std.bytes.of_str("o")) }
+                let rev = monacula.text.Rev { n: p.rows.rev.n + 1, ..c.text().rev() }
+                p.moved(c, look, monacula.text.Change { rev, from: 0, old_to: 1, new_to: 1, line, old_lines, new_lines })
+                if early == 0 { assert p.height(c, look) == high }
+            }
+        }
+    }
+}

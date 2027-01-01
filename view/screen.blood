@@ -174,17 +174,18 @@ fn Pane.fit(mut p: Pane, c: monacula.code.Code, look: Look) {
     let missed = p.rows.rev != t.rev()
     if !missed && p.rows.wrap == w && p.rows.runs.guess == look.high() { return }
     if missed { p.rows.folds = []; p.folding = []; p.kept = .None; p.drag.on = false }
-    let a = p.hold(t, look)
-    p.cut_for(t, look, w, a)
+    // An app that did not call `restyle`: the rows still have the height from before.
+    let was = if missed { look } else { Look { size_pt: p.rows.runs.guess.to_f32(), line_height: 1.0, ..look } }
+    p.cut_for(t, look, w, p.hold_for(t, was, look))
 }
 
 /// Other rows, if these do not fit any more, with this place at the top edge.
 fn Pane.cut_for(mut p: Pane, t: monacula.text.Text, look: Look, w: Wrap, a: Anchor) {
-    if p.rows.rev != t.rev() || p.rows.wrap != w || p.rows.runs.guess != look.high() {
+    if p.rows.rev != t.rev() || p.rows.wrap != w {
         p.rows.wrap = w
         p.rows.runs.guess = look.high()
         p.rows.restart(t)
-    }
+    } else if p.rows.runs.guess != look.high() { p.rows.stretch(look.high()) }
     p.back_to(t, look, a)
 }
 
@@ -193,6 +194,15 @@ fn Pane.hold(p: Pane, t: monacula.text.Text, look: Look) -> Anchor {
     if p.kept is .Some(a) { if a.top == p.top { return a } }
     let at = p.first(t, look)
     Anchor { at: t.line(at.line).from + p.piece(t, at, look).from.at, off: p.scroll(true) - look.above() - at.top.to_f64(), top: p.top }
+}
+
+/// The same for rows of another height: as much of the row is above the edge, or of the free space.
+fn Pane.hold_for(p: Pane, t: monacula.text.Text, was: Look, now: Look) -> Anchor {
+    let (old, a) = (was.above(), p.hold(t, was))
+    if was.high() == now.high() && old == now.above() { return a }
+    let l = t.line(t.line_of(a.at))
+    a.off = if p.top > old { a.off / p.rows.high_of(l, was).to_f64() * p.rows.high_of(l, now).to_f64() } else if old > 0.0 { a.off / old * now.above() } else { 0.0 - now.above() }
+    a
 }
 
 /// Scrolls so that it is there again.
