@@ -38,6 +38,14 @@ A file with a language server. The program and its arguments are one word for th
 
 Control and Space opens the list, Command and I says what is at the caret, F8 goes to the next problem, F12 to the definition, Shift and F12 lists all places, Command, Shift and F formats. Command and the dot lists fixes. F2 asks for a new name of the word at the caret, then shows each place, and Enter changes them all. The help for a call stays open while you type its arguments. Page Up and Page Down go through a long box, Escape closes it.
 
+Markdown as a page that you write on, [more about it](markdown.md). Command and E shows the source, and the page again, Command and T the next theme, Command and plus or minus another size:
+
+```sh
+.deps/demo --page docs/sample/page.md
+.deps/demo --page-shot page.png docs/sample/page.md    # a picture without a window, macOS
+.deps/demo --page-time docs/sample/page.md             # times without a window
+```
+
 A file as a page with its colors:
 
 ```sh

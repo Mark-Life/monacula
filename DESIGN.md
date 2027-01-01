@@ -22,6 +22,8 @@ find ──> text                        (hits of words or a pattern)
 
 editor ──> find, view                (add-on: changes the text at all carets, undo, indent, comments)
 
+markdown ──> editor, view            (add-on: Markdown as a page that can be edited)
+
 hints ──> view                       (add-on: a list for completion, a box for messages)
 
 lsp-run ──> lsp ──> text, notes      (add-on: the process ──> the protocol of language servers)
@@ -50,6 +52,7 @@ diff-window ──> window, diff-view    (add-on: the same for changes)
 | `view` | `monacula.view` | the four above, `ui`, `ui.doc`, `regex` for what a letter is | own C code, a clock, changing a text |
 | `diff-view` | `monacula.diff_view` | all above, `ui` | own C code, a clock, being used by the core |
 | `editor` | `monacula.editor` | `text`, `colors`, `code`, `find`, `view`, `ui` for its events | own C code, a clock, being used by the core |
+| `markdown` | `monacula.markdown` | `text`, `colors`, `code`, `view`, `editor`, `ui`, its window for the widths of words | own C code, a clock, being used by the core |
 | `hints` | `monacula.hints` | `text`, `notes`, `colors`, `view`, `ui` | own C code, a clock, `lsp`, being used by the core |
 | `lsp` | `monacula.lsp` | `std`, `text`, `notes` | caps, FFI, a clock, `ui`, being used by the core |
 | `lsp-run` | `monacula.lsp_run` | `std` with processes, threads, files and the environment, `lsp` | FFI, `ui`, being used by the core |
@@ -434,7 +437,7 @@ bytes ─> Part.boxes > what selection, marks, waves, signs and the caret fill
 
 ### A page
 
-`Pane.page()` is for a text whose lines somebody else lays out: Markdown with headings is the plan, in a package of its own. Nothing in the product uses it yet; the tests do. The width of a letter takes the window, which `view` does not know. So the pane says what it lacks, and is told:
+`Pane.page()` is for a text whose lines somebody else lays out: [`markdown`](#markdown) does, in a package of its own. The width of a letter takes the window, which `view` does not know. So the pane says what it lacks, and is told:
 
 ```
 event ──> Pane.apply ──┐
@@ -447,8 +450,10 @@ event ──> Pane.apply ──┐
 - **Data, no callback.** A trait in Blood cannot use the window and a closure cannot be kept, so two calls stand where one part would ask the other.
 - **An event never waits.** A line that is not laid out counts as one row of cells. Its real height comes with `lay`, and what stands at the top edge stays there, also where the guess says that the text ends before. Only when nothing near is missing the caret comes into view: else the line above it could push it off again.
 - The pane keeps the letters of each line, and moves them along with an edit above. `Pane.stops` gives those of a row on screen to who draws the text.
+- Several places of the text can stand at one point, as around a sign without a width. A click means the last of them.
+- `turn_page` makes a page out of a pane of code, and back. The line at the top edge and all carets stay.
 - `lay_again` forgets lines that look different although their text has not changed, as all lines below the start of a block of code.
-- **Limits:** no text from right to left. The pane does not count lines far from the screen: their height is a guess of one row until somebody reads there. A draft in a line of 16 KB or more lies over the text, as in code.
+- **Limits:** no text from right to left. Lines far from the screen are as high as somebody told with `tell`, counted or as a guess: what is on screen stays there. Without it each counts as one row. A draft in a line of 16 KB or more lies over the text, as in code.
 
 ### Mouse
 
@@ -565,6 +570,27 @@ A command is a value, `view.Act`. A key, a menu and a test send the same one, `E
 Times with 10,000 carets and 100,000 hits: [docs/speed.md](docs/speed.md#many-carets-and-replace). Undo of five letters at 10,000 carets, each a step of its own, holds 4.4 MB. With one caret the pane is as fast as before; undo, indent and brackets add about 0.3 us to a key (EPYC, builds taking turns). Replacing with patterns made to be slow, such as `(a)(.*?x)?` on lines of 3,900 letters: a step took 0.5 to 2.3 ms in the middle, the slowest 7.8.
 
 `Pane.wish` in `view` stays for a small field without this package. It is simpler: one caret, no undo, and Tab puts in a fixed number of blanks.
+
+## Markdown
+
+`markdown/`. A page is drawn from the text at each frame; there is no second document. How to use it: [docs/markdown.md](docs/markdown.md).
+
+```
+edit ──> Book.heard ──> read on from the line of the edit, until the state is the old one
+                                     │ kinds of lines, heights as a guess
+Pane.asks ──> Book.shape ──> Setter.lay ──> Pane.lay       (lines near the screen)
+              styles, signs    words, rows
+spare time ──> Setter.count ──> Pane.tell                  (heights of all others)
+```
+
+- **Two readers.** `blocks.blood` reads line by line with a state of 8 bytes: open lists and quotes, a fence, a table. `marks.blood` reads one paragraph. Both take time in line with the text, whatever stands in it. `Shape` says for each byte what it wears, and if it is a sign: `MARK`.
+- **States are kept as runs** of equal ones in a tree of `text`. So an edit in the middle moves all below at once, and a letter that changes no state reads one or two lines.
+- **A fence changes all lines below.** Those near the screen are read at once, the others in parts of 64 KB until the event is over or 500 lines are read, then in spare time.
+- **Names of links.** When `[name]: address` comes or goes, paragraphs anywhere can change. Then what is laid out is laid out again, and heights are counted anew.
+- **Widths by word, never by letter.** Letters added up miss the real word by up to 2.6 points. So `ui` is asked once for each word, font and size, and for the places in a word only on a line near the screen. The store has at most 262,144 places, 4 MB, then it starts empty.
+- **Code and tables stand in cells,** laid out like a pane of code, with the colors of `Code`.
+- **A missed change is no fault.** The page knows the number of the text that it read. With another one it reads anew.
+- **Lists.** Enter and Tab change the text with one call of `Editor`, so undo takes one step. With a selection or many carets they do what they do in code.
 
 ## Notes
 
@@ -1079,7 +1105,10 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 764 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 781 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `markdown/tools/judge.sh`: our reader against `pkg/md` of Blood, on the 652 examples of CommonMark 0.31.2. Their license asks for more than a notice, so a script fetches them | 8 differ, all on purpose: [the list](docs/markdown.md#what-it-reads-in-another-way). `pkg/md` is the judge, so what both read wrong is not found. Examples with `&amp;` and the like are left out |
+| The same on 100,000 made-up documents, 50 s | 4 differ: a head of a table with a `\|` in it, a task with a line of `=` or `-` below it, and two with a box alone in an item |
+| `tools/random pages`: the real page with made-up widths of letters, against a fresh page and a slow model of the pane | 2,784 sessions, 193,050 steps in 60 s on the EPYC, 1 Jan 2027: nothing wrong. It found mistakes on the way, all fixed now, most of them heights that were not counted again |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |

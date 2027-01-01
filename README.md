@@ -63,6 +63,7 @@ A window opens with your file in it. It scrolls, selects and copies. Next:
 | Use a theme and switch it | [theme](examples/theme/README.md) |
 | Only colors, without a window | [print](examples/print/README.md) |
 | Find and replace; errors and completion; open and save | [find](docs/find.md); [hints](docs/hints.md); [files](docs/files.md) |
+| Edit Markdown as a page | [markdown](docs/markdown.md) |
 
 ## Packages
 
@@ -77,6 +78,7 @@ The package of the folder `diff-view` is `monacula.diff_view`, and so on. A pack
 | `code` | A text, its colors and notes, kept right under edits and streams |
 | `view` | Draws it in a Blood `ui` window |
 | `editor` | Changes the text at all carets, undo, brackets, indent, comments |
+| `markdown` | Markdown as a page to write on, as fast as code: [how](docs/markdown.md) |
 | `diff` | Line and word diffs, rows for a diff view, patches |
 | `diff-view` | Changes of many files, in one column or side by side: edit, accept, reject, find |
 | `find` | Finds words or a pattern, in small steps, kept right under edits |
