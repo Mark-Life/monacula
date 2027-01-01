@@ -93,7 +93,7 @@ export async function screen(h: Hands) {
   want('the bar names it', 'Monacula Light', await run(`document.querySelector('#theme').selectedOptions[0].text`))
   await key('t', ALT | SHIFT); await calm(); want('and back', dark, await inkAt(h))
   await page.selectOption('#theme', { label: 'Dracula' }); await calm(); want('a theme from the bar', '40,42,54,255', await inkAt(h))
-  await type('x'); want('the keys stay with the editor', 'x', (await all())[0])
+  await page.locator('main textarea').focus()
   await page.selectOption('#theme', { label: 'Monacula Dark' })
   const size = () => run<number>(`document.querySelector('canvas').width`)
   await key('Equal', ALT); await calm(); await fresh(); await type('larger'); want('Alt and plus: larger letters, and typing', 'larger', await all()); await key('Minus', ALT)

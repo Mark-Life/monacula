@@ -14,6 +14,7 @@ const words = get<HTMLElement>('#words'), live = get<HTMLElement>('#live'), mess
 
 /** Instead of an empty page. */
 function stop(what: string) { message.textContent = what; message.hidden = false }
+const LOST = 'The browser has taken the picture away. It comes back by itself, or load the page again.'
 addEventListener('error', ev => stop(`The demo has stopped: ${ev.message}. Load the page again.`))
 addEventListener('unhandledrejection', ev => stop(`The demo has stopped: ${ev.reason?.message ?? ev.reason}. Load the page again.`))
 
@@ -107,7 +108,11 @@ function run(ink: CanvasRenderingContext2D) {
     waiting()
     if (now && timed(() => now!.write(s, typed))) step()
   }
-  const field = fieldOf(typed, draft, s => text(s, true), () => act(EV.key, 0, 127))
+  const field = fieldOf(typed, draft, {
+    write: s => text(s, true),
+    erase: () => act(EV.key, 0, 127),
+    select(from, to) { waiting(); const did = !!now?.select(from, to); if (did) step(); return did },
+  })
 
   /** What the program asks the page for. It comes in the click that means it, so the browser allows it. */
   let taken = ''
@@ -126,8 +131,12 @@ function run(ink: CanvasRenderingContext2D) {
     ev.preventDefault()
   }
 
+  /** Tab belongs to the editor. After Escape, and where nothing can be written, it goes on in the page. */
+  let leaving = false
   typed.addEventListener('keydown', ev => {
     if (ev.isComposing || ev.keyCode === 229) return
+    if (ev.key === 'Tab' && (leaving || !now?.field())) return
+    if (ev.key !== 'Shift') leaving = ev.key === 'Escape'
     // Like the other keys of the demo: Alt, on a Mac Control.
     if (ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
       ev.preventDefault()
@@ -147,7 +156,7 @@ function run(ink: CanvasRenderingContext2D) {
   typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
   typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
-  const press = (x: number, y: number, mods = 0) => { typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
+  const press = (x: number, y: number, mods = 0) => { leaving = false; typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
   const mouse = (ev: PointerEvent) => ev.pointerType !== 'touch'
   canvas.addEventListener('pointerdown', ev => {
     if (!mouse(ev) || ev.button !== 0) return
@@ -174,8 +183,8 @@ function run(ink: CanvasRenderingContext2D) {
   touch(canvas, { scroll, tap(x, y) { act(EV.move, 0, point(x), point(y)); press(x, y); act(EV.up, 0, point(x), point(y)) } })
 
   // The browser may take the picture away, for example when the computer wakes up. It gives an empty one back.
-  canvas.addEventListener('contextrestored', () => { draw(); message.hidden = true })
-  canvas.addEventListener('contextlost', () => stop('The browser has taken the picture away. It comes back by itself, or load the page again.'))
+  canvas.addEventListener('contextrestored', () => { draw(); if (message.textContent === LOST) message.hidden = true })
+  canvas.addEventListener('contextlost', () => { if (message.hidden) stop(LOST) })
   new ResizeObserver(() => { if (canvas.clientWidth !== width || canvas.clientHeight !== height) resize() }).observe(canvas)
   /** A window that goes to a screen with another scale keeps its size, so no event of a size comes. */
   const scaled = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); scaled() }, { once: true })
@@ -184,12 +193,14 @@ function run(ink: CanvasRenderingContext2D) {
   const choice = menu({
     themes: () => now?.themes() ?? '',
     worn: () => now?.worn(),
-    wear(theme, style) { now?.wear(theme, style); step(); typed.focus() },
+    wear(theme, style) { now?.wear(theme, style); step() },
+    toDemo: () => typed.focus(),
     async show(name) {
       const made = parts.get(name) ?? program(name, width, height, SIZE)
       parts.set(name, made)
-      const p = await made.catch(e => { parts.delete(name); throw e })
-      if (!choice.is(name)) return
+      const p = await made.catch(e => { parts.delete(name); if (choice.is(name)) throw e })
+      if (!p || !choice.is(name)) return
+      if (message.textContent !== LOST) message.hidden = true
       log.ready ||= p.ready
       if (!sizes.has(p)) sizes.set(p, SIZE)
       now = p

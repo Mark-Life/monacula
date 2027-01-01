@@ -18,9 +18,9 @@ if (what === 'edits') {
   const lines = e.load!(text), middle = lines >> 1
   say('open', timed(() => spent(() => e.load!(text))), lines)
   let turn = 0
-  say('key', timed(() => { const key = ++turn % 2 ? 'y' : 'x'; return spent(() => e.replace!(middle, 0, 1, key)) }), lines)
+  say('key', timed(() => { const key = ++turn % 2 ? 'y' : 'x'; return spent(() => e.replace!(middle, 0, 1, key, false)) }), lines)
   e.load!(text)
-  say('backtick', timed(() => { const took = spent(() => e.replace!(2, 0, 0, '`')); e.replace!(2, 0, 1, ''); return took }), lines)
+  say('backtick', timed(() => { const took = spent(() => e.replace!(2, 0, 0, '`', true)); e.replace!(2, 0, 1, '', true); return took }), lines)
 } else {
   const [lang, path] = rest as [Lang, string], file = Bun.file(path)
   const text = await file.text(), bytes = new Uint8Array(await file.arrayBuffer())

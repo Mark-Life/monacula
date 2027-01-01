@@ -4,7 +4,7 @@
 export function showWords(list: HTMLElement, tree: string, press: (id: bigint) => void) {
   const lines = tree.split('\n').slice(0, -1)
   lines.forEach((line, i) => {
-    const [, kind, id, words] = /^(.)(\d+) (.*)$/.exec(line)!
+    const [, kind, id, words] = /^(.)(\d+) (.*)$/s.exec(line)!
     const tag = kind === 'b' ? 'BUTTON' : 'P'
     let at = list.children[i] as HTMLElement | undefined
     if (at?.tagName !== tag) {

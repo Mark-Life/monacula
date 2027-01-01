@@ -3,6 +3,7 @@
 import { resolve } from 'node:path'
 import { colors, mouse, oldKeys, onlyChromium, screen, typing } from './check/code.ts'
 import { changes, chat, field, framed, markdown, touch, without } from './check/parts.ts'
+import { hints, leave, written } from './check/people.ts'
 import { launch, score, want, wait, type Hands, type Kind } from './check/rig.ts'
 
 const [folder, kind = 'chromium', pictures] = process.argv.slice(2) as [string, Kind?, string?]
@@ -37,6 +38,8 @@ try {
   await mouse(h)
   await screen(h)
   await field(h)
+  await written(h)
+  await leave(h)
   await h.fresh(); await h.type('small')
   await times(h, 'a typed letter', () => h.type('x'), 200)
   await times(h, 'wheel, 3 lines', i => { const by = i % 20 < 10 ? 54 : -54; return h.page.mouse.move(100, 300).then(() => h.page.mouse.wheel(0, by)) }, 200)
@@ -50,6 +53,7 @@ try {
   await touch(browser, url, kind)
   await framed(browser, url)
   await without(browser, url)
+  await hints(browser, url)
 } finally {
   await browser.close()
   server.kill()

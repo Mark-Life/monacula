@@ -1,9 +1,10 @@
 // Changes, chat and Markdown, then touch, a frame, and browsers that lack something.
 import { ALT, CTRL, SHIFT, wait, want, type Hands, type Kind, type launch } from './rig.ts'
 import { place } from './code.ts'
+import { edit } from './people.ts'
 
 type Browser = Awaited<ReturnType<typeof launch>>
-const to = async (h: Hands, part: string) => { await h.run(`location.hash = '${part}'`); await h.until(`document.querySelector('nav a[aria-current]')?.hash === '#${part}' && monacula.part === '${part}'`); await wait(300); await h.calm() }
+export const to = async (h: Hands, part: string) => { await h.run(`location.hash = '${part}'`); await h.until(`document.querySelector('nav a[aria-current]')?.hash === '#${part}' && monacula.part === '${part}'`); await wait(300); await h.calm() }
 const title = async (h: Hands) => (await h.words()).split('\n')[0]
 
 export async function changes(h: Hands) {
@@ -16,9 +17,17 @@ export async function changes(h: Hands) {
   await key('ArrowDown', ALT); await key('Backspace', CTRL | SHIFT)
   want('changes: Ctrl, Shift and Backspace rejects', true, (await title(h)).includes('1 accepted, 1 rejected'))
   const { line } = await place(h)
+  const rows = async () => { await wait(300); return (await words()).split('\n').filter(x => /^(added|changed|removed|\d+:) /.test(x) || x.startsWith('queue.ts')).length }
+  const all = await rows()
   await click(900, line(3) + 20); await key('Home'); await type('// mine '); await key('Home', SHIFT)
   want('changes: a click into the new text, and typing', '// mine ', await copied())
-  await key('z', CTRL); await key('Escape')
+  const writing = await rows()
+  want('changes: the lines stay words while somebody writes', true, writing > 20 && Math.abs(writing - all) < 3)
+  const at = await h.run<number>(`document.querySelector('main textarea').value.indexOf('mine ')`)
+  await edit(h, at, at + 4, 'our'); await key('Home', SHIFT)
+  want('changes: another word in the field is another word in the text', '// our', await copied())
+  await key('z', CTRL); await key('z', CTRL); await key('Escape')
+  want('changes: and after it', true, await rows() > 20)
 }
 
 export async function chat(h: Hands) {
@@ -73,6 +82,11 @@ export async function touch(browser: Browser, url: string, kind: Kind) {
   await h.until('globalThis.monacula?.first > 0'); await wait(300)
   want('scale 2: the canvas has twice the points', 2880, await h.run(`document.querySelector('canvas').width`))
   const { left, cell, line } = await place(h)
+  await h.page.setViewportSize({ width: 390, height: 780 }); await h.calm()
+  const box = await h.run<number[]>(`(() => { const r = document.querySelector('canvas').getBoundingClientRect(); return [r.top, r.height] })()`)
+  await h.page.touchscreen.tap(200, box[0] + box[1] - 20); await h.key('End', CTRL); await h.type('low'); await wait(50)
+  want('as narrow as a phone: the editor is as wide as the window, below the others', true, (await h.run<string>(`document.querySelector('main textarea').value`)).endsWith('low') && box[1] > 600)
+  await h.key('z', CTRL); await h.page.setViewportSize({ width: 1440, height: 900 }); await h.calm()
   await h.page.touchscreen.tap(left + 3 * cell, line(1)); await h.type('X'); await h.key('Home', SHIFT)
   want('a tap places the caret', 'expX', await h.copied())
   const top = async () => (await h.words()).split('\n').find(x => /^\d+: /.test(x))
@@ -111,11 +125,19 @@ export async function without(browser: Browser, url: string) {
     want(`${name}: a clear message`, true, (await h.run<string>(message)).includes(words))
     await h.close()
   }
+  const mute = await browser.open(`${url}/index.html`)
+  await mute.page.route('**/page.js', r => r.fulfill({ status: 404 }))
+  await mute.page.goto(`${url}/demo.html#code`)
+  await mute.until(`!document.querySelector('#message').hidden`)
+  want('without its script: a clear message', true, (await mute.run<string>(message)).includes('page.js did not come'))
+  await mute.close()
   const lost = await browser.open(`${url}/index.html`)
   await lost.page.route('**/code.wasm', r => r.fulfill({ status: 404 }))
   await lost.page.goto(`${url}/demo.html#code`)
   await lost.until(`!document.querySelector('#message').hidden`)
   want('a file that is missing: a clear message', true, (await lost.run<string>(message)).includes('code.wasm: 404'))
+  await to(lost, 'chat')
+  want('and it goes when another part works', '', await lost.run(message))
   await lost.close()
 }
 

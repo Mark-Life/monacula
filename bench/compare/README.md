@@ -19,9 +19,9 @@ macOS or Linux, no window, about 7 minutes. It needs Blood 0.0.28, Clang, `wasm-
 ## Rules
 
 1. **Same text.** All read the same files: `bench/texts.sh` for colors, and sources of Blood with changes from a fixed seed for diffs.
-2. **Same work.** Coloring ends when each token has its kind. An edit ends when all colors that it changes are right. A diff ends when the changed lines are known. The tables say how many tokens or lines came out, so you see who did less.
+2. **Same work.** Coloring ends when each token has its kind. An edit ends when all colors that it changes are right. A diff ends when the changed lines are known. A table says how many tokens came out, and the diffs how many lines, so you see who did less. highlight.js gives no tokens.
 3. **Warm.** 0.3 s of the same work first, then 0.5 s or 15 runs, whichever is longer: the median. Diffs: the median of 7.
-4. **Cold.** A new process, from before the library is loaded to the first colored text.
+4. **Cold.** A new process, from before the library is loaded to the first colored text. The native program has its library in itself, so its clock starts with the first call.
 5. **The best of the other side.** Pierre gives raw records, its fastest form, and gets bytes. Shiki runs with both of its engines. git and imara-diff run with histogram and with Myers. Text that a program wants as a string is a string before the clock starts.
 6. **Three rounds,** in each one program after the other. The tables have the middle one.
 7. **One process at a time,** free to use other cores: Bun cleans up and compiles there.
@@ -31,6 +31,8 @@ macOS or Linux, no window, about 7 minutes. It needs Blood 0.0.28, Clang, `wasm-
 - highlight.js can only give HTML, so it also writes that.
 - Shiki also picks the color of a theme for each token.
 - Lezer makes a tree, which an editor uses for more than colors.
+- After an edit Lezer keeps what is still right of its tree, and its text stays cut at the edited line, so nothing is joined. It does not say which colors changed: we ask it for those of the line with the key, and for all behind the backtick. An editor asks for those on screen.
+- imara-diff runs with its clean-up of the blocks (`postprocess_lines`), as git does.
 - Lezer reads the JSON without comments: a comment is an error for it, and it goes on.
 - git is a process that reads files. The time of `git diff` for two empty files is taken off.
 - "Native" is not in Bun. To compare code with code, look at the row "WebAssembly in Bun".

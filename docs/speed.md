@@ -514,12 +514,13 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 - Firefox and WebKit count whole milliseconds only. WebKit of Playwright is not Safari.
 - The letter costs more because more text is on screen: the stream has a block of Blood now. With the old text both versions take the same.
 - The first picture of Chromium: in another run of 21 pages it was 100 ms now and 104 ms before, so there is no difference that we can see. In WebKit it is slower, by 20 to 30 ms: the bar above the demo costs that.
+- The review of this version added edits by a phone and Tab. Measured against the version just before the review, 15 pages and 450 letters in turns, nothing changed: a letter 3.9 and 3.8 ms in Chromium, 7 and 7 ms in Firefox, 5 and 5 ms in WebKit.
 - Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium: 666 ms now, 864 ms before. The program is smaller, and the page asks for it before its script is there.
 
 | First view | Before | Now |
 |---|---:|---:|
-| Program | 4,427,747 bytes, with gzip 1,619,452 | 3,402,387 bytes, with gzip 1,259,198 |
-| `page.js` | 11,998 bytes, with gzip 5,401 | 19,561 bytes, with gzip 8,823 |
+| Program | 4,427,747 bytes, with gzip 1,619,452 | 3,405,837 bytes, with gzip 1,260,092 |
+| `page.js` | 11,998 bytes, with gzip 5,401 | 20,933 bytes, with gzip 9,365 |
 
 M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.
 
@@ -548,34 +549,43 @@ EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read 
 
 | Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
 |---|---:|---:|---:|---:|---:|
-| Monacula, native | 1.64 ms | 0.21 ms | 0.82 ms | 0.35 ms | 0.46 ms |
-| Monacula, WebAssembly in Bun | 2.61 ms | 0.32 ms | 1.18 ms | 0.56 ms | 11.6 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.55 ms | 0.31 ms | 1.36 ms | 0.45 ms | 10.6 ms |
-| Lezer 1.5.8, of CodeMirror, in Bun | 76.6 ms | 17.2 ms | 71.8 ms | 44.2 ms | 41.7 ms |
-| Shiki 4.8.3, Oniguruma, in Bun | 954 ms | 58.1 ms | 1304 ms | 262 ms | 350 ms |
-| Shiki 4.8.3, JavaScript, in Bun | 389 ms | 53.6 ms | 544 ms | 193 ms | 835 ms |
-| highlight.js 11.13.0, in Bun | 256 ms | 106 ms | 136 ms | 129 ms | 40.3 ms |
+| Monacula, native | 1.61 ms | 0.21 ms | 0.96 ms | 0.36 ms | 0.44 ms |
+| Monacula, WebAssembly in Bun | 2.28 ms | 0.29 ms | 1.30 ms | 0.55 ms | 12.0 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.34 ms | 0.31 ms | 1.56 ms | 0.46 ms | 11.2 ms |
+| Lezer 1.5.8, of CodeMirror, in Bun | 78.5 ms | 18.1 ms | 67.8 ms | 52.5 ms | 42.6 ms |
+| Shiki 4.8.3, Oniguruma, in Bun | 942 ms | 59.8 ms | 1294 ms | 254 ms | 376 ms |
+| Shiki 4.8.3, JavaScript, in Bun | 394 ms | 52.5 ms | 540 ms | 200 ms | 794 ms |
+| highlight.js 11.13.0, in Bun | 261 ms | 112 ms | 140 ms | 122 ms | 34.0 ms |
 
-Tokens of the TypeScript: Monacula 59455, Pierre 59455, Lezer 63020, Shiki 56323.
+The native program has its code in itself: its cold time has no loading in it.
+
+| Tokens that came out | TypeScript | JSON | CSS | HTML |
+|---|---:|---:|---:|---:|
+| Monacula | 59,455 | 25,785 | 58,631 | 47,753 |
+| Pierre Highlights 0.7.0 | 59,455 | 25,785 | 58,631 | 47,754 |
+| Lezer 1.5.8 | 63,020 | 25,635 | 63,272 | 42,532 |
+| Shiki 4.8.3 | 56,323 | 27,773 | 74,884 | 43,196 |
 
 | 108,000 lines of TypeScript, for an editor | Open, all colors | A key in the middle | A backtick in line 3, all colors |
 |---|---:|---:|---:|
-| Monacula, native | 30.7 ms | 1.45 µs | 28.4 ms |
-| Monacula, WebAssembly in Bun | 45.1 ms | 2.61 µs | 41.2 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 84.8 ms | 1.43 µs | 60.1 ms |
+| Monacula, native | 28.7 ms | 1.46 µs | 28.0 ms |
+| Monacula, WebAssembly in Bun | 46.7 ms | 2.71 µs | 45.2 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 92.1 ms | 1.43 µs | 56.4 ms |
+| Lezer 1.5.8, of CodeMirror, in Bun | 676 ms | 0.32 ms | 86.9 ms |
 
 | Diff of two texts, time and lines in the answer | 100,000 lines, 3 changed | 1,000,000 lines, 1,000 changes | 500,000 lines, each one changed |
 |---|---:|---:|---:|
-| Monacula, native | 0.17 ms, 5 | 16.6 ms, 3,511 | 96.1 ms, 1,000,000 |
-| Package `diff` of Blood 0.0.28 | 0.13 ms, 5 | 155 ms, 3,511 | 98.8 ms, 999,976 |
-| imara-diff 0.2.0, histogram | 9.57 ms, 5 | 358 ms, 3,511 | 128 ms, 999,976 |
-| imara-diff 0.2.0, Myers | 11.3 ms, 5 | 289 ms, 3,511 | 83.6 ms, 1,000,000 |
-| git, histogram, with reading the files | 64.0 ms, 5 | 969 ms, 3,511 | 522 ms, 999,976 |
-| git, Myers, with reading the files | 67.3 ms, 5 | 863 ms, 3,511 | 393 ms, 1,000,000 |
+| Monacula, native | 0.18 ms, 5 | 16.4 ms, 3,511 | 91.7 ms, 1,000,000 |
+| Package `diff` of Blood 0.0.28 | 0.14 ms, 5 | 143 ms, 3,511 | 95.4 ms, 999,976 |
+| imara-diff 0.2.0, histogram | 10.3 ms, 5 | 357 ms, 3,511 | 105 ms, 999,976 |
+| imara-diff 0.2.0, Myers | 8.85 ms, 5 | 259 ms, 3,511 | 70.0 ms, 1,000,000 |
+| git, histogram, with reading the files | 63.3 ms, 5 | 1005 ms, 3,511 | 548 ms, 999,976 |
+| git, Myers, with reading the files | 64.9 ms, 5 | 932 ms, 3,511 | 447 ms, 1,000,000 |
 
-- **Our lexers come from Pierre, and as WebAssembly they are as fast as Pierre's.** What makes the first row faster is the native program.
-- For one key Pierre is as fast as we are. A whole document opens 1.9 times as fast in the same Bun, 2.8 times native.
-- The diff of many changes in a long text is where we win most. For a text with each line changed, all but git are close.
+- **Our lexers come from Pierre, and as WebAssembly they are about as fast as Pierre's.** What makes the first row faster is the native program. For HTML Pierre was ahead in each run, by 20 to 28%.
+- **For one key Pierre is 1.9 times as fast as we are in the same Bun.** Our native program only draws level, and was 1.4 times slower in one of three runs. Lezer needs 0.3 ms. All three are far below one refresh of the screen.
+- A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
+- The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
 
 ## Files
 

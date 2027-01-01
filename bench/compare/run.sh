@@ -48,7 +48,7 @@ for round in 1 2 3; do
         ./compare cold typescript "$texts/small.ts.txt" | sed "s/^/monacula, native	/"
         for engine in monacula pierre lezer 'shiki oniguruma' 'shiki javascript' highlight.js; do bun colors.ts "$engine" cold typescript "$texts/small.ts.txt" | sed "s/^/$engine	/"; done
         ./compare edits 100k.ts.txt | sed "s/^/monacula, native	/"
-        for engine in monacula pierre; do bun colors.ts "$engine" edits 100k.ts.txt | sed "s/^/$engine	/"; done
+        for engine in monacula pierre lezer; do bun colors.ts "$engine" edits 100k.ts.txt | sed "s/^/$engine	/"; done
         ./compare diffs diffs few many each
         imara/release/imara diffs few many each
         bun diffs.ts git diffs few many each

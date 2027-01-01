@@ -108,6 +108,8 @@ export async function program(name: Name, width: number, height: number, size: n
     letters: () => e.web_letters(handle) / 64 as number,
     cell: (size: number) => e.web_cell(handle, cellOf(size)),
     write: (s: string, typed: boolean) => !!(s && e.web_text(handle, ...input.put(encoder.encode(s.replaceAll('\r\n', '\n'))), typed ? 1 : 0)),
+    /** Both ends in UTF-16 units from the start of the selection. */
+    select: (from: number, to: number) => !!e.web_select(handle, from, to),
     selected: () => string(of(e.web_selected)),
     html: () => string(of(e.web_html)),
     wish: () => string(of(e.web_wish)),

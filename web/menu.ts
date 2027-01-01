@@ -1,7 +1,7 @@
 // The bar above the demo: which part is on screen, and what it wears.
 import type { Name, Worn } from './program.ts'
 
-type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void> }
+type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
 
 const ABOUT: Record<Name, string> = {
   code: 'A file, a text that streams in, and an editor: type on the right.',
@@ -13,7 +13,7 @@ const isName = (s: string): s is Name => s in ABOUT
 const here = (): Name => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
 
-export function menu({ themes, worn, wear, show }: Of) {
+export function menu({ themes, worn, wear, show, toDemo }: Of) {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!, style = document.querySelector<HTMLSelectElement>('#style')!
   const about = document.querySelector<HTMLElement>('#about')!
   let chosen: [number, number] = [0, 0], last = ''
@@ -43,17 +43,25 @@ export function menu({ themes, worn, wear, show }: Of) {
     root.setProperty('--ink', hex(w.ink))
     root.colorScheme = w.dark ? 'dark' : 'light'
   }
-  const change = () => wear(Number(theme.value), Number(style.value))
-  theme.addEventListener('change', change)
-  style.addEventListener('change', change)
+  let pressed = false
+  for (const list of [theme, style]) {
+    list.addEventListener('pointerdown', () => { pressed = true })
+    list.addEventListener('keydown', () => { pressed = false })
+    list.addEventListener('change', () => {
+      chosen = [Number(theme.value), Number(style.value)]
+      wear(...chosen)
+      // With keys the next theme is one more key away.
+      if (pressed) toDemo()
+    })
+  }
 
   const start = async () => {
-    const name = here(), wanted = chosen
+    const name = here()
     about.textContent = ABOUT[name]
     for (const a of document.querySelectorAll<HTMLAnchorElement>('nav a')) a.ariaCurrent = a.hash === `#${name}` ? 'page' : null
     await show(name)
     const w = worn()
-    if (w && here() === name && (w.theme !== wanted[0] || w.style !== wanted[1])) wear(...wanted)
+    if (w && here() === name && (w.theme !== chosen[0] || w.style !== chosen[1])) wear(...chosen)
   }
   addEventListener('hashchange', start)
   return { start, look, is: (name: Name) => here() === name }

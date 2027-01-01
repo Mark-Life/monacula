@@ -65,10 +65,12 @@ pub fn State.new(path: str, file: Vec<u8>, source_path: str, move source: Vec<u8
 
 const HELLO: str = "// Type here. Option and a click give one more caret, Command and D the next same word.\nexport const greet = (name: string, times = 3) => {\n  const line = `Hello, $${name.trim()}!`\n  return Array.from({ length: times }, () => line)\n}\n\n/* Wide text keeps its columns: 日本語, 한국어, emoji 👩‍💻 and é. */\nconst cells = { \"日本\": 2, tab:\t'stop', ok: /^[a-z]+$$/i }\n\n"
 
+/// A window less wide than this has the panes below each other.
+priv const NARROW: f32 = 640.0
+
 /// Gives each pane a third of the window.
 pub fn State.lay_out(mut s: State) {
-    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-    for i in 0..s.blocks.len() { s.blocks[i].apply(s.look, .Size(ui.Size { w, h: std.num.max(s.size.h - HEAD, 0.0) })) }
+    for i in 0..s.blocks.len() { let at = s.place(i); s.blocks[i].apply(s.look, .Size(ui.Size { w: at.w, h: at.h })) }
 }
 
 /// Colors what a pane shows, then the rest, for as long as a frame can wait. True when nothing is left.
@@ -122,10 +124,13 @@ priv fn Block.paste(mut b: Block, look: monacula.view.Look, text: str) { let r =
 
 priv fn Block.cut(mut b: Block, look: monacula.view.Look) { let r = b.editor.cut(mut b.code, mut b.pane, look); let _ = b.told(r) }
 
-/// Where a pane is in the window.
-priv fn State.place(s: State, i: u64) -> ui.Rect {
-    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-    ui.Rect { x: i.to_f32() * (w + GAP), y: HEAD, w, h: std.num.max(s.size.h - HEAD, 0.0) }
+priv fn third(all: f32) -> f32 { std.f32.floor((all - 2.0 * GAP) / 3.0) }
+
+/// Where a pane is in the window, without its title.
+fn State.place(s: State, i: u64) -> ui.Rect {
+    let down = s.size.w < NARROW
+    let (w, h) = (if down { s.size.w } else { third(s.size.w) }, if down { third(s.size.h) } else { s.size.h })
+    ui.Rect { x: if down { 0.0 } else { i.to_f32() * (w + GAP) }, y: HEAD + if down { i.to_f32() * (h + GAP) } else { 0.0 }, w, h: std.num.max(h - HEAD, 0.0) }
 }
 
 /// Once a turn: the caret for input methods, and words for a screen reader.
@@ -266,13 +271,16 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> mo
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(monacula.view.color(s.theme.ground), monacula.view.color(s.theme.text()), 0.12)) })
-    v.row("root", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
-        for i in 0..s.blocks.len() {
-            let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                title_bar(mut v, s.theme, i == 0, if s.blocks[i].search.open { s.blocks[i].found() } else { "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}" })
-                if !s.blocks[i].editor.read_only { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
-            }
+    let box = ui.Box { h: .Fill, gap: GAP, style: root }
+    if s.size.w < NARROW { v.col("root", box) { mut v => panes(s, mut v) } } else { v.row("root", box) { mut v => panes(s, mut v) } }
+}
+
+priv fn panes(s: State, mut v: ui.View<Msg>) {
+    for i in 0..s.blocks.len() {
+        let at = s.place(i)
+        v.col_ix(i, ui.Box { w: .Fixed(at.w), h: .Fixed(at.h + HEAD) }) { mut v =>
+            title_bar(mut v, s.theme, i == 0, if s.blocks[i].search.open { s.blocks[i].found() } else { "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}" })
+            if !s.blocks[i].editor.read_only { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
         }
     }
 }

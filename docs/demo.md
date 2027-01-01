@@ -122,7 +122,9 @@ bun web/check.ts .deps/web chromium   # the check, in that browser without a win
 
 It draws on a 2D canvas, so it needs neither WebGPU nor WebGL. Without a canvas or WebAssembly, or when a file is missing, it says so.
 
-A finger scrolls, and a tap places the caret or presses a button. To select with a finger is not there.
+A finger scrolls, and a tap places the caret or presses a button. To select with a finger is not there. On a narrow screen the three panes of `#code` lie below each other; in `#changes` the buttons still cover the end of the first line of a change.
+
+Without a mouse: Tab writes in the editor. Escape, then Tab, leaves it, with Shift to the bar above. Where nothing can be written, Tab leaves at once.
 
 For a screen reader the field with the focus holds the lines around the caret, and all other words on the screen lie beside the canvas as hidden elements, with buttons to press. Nobody has listened to it yet.
 

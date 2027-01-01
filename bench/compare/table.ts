@@ -19,10 +19,14 @@ const NAMES: [string, string][] = [
 ]
 head('Color a whole text', 'TypeScript', 'JSON', 'CSS', 'HTML', 'Cold: load and color 31 KB of TypeScript')
 for (const [who, name] of NAMES) row(name, ...LANGS.map(l => time(of(who, `${l} whole`).ns)), time(of(who, 'cold').ns))
-console.log(`\nTokens of the TypeScript: ${NAMES.filter(([who]) => who !== 'highlight.js').map(([who, name]) => `${name.split(',')[0]} ${of(who, 'typescript whole').amount}`).filter((x, i, all) => all.indexOf(x) === i).join(', ')}.\n`)
+console.log('\nThe native program has its code in itself: its cold time has no loading in it.\n')
+
+head('Tokens that came out', 'TypeScript', 'JSON', 'CSS', 'HTML')
+for (const [who, name] of NAMES.filter(([who]) => !['monacula, native', 'shiki javascript', 'highlight.js'].includes(who))) row(name.split(',')[0], ...LANGS.map(l => of(who, `${l} whole`).amount.toLocaleString('en')))
+console.log()
 
 head('108,000 lines of TypeScript, for an editor', 'Open, all colors', 'A key in the middle', 'A backtick in line 3, all colors')
-for (const [who, name] of NAMES.slice(0, 3)) row(name, ...['open', 'key', 'backtick'].map(what => time(of(who, what).ns)))
+for (const [who, name] of NAMES.slice(0, 4)) row(name, ...['open', 'key', 'backtick'].map(what => time(of(who, what).ns)))
 
 const TEXTS = [['few', '100,000 lines, 3 changed'], ['many', '1,000,000 lines, 1,000 changes'], ['each', '500,000 lines, each one changed']]
 console.log()
