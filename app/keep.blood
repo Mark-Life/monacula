@@ -16,8 +16,11 @@ pub linear struct Store {
 
 pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None, over: Vec.new_linear() } }
 
-/// A file is looked at so often.
+/// A file is looked at so often. One behind another tab less often, and at once when it is shown.
 const LOOK_EACH: u64 = 2_000_000_000
+const LOOK_BACK: u64 = 10_000_000_000
+
+priv fn each(d: Doc, seen: Vec<u64>) -> u64 { if seen.contains(d.id) { LOOK_EACH } else { LOOK_BACK } }
 /// So long the app waits for the drafts before it asks whether to quit without them.
 const QUIT_AFTER: u64 = 5_000_000_000
 /// While the disk works: soon after a question, then less often.
@@ -43,7 +46,8 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
         loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
     } else if x.again > 0 { for i in 0..s.docs.len() { if s.docs[i].unkept.is_empty() { s.docs[i].unkept = NO_THREAD; changed = true } } }
     for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
-    for i in 0..s.docs.len() { if look(mut s.docs[i], now) is .Some(q) { s.asks.push(move q) } }
+    let seen = s.wins.map({ w => w.shown })
+    for i in 0..s.docs.len() { let often = each(s.docs[i], seen); if look(mut s.docs[i], now, often) is .Some(q) { s.asks.push(move q) } }
     if s.go_on_closing() { changed = true }
     s.note_rows(now)
     s.send_notes()
@@ -87,8 +91,8 @@ fn why_unkept(t: monacula.files.Trouble) -> str {
     }
 }
 
-priv fn look(mut d: Doc, now: u64) -> Option<Ask> {
-    if d.looking || d.loading || d.saving is .Some(_) || d.path.is_empty() || now < d.looked + LOOK_EACH { return .None }
+priv fn look(mut d: Doc, now: u64, each: u64) -> Option<Ask> {
+    if d.looking || d.loading || d.saving is .Some(_) || d.path.is_empty() || (d.looked > 0 && now < d.looked + each) { return .None }
     let was: Option<monacula.files.Was> = if d.theirs is .Changed(o) { .Some(o.was.clone()) } else { d.was.clone() }
     d.looking = true
     .Some(.Look { id: d.id, turn: d.turn, path: d.path.clone(), was, form: d.form })
@@ -365,13 +369,14 @@ fn State.leave(mut s: State, now: u64) -> bool {
 pub fn State.due(s: State, x: Store, now: u64) -> u64 {
     let at = now + monacula.host.LONGEST
     let busy = !x.disk.is_idle() || s.quitting.is_some() || !s.todo.is_empty() || !s.asks.is_empty()
+    let seen = s.wins.map({ w => w.shown })
     for d in s.docs {
         if d.guard.len() > 0 {
             if d.guard[0].due() is .Some(t) { at = std.num.min(at, t) } else if d.guard[0].is_open() { busy = true }
         } else if x.keeper is .Some(_) && !d.loading { busy = true }
         if d.saving is .Some(_) { busy = true }
         if !d.box.is_empty() && d.box[0].hunt > 0 && (d.box[0].turn != d.box[0].seen || !d.box[0].whole) { busy = true }
-        if d.path.len() > 0 && !d.looking && d.saving is .None { at = std.num.min(at, d.looked + LOOK_EACH) }
+        if d.path.len() > 0 && !d.looking && !d.loading && d.saving is .None { at = std.num.min(at, if d.looked == 0 { now } else { d.looked + each(d, seen) }) }
     }
     if s.wins.any({ w => w.walk is .Some(_) }) { at = std.num.min(at, now + 16_000_000) }
     if busy { at = std.num.min(at, now + s.wait_for(now)) }

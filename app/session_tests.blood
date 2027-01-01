@@ -91,7 +91,8 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
         if w.s.docs.any({ d => d.saving is .Some(v) && v.path == path }) { continue }
         if !w.places[p].may.contains(there) { w.blame("$path holds what nobody saved: $there") }
         let saved = there == w.places[p].may[w.places[p].may.len() - 1]
-        if saved && w.places[p].unseen && w.places[p].may[0] != there { w.blame("$path of another program was lost") }
+        // Three: a tab was closed during its save, and the app has read the file since.
+        if saved && w.places[p].unseen && w.places[p].may.len() == 2 && w.places[p].may[0] != there { w.blame("$path of another program was lost") }
         w.places[p].may = [there.clone()]
         // Its drafts are for the time before this save, and others may write over the file now.
         if saved { for d in w.s.docs { if d.path == path && w.knows(d.id) is .Some(k) { w.known[k].safe = [] } } }
@@ -121,6 +122,8 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
 /// Until the disk has all, and each file was looked at after that.
 priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
     w.calm(mut x)
+    // A save whose tab is closed already is over now.
+    for p in mut w.places { narrow(mut p) }
     w.calm(mut x)
     for p in w.places { if !p.may.contains(file_of(p.path)) { w.blame("${p.path} holds what nobody saved: ${file_of(p.path)}") } }
     for p in mut w.places { narrow(mut p) }
@@ -268,7 +271,8 @@ priv fn World.sorted(mut w: World, rows: Vec<Row>) {
         let want: Vec<u64> = []
         for k in row.tabs {
             let there = w.s.docs.filter({ d => same_tab(k, d) })
-            if there.len() > 0 { want.push(there[0].id) } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
+            // Two texts saved under one name are one tab after it.
+            if there.len() > 0 { if !want.contains(there[0].id) { want.push(there[0].id) } } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
         }
         if want.is_empty() { continue }
         let have = w.s.wins[w.s.home_of(want[0]) ?? 0].tabs.filter({ t => want.contains(t) })
