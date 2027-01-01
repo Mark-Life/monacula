@@ -1,0 +1,75 @@
+/// The same with a chat: VIEW=answers bench "stream 10" ANSWER.md ...
+/// RATE: tokens a second of each answer (50). ANSWERS: how many arrive at once (1). UP=1: the reader has scrolled up. OLD: so many answers stand above (20). LIMIT, WRAP: see `monacula.chat.Chat`.
+/// Nothing here is recorded from a model. A token has 1 to 7 bytes, a piece 1 to 5 tokens; a piece in six comes late and then together with the next ones, as from a network.
+namespace monacula.bench
+
+priv enum AnswerMsg { Placed(ui.Rect), At(monacula.chat.Event), Tick }
+
+/// One answer that arrives: `at` is the time of its next piece.
+@derive(Copy)
+priv struct Source { answer: u64, text: u64, sent: u64 = 0, at: u64 }
+
+priv struct Answers { chat: monacula.chat.Chat, engine: monacula.colors.Engine = monacula.colors.Engine.new(), texts: Vec<Vec<u8>>, from: Vec<Source> = [], rng: std.rand.Rng = std.rand.seeded(7), rate: u64, sent: u64 = 0, begun: u64 = 0, up: bool }
+
+priv fn Answers.ask(mut s: Answers, at: u64) -> Source {
+    let _ = s.chat.add_own(30.0)
+    s.begun += 1
+    Source { answer: s.chat.begin(), text: s.begun % s.texts.len(), at }
+}
+
+/// All pieces that are due.
+priv fn Answers.tick(mut s: Answers) -> u64 needs { Probe } {
+    let (now, next) = (std.perf.now_ns(), std.u64.MAX)
+    for i in 0..s.from.len() {
+        let x = s.from[i]
+        while x.at <= now {
+            let (tokens, n) = (1 + s.rng.below(5), 0u64)
+            for _ in 0..tokens { n += 1 + s.rng.below(7) }
+            let to = std.num.min(x.sent + n, s.texts[x.text].len())
+            s.sent += to - x.sent
+            let _ = Probe.mark(s.sent)
+            s.chat.push(mut s.engine, x.answer, s.texts[x.text].view_of()[x.sent..to])
+            x.sent = to
+            x.at += tokens * 1_000_000_000 / s.rate
+            if s.rng.below(6) == 0 { x.at += 80_000_000 } else if x.at + 200_000_000 < now { x.at = now }
+            if to == s.texts[x.text].len() { s.chat.finish(mut s.engine, x.answer); x = s.ask(x.at) }
+        }
+        next = std.num.min(next, x.at)
+        s.from[i] = x
+    }
+    next.saturating_sub(now)
+}
+
+priv fn number(name: str, other: u64) -> u64 needs { std.sys.Env } { let s = std.os.env(name) ?? return other; std.text.parse_u64(s) ?? other }
+
+fn answers(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, ui.WindowHost, Probe, monacula.host.Screen, monacula.host.User } fails { std.sys.IoError } {
+    let texts: Vec<Vec<u8>> = []
+    for f in files { texts.push(std.sys.Fs.read(f)?) }
+    let s = Answers { chat: monacula.chat.Chat.new(monacula.colors.Theme.dark()), texts, rate: number("RATE", 50), up: number("UP", 0) == 1 }
+    s.chat.limit = number("LIMIT", 0)
+    s.chat.wrap = number("WRAP", 0) == 1
+    for _ in 0..number("OLD", 20) {
+        let x = s.ask(0)
+        let all: Vec<u8> = s.texts[x.text].clone()
+        s.chat.push(mut s.engine, x.answer, all)
+        s.chat.finish(mut s.engine, x.answer)
+    }
+    for _ in 0..number("ANSWERS", 1) { let x = s.ask(0); s.from.push(x) }
+    let (going, started) = (false, false)
+    monacula.window.run((move s, going, started),
+        { s => monacula.window.Spec { size: ui.Size { w: 900.0, h: 760.0 }, focus: s.0.chat.focus("answers"), ..monacula.window.Spec.of("Monacula bench", s.0.chat.theme()) } },
+        { place => AnswerMsg.Placed(place) },
+        { s, mut v => s.0.chat.draw(mut v, "answers") { move e => .At(move e) }; let _ = Probe.drawn(0, 0, s.0.sent, 0, 0) },
+        { mut s, move m, mut cmds => match move m {
+            .Placed(place) => {
+                s.0.chat.put(mut s.0.engine, place)
+                if !s.2 { s.2 = true; let _ = Probe.start(); cmds.after(std.time.millis(500), .Tick) }
+            }
+            .At(e) => s.0.chat.on(mut s.0.engine, e)
+            .Tick => if Probe.goes() == 0 { cmds.after(std.time.millis(5), .Tick) } else {
+                if !s.1 { s.1 = true; if s.0.up { s.0.chat.scroll(-1500.0) }; for i in 0..s.0.from.len() { s.0.from[i].at = std.perf.now_ns() } }
+                cmds.after(std.time.nanos(s.0.tick()), .Tick)
+            }
+        } },
+        { mut s, mut w, wants => { let _ = Probe.done(); s.0.chat.turn(mut s.0.engine, mut w, wants) } })
+}
