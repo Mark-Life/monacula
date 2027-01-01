@@ -2,7 +2,7 @@
 namespace monacula.colors
 
 @derive(Copy, Eq)
-enum Hand { No, Json, Json5, Lines, Script, Python, Shell, Css, Rust, Go, C, Java, Sharp, Yaml, Sql, Kotlin, Swift, Blood, Markdown, Html, Literal, Foreign }
+enum Hand { No, Json, Json5, Lines, Script, Python, Shell, Css, Rust, Go, C, Java, Sharp, Yaml, Sql, Kotlin, Swift, Php, Blood, Markdown, Html, Literal, Foreign }
 
 priv const JSON: u32 = number_of("json")
 priv const JSON5: u32 = number_of("json5")
@@ -54,7 +54,7 @@ fn Hand.of(lang: Lang) -> Hand {
     if lang.id == SWIFT { return .Swift }
     if lang == BLOOD { return .Blood }
     if lang.id == MARKDOWN { return .Markdown }
-    if lang.id == IN_HTML || lang.id == VUE || lang.id == SVELTE || lang.id == ASTRO { return .Html }
+    if lang.id == IN_HTML || lang.id == VUE || lang.id == SVELTE || lang.id == ASTRO || lang.id == PHP { return .Html }
     .No
 }
 
@@ -84,11 +84,14 @@ struct Hands {
     blood: Blood = Blood {}
     markdown: Markdown = Markdown {}
     html: Html = Html {}
+    php: Php = Php {}
     foreign: Foreign = Foreign {}
     pen: Pen = Pen {}
 }
 
 fn Hands.load(mut s: Hands, lang: Lang, image: [u8], first: bool) {
+    // A line of PHP starts in HTML or in code.
+    if s.hand == .Html && lang.id == PHP && is_php_image(image) { s.hand = .Php }
     match s.hand {
         .Script => {
             s.js.types = lang.id == TYPESCRIPT || lang.id == TSX
@@ -111,6 +114,10 @@ fn Hands.load(mut s: Hands, lang: Lang, image: [u8], first: bool) {
         .Json5 => s.json.load(.Json5, image)
         .Lines => s.json.load(.Lines, image)
         .Html => s.html.load(dialect_of(lang), image)
+        .Php => {
+            s.html.load(IN_PHP, [])
+            s.php.load(image)
+        }
         .Foreign => {
             s.foreign.image.clear()
             s.foreign.image.push_bytes(image)
@@ -154,6 +161,7 @@ fn Hands.rest(mut s: Hands, first: bool) {
             s.html.rest()
             s.html.first = first
         }
+        .Php => s.php.rest()
         .Foreign => s.foreign.at = 0
         .Literal => ()
         _ => s.json.rest()
@@ -177,6 +185,7 @@ fn Hands.save(s: Hands, mut image: std.bytes.Bytes) {
         .Blood => s.blood.save(mut image)
         .Css => s.css.save(mut image)
         .Html => s.html.save(mut image)
+        .Php => s.php.save(mut image)
         .Foreign => image.push_bytes(s.foreign.image)
         .Markdown | .Literal => ()
         _ => s.json.save(mut image)
@@ -203,6 +212,7 @@ fn Hands.at(s: Hands) -> u64 {
         .Css => s.css.at
         .Markdown => s.markdown.at
         .Html => s.html.at
+        .Php => s.php.at
         .Foreign => s.foreign.at
         .Literal => 0
         _ => s.json.at
@@ -229,6 +239,7 @@ fn Hands.run(mut s: Hands, b: [u8], until: u64, mut fuel: u32, mut out: Vec<Toke
         .Css => s.css.run(b, until, mut fuel, mut s.pen, mut out)
         .Markdown => return s.markdown.run(b, until, mut fuel, mut s.pen, mut out)
         .Html => return s.html.run(b, until, mut fuel, mut s.pen, mut out)
+        .Php => return s.php.run(b, until, mut fuel, mut s.pen, mut out)
         .Foreign => return if s.foreign.at + AFTER < b.len { .Hole } else { .End }
         .Literal => {
             s.pen.emit_some(b, monacula.colors.kind.TEXT_LITERAL, 0, b.len - AFTER, mut out)
@@ -263,7 +274,7 @@ fn Engine.run_hand_to(mut e: Engine, until: u64, mut out: Vec<Token>) -> Stop {
     while e.g.fuel > 0 {
         let stop = e.own.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut out)
         if stop == .Closed {
-            e.leave_expression(e.own.js.at, mut out)
+            if e.own.hand == .Php { e.leave_php(mut out) } else { e.leave_expression(e.own.js.at, mut out) }
             continue
         }
         if stop != .Hole { return stop }

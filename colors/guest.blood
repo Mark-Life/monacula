@@ -8,6 +8,7 @@ const IN_HTML: u32 = number_of("html")
 const VUE: u32 = number_of("vue")
 const SVELTE: u32 = number_of("svelte")
 const ASTRO: u32 = number_of("astro")
+const PHP: u32 = number_of("php")
 
 priv const SASS: u32 = number_of("sass")
 priv const STYLUS: u32 = number_of("stylus")
@@ -183,7 +184,10 @@ fn Engine.run_part(mut e: Engine, to: u64, mut out: Vec<Token>) -> bool {
 fn Engine.fill_body(mut e: Engine, mut out: Vec<Token>) {
     let (from, body, pen) = (e.own.html.at, e.own.html.body, e.own.pen)
     let style = body != BODY_SCRIPT && body != BODY_TYPESCRIPT
-    let end = element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], e.size, from, style)
+    let page = e.own.html.dialect == IN_PHP && e.own.html.limit < e.size
+    let n = if page { e.own.html.limit } else { e.size }
+    let end = element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, from, style)
+    if page && end is .None { end = .Some(n) }
     e.seat_element(Lang { id: body_language(body.to_u32()) ?? if body == BODY_SASS { SASS } else { STYLUS } }, 0)
     e.own.js.at = from
     e.own.css.at = from
@@ -204,7 +208,11 @@ fn Engine.element_end(e: Engine) -> Option<u64> {
     if !e.guest.element { return .None }
     let n = if e.guest.fence == 0 { e.size } else { e.fence_end() ?? e.size }
     if e.guest.closer != 0 { return expression_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, 0, e.guest.closer) }
-    element_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], n, 0, e.own.hand != .Script)
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    // Code in PHP ends what it stands in.
+    let page = if e.own.html.dialect == IN_PHP { next_php(b, n, 0) } else { n }
+    let end = element_end(b, page, 0, e.own.hand != .Script)
+    if end is .None && page < n { .Some(page) } else { end }
 }
 
 /// HTML goes on at `at`.

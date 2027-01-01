@@ -7,7 +7,7 @@ priv const HTML_IMAGE: u32 = 0xf100_000a
 /// What a line leaves open.
 const IN_TEXT: u8 = 0
 const IN_START_TAG: u8 = 1
-priv const IN_REMARK: u8 = 2
+const IN_REMARK: u8 = 2
 priv const IN_CDATA: u8 = 3
 priv const IN_DECLARATION: u8 = 4
 /// The body of an element whose text holds no tags: `body` says which one.
@@ -53,7 +53,7 @@ struct Html {
     first: bool = false
     /// Not in plain HTML. An expression starts here: what ends it.
     hole: u8 = 0
-    /// The tag goes no further than this.
+    /// The tag, or the HTML in front of PHP, goes no further than this.
     limit: u64 = 0
     /// The last answers of `Html.cut` and of a look for the next `{`.
     cuts: Seen = Seen {}
@@ -72,6 +72,8 @@ struct Html {
     directive: bool = false
     /// The tag ends at the next expression, comment or body.
     apart: bool = false
+    /// PHP: this is a page, no bare code.
+    decided: bool = false
 }
 
 fn Html.rest(mut s: Html) {
@@ -83,16 +85,18 @@ fn Html.rest(mut s: Html) {
 }
 
 /// Text that goes on at `at` in the line at hand.
-fn Html.go_on(mut s: Html, at: u64) { s = Html { at, begun: true, unclosed: s.unclosed, cuts: s.cuts, braces: s.braces, dialect: s.dialect } }
+fn Html.go_on(mut s: Html, at: u64) {
+    if s.dialect == IN_PHP { s = Html { at, dialect: IN_PHP, decided: true } } else { s = Html { at, begun: true, unclosed: s.unclosed, cuts: s.cuts, braces: s.braces, dialect: s.dialect } }
+}
 
-fn Html.is_blank(s: Html) -> bool { s.mode == IN_TEXT }
+fn Html.is_blank(s: Html) -> bool { s.mode == IN_TEXT && !s.decided }
 
 fn Html.save(s: Html, mut image: std.bytes.Bytes) { image.push_u64_le(pair(HTML_IMAGE, s.bits())) }
 
 /// The state between two lines in one word.
 fn Html.bits(s: Html) -> u32 {
     let flags = if s.mode == IN_START_TAG { bit(s.value, 0) | bit(s.named, 1) | bit(s.directive, 2) | bit(s.apart, 3) } else { 0 }
-    s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | ((flags | s.dialect << 4).to_u32() << 24)
+    s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | ((flags | s.dialect << 4 | bit(s.decided, 7)).to_u32() << 24)
 }
 
 /// An image of another lexer gives the state of a new text.
@@ -106,7 +110,7 @@ fn Html.load(mut s: Html, dialect: u8, image: [u8]) {
 fn Html.set_bits(mut s: Html, bits: u32) {
     let flags = (bits >> 24).to_u8()
     s = Html {
-        mode: (bits & 255).to_u8(), body: (bits >> 8 & 255).to_u8(), quote: (bits >> 16 & 255).to_u8(), dialect: flags >> 4 & 3
+        mode: (bits & 255).to_u8(), body: (bits >> 8 & 255).to_u8(), quote: (bits >> 16 & 255).to_u8(), dialect: flags >> 4 & 7, decided: flags & 128 != 0
         value: flags & 1 != 0, named: flags & 2 != 0, directive: flags & 4 != 0, apart: flags & 8 != 0
     }
 }
@@ -119,8 +123,9 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
         s.begun = true
         s.resumed = s.mode != IN_TEXT
         if !s.resumed { s.settle(b, n, mut pen) }
-        if s.dialect != PLAIN_HTML { s.open_frame(b, n, mut pen, mut out) }
+        if s.dialect == IN_PHP { s.open_page(b, n, mut pen, mut out) } else if s.dialect != PLAIN_HTML { s.open_frame(b, n, mut pen, mut out) }
     }
+    if s.dialect == IN_PHP { n = s.limit }
     let stop = Stop.End
     while s.at < n || s.hole != 0 {
         if s.hole != 0 {
@@ -133,8 +138,8 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
         }
         fuel -= 1
         match s.mode {
-            IN_TEXT => if s.dialect == PLAIN_HTML { s.text(b, n, mut pen, mut out) } else { s.frame_text(b, n, mut pen, mut out) }
-            IN_START_TAG => if s.dialect == PLAIN_HTML { s.attribute(b, n, mut pen, mut out) } else { s.frame_tag(b, n, mut pen, mut out) }
+            IN_TEXT => if s.dialect & 3 == 0 { s.text(b, n, mut pen, mut out) } else { s.frame_text(b, n, mut pen, mut out) }
+            IN_START_TAG => if s.dialect & 3 == 0 { s.attribute(b, n, mut pen, mut out) } else { s.frame_tag(b, n, mut pen, mut out) }
             IN_BODY => {
                 if s.body < BODY_TEXTAREA && s.body != BODY_PLAIN {
                     stop = .Hole
@@ -142,13 +147,24 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
                 }
                 s.plain_body(b, n, mut pen, mut out)
             }
-            IN_REMARK => s.section(b, n, s.at, "-->", monacula.colors.kind.COMMENT, mut pen, mut out)
-            IN_CDATA => s.section(b, n, s.at, "]]>", monacula.colors.kind.TEXT_LITERAL, mut pen, mut out)
-            _ => s.declaration(b, n, s.at, mut pen, mut out)
+            _ => s.go_through(b, n, mut pen, mut out)
         }
+    }
+    if stop == .End && s.dialect == IN_PHP && n < b.len - AFTER {
+        s.hole = ENDS_PAGE
+        stop = .Hole
     }
     pen.flush(b, mut out)
     stop
+}
+
+/// Goes on in what starts with `<!`.
+fn Html.go_through(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    match s.mode {
+        IN_REMARK => s.section(b, n, s.at, "-->", monacula.colors.kind.COMMENT, mut pen, mut out)
+        IN_CDATA => s.section(b, n, s.at, "]]>", monacula.colors.kind.TEXT_LITERAL, mut pen, mut out)
+        _ => s.declaration(b, n, s.at, mut pen, mut out)
+    }
 }
 
 /// The start of a line that is not plain HTML: the front matter of Astro, or a tag that goes on.

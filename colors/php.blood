@@ -1,0 +1,284 @@
+/// PHP between `<?php` and `?>`, written by hand. Its strings are in `php_text.blood`, the HTML around it in `php_page.blood`.
+/// Same tokens as `php.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const PHP_IMAGE: u32 = 0xf100_0017
+
+/// What the next name is.
+priv const PHP_FUNCTION: u8 = 1
+priv const PHP_CLASS: u8 = 2
+priv const PHP_NEW: u8 = 3
+priv const PHP_CONST: u8 = 4
+priv const PHP_USE: u8 = 6
+priv const PHP_NAMESPACE: u8 = 7
+
+/// What a line leaves open.
+const PHP_COMMENT: u8 = 1
+/// In quotes, see `Php.quote`.
+const PHP_STRING: u8 = 2
+/// The text of `<<<`, up to a line with `Php.label`.
+const PHP_HEREDOC: u8 = 3
+
+/// In any case: a `_` is `\x7f` then, see `word_in`.
+priv const PHP_WORDS: [(str, u8, u8); 12] = [
+    ("if do for try else case echo goto break catch while throw match print isset empty unset return switch elseif foreach default finally continue endif endfor endwhile endswitch endforeach enddeclare", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("as fn var yield final clone public static global private declare require include abstract readonly protected insteadof instanceof require\x7fonce include\x7fonce", monacula.colors.kind.KEYWORD, 0)
+    ("new", monacula.colors.kind.KEYWORD, PHP_NEW)
+    ("use", monacula.colors.kind.KEYWORD, PHP_USE)
+    ("or and xor", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("int bool void array float mixed never string object callable iterable", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("null", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("enum class trait extends interface implements", monacula.colors.kind.KEYWORD_DECLARATION, PHP_CLASS)
+    ("function", monacula.colors.kind.KEYWORD_DECLARATION, PHP_FUNCTION)
+    ("const", monacula.colors.kind.KEYWORD_DECLARATION, PHP_CONST)
+    ("namespace", monacula.colors.kind.KEYWORD_DECLARATION, PHP_NAMESPACE)
+]
+priv const PHP_MIX: u64 = 0xb5eb_6385_a64f_a85b
+priv const PHP_KEYS: [u64; 256] = group_keys(PHP_WORDS, PHP_MIX)
+priv const PHP_ROWS: [Word; 256] = group_rows(PHP_WORDS, PHP_MIX)
+
+struct Php {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// In the braces of a string.
+    inner: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    expects: u8 = 0
+    /// Behind `->` 1, behind `::` 2.
+    member: u8 = 0
+    /// That of the open string, or 0 for the text of `<<<` with variables in it and 1 for one without.
+    quote: u8 = 0
+    label: Vec<u8> = []
+    /// Behind `(` or `,`, where `name:` names an argument.
+    argument: bool = false
+}
+
+fn Php.rest(mut s: Php) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Php.save(s: Php, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(PHP_IMAGE, s.mode.to_u32() | (s.expects.to_u32() << 8) | ((s.member | bit(s.argument, 7)).to_u32() << 16) | (if s.mode < PHP_STRING { 0 } else { s.quote.to_u32() } << 24)))
+    if s.mode == PHP_HEREDOC { image.push_bytes(s.label.view_of()) }
+}
+
+fn is_php_image(image: [u8]) -> bool { image.len >= 8 && std.bytes.load_u32_le(image, 0) == PHP_IMAGE }
+
+fn Php.load(mut s: Php, image: [u8]) {
+    s = Php {}
+    if !is_php_image(image) { return }
+    s.mode = image[4]
+    s.expects = image[5]
+    s.member = image[6] & 3
+    s.argument = image[6] & 128 != 0
+    s.quote = image[7]
+    s.label.push_bytes(image[8..image.len])
+}
+
+/// Lexes to the first token at or after `until`, or to `?>`.
+@inline(never)
+fn Php.run(mut s: Php, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> Stop {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode != 0 && n > 0 { s.resume(b, n, mut fuel, mut pen, mut out) }
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return .Pause
+        }
+        fuel -= 1
+        if !s.token(b, n, mut fuel, mut pen, mut out) { return .Closed }
+    }
+    pen.flush(b, mut out)
+    .End
+}
+
+/// Goes on with what the line before left open.
+@inline(never)
+priv fn Php.resume(mut s: Php, b: [u8], n: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) {
+    let mode = s.mode
+    s.mode = 0
+    match mode {
+        PHP_COMMENT => s.comment(b, n, 0, mut pen, mut out)
+        PHP_STRING => if s.quote == '\'' { s.single(b, n, 0, mut pen, mut out) } else { s.double(b, n, 0, s.quote, mut fuel, mut pen, mut out) }
+        _ => {
+            let label = std.mem.replace(mut s.label, [])
+            s.heredoc_body(b, n, label.view_of(), mut fuel, mut pen, mut out)
+        }
+    }
+}
+
+/// False in front of a `?>`.
+@inline(always)
+fn Php.token(mut s: Php, b: [u8], n: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let from = std.num.min(space_end(b, n, s.at), n)
+    pen.to = from
+    s.at = from
+    if from >= n { return true }
+    let c = b[from]
+    let c2 = if from + 1 < n { b[from + 1] } else { 0 }
+    if c == '$' {
+        s.at = std.num.min(name_end(b, n, from + 1, true), n)
+        s.argument = false
+        s.clear()
+        pen.emit(b, monacula.colors.kind.VARIABLE, s.at, mut out)
+        return true
+    }
+    if starts_name(c) {
+        s.name(b, n, mut pen, mut out)
+        return true
+    }
+    match c {
+        '(' | ')' | '[' | ']' | '{' | '}' => {
+            s.argument = c == '('
+            s.clear()
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ',' | ';' => {
+            s.argument = c == ','
+            s.clear()
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        ':' => {
+            s.argument = false
+            s.clear()
+            if c2 == ':' { s.member = 2 }
+            s.sign(b, if c2 == ':' { 2 } else { 1 }, if c2 == ':' { monacula.colors.kind.OPERATOR } else { monacula.colors.kind.PUNCTUATION_DELIMITER }, mut pen, mut out)
+        }
+        '-' => if c2 == '>' {
+            s.argument = false
+            s.expects = 0
+            s.member = 1
+            s.sign(b, 2, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        } else { s.operator(b, c, mut pen, mut out) }
+        '?' => {
+            if c2 == '>' { return false }
+            s.operator(b, c, mut pen, mut out)
+        }
+        '\'' => {
+            s.clear()
+            s.single(b, n, from + 1, mut pen, mut out)
+        }
+        '"' | '`' => {
+            s.clear()
+            s.double(b, n, from + 1, c, mut fuel, mut pen, mut out)
+        }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '.' => if is_digit(c2) { s.number(b, n, mut pen, mut out) } else { s.operator(b, c, mut pen, mut out) }
+        '/' => if c2 == '/' { s.remark(b, n, from + 2, mut pen, mut out) } else if c2 == '*' { s.comment(b, n, from + 2, mut pen, mut out) } else { s.operator(b, c, mut pen, mut out) }
+        '#' => if c2 == '[' {
+            s.clear()
+            s.sign(b, 1, monacula.colors.kind.ATTRIBUTE, mut pen, mut out)
+        } else { s.remark(b, n, from + 1, mut pen, mut out) }
+        '<' => if !(c2 == '<' && b[from + 2] == '<' && from + 2 < n && s.heredoc(b, n, mut fuel, mut pen, mut out)) { s.operator(b, c, mut pen, mut out) }
+        _ => s.operator(b, c, mut pen, mut out)
+    }
+    true
+}
+
+/// No name is waited for any more.
+@inline(always)
+fn Php.clear(mut s: Php) {
+    s.expects = 0
+    s.member = 0
+}
+
+@inline(always)
+fn Php.sign(mut s: Php, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+/// `function &a`, `new \A\B` and `const ?int A` still wait for the name.
+@inline(always)
+priv fn Php.operator(mut s: Php, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    if c != '&' && c != '\\' && c != '?' { s.expects = 0 }
+    s.member = 0
+    s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+}
+
+@inline(always)
+priv fn Php.name(mut s: Php, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, PHP_KEYS, PHP_ROWS, PHP_MIX, SMALL_LETTERS)
+    let next = blanks_end(b, n, to)
+    let kind = if word.len > 0 { word.token } else { monacula.colors.kind.VARIABLE }
+    if s.expects != 0 {
+        kind = s.awaited(b, from, to, next, kind)
+    } else if s.member != 0 {
+        kind = if next < n && b[next] == '(' { monacula.colors.kind.FUNCTION_METHOD } else if s.member == 2 && is_upper(b[from]) && shouts(b, from, to) { monacula.colors.kind.CONSTANT } else { monacula.colors.kind.PROPERTY }
+        s.member = 0
+    } else if word.len > 0 { s.expects = word.word } else {
+        if next < n && b[next] == '(' { kind = monacula.colors.kind.FUNCTION } else if is_upper(b[from]) { kind = upper_kind(b, n, from, to) }
+        if s.argument && next < n && b[next] == ':' && b[next + 1] != ':' { kind = monacula.colors.kind.VARIABLE_PARAMETER }
+    }
+    s.argument = false
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+/// A name with a capital that is no call.
+@inline(always)
+priv fn upper_kind(b: [u8], n: u64, from: u64, to: u64) -> u8 {
+    if to + 1 < n && b[to] == ':' && b[to + 1] == ':' { return monacula.colors.kind.TYPE }
+    if shouts(b, from, to) { monacula.colors.kind.CONSTANT } else { monacula.colors.kind.VARIABLE }
+}
+
+/// A name behind `function`, `class`, `new`, `const`, `use` or `namespace`.
+@inline(never)
+priv fn Php.awaited(mut s: Php, b: [u8], from: u64, to: u64, next: u64, kind: u8) -> u8 {
+    let plain = kind == monacula.colors.kind.VARIABLE
+    let qualified = b[to] == '\\'
+    let expects = s.expects
+    match expects {
+        PHP_CONST => {
+            if kind != monacula.colors.kind.TYPE_BUILTIN { s.expects = 0 }
+            if !plain { return kind }
+            // `const A B = 1`: the type comes first.
+            if !starts_name(b[next]) || b[next] == '$' { return monacula.colors.kind.CONSTANT }
+            s.expects = PHP_CONST
+            monacula.colors.kind.TYPE
+        }
+        PHP_USE | PHP_NAMESPACE => {
+            if kind == monacula.colors.kind.KEYWORD_DECLARATION { return kind }
+            if qualified { return monacula.colors.kind.NAMESPACE }
+            s.expects = 0
+            if expects == PHP_NAMESPACE { monacula.colors.kind.NAMESPACE } else if is_upper(b[from]) { upper_kind(b, b.len, from, to) } else { kind }
+        }
+        _ => {
+            if expects == PHP_NEW && qualified { return monacula.colors.kind.NAMESPACE }
+            s.expects = 0
+            if expects == PHP_FUNCTION { monacula.colors.kind.FUNCTION_DEFINITION } else if expects == PHP_CLASS || plain { monacula.colors.kind.TYPE_CLASS } else { kind }
+        }
+    }
+}
+
+priv fn Php.number(mut s: Php, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    s.at = past_exponent(b, n, from, number_run(b, n, from, b[from] == '0' && (b[from + 1] | 32) == 'x'))
+    s.clear()
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+/// `// a` ends at a `?>` too.
+@inline(never)
+priv fn Php.remark(mut s: Php, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let at = find4(b, n, from, '?', '\n', '\r', '?')
+    while at < n && b[at] == '?' && !(b[at + 1] == '>' && at + 1 < n) { at = find4(b, n, at + 1, '?', '\n', '\r', '?') }
+    s.at = at
+    pen.emit(b, monacula.colors.kind.COMMENT, at, mut out)
+}
+
+/// The open comment, which goes on at `from`.
+priv fn Php.comment(mut s: Php, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (at, open) = c_comment(b, n, s.at, from, monacula.colors.kind.COMMENT, mut pen, mut out)
+    s.at = at
+    if open && !s.inner { s.mode = PHP_COMMENT }
+}

@@ -1,0 +1,73 @@
+/// A file of PHP is HTML with code between `<?php` and `?>`, or only code if its first line looks like that.
+/// Follows `php.wat` and `languages.wat` of @pierre/highlights (Apache-2.0, see NOTICE).
+namespace monacula.colors
+
+priv fn opens_php(b: [u8], n: u64, at: u64) -> bool {
+    if at + 3 > n || b[at] != '<' || b[at + 1] != '?' { return false }
+    if b[at + 2] == '=' { return true }
+    at + 5 <= n && b[at + 2] | 32 == 'p' && b[at + 3] | 32 == 'h' && b[at + 4] | 32 == 'p' && (at + 5 == n || is_space(b[at + 5]))
+}
+
+/// The next `<?php` or `<?=`, or `n`.
+fn next_php(b: [u8], n: u64, from: u64) -> u64 {
+    let at = find_byte(b, n, from, '<')
+    while at < n && !opens_php(b, n, at) { at = find_byte(b, n, at + 1, '<') }
+    at
+}
+
+/// HTML starts or goes on at `s.at`: it ends at `s.limit`, where code starts.
+@inline(never)
+fn Html.open_page(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.limit = n
+    if s.mode >= IN_REMARK && s.mode != IN_BODY {
+        // A comment from the line before ends first.
+        s.go_through(b, n, mut pen, mut out)
+        if s.mode != IN_TEXT { return }
+    }
+    if s.mode == IN_TEXT && !s.decided {
+        if s.first && s.at == 0 && b[0] == '#' && b[1] == '!' { s.sign(b, line_end(b, n, s.at) - s.at, monacula.colors.kind.COMMENT, mut pen, mut out) }
+        let from = space_end(b, n, s.at)
+        if from >= n {
+            s.at = n
+            pen.to = n
+            return
+        }
+        s.decided = true
+        if is_bare(b, n, from) {
+            s.limit = s.at
+            return
+        }
+    }
+    s.limit = next_php(b, n, s.at)
+}
+
+/// Code with no `<?php` in front of it: the line at `from` has none, starts with no tag and looks like code.
+priv fn is_bare(b: [u8], n: u64, from: u64) -> bool {
+    let end = line_end(b, n, from)
+    let (c, c2) = (b[from], b[from + 1])
+    if next_php(b, n, from) < end || (c == '<' && from + 1 < n && (starts_name(c2) || c2 == '!' || c2 == '/')) { return false }
+    if !(is_upper(c) || c >= 128 || c == '&' || c == '<' || c == '>') { return true }
+    for x in b[from..end] { if x == '$' || x == ';' || x == '{' || x == '}' || x == '(' || x == ')' { return true } }
+    false
+}
+
+/// HTML has come to code.
+@inline(never)
+fn Engine.enter_php(mut e: Engine, mut out: Vec<Token>) {
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    let at = e.own.html.limit
+    e.own.html.hole = 0
+    e.own.hand = .Php
+    e.own.php.load([])
+    e.own.php.begun = true
+    e.own.php.at = at
+    if opens_php(b, e.size, at) { e.own.php.sign(b, if b[at + 2] == '=' { 3 } else { 5 }, monacula.colors.kind.PREPROC, mut e.own.pen, mut out) }
+}
+
+/// Code has come to a `?>`.
+@inline(never)
+fn Engine.leave_php(mut e: Engine, mut out: Vec<Token>) {
+    e.own.php.sign(e.m.view_of()[TEXT..TEXT + e.size + AFTER], 2, monacula.colors.kind.PREPROC, mut e.own.pen, mut out)
+    e.own.hand = .Html
+    e.own.html.go_on(e.own.php.at)
+}
