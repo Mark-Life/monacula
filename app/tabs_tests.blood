@@ -225,6 +225,8 @@ test "quit and start again: the same tabs in the same order, the unsaved ones wi
         ask(mut s, .TabLeft)
         assert names(s) == "a.txt [b.txt] c.txt | [Untitled] d.txt"
         assert quit(mut s, move x)
+        let noted = Memory.read(file_of(recent)).windows
+        assert noted.len() == 2 && noted[0].shown == 0 && noted[1].shown == 1
 
         // With a file only the unsaved texts come back, at their old sides of it.
         let (s2, x2) = start_as([all[2].clone()], drafts, recent, "tab")
@@ -234,9 +236,9 @@ test "quit and start again: the same tabs in the same order, the unsaved ones wi
 
         put_file(recent, std.json.encode(Memory { windows: [Row { tabs: [Kept { path: all[0].clone() }, Kept { path: all[1].clone() }, Kept { path: all[2].clone() }], shown: 1 }, Row { tabs: [Kept { path: all[3].clone() }, Kept { path: t.join("gone.txt")? }] }] }))
         let (s3, x3) = start_as([], drafts, recent, "tab")
-        assert until(mut s3, mut x3, { s => s.docs.len() == 5 })
+        assert until(mut s3, mut x3, { s => s.docs.len() == 5 && s.docs.filter({ d => d.changed }).len() == 2 })
         assert names(s3) == "a.txt [b.txt] c.txt Untitled | [d.txt]"
-        assert s3.notices.is_empty() && s3.docs.filter({ d => d.changed }).len() == 2
+        assert s3.notices.is_empty()
         assert quit(mut s3, move x3)
     }
 }
@@ -255,6 +257,10 @@ test "--wait ends with its tab, and a file that is open comes to the front as a 
         put_file(all[1], "other words")
         s.docs[1].looked = 0
         assert until(mut s, mut x, { s => text_of(s.docs[1]) == "other words" }) && names(s) == "[a.txt] b.txt"
+        // And at once when the user goes to it.
+        s.docs[1].looked = std.perf.now_ns()
+        for a in [Do.NextTab, .LastTab] { ask(mut s, a) }
+        assert s.docs[1].looked == 0
         ask(mut s, .Close)
         assert s.left == [(7, true)] && names(s) == "[b.txt]"
         assert quit(mut s, move x)
