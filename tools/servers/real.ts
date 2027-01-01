@@ -1,7 +1,8 @@
 // The demo with real language servers, each step compared with what the server says when it is asked directly.
-// bun tools/servers/real.ts [--check PROGRAM] [NAME ...]   after get.sh and build.sh. Servers that are not there are left out, but not those that are named.
+// node tools/servers/real.ts [--check PROGRAM] [NAME ...]   after get.sh and build.sh. Servers that are not there are left out, but not those that are named.
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type Plan, plans } from "./plans.ts";
@@ -19,7 +20,10 @@ const where = (name: string) => {
   try { return execFileSync(windows ? "where" : "which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/)[0] || undefined; } catch { return undefined; }
 };
 const sep = windows ? ";" : ":";
-const env = { ...process.env, PATH: `${join(dir, "go/bin")}${sep}${process.env.PATH}`, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GOPROXY: "off", GOCACHE: join(dir, "gocache"), GOTELEMETRY: "off", HOME: process.env.HOME ?? "", PYTHONDONTWRITEBYTECODE: "1" } as Record<string, string>;
+const env = { ...process.env, PATH: `${join(dir, "go/bin")}${sep}${process.env.PATH}`, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod", GOPROXY: "off", GOCACHE: join(dir, "gocache"), GOTELEMETRY: "off", PYTHONDONTWRITEBYTECODE: "1",
+  // What they want to keep for the next time stays here too.
+  HOME: join(dir, "home"), XDG_CACHE_HOME: join(dir, "home/.cache"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"), CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
+} as Record<string, string>;
 
 const CAN = {
   general: { positionEncodings: ["utf-8", "utf-16"] }, workspace: { configuration: true },
@@ -43,7 +47,10 @@ const letters = (s: string) => s.replace(/[^\p{L}\p{N}]/gu, "");
 const same = (a: string[], b: string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
 class Direct {
-  constructor(private talk: Talk, private uri: string, private plan: Plan) {}
+  private talk: Talk;
+  private uri: string;
+  private plan: Plan;
+  constructor(talk: Talk, uri: string, plan: Plan) { this.talk = talk; this.uri = uri; this.plan = plan; }
 
   private at(l: Line) { return { textDocument: { uri: this.uri }, position: { line: l.line, character: l.unit } }; }
 
@@ -218,6 +225,7 @@ async function check(plan: Plan): Promise<string[]> {
   return faults;
 }
 
+mkdirSync(join(dir, "home"), { recursive: true });
 const all = plans(dir, { node: where("node") ?? process.execPath, clangd: where("clangd"), blood: where("blood") });
 const missing = args.filter((a) => !all.some((p) => p.name === a));
 if (missing.length) { console.error(`not there: ${missing.join(", ")}`); process.exit(2); }

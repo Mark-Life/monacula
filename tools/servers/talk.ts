@@ -13,8 +13,10 @@ export class Talk {
   private next = 1;
   private version = 1;
   private waiting = new Map<number, (m: Json) => void>();
+  private folder: string;
 
-  constructor(private command: string[], private folder: string, env: Record<string, string>) {
+  constructor(command: string[], folder: string, env: Record<string, string>) {
+    this.folder = folder;
     this.child = spawn(command[0], command.slice(1), { cwd: folder, env, stdio: ["pipe", "pipe", "ignore"] });
     this.child.stdout!.on("data", (b: Buffer) => this.hear(b));
     this.child.stdin!.on("error", () => {});

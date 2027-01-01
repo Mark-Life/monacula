@@ -41,7 +41,7 @@ let reply = r.on(e, now)                                                  // for
 for d in reply.decisions { tell_agent(d.file, d.accept, d.change, d.applied) }   // d.change: old and new lines. Not applied: in a patch the texts stay, so the app has to do it
 if reply.settled is .Some(x) { save(x.0) }                                // a click ended an input method in another file
 if reply.changes.len() > 0 { save(reply.file) }
-match reply.need { .Copy(s) => clipboard = s, .Paste => { let _ = r.paste(clipboard) }, .Nothing => () }
+match reply.need { .Copy(s) => clipboard = s, .Cut(s) => { clipboard = s; let _ = r.cut() }, .Paste => { let _ = r.paste(clipboard) }, .Nothing => () }
 
 let _ = r.command(.RejectFile, now)                                       // from a menu; undo takes it back
 if r.take_job() is .Some(j) { ... }                                       // after `work`: a change too large for a frame. Run j.run() in a thread, then r.took_job(j)

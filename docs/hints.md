@@ -40,4 +40,15 @@ for n in client.take_news() { match n { .Notes { notes, .. } => code.set_notes("
 server.close()
 ```
 
+Your window can sleep: `server.due(client, now)` says for how long, and the layer that you give for `monacula.lsp_run.Bell` is called from the thread of the server when there is news. Without one provide `monacula.lsp_run.Bell.Silent` and look now and then.
+
+Colors for names, when you want them: `Options { names: true }`, then before each frame
+
+```blood
+client.show_names(doc, seen)                                                         // the bytes on screen
+client.names(doc, seen) { n => names.push(monacula.code.Named { at: n.at.from, kind: kind_of(n.role) }); true }
+let _ = code.name(lines, names)                                                      // and code.unname(line) for the places in News.Names
+```
+
+
 Only the program that you name is started: a full path, or a name from `PATH`. `folder` is the root of the project: a program that lies in it is never started by its name, also when `PATH` leads there. The home of the user does not count as a project. The server itself can still read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust. The full example: [demo/tools.blood](../demo/tools.blood). More: [DESIGN.md](../DESIGN.md#notes).

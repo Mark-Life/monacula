@@ -8,4 +8,6 @@ Not released yet. For Blood 0.0.28.
 
 - Colors for 40 languages in the core and 152 more in an add-on, equal for whole, streamed and edited text.
 - A view, an editor and a view of changes for Blood's `ui`, with find, notes, completion, language servers, themes, files and copy with colors as packages of their own.
+- Names colored by a language server, off by default: `lsp.Options.names`, `Client.names`, `Code.name`.
+- A cut deletes only what the clipboard has taken: `editor.Need.Cut`, then `Editor.cut` or `Review.cut`.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.

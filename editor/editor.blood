@@ -46,9 +46,13 @@ pub struct Editor {
 /// An editor without a past.
 pub fn Editor.new() -> Editor { Editor {} }
 
-/// Work with the clipboard, which only the app can do. For `Paste` it calls `Editor.paste` with the text.
+/// Work with the clipboard, which only the app can do. `Cut` has deleted nothing yet: when the clipboard has the text, the app calls `Editor.cut`. For `Paste` it calls `Editor.paste` with the text.
 @derive(Eq)
-pub enum Need { Nothing, Copy(str), Paste }
+pub enum Need { Nothing, Copy(str), Cut(str), Paste }
+
+/// What came of it. `Refused`: the clipboard has not taken the text of a copy or a cut.
+@derive(Eq)
+pub enum Got { Nothing, Text(str), Cut, Refused }
 
 /// `changes`: all changes of the text, in their order, for whatever else follows it, such as a search or language tools. The pane knows them already.
 pub struct Reply { pub changes: Vec<monacula.text.Change> = [], pub need: Need = .Nothing, pub mark: Option<Mark> = .None }
@@ -92,10 +96,10 @@ pub fn Editor.run(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view
 
 priv fn Editor.act(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, asked: monacula.view.Act, extend: bool, now: u64, mut out: Reply) {
     let act = if e.read_only && asked == .Cut { monacula.view.Act.Copy } else { asked }
-    if act is .Copy | .CopyAll | .Paste {
+    if act is .Copy | .CopyAll | .Cut | .Paste {
         if act == .Paste { if !e.read_only { out.need = .Paste }; return }
         let s = if act == .CopyAll { monacula.view.whole_text(c) } else { e.selected(c, p) }
-        if act == .CopyAll || !s.is_empty() { out.need = .Copy(move s) }
+        if act == .CopyAll || !s.is_empty() { out.need = if act == .Cut { .Cut(move s) } else { .Copy(move s) } }
         return
     }
     if act is .AddNext | .AddAll { e.add_same(c, mut p, look, act == .AddAll); e.leave(p); return }
@@ -106,7 +110,6 @@ priv fn Editor.act(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.vie
         let x = e.killed.clone()
         e.put_pieces(mut c, mut p, look, x, mut out)
     } else {
-        if act == .Cut { let s = e.selected(c, p); if s.is_empty() { return }; out.need = .Copy(move s) }
         let plan = e.plan(c, mut p, look, act)
         e.make(mut c, mut p, look, move plan, if erases(act) { .Erase } else { .Alone }, [], now, mut out)
     }
@@ -124,7 +127,6 @@ fn erases(a: monacula.view.Act) -> bool { a is .DeleteLeft | .DeleteRight | .Del
 priv fn Editor.plan(mut e: Editor, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, act: monacula.view.Act) -> Plan {
     let all = p.carets().list
     match act {
-        .Cut => cut_out(all)
         .Enter => e.enter(c, look, all)
         .Transpose => transpose(c.text(), all)
         .Indent => e.tab(c, look, all)
@@ -204,6 +206,15 @@ pub fn Editor.heard_all(mut e: Editor, c: monacula.code.Code, mut p: monacula.vi
     e.history.heard(xs)
     if e.closers.len() > 0 { e.closers = follow(e.closers, cuts_of(monacula.text.shifts_of(xs))) }
     p.moved_all(c, look, xs)
+}
+
+/// What is selected goes, as one step: the clipboard has it now.
+pub fn Editor.cut(mut e: Editor, mut c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look) -> Reply {
+    let out = Reply {}
+    if e.read_only { return out }
+    e.make(mut c, mut p, look, cut_out(p.carets().list), .Alone, [], 0, mut out)
+    p.reveal(c, look)
+    out
 }
 
 /// Text from the clipboard, as one step. Its line breaks become those of the file. Each caret gets a piece of it if it was copied here from as many selections, or a line if there are as many lines as carets, else all.

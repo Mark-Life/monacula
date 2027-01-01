@@ -17,12 +17,13 @@ pub enum Ask {
     Settings { path: str, values: Vec<(str, str)> }
     Note { path: str, notes: Vec<Note> }
     Install { bundle: str, home: str }
-    Look { id: u64, turn: u64, was: monacula.files.Was, form: monacula.files.Form }
+    /// `was` None: the text knows nothing of this file, so any file there is news.
+    Look { id: u64, turn: u64, path: str, was: Option<monacula.files.Was>, form: monacula.files.Form }
 }
 
 pub enum Answer {
     Opened { asked: str, path: str, spot: Option<Spot>, file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool }
-    Looked { id: u64, turn: u64, was: monacula.files.Was, now: Result<Seen, monacula.files.Trouble> }
+    Looked { id: u64, turn: u64, was: Option<monacula.files.Was>, now: Result<Seen, monacula.files.Trouble> }
     /// None: there is no such file. The error is in words. `chosen`: the question had values.
     Settings { text: Result<Option<str>, str>, chosen: bool }
     /// None: the list cannot be read.
@@ -76,18 +77,23 @@ fn Ask.answer(move q: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights }
         .Settings { path, values } => .Settings { text: set_all(path, values), chosen: !values.is_empty() }
         .Install { bundle, home } => .Installed(put_command(bundle, "", home).1)
         .Note { path, notes } => .Noted(note_all(path, notes))
-        .Look { id, turn, was, form } => { let now = seen(mut was, form); .Looked { id, turn, was: move was, now: move now } }
+        .Look { id, turn, path, was, form } => { let now = seen(path, mut was, form); .Looked { id, turn, was: move was, now: move now } }
     }
 }
 
-priv fn seen(mut was: monacula.files.Was, form: monacula.files.Form) -> Result<Seen, monacula.files.Trouble> from {} needs { std.sys.Fs, std.sys.Clock } {
-    match move monacula.files.look(mut was) {
-        .Ok(x) => if x != .Changed { return .Ok(if x == .Same { .Same } else { .Gone }) }
-        .Err(t) => return .Err(move t)
+priv fn seen(path: str, mut was: Option<monacula.files.Was>, form: monacula.files.Form) -> Result<Seen, monacula.files.Trouble> from {} needs { std.sys.Fs, std.sys.Clock } {
+    if was is .Some(w) {
+        let known = w.clone()
+        let now = monacula.files.look(mut known)
+        was = .Some(move known)
+        match move now {
+            .Ok(x) => if x != .Changed { return .Ok(if x == .Same { .Same } else { .Gone }) }
+            .Err(t) => return .Err(move t)
+        }
     }
     // An encoding that nobody can guess was picked for it.
     let picked: Option<monacula.files.Encoding> = if form.encoding is .Latin1 | .Windows1252 { .Some(form.encoding) } else { .None }
-    match move monacula.files.open(was.path, monacula.files.Wish { encoding: picked }) {
+    match move monacula.files.open(path, monacula.files.Wish { encoding: picked }) {
         .Ok(o) => .Ok(.Changed(move o))
         .Err(t) => if t == .Missing { .Ok(.Gone) } else { .Err(move t) }
     }
