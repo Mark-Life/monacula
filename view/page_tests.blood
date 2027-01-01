@@ -1,0 +1,145 @@
+/// A page: its lines are laid out by these tests, each letter `i` is 4 points wide, each other one 9.
+namespace monacula.view.page
+
+fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0, numbers: false } }
+fn code(s: str) -> monacula.code.Code { monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(s)) }
+fn key(k: ui.KeyIn) -> monacula.view.Event { .Key { key: k, mods: ui.Mods {} } }
+
+/// Rows of up to 100 points, 20 high. A line that starts with `#` has 30 more, 20 of them above its text, and shows no `#`.
+fn laid(s: str) -> Vec<monacula.view.Laid> {
+    let b: [u8] = s
+    let out: Vec<monacula.view.Laid> = []
+    let (head, x) = (b.len > 0 && b[0] == '#', 0.0f32)
+    let stops: Vec<monacula.view.Stop> = []
+    for i in 0..b.len {
+        stops.push(monacula.view.Stop { at: i, x })
+        x += if head && i == 0 { 0.0 } else if b[i] == 'i' { 4.0 } else { 9.0 }
+        if x > 91.0 || i + 1 == b.len {
+            stops.push(monacula.view.Stop { at: i + 1, x })
+            out.push(monacula.view.Laid { stops: std.mem.take(mut stops), high: if head { 50 } else { 20 }, above: if head { 20 } else { 0 }, below: if head { 10 } else { 0 } })
+            x = 0.0
+        }
+    }
+    out
+}
+
+/// The lines that were asked for.
+fn fill(mut p: monacula.view.Pane, c: monacula.code.Code) -> Vec<u64> {
+    let out: Vec<u64> = []
+    loop {
+        let all = p.asks(c, look())
+        if all.is_empty() { return out }
+        for a in all { out.push(a.line); p.lay(c, look(), a.line, laid(a.text)) }
+    }
+}
+
+fn page(c: monacula.code.Code, h: f32) -> monacula.view.Pane {
+    let p = monacula.view.Pane.page()
+    p.platform = .Mac
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h }))
+    let _ = fill(mut p, c)
+    p
+}
+
+test "a line far below 16 million points is where the heights above it end, to the point" {
+    let c = code(std.text.repeat("#a\nb\n", 20_000))
+    let p = page(c, 300.0)
+    for n in 0..40_000u64 { p.lay(c, look(), n, [monacula.view.Laid { stops: [monacula.view.Stop {}, monacula.view.Stop { at: 1, x: 9.0 }], high: if n % 2 == 0 { 900 } else { 20 } }]) }
+    for line in [39_990u64, 3001, 4] {
+        let at = c.text().line(line).from
+        p.show_range(c, look(), monacula.text.Range { from: at, to: at })
+        let top = (line / 2 * 920 + line % 2 * 900).to_f64()
+        for x in p.shown(c, look()) { if x.line == line { assert x.y.to_f64() == top - p.top && p.at(c, look(), 8.0, x.y) == at && p.at(c, look(), 8.0, x.y + x.high - 1.0) == at } }
+    }
+}
+
+test "only what is near is asked for, a letter asks for its line, and nothing new for nothing" {
+    let c = code(std.text.repeat("some words\n", 1000))
+    let p = monacula.view.Pane.page()
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h: 200.0 }))
+    let first = fill(mut p, c)
+    assert first.len() > 20 && first.len() < 40 && fill(mut p, c).is_empty()
+    let x = c.edit(monacula.text.Range { from: 15, to: 15 }, std.bytes.of_str("x"))
+    p.moved(c, look(), x.change)
+    assert fill(mut p, c) == [1]
+}
+
+test "a key into lines that are not laid out waits for them, and then the caret is on screen" {
+    let c = code(std.text.repeat("#a\nb\n", 500))
+    let p = page(c, 200.0)
+    p.apply(c, look(), .Do { act: .Bottom, extend: false })
+    assert p.top == 0.0
+    let _ = fill(mut p, c)
+    let r = p.caret_rect(c, look())
+    assert p.caret() == c.text().len() && p.top > 0.0 && r.y + r.h == 200.0
+}
+
+test "a line without rows gets one, so nobody asks for it again" {
+    let c = code("one\ntwo")
+    let p = monacula.view.Pane.page()
+    p.apply(c, look(), .Size(ui.Size { w: 116.0, h: 200.0 }))
+    for a in p.asks(c, look()) { p.lay(c, look(), a.line, []) }
+    assert p.asks(c, look()).is_empty() && p.shown(c, look()).len() == 2
+}
+
+test "a click takes the nearest edge of a letter, two clicks the word under it, and a sign without a width is passed" {
+    let c = code("iiiw #\n#ab cd")
+    let p = page(c, 200.0)
+    assert p.at(c, look(), 8.0 + 9.9, 5.0) == 2 && p.at(c, look(), 8.0 + 10.1, 5.0) == 3
+    // The heading has 20 points above its text, and its `#` is hidden.
+    p.apply(c, look(), .Down { x: 8.0 + 31.0, y: 45.0, clicks: 2, extend: false })
+    assert p.select == monacula.text.Range { from: 11, to: 13 }
+    assert p.at(c, look(), 8.0, 45.0) == 8
+    let r = p.rect_of(c, look(), 9)
+    assert r.x == 8.0 + 9.0 && r.y == 40.0 && r.h == 20.0
+}
+
+test "Up and Down keep the place between letters of other widths, Home and End stop at the row" {
+    let c = code("wwww\niiiiiiiiiiii\ni\nwwww\n${std.text.repeat("w", 25)}")
+    let p = page(c, 300.0)
+    p.go(3, 3)
+    let at: Vec<u64> = []
+    for _ in 0..3u64 { p.apply(c, look(), key(.Down)); let _ = fill(mut p, c); at.push(p.caret()) }
+    // 27 points: near the seventh `i`, behind the only one, behind the third `w`.
+    assert at == [5 + 7, 18 + 1, 20 + 3]
+    p.apply(c, look(), key(.Down))
+    p.apply(c, look(), .Key { key: .Right, mods: ui.Mods { cmd: true } })
+    assert p.caret() == 25 + 10
+    p.apply(c, look(), .Key { key: .Left, mods: ui.Mods { cmd: true } })
+    assert p.caret() == 25
+}
+
+test "a drag over columns selects what stands between two points in each row" {
+    let c = code("wwww\niiiiiiiiiiii\nwwww")
+    let p = page(c, 300.0)
+    p.apply(c, look(), .Column { x: 8.0 + 9.0, y: 5.0 })
+    p.apply(c, look(), .Drag { x: 8.0 + 27.0, y: 45.0 })
+    let all: Vec<(u64, u64)> = []
+    for x in p.carets().list { all.push((x.at.from, x.at.to)) }
+    assert all == [(1, 3), (5 + 2, 5 + 7), (18 + 1, 18 + 3)]
+}
+
+test "a selection, a mark, a note and a caret are as wide as the letters" {
+    let c = code("iiwwi\n#ww")
+    c.set_notes("test", monacula.view.paint.ONLY_LINES, [monacula.view.paint.on(2, 4, .Changed)])
+    let p = page(c, 200.0)
+    p.focused = true
+    p.set_marks([monacula.view.Mark { at: monacula.text.Range { from: 1, to: 3 } }])
+    p.go(3, 8)
+    let all = monacula.view.paint.rects(monacula.view.paint.Frame { c: move c, pane: move p, caret: true, look: look() })
+    // Mark, selection with the line break, note, selection below the space above the heading, caret.
+    assert all == [[4.0f32, 0.0, 13.0, 20.0], [17.0, 0.0, 21.0, 20.0], [8.0, 18.5, 18.0, 1.0], [0.0, 40.0, 9.0, 20.0], [8.0, 41.0, 2.0, 18.0]]
+}
+
+test "a draft is laid out with its line" {
+    let c = code("ab\ncd")
+    let p = page(c, 200.0)
+    p.go(4, 4)
+    p.apply(c, look(), .Compose { text: "iii", caret: 3 })
+    let all = p.asks(c, look())
+    assert all.len() == 1 && all[0].line == 1 && all[0].text == "ciiid"
+    p.lay(c, look(), 1, laid(all[0].text))
+    assert p.caret_rect(c, look()).x == 8.0 + 9.0 + 12.0
+    p.apply(c, look(), .Compose { text: "", caret: 0 })
+    assert p.asks(c, look())[0].text == "cd"
+}
