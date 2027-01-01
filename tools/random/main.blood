@@ -1,6 +1,7 @@
 /// usage: random SECONDS [SEED]     sessions with seeds SEED, SEED + 1, ... until the time is over
 ///        random one SEED          the session with this seed again
 ///        random edits ...         the same, only sessions that edit inside changes
+///        random pages ...         the same, only pages with letters and rows of any size
 ///        random mixed ...         the same, only wrapped lines with edits, layouts, folds, blocks and undo close together
 /// Prints one line before each session, so the last one names the seed also when a trap ends the program.
 namespace monacula.random
@@ -8,14 +9,14 @@ namespace monacula.random
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
-        let kind = if args.len() > 0 && (args[0] == "edits" || args[0] == "mixed") { "${args[0]} " } else { "" }
-        let (edits, mixed) = (kind == "edits ", kind == "mixed ")
-        if edits || mixed { args = args.slice(1, args.len()) }
+        let kind = if args.len() > 0 && (args[0] == "edits" || args[0] == "mixed" || args[0] == "pages") { "${args[0]} " } else { "" }
+        let (edits, mixed, pages) = (kind == "edits ", kind == "mixed ", kind == "pages ")
+        if !kind.is_empty() { args = args.slice(1, args.len()) }
         let one = args.len() == 2 && args[0] == "one"
         let seconds = if one || args.len() == 0 { 0 } else { number(args[0]) }
         let seed = if args.len() == 2 { number(args[1]) } else { std.perf.now_ns() % 1_000_000_000 * 1000 }
         if !one && seconds == 0 {
-            std.sys.Stdio.eprintln("usage: random [edits | mixed] SECONDS [SEED] | random [edits | mixed] one SEED")
+            std.sys.Stdio.eprintln("usage: random [edits | mixed | pages] SECONDS [SEED] | random [edits | mixed | pages] one SEED")
             return 2
         }
         let from = std.perf.now_ns()
@@ -25,8 +26,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let checker = monacula.languages.Engine.new()
         while (one && count == 0) || (!one && std.perf.now_ns() - from < seconds * 1_000_000_000) {
             std.sys.Stdio.eprintln("seed $seed")
-            // One seed in three is for changes of files, half of them with edits, and one for the editor.
-            let found = if mixed { if seed % 2 == 0 { session(seed, mut e, mut checker, true, mut steps) } else { review_edit_session(seed, mut e, true, mut steps) } } else if edits || seed % 6 == 3 { review_edit_session(seed, mut e, false, mut steps) } else if seed % 3 == 0 { review_session(seed, mut e, mut steps) } else if seed % 3 == 1 { editing_session(seed, mut e, mut steps) } else { session(seed, mut e, mut checker, false, mut steps) }
+            // One seed in three is for changes of files, half of them with edits, and one for the editor. One in twelve is for pages.
+            let found = if pages || kind.is_empty() && seed % 12 == 5 { page_session(seed, mut e, mut steps) } else if mixed { if seed % 2 == 0 { session(seed, mut e, mut checker, true, mut steps) } else { review_edit_session(seed, mut e, true, mut steps) } } else if edits || seed % 6 == 3 { review_edit_session(seed, mut e, false, mut steps) } else if seed % 3 == 0 { review_session(seed, mut e, mut steps) } else if seed % 3 == 1 { editing_session(seed, mut e, mut steps) } else { session(seed, mut e, mut checker, false, mut steps) }
             if found is .Some(wrong) {
                 std.sys.Stdio.eprintln("WRONG: $wrong\nagain with: random ${kind}one $seed")
                 return 1
@@ -116,7 +117,6 @@ fn open(mut seed: u64, mixed: bool) -> Doc {
     if mixed { look.wrap = true }
     let pane = if one_in(mut seed, 2) { monacula.view.Pane.following() } else { monacula.view.Pane.new() }
     let d = Doc { c: move c, bytes: move bytes, pane: move pane, look }
-    if one_in(mut seed, 3) { d.pane.rows.form = .Uneven; d.pane.rows.restart(d.c.text()) }
     let _ = resize(mut d, mut seed)
     d.pane.focused = !one_in(mut seed, 4)
     d

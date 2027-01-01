@@ -33,7 +33,7 @@ priv fn form(l: monacula.notes.Level) -> (f32, f32, f32, bool) {
 fn with_end(l: monacula.text.Line, r: monacula.text.Range) -> monacula.text.Range { monacula.text.Range { from: r.from, to: if l.to == l.next && r.to >= l.to { l.to + 1 } else { r.to } } }
 
 /// The lines below one row, the worst on top. In `over` they take its ink: a red one is lost on red. `left`: parts that this screen may still have.
-fn Part.note_lines<Msg>(p: Part, mut v: ui.View<Msg>, notes: monacula.notes.Notes, y: f32, look: Look, slot: Slot, theme: monacula.colors.Theme, over: [Over], mut left: u64) {
+fn Part.note_lines<Msg>(p: Part, mut v: ui.View<Msg>, notes: monacula.notes.Notes, theme: monacula.colors.Theme, over: [Over], mut left: u64) {
     let seen = with_end(p.at, p.seen())
     let own: Vec<(monacula.notes.Level, monacula.text.Range)> = []
     let look_at = LOOKED_AT
@@ -45,14 +45,18 @@ fn Part.note_lines<Msg>(p: Part, mut v: ui.View<Msg>, notes: monacula.notes.Note
     own.sort_by_key() { x => x.0.rank() }
     for x in own {
         let a = if x.1.from < p.at.from { p.at.from + std.num.min(p.blanks(), p.at.to - p.at.from) } else { x.1.from }
-        let from = p.column(a, look)
+        let (from, to) = (p.spot(a).at, p.spot(x.1.to).at)
+        let start = std.num.max(p.x(a), 0.0)
         // One without text gets a cell.
-        let to = std.num.max(p.column(x.1.to, look), from + (if x.1.to <= p.at.to || a == p.at.to { 1 } else { 0 }))
-        let start = std.num.max(slot.x(look, from), 0.0)
-        split(over, Spot { column: from }, Spot { column: to }, note_color(x.0, theme)) { a, b, ink =>
-            placed(p.turns, monacula.text.Range { from: a.column, to: b.column }) { r => mark(mut v, x.0, start, std.num.max(slot.x(look, r.from), 0.0), std.num.min(slot.x(look, r.to), slot.width), y + look.row() - 2.5, ink, mut left) }
+        let empty = from == to && (x.1.to <= p.at.to || a == p.at.to)
+        split(over, from, if empty { to + 1 } else { to }, note_color(x.0, theme)) { u, w, ink =>
+            if empty { p.cell(a) { x0, wide => p.wave(mut v, x.0, start, x0, wide, ink, mut left) } } else { p.boxes(monacula.text.Range { from: p.at.from + u, to: p.at.from + w }) { x0, wide => p.wave(mut v, x.0, start, x0, wide, ink, mut left) } }
         }
     }
+}
+
+priv fn Part.wave<Msg>(p: Part, mut v: ui.View<Msg>, l: monacula.notes.Level, start: f32, x: f32, wide: f32, ink: ui.Color, mut left: u64) {
+    mark(mut v, l, start, std.num.max(x, 0.0), std.num.min(x + wide, p.slot.width), p.y + p.look.row() - 2.5, ink, mut left)
 }
 
 /// Bytes of the indent, if it can be seen.
@@ -160,10 +164,9 @@ pub fn Pane.pointed(p: Pane, c: monacula.code.Code, look: Look) -> Option<u64> {
     let .Some(o) = p.over else { return .None }
     let t = c.text()
     if o.0 < p.gutter(c, look) || o.1.to_f64() + p.scroll(true) >= p.height(c, look) - look.above() { return .None }
-    let (at, column) = p.row_under(c, look, o.0, o.1)
-    let place = p.in_row(c, look, at, whole(column))
-    let s = p.spot(c, look, place)
-    if place >= t.line(at.line).to || whole(column) >= s.column + 2 { .None } else { .Some(place) }
+    let (at, x) = p.row_under(c, look, o.0, o.1)
+    let (place, far) = p.letter(t, look, at, x)
+    if place >= t.line(at.line).to || far { .None } else { .Some(place) }
 }
 
 /// The cell of a point, to see if the pointer has left the one it was in.

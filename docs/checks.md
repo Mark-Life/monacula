@@ -24,7 +24,7 @@ blood test app -k 'random work' --seeds 1000:100    # random work on texts and f
 
 `sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
 
-The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. It prints the seed of each session: `.deps/random one SEED` runs that one again.
+The random test edits, undoes, streams, scrolls, selects and draws, and compares with a slow simple model. With `pages` before the seconds it runs only pages, whose letters and rows have any size. It prints the seed of each session: `.deps/random one SEED` runs that one again.
 
 The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) and [Blood](https://github.com/anomalyco/blood) at pinned commits, makes its cases from them and builds four checkers. All of it goes into `.deps/`, which git ignores.
 

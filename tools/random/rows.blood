@@ -3,7 +3,7 @@ namespace monacula.random
 
 /// Bytes `[from, to)` of a line in one row. Column `base` stands `hang` cells from the left edge.
 @derive(Copy)
-struct Row { line: u64, k: u64, from: u64, to: u64, base: u64, hang: u64, ends: bool, high: f64 }
+struct Row { line: u64, k: u64, from: u64, to: u64, base: u64, hang: u64, ends: bool }
 
 fn columns(d: Doc) -> u64 {
     if !d.look.wrap || d.size.w <= 0.0 { return 0 }
@@ -28,8 +28,8 @@ priv fn rank(b: [u8], at: u64) -> u64 {
 fn rows_of(d: Doc, line: u64, cols: u64) -> Vec<Row> {
     let t = d.c.text()
     let l = t.line(line)
-    let (len, high) = (l.to - l.from, height(d, line))
-    if cols == 0 { return [Row { line, k: 0, from: 0, to: len, base: 0, hang: 0, ends: true, high }] }
+    let len = l.to - l.from
+    if cols == 0 { return [Row { line, k: 0, from: 0, to: len, base: 0, hang: 0, ends: true }] }
     let raw: Vec<u8> = []
     t.read(monacula.text.Range { from: l.from, to: l.to }, mut raw)
     let s = shown_as(move raw)
@@ -65,7 +65,7 @@ fn rows_of(d: Doc, line: u64, cols: u64) -> Vec<Row> {
                 j = best
             }
         }
-        out.push(Row { line, k, from: if i < n { all[i].at } else { 0 }, to: if j < n { all[j].at } else { len }, base, hang: if k == 0 { 0 } else { hang }, ends: j >= n, high })
+        out.push(Row { line, k, from: if i < n { all[i].at } else { 0 }, to: if j < n { all[j].at } else { len }, base, hang: if k == 0 { 0 } else { hang }, ends: j >= n })
         i = j
     }
     out
@@ -102,23 +102,21 @@ fn all_rows(d: Doc) -> Vec<Row> {
 /// The row that Up, Down or a page up or down goes to, counted from the top. None at the ends, and in a tab wider than a row, which has no character.
 fn row_after(d: Doc, act: monacula.view.Act) -> Option<Row> {
     let up = act is .Up | .PageUp
-    if !(up || act is .Down | .PageDown) || d.pane.goal != std.u64.MAX || d.pane.select.from != d.pane.select.to || d.pane.count_carets() > 1 { return .None }
+    if !(up || act is .Down | .PageDown) || d.pane.goal != monacula.view.NO_GOAL || d.pane.select.from != d.pane.select.to || d.pane.count_carets() > 1 { return .None }
     let (t, all) = (d.c.text(), all_rows(d))
     let start = t.line_of(d.pane.caret())
     let here = row_with(all, start, d.pane.caret() - t.line(start).from)
     if all[here].line != start || (up && here == 0) || (!up && here + 1 == all.len()) { return .None }
     // A page is as many rows of the plain height as fit on the screen, less one.
     let by = if act is .Up | .Down { 1.0 } else { (std.num.max(std.f32.floor(d.size.h / d.look.row()), 2.0) - 1.0).to_f64() * d.look.row().to_f64() }
-    let top = all_high(all.view_of()[0..here])
-    let place = if up { top - by } else { top + std.num.max(by, all[here].high) }
-    let (to, sum) = (0u64, all[0].high)
-    while sum <= place && to + 1 < all.len() { to += 1; sum += all[to].high }
+    let place = if up { high_of(d, here) - by } else { high_of(d, here) + std.num.max(by, high_of(d, 1)) }
+    let to = std.num.min(monacula.view.whole(place / high_of(d, 1)), all.len() - 1)
     if all[to].from == all[to].to && !all[to].ends { .None } else { .Some(all[to]) }
 }
 
 fn is_in(d: Doc, r: Row, at: u64) -> bool { let l = d.c.text().line(r.line); at >= l.from + r.from && (at < l.from + r.to || (r.ends && at == l.to)) }
 
-fn all_high(all: [Row]) -> f64 { let sum = 0.0; for r in all { sum += r.high }; sum }
+fn high_of(d: Doc, rows: u64) -> f64 { rows.to_f64() * d.look.row().to_f64() }
 
 fn row_with(all: Vec<Row>, line: u64, at: u64) -> u64 {
     std.slice.find_index(all.view_of()) { r => r.line == line && (at < r.to || r.ends) } ?? 0
@@ -135,13 +133,13 @@ fn rows_are_wrong(d: Doc, all: Vec<Row>) -> Option<str> {
         if x.line != r.line || x.k != r.k || x.ends != r.ends { return .Some("row $i on screen is row ${x.k} of line ${x.line}, not row ${r.k} of line ${r.line}") }
         if d.look.wrap && (x.slot.from.at != r.from || (!r.ends && x.slot.to != r.to)) { return .Some("row ${r.k} of line ${r.line}: bytes ${x.slot.from.at} to ${x.slot.to}, not ${r.from} to ${r.to}") }
         if d.look.wrap && !near(x.slot.left.to_f32(), (r.base.to_f64() - r.hang.to_f64()) * d.look.cell.to_f64()) { return .Some("the indent of row ${r.k} of line ${r.line}") }
-        if !near(x.y, y) || !near(x.high, r.high) { return .Some("the place of row $i") }
-        y += r.high
+        if !near(x.y, y) || !near(x.high, high_of(d, 1)) { return .Some("the place of row $i") }
+        y += high_of(d, 1)
     }
     if first + shown.len() < all.len() && y < d.size.h.to_f64() - 0.01 { return .Some("free room below the last row") }
     if d.pane.is_counted() {
-        if !near(shown[0].y, all_high(all.view_of()[0..first]) + d.look.pad_y.to_f64() - d.pane.top) { return .Some("the scroll place for row $first") }
-        if d.pane.height(d.c, d.look) != all_high(all) + 2.0 * d.look.pad_y.to_f64() { return .Some("the height: ${all.len()} rows") }
+        if !near(shown[0].y, high_of(d, first) + d.look.pad_y.to_f64() - d.pane.top) { return .Some("the scroll place for row $first") }
+        if d.pane.height(d.c, d.look) != high_of(d, all.len()) + 2.0 * d.look.pad_y.to_f64() { return .Some("the height: ${all.len()} rows") }
     }
     .None
 }

@@ -407,7 +407,7 @@ folds: lines that are hidden: 0 points ─────────────�
 - **Where a row ends** (`cuts.blood`): after a blank or before a Chinese or Japanese letter, else beside a sign, else anywhere between two characters. Rows after the first stand two cells right of the indent of their line, at most at half the width. One cell on the right stays free: for a blank, the second half of a wide letter, or the caret.
 - **A line of 16 KB or more** is cut at fixed columns, not at words. Then its ruler gives any row of it at once, and a key moves no list of rows.
 - **The tree** (`text.tree.Runs`) has one item for each run of lines of equal height. So a point and a line find each other in log time, also with a million lines. The diff view keeps its rows in the same kind of tree.
-- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. One use is left: with `Pane.hovers` the pointer is told once for each cell of the plain height (`cell_of`). In the product all have the one of `Look`; tests also take a height from the length of the line. Points are whole 64-bit numbers, so no place in a huge file is rounded.
+- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. In the product all have the one of `Look`; on a page each row has its own. Points are whole 64-bit numbers, so no place in a huge file is rounded.
 - **Another width** makes the height of all lines a guess: one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **Another line height** with the same width keeps the rows of all lines and changes the points in the tree: 1.6 ms for a million wrapped lines on the M4.
 - **A look that the pane was not told of.** An app calls `Pane.restyle`. If it does not, the next frame draws each line as one row, folded ones too; the next event puts all right, with the same place at the top.
@@ -415,6 +415,40 @@ folds: lines that are hidden: 0 points ─────────────�
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. A frame of three panes with 108,251 lines each then costs as much as without wrap.
 - The caret has one place at a border of two rows: the start of the lower one. In a long line a tab can be wider than a row: Up goes past the rows that have no character. A click behind the end of a row takes the last place before it, a drag the end.
+
+### Places
+
+`view/places.blood` is the one part that knows where letters stand. Outside of it, and of the code that cuts rows and draws runs, a place is a byte of the text or a point. Points from the left count from the start of the text, as `f64`.
+
+```
+byte ──> spot ────> row, points from the left
+point ─> nearest ─> the place between two letters
+         letter ──> the letter under it
+byte ──> cross ───> the place above or below it, for Up, Down and dragged columns
+bytes ─> Part.boxes > what selection, marks, waves, signs and the caret fill
+```
+
+- **Two forms.** Cells of one width: all code, and all that the product shows. Or a page, where a line says where each of its letters stands. The same questions, the same code around them.
+- The view of changes asks with `nearest`, `clicked` and `x_of`. It has rows of its own, so it does not ask its pane.
+- What Up and Down keep is in widths of a letter: it fits after another font size.
+
+### A page
+
+`Pane.page()` is for a text whose lines somebody else lays out: Markdown with headings is the plan, in a package of its own. Nothing in the product uses it yet; the tests do. The width of a letter takes the window, which `view` does not know. So the pane says what it lacks, and is told:
+
+```
+event ──> Pane.apply ──┐
+                       v
+        Pane.asks: lines near the screen and the carets ──> none: draw
+                       ^                                 └─> the package asks `ui` for widths ──> Pane.lay: rows, each with its letters
+                       └────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Data, no callback.** A trait in Blood cannot use the window and a closure cannot be kept, so two calls stand where one part would ask the other.
+- **An event never waits.** A line that is not laid out counts as one row of cells. Its real height comes with `lay`, and what stands at the top edge stays there, also where the guess says that the text ends before. Only when nothing near is missing the caret comes into view: else the line above it could push it off again.
+- The pane keeps the letters of each line, and moves them along with an edit above. `Pane.stops` gives those of a row on screen to who draws the text.
+- `lay_again` forgets lines that look different although their text has not changed, as all lines below the start of a block of code.
+- **Limits:** no text from right to left. The pane does not count lines far from the screen: their height is a guess of one row until somebody reads there. A draft in a line of 16 KB or more lies over the text, as in code.
 
 ### Mouse
 
@@ -1051,7 +1085,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 759 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 764 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | The app's random work with tabs, 120 steps each: type, open, go from tab to tab, move, close, save, files changed by others, quit, kill | 1,500 sessions on Linux, 1 Jan 2027: nothing wrong. Before that it found two mistakes, now fixed: a file opened while Ctrl and Tab went on was missing in the order of last used, and a draft forgot the place of its tab |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
@@ -1081,9 +1115,11 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `tools/random` with the editor: many carets, each key and command, undo and redo among changes of others, pastes, replacements, folds in the way, against a list of bytes and one caret at a time | 9,387 sessions, 591,220 steps in 90 s on Linux: nothing wrong. Four mistakes put in on purpose were found: an undo that ignores changes of others, a wrong place for "in a comment", folds that follow an undo of many steps in the wrong order, and another main caret after "delete lines". Before that it found two real ones, now fixed: two deletions side by side came back with their letters mixed, and a new width after very many changes scrolled away |
 | `tools/random` with edits inside a diff, accept, reject, undo, changes of others, wrap, find and blocks, against a list of all texts so far, lines counted one by one and a plain search | 25,801 sessions of this kind alone and, just before the last fix of the test itself, 35,191 of all kinds, each 100 s on five cores on Linux; 3,987 and 3,120 in 30 s each on the Mac: nothing wrong. It found many mistakes on the way, now fixed: most with drafts of an input method, with heights when lines wrap, and with a CR at the end of a text |
 | `tools/random mixed SECONDS`: wrap, edits, layouts, folds, blocks and undo close together, a third of the texts near 1,000 lines | On the EPYC, 31 Dec 2026: 18,643 sessions, 1,300,188 steps in 420 s, and 21,915 with edits in a diff alone in 420 s: nothing wrong. After the review 12,490 in 240 s and 6,963 with edits in a diff in 120 s, and with the final test 20,012 in two runs of 180 s: nothing wrong. Before that it found, or led to, five mistakes, now fixed: lines cut for the old width when very many changes bring one more digit of the line numbers; a line of a diff that kept the height of a block after an undo; the caret of a diff after another width; keys in a wrapped line that was not measured yet; an old width kept while wrap was off. One seed (`mixed one 5012808`) shows a known limit: 22,339 carets in wrapped lines of up to 31 kB take 9 s for a key. In a text a step gets more than 2 s only with carets in wrapped lines over 8 KB; in a diff each caret still gives 0.2 ms more. Three faults of the test itself are fixed: a text that commands had grown to 252 MB took it 4 s (`mixed one 771002492`), so one over 32 MB is replaced now; 29 MB of cut text put in at 200 carets made 5.8 GB (`mixed one 926002056`), so such a step is left out; and it looked for a caret in an Arabic word at the wrong end (`mixed one 20003632`) |
-| `tools/random` with lines of uneven heights (7 to 46 points, by their length) in one text of three: scroll, keys, clicks, wrap, folds and edits, against heights added up line by line | On the EPYC, 1 Jan 2027: 18,082 sessions, 1,188,102 steps in 300 s: nothing wrong. After the review, also with looks that the pane is not told of: 63,583 sessions of all kinds, 4,194,827 steps in five runs of 200 s: nothing wrong. It had found an edit before the pane knew of the new height (new here), and on the way two faults older than this change: two carets on one place after a missed change, and an old place at the top edge taken for the one of now |
 | Frames of `view` with heights counted in rows and in points, the same sessions in both, 1 Jan 2027. Each step is drawn when all rows are counted; a check sum of each rectangle, run of text and color | Tab 4 and always 11 points of free space: 10,000 sessions, 694,933 steps, 3 differ. In two the old one moves the top by a row or a line when the font changes, in the third it takes an old place at the top edge. With free space that comes and goes: 17 of 3,000 differ, all in one way: at the top of the text the old one hides free space that is new, now it is shown |
 | 22 places in the row heights broken on purpose, by a script that is not in this repo | 12 fail a test, 6 are found by `tools/random`, two got a test. Two are not seen: a draft in the line at the top edge, and how far above a shown match stands when its row has another height |
+| `tools/random` with pages, and alone with `tools/random pages SECONDS`: letters 2.5 to 10.6 points wide, rows 15 to 31 points high, told only when the pane asks; keys, clicks, carets, drafts, folds, edits and other widths, against a page laid out as a whole | On the EPYC, 1 Jan 2027: 5,181 sessions, 356,719 steps in 90 s; on the M4 1,970 in 20 s: nothing wrong. Until the review it threw away all laid out lines after each edit, so it could not see one with the letters of another, nor one left hidden by a fold; with that corrected 5,096 sessions, 354,505 steps in 90 s on the EPYC: nothing wrong. On the way it found lines above that pushed the caret off the screen, a place at the top edge that was lost after a fold, and a height kept from before a fold |
+| Frames of `view` and `diff-view` with places as columns and as points, the same sessions in both, 1 Jan 2027. A check sum of each rectangle, run of text and color, each step | 9,489 sessions, 562,204 pictures: none differs, once the old one has three corrections: the ink of a wide letter at the right edge, the place that Down keeps after a jump, and in a diff the double click on the right half of the last letter in a wrapped row, which now selects its word as in the editor. Before the review it found a draft in a line of 16 KB or more drawn again in each row below the caret |
+| 14 places in `places.blood`, `page.blood`, `screen.blood` and `line.blood` broken on purpose, by a script that is not in this repo | 10 fail a test, three of these added for it, and 3 are found by `tools/random`, one only after more than 12 s. The last one changes nothing that can be seen |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test. After the next review 14, by a script that is not in this repo: 13 fail a test, one was code without use, now gone |
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
