@@ -93,7 +93,7 @@ sh tools/order.sh .deps/demo .deps/app     # keys that come all at once, before 
 
 ## Windows
 
-Blood needs Clang and the Windows SDK; from another system the program cannot be linked. [This job](../.github/workflows/windows.yml) builds it and runs `tools/window.ps1` and `tools/examples.ps1`. To try it by hand: [docs/windows-test.md](windows-test.md).
+Blood needs Clang and the Windows SDK; from another system the program cannot be linked. [This job](../.github/workflows/windows.yml) builds it and runs `tools/window.ps1` and `tools/examples.ps1`. The app on Windows, for a person: [docs/windows-test.md](windows-test.md).
 
 ## Web
 

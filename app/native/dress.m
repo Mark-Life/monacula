@@ -101,3 +101,8 @@ uint64_t dress_bundle(uint8_t *into, size_t room) {
         return n;
     }
 }
+
+// Only for the other systems.
+void dress_front(uint64_t host, const uint8_t *title, size_t n) { (void)host, (void)title, (void)n; }
+void dress_tell(const uint8_t *words, size_t n) { (void)words, (void)n; }
+uint64_t dress_program(uint8_t *into, size_t room) { (void)into, (void)room; return 0; }

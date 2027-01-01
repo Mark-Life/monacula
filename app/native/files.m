@@ -19,6 +19,8 @@ void files_ask(const char *path) {
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 
+void files_wake(void) { files_ask(NULL); }
+
 static void open_urls(id self, SEL cmd, NSApplication *app, NSArray<NSURL *> *urls) {
     (void)self, (void)cmd, (void)app;
     times_mark(0);

@@ -18,6 +18,7 @@ function Want([string]$name, [string]$expected, [string]$found) {
 }
 function Keys([string[]]$all) { foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 60 } }
 function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; Start-Sleep -Milliseconds 200; (Get-Clipboard -Raw) -replace "`r", '' }
+function Picked { Set-Clipboard -Value 'nothing was copied'; Keys '^c'; Start-Sleep -Milliseconds 200; Get-Clipboard -Raw }
 function Open([string[]]$with, [string]$title) {
   $script:app = if ($with) { Start-Process $Program -ArgumentList $with -PassThru } else { Start-Process $Program -PassThru }
   $null = $app.Handle
@@ -53,6 +54,15 @@ Keys 'X', '^s'; Start-Sleep 1
 Want 'a file with a line and a column' ("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") (OnDisk)
 Set-Clipboard -Value 'OLD'; Keys '^(axv)xy^(s)'; Start-Sleep 1
 Want 'cut, paste, letters and save at once' (("${back}end" -replace '^(.*\n..)', '$1X' -replace "`n", "`r`n") + 'xy') (OnDisk)
+Keys '^{END}', '^g', '2', '{ENTER}', '{HOME}', '+{END}'
+Want 'go to a line' "$((OnDisk).Split("`n")[1].Trim("`r"))" (Picked)
+Keys '^+p'; Start-Sleep -Milliseconds 500; Keys 'copy lines down'; Start-Sleep -Milliseconds 500; Keys '{ENTER}', '{HOME}', '+{END}'
+Want 'the list of commands does what it says' "$((OnDisk).Split("`n")[1].Trim("`r"))" (Picked)
+Keys '^z'; Start-Sleep -Milliseconds 500; $app.Refresh(); Want 'once: Ctrl and Z takes it back' 'a.txt' $app.MainWindowTitle
+New-Item -ItemType Directory -Force "$work\.git", "$work\deep" | Out-Null; [IO.File]::WriteAllText("$work\deep\needle.txt", 'here')
+Keys '^p'; Start-Sleep 1; Keys 'need'; Start-Sleep 1; Keys '{ENTER}'; Start-Sleep 2
+Want 'quick open: a file of the same repository by four letters' 'here' (Copied)
+Keys '^w'; Start-Sleep 1
 [void]$app.CloseMainWindow(); Want 'and it ends' 'ended with 0' (Ended)
 $before = OnDisk
 Open "--wait `"$file`"" 'a.txt'
