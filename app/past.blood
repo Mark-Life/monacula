@@ -88,7 +88,6 @@ fn State.came_back(mut s: State, asked: str) -> bool { for i in 0..s.past.asked.
 fn State.put_back(mut s: State, move d: Doc) {
     s.make_ready(mut d)
     let old = d.old
-    let seen = if old is .Some((w, n)) { s.past.all && (s.past.rows ?? [])[w].shown == n } else { false }
     let id = match s.empty_front(d) {
         .Some(i) => { s.sit_down(i, move d) }
         .None => {
@@ -99,12 +98,44 @@ fn State.put_back(mut s: State, move d: Doc) {
             id
         }
     }
-    let w = s.home_of(id) ?? s.window_for(old) ?? { s.wins.push(Win.of(id, id)); s.todo.push(.Front(s.front)); s.wins.len() - 1 }
+    let w = s.home_of(id) ?? s.window_for(old) ?? { s.wins.push(Win.of(id, id)); if s.goes_before(old) { s.front = id }; s.todo.push(.Front(s.front)); s.wins.len() - 1 }
+    // The user may have gone to another tab since.
+    let follows = s.past.all && !s.past.used && s.face(w, old) == .Some(s.wins[w].shown)
     take_id(mut s.wins[w].tabs, id)
     let _ = try s.wins[w].tabs.insert(s.sorted(w, old), id)
     if !s.wins[w].used.contains(id) { s.wins[w].used.push(id) }
-    if seen && !s.past.used { s.show(id) } else { s.seat(w) }
+    if follows && s.face(w, old) is .Some(t) { s.show(t) } else { s.seat(w) }
     let _ = s.color(PATIENCE)
+}
+
+/// Is the window in front one that stood behind this one?
+priv fn State.goes_before(s: State, old: Option<(u64, u64)>) -> bool { s.past.all && !s.past.used && old is .Some((k, _)) && s.at_front() is .Some(i) && s.docs[i].old is .Some((j, _)) && k < j }
+
+/// What a window of before shows: the tab that was seen. While that is not here the next one behind it, else the last one before it.
+priv fn State.face(s: State, w: u64, old: Option<(u64, u64)>) -> Option<u64> {
+    let .Some((k, _)) = old else { return .None }
+    let (seen, behind, before): (u64, Option<u64>, Option<u64>) = ((s.past.rows ?? [])[k].shown, .None, .None)
+    for t in s.wins[w].tabs {
+        if s.place(t) is .Some(i) && s.docs[i].old is .Some((j, m)) && j == k { if m < seen { before = .Some(t) } else if behind is .None { behind = .Some(t) } }
+    }
+    if behind is .Some(_) { behind } else { before }
+}
+
+/// The file that this tab waits for cannot be read.
+fn State.give_up(mut s: State, i: u64) {
+    let (id, old, win) = (s.docs[i].id, s.docs[i].old, s.window_of(s.docs[i].id))
+    let shown = s.seen_in(win) == .Some(i)
+    s.docs[i].path = ""
+    s.close(id)
+    if s.docs.is_empty() { let _ = s.put(Doc.blank()) }
+    if shown && s.win(win) is .Some(w) && s.face(w, old) is .Some(t) { s.show(t) }
+}
+
+/// The disk knows this file by another name now, as behind a link: the list takes that one.
+fn State.rename_before(mut s: State, asked: str, path: str) {
+    let rows = (s.past.rows ?? []).clone()
+    for r in mut rows { for t in mut r.tabs { if t.path == asked { t.path = path.clone() } } }
+    s.past.rows = .Some(move rows)
 }
 
 priv fn take_id(mut all: Vec<u64>, x: u64) { all.retain({ y => y != x }) }
