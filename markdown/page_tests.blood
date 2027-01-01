@@ -1,0 +1,107 @@
+/// The page with its pane and its editor, with made-up widths of letters.
+namespace monacula.markdown
+
+struct Desk { c: monacula.code.Code, page: Page, pane: monacula.view.Pane, e: monacula.editor.Editor, look: monacula.view.Look }
+
+fn desk(s: str, w: f32 = 600.0) -> Desk needs { Letters } {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN, std.bytes.of_str(s))
+    let page = Page.of(c, Type {}, 0)
+    let d = Desk { look: page.look(w), c: move c, page: move page, pane: monacula.view.Pane.page(), e: monacula.editor.Editor.new() }
+    let _ = d.does(.Size(ui.Size { w, h: 500.0 }))
+    d
+}
+
+fn Desk.does(mut d: Desk, x: monacula.view.Event) -> monacula.editor.Reply needs { Letters } { let look = d.look; d.page.on(mut d.e, mut d.c, mut d.pane, look, x, 0) }
+
+fn Desk.act(mut d: Desk, act: monacula.view.Act) needs { Letters } { let _ = d.does(.Do { act, extend: false }) }
+
+fn Desk.text(d: Desk) -> str { monacula.view.whole_text(d.c) }
+
+/// The level of a line on screen.
+fn Desk.level(d: Desk, n: u64) -> u64 { if d.page.sheet(n) is .Some(s) { s.shape.level } else { 99 } }
+
+fn Desk.edit(mut d: Desk, from: u64, to: u64, s: str) needs { Letters } {
+    let (look, x) = (d.look, d.c.edit(monacula.text.Range { from, to }, std.bytes.of_str(s)).change)
+    d.e.heard(d.c, mut d.pane, look, x)
+    d.page.heard(d.c, mut d.pane, look, [x])
+}
+
+test "a line of signs below a paragraph makes all of it a heading, and no longer when it is text" {
+    provide { Letters.Fake } {
+        let d = desk("\none\ntwo\nthree\nfour\n==\n \nend")
+        assert d.level(1) == 1 && d.level(4) == 1
+        d.edit(20, 22, "== x")
+        assert d.level(1) == 0 && d.level(4) == 0
+        d.edit(20, 24, "==")
+        assert d.level(1) == 1 && d.level(4) == 1
+    }
+}
+
+test "each row ends where the next word does not fit, and its letters stand from left to right" {
+    provide { Letters.Fake } {
+        let words = Words.new(Type {}, 0)
+        let (s, shape, e) = ("Some *words* of **very different** length, and averyveryveryverylongwordthatfitsinnorowatall 日本語の文章、中文和标点。 end", Shape {}, Setter {})
+        let t = monacula.text.Text.of(std.bytes.of_str(s))
+        let b = Book.of(t)
+        let _ = b.work(t, 1000) { _, _, _, _ => () }
+        b.shape(t, 0, std.bytes.of_str(s), false, mut shape)
+        for room in [60.0f32, 130.0, 333.0, 2000.0] {
+            let p = Sheet { text: s.clone(), shape: Shape { line: shape.line, spans: shape.spans.clone() } }
+            let rows = e.lay(Type {}, mut p, room, mut words)
+            let at: u64 = 0
+            for r in rows {
+                assert r.stops[0].at == at && r.stops[0].x == 0.0
+                for i in 1..r.stops.len() { assert r.stops[i].at > r.stops[i - 1].at && r.stops[i].x >= r.stops[i - 1].x }
+                at = r.stops[r.stops.len() - 1].at
+                assert s.byte(r.stops[0].at) != 0xE3u8 || s[r.stops[0].at..r.stops[0].at + 3] != "。"
+            }
+            assert at == s.len()
+            for k in 0..p.rows.len() { for w in p.words.view_of()[p.rows[k].from..p.rows[k].to] { assert w.x + w.w <= room } }
+            if room == 2000.0 { assert rows.len() == 1 }
+        }
+    }
+}
+
+test "a page in a wide window is in its middle, with rows of 70 letters" {
+    provide { Letters.Fake } {
+        let d = desk("a", 1600.0)
+        let (room, side) = (d.pane.room(d.c, d.look), d.pane.gutter(d.c, d.look))
+        assert room == std.f32.round(70.0 * d.page.w.usual) && side * 2.0 + room == 1600.0
+    }
+}
+
+test "far lines get their heights in spare time, and the screen stays" {
+    provide { Letters.Fake } {
+        let s = ""
+        for i in 0..3000u64 { s.push(if i % 10 == 0 { "## head\n" } else if i % 2 == 0 { "\n" } else { "some words of a line that goes on and on, so that it takes more than one row of the page\n" }) }
+        let d = desk(s)
+        let guessed = d.pane.height(d.c, d.look)
+        d.pane.show_range(d.c, d.look, monacula.text.Range { from: 60_000, to: 60_000 })
+        d.page.heard(d.c, mut d.pane, d.look, [])
+        let was = d.pane.lines(d.c, d.look).from
+        while !d.page.work(d.c, mut d.pane, d.look, 10_000) {}
+        assert d.pane.lines(d.c, d.look).from == was && d.pane.uncounted(0) is .None
+        let real = d.pane.height(d.c, d.look)
+        assert guessed > 0.5 * real && guessed < 2.0 * real
+    }
+}
+
+test "the store of widths has a limit" {
+    provide { Letters.Fake } {
+        let w = Words.new(Type {}, 0)
+        for i in 0..300_000u64 { let s = "w$i"; let _ = w.width(std.bytes.of_str(s), 0); if i % 4 == 0 { let _ = w.letters(std.bytes.of_str(s), 0) } }
+        assert w.memory() < 16_000_000
+    }
+}
+
+test "End goes to the last place of a row, also inside of what is one letter in code" {
+    provide { Letters.Fake } {
+        // The blank and the sign behind it are one letter. So large that one fits in a row.
+        let d = desk("> \u{fe0f}ab")
+        d.page.set_type(Type { size_pt: 90.0 }, 0)
+        d.look = d.page.look(100.0)
+        let _ = d.does(.Size(ui.Size { w: 100.0, h: 900.0 }))
+        d.act(.LineEnd)
+        assert d.pane.shown(d.c, d.look)[0].slot.to == 5 && d.pane.caret() == 2
+    }
+}

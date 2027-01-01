@@ -1,0 +1,39 @@
+/// The demo's page, without a window.
+namespace monacula.demo.page
+
+fn reading(s: str) -> monacula.demo.Reading needs { monacula.markdown.Letters } {
+    monacula.demo.Reading.open("a.md", std.bytes.of_str(s), monacula.colors.Theme.dark(), 0, monacula.view.Look { cell: 7.8, size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true })
+}
+
+fn press(mut s: monacula.demo.Reading, ch: u32) needs { monacula.markdown.Letters } { s.event(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }) }
+
+test "Command and E goes to the source and back with the same caret, and keys type in both" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = reading("${std.text.repeat("# Head\n\nsome **bold** words\n\n", 200)}- one")
+        s.event(.Do { act: .Bottom, extend: false })
+        s.event(.Key { key: .Enter, mods: ui.Mods {} })
+        s.event(.Type("two"))
+        let (at, top) = (s.block.pane.caret(), s.block.pane.shown(s.block.code, s.look_now())[0].line)
+        press(mut s, 'e')
+        assert !s.on_page && s.block.pane.caret() == at
+        s.event(.Type("!"))
+        press(mut s, 'e')
+        assert s.on_page && s.block.pane.caret() == at + 1
+        let t = s.block.code.text()
+        let bytes: Vec<u8> = []
+        t.read(monacula.text.Range { from: t.len() - 12, to: t.len() }, mut bytes)
+        assert (bytes.to_str() ?? "") == "- one\n- two!"
+        assert top > 700 && s.page.sheet(0) is .None
+    }
+}
+
+test "the search finds on the page" {
+    provide { monacula.markdown.Letters.Fake } {
+        let s = reading("one\n\ntwo **bold** two\n")
+        press(mut s, 'f')
+        assert s.block.search.open
+        s.event(.Type("bold"))
+        while !s.work() {}
+        assert s.block.found() == "find: bold : 1 of 1"
+    }
+}

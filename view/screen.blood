@@ -12,7 +12,7 @@ pub struct Shown { pub line: u64, pub k: u64, pub ends: bool, pub y: f32, pub hi
 
 /// What the row is drawn with: `Look.row` is its height.
 @inline
-fn Shown.look(x: Shown, look: Look) -> Look { if x.high == look.row() { look } else { Look { line_height: x.high / look.size_pt, ..look } } }
+pub fn Shown.look(x: Shown, look: Look) -> Look { if x.high == look.row() { look } else { Look { line_height: x.high / look.size_pt, ..look } } }
 
 /// The lines on screen, with those folded away between them. See `Pane.work`.
 pub fn Pane.lines(p: Pane, c: monacula.code.Code, look: Look) -> monacula.text.Range {
@@ -93,9 +93,9 @@ fn Pane.row_end(mut p: Pane, c: monacula.code.Code, look: Look, at: u64) -> u64 
     let t = c.text()
     p.count_at(t, look, at)
     let s = p.spot(t, look, at)
-    let x = p.piece(t, s.row, look)
-    let l = t.line(s.row.line)
-    let end = within(t, l, x, l.to, false)
+    let (x, l, rows) = (p.piece(t, s.row, look), t.line(s.row.line), p.rows.laid(s.row.line))
+    // A page can have a place inside of what is one cell here.
+    let end = if s.row.k + 1 < rows.len { let z = rows[s.row.k].stops.view_of(); p.in_text(t, s.row.line, z[std.num.max(z.len, 2) - 2].at) } else { within(t, l, x, l.to, false) }
     if at == end { l.to } else { end }
 }
 
@@ -106,7 +106,7 @@ fn Pane.wrap(p: Pane, c: monacula.code.Code, look: Look) -> Wrap {
 }
 
 /// True for all but a page that was laid out for another look or width.
-priv fn Pane.fits_page(p: Pane, c: monacula.code.Code, look: Look) -> bool { !p.rows.page.on || p.rows.page.look == look && p.rows.page.width == p.size.w - p.gutter(c, look) }
+priv fn Pane.fits_page(p: Pane, c: monacula.code.Code, look: Look) -> bool { !p.rows.page.on || p.rows.page.look == (Look { pad_x: 0.0, ..look }) && p.rows.page.width == p.room(c, look) }
 
 /// Call before anything else: cuts the lines anew when the width has changed, and starts over when the pane has missed a change.
 fn Pane.fit(mut p: Pane, c: monacula.code.Code, look: Look) {
@@ -120,19 +120,24 @@ fn Pane.fit(mut p: Pane, c: monacula.code.Code, look: Look) {
 /// Other rows, if these do not fit any more, with this place at the top edge.
 fn Pane.cut_for(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) {
     let (t, w) = (c.text(), p.wrap(c, look))
-    if p.rows.page.on { p.rows.page.look = look; p.rows.page.width = p.size.w - p.gutter(c, look) }
-    if p.rows.rev != t.rev() || p.rows.wrap != w || p.rows.page.on {
+    if p.rows.page.on { p.rows.page.look = Look { pad_x: 0.0, ..look }; p.rows.page.width = p.room(c, look) }
+    if p.rows.page.on && p.rows.rev == t.rev() && !p.rows.runs.is_empty() {
+        // The old heights are a good guess.
+        p.rows.page.lines.clear()
+        p.rows.stretch(look.high())
+    } else if p.rows.rev != t.rev() || p.rows.wrap != w || p.rows.page.on {
         p.rows.wrap = w
         p.rows.runs.guess = look.high()
         p.rows.restart(t)
     } else if p.rows.runs.guess != look.high() { p.rows.stretch(look.high()) }
-    p.back_to(t, look, a)
+    p.back_to(c, look, a)
 }
 
 /// What is at the top edge.
 fn Pane.hold(p: Pane, t: monacula.text.Text, look: Look) -> Anchor {
+    let free = p.rows.page.on && p.top <= look.above()
     if p.rows.page.hold is .Some(a) { return a }
-    if p.kept is .Some(a) { if a.top == p.top { return a } }
+    if p.kept is .Some(a) { if a.top == p.top && !free { return a } }
     let at = p.first(t, look)
     let from = p.piece(t, at, look).from.at
     Anchor { at: if p.rows.page.on { p.in_text(t, at.line, from) } else { t.line(at.line).from + from }, off: p.scroll(true) - look.above() - at.top.to_f64(), top: p.top }
@@ -147,12 +152,13 @@ fn Pane.hold_for(p: Pane, t: monacula.text.Text, was: Look, now: Look) -> Anchor
 }
 
 /// Scrolls so that it is there again.
-fn Pane.back_to(mut p: Pane, t: monacula.text.Text, look: Look, a: Anchor) {
+fn Pane.back_to(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) {
+    let t = c.text()
     let line = p.rows.shown_for(t, look, t.line_of(a.at))
     p.rule(t, line, look)
     p.survey(t, look, line, line + 1)
     p.put_back(t, look, line, a)
-    if p.rows.page.on { p.rows.page.hold = .Some(a); return }
+    if p.rows.page.on { p.keep(c, look, a); return }
     p.around_line(t, look, line, 0)
     p.kept = .Some(Anchor { top: p.top, ..a })
 }
@@ -165,7 +171,7 @@ fn Pane.put_back(mut p: Pane, t: monacula.text.Text, look: Look, line: u64, a: A
     let off = std.num.min(a.off, (end - row.top - 1).to_f64())
     p.top = look.above() + row.top.to_f64() + off
     // A place in a lower row of the line is none to keep.
-    p.kept = if off < row.high.to_f64() { .Some(Anchor { at: a.at, off, top: p.top }) } else { .None }
+    p.kept = if off < row.high.to_f64() && (off >= 0.0 || !p.rows.page.on) { .Some(Anchor { at: a.at, off, top: p.top }) } else { .None }
 }
 
 /// Points of the rows that fit on the screen.
@@ -242,7 +248,7 @@ pub fn Pane.unfold_line(mut p: Pane, c: monacula.code.Code, look: Look, line: u6
     if p.rows.of_line(t, look, line) > 0 { return }
     let a = p.hold(t, look)
     p.rows.open_all() { f => f.line < line && f.last >= line }
-    p.back_to(t, look, a)
+    p.back_to(c, look, a)
 }
 
 /// Scrolls until the caret can be seen, and opens the folds around it.

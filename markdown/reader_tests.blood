@@ -1,0 +1,103 @@
+/// What the reader says about lines and marks. `tools/judge.sh` asks the examples of CommonMark and random texts.
+namespace monacula.markdown
+
+/// Each line as its kind, its boxes and its text with the marks left out.
+fn shown(s: str) -> str {
+    let t = monacula.text.Text.of(std.bytes.of_str(s))
+    let (b, out, x) = (Book.of(t), Vec.new<str>(), Shape {})
+    while b.unread().is_some() { let _ = b.work(t, 1000) { _, _, _, _ => () } }
+    for n in 0..t.lines() {
+        let (l, text) = (t.line(n), Vec.new<u8>())
+        t.read(monacula.text.Range { from: l.from, to: l.to }, mut text)
+        b.shape(t, n, text, false, mut x)
+        let (at, words) = (0u64, "")
+        for z in x.spans {
+            if z.style & MARK == 0 && z.to > at { words.push(std.text.from_utf8_lossy(text[at..z.to])); if z.style != 0 { words.push("^${z.style}") } }
+            at = z.to
+        }
+        out.push("${std.text.repeat(".", x.boxes.len())}${x.line.kind}${if x.level > 0 { "${x.level}" } else { "" }}:${words}")
+    }
+    std.text.join(out, " | ").replace("Kind.", "")
+}
+
+test "marks are told apart from the text that they change" {
+    assert shown("a **b** *c* ~~d~~ `e`") == "Text:a b^1 c^2 d^4 e^8"
+    assert shown("**a *b* c**") == "Text:a ^1b^3 c^1"
+    assert shown("a*b and 2 * 3 * 4 and snake_case_word") == "Text:a*b and 2 * 3 * 4 and snake_case_word"
+    assert shown("[x](https://a.b/c) and \\*no\\*") == "Text:x^16 and *no*"
+}
+
+test "a style goes on in the next line of its paragraph" {
+    assert shown("a **b\nc** d\n\ne** f") == "Text:a b^1 | Text:c^1 d | Blank: | Text:e** f"
+}
+
+test "a name has its address anywhere in the text" {
+    assert shown("[a] [b]\n\n[a]: /x") == "Text:a^16 [b] | Blank: | Define:[a]: /x"
+}
+
+test "headings, quotes, items, code and tables" {
+    assert shown("# a #\nb\n===\n> - c\n> - d") == "Head1:a | Text1:b | Under1: | ..Text:  c | ..Text:  d"
+    assert shown("~~~ts\n# a\n~~~\n    b") == "Fence: | Code:# a | Fence: | Indented:    b"
+    assert shown("| a | b |\n|---|:-:|\n| c |") == "Table: a  b  | Table: | Table: c "
+}
+
+test "properties at the top of a file are no headings" {
+    assert shown("---\ntitle: x\n\nb:\n- # a\n---\n# c") == "Fence: | Code:title: x | Code: | Code:b: | Code:- # a | Fence: | Head1:c"
+    assert shown("---\ntitle: x\ntext") == "Rule: | Text:title: x | Text:text"
+    assert shown("---\n\ntitle: x\n---") == "Rule: | Blank: | Text2:title: x | Under2:"
+}
+
+test "a sign without text below a paragraph" {
+    assert shown("a\n-") == "Text:a | .Blank:" && shown("a\n--") == "Text2:a | Under2:"
+    assert shown("a\n*") == "Text:a | Text:*" && shown("- a\n  *\n  1.") == ".Text: a | ..Blank:   | ..Blank:  "
+}
+
+test "what stands below the address of a link" {
+    assert shown("[a]: /x\n    b") == "Define:[a]: /x | Text:    b" && shown("[a]: /x\n2. b") == "Define:[a]: /x | Text:2. b"
+    assert shown("[a]: /x\n[b]: /x\n- c") == "Define:[a]: /x | Define:[b]: /x | .Text: c" && shown("[a]: /x\n\n    b") == "Define:[a]: /x | Blank: | Indented:    b"
+}
+
+test "any bytes are read without a trap" {
+    for s in ["", "\r\n\r\n", "\t\t- \t>", "`````", "[[[[[[]]](((", "***_**_*", "<!--", "<a href='", "1)", "|", "\\", ">>>>>>>>>>>>"] { let _ = shown(s); let _ = shown("- $s\n$s") }
+}
+
+test "only lines up to the same state are read after an edit" {
+    let s = ""
+    for _ in 0..2000u64 { s.push("text\n\n") }
+    let t = monacula.text.Text.of(std.bytes.of_str(s))
+    let b = Book.of(t)
+    let _ = b.work(t, 100_000) { _, _, _, _ => () }
+    assert b.unread() is .None
+    let x = t.edit(monacula.text.Range { from: 6000, to: 6000 }, b"more ").change
+    b.heard(t, [x])
+    let r = b.work(t, 100_000) { _, _, _, _ => () }
+    assert r.to - r.from <= 4 && b.unread() is .None
+    let x = t.edit(monacula.text.Range { from: 6000, to: 6000 }, b"```\n").change
+    b.heard(t, [x])
+    let r = b.work(t, 100_000) { _, _, _, _ => () }
+    assert r.to == t.lines()
+}
+
+test "properties start with their last line, and the lines below follow" {
+    let t = monacula.text.Text.of(b"---\na: b\n\n# c\n")
+    let b = Book.of(t)
+    let _ = b.work(t, 100_000) { _, _, _, _ => () }
+    let size = t.len()
+    for (from, to, new, leaf) in [(size, size, "---", FENCE), (size, size + 3, "", NONE)] {
+        b.heard(t, [t.edit(monacula.text.Range { from, to }, std.bytes.of_str(new)).change])
+        while b.unread().is_some() { let _ = b.work(t, 100_000) { _, _, _, _ => () } }
+        assert b.state(3).leaf() == leaf
+    }
+}
+
+test "a new address changes nothing else, another name does" {
+    let t = monacula.text.Text.of(b"[a]: /x\n[b]: /x\n")
+    let b = Book.of(t)
+    let _ = b.work(t, 100_000) { _, _, _, _ => () }
+    let was = b.round
+    for (at, more) in [(7u64, 0u64), (1, 1)] {
+        b.heard(t, [t.edit(monacula.text.Range { from: at, to: at }, b"z").change])
+        let _ = b.work(t, 100_000) { _, _, _, _ => () }
+        assert b.round == was + more
+    }
+}

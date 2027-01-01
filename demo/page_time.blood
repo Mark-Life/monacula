@@ -1,0 +1,123 @@
+/// Times of a page without a window, on the code that the window runs: median, 99 of 100, slowest, in microseconds.
+///
+/// "Ready": the frame is described and laid out. "Given": it is also handed to the graphics card and drawn, as far as the system waits for that.
+namespace monacula.demo
+
+struct Film { window: ui.Window, scene: ui.Scene<PageMsg>, gives: bool }
+
+priv fn us(ns: u64) -> str { let n = ns / 10; "${n / 100}.${n % 100 / 10}${n % 10}" }
+
+priv fn row(name: str, mut v: Vec<u64>) needs { std.sys.Stdio } {
+    v.sort()
+    let n = v.len()
+    std.sys.Stdio.eprintln("$name\t${us(v[n / 2])}\t${us(v[std.num.min(n * 99 / 100, n - 1)])}\t${us(v[n - 1])}\t$n")
+}
+
+priv fn Film.frame(mut f: Film, s: Reading) -> (u64, u64) needs { ui.WindowHost } {
+    let a = std.perf.now_ns()
+    f.scene.invalidate()
+    let kind = f.scene.step_host_with(s, mut f.window, { s, mut v => draw_page(s, mut v) })
+    let b = std.perf.now_ns()
+    if f.gives { let _ = f.window.present_offscreen(mut f.scene, kind, false) }
+    (b - a, std.perf.now_ns() - a)
+}
+
+/// Runs a step so many times, each with its frame.
+priv fn Film.times(mut f: Film, mut s: Reading, name: str, count: u64, step: |mut Reading, u64| -> ()) needs { ui.WindowHost, std.sys.Stdio } {
+    let (own, ready, given): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for i in 0..count + 10 {
+        let a = std.perf.now_ns()
+        step(mut s, i)
+        let b = std.perf.now_ns()
+        let x = f.frame(s)
+        if i >= 10 { own.push(b - a); ready.push(b - a + x.0); given.push(b - a + x.1) }
+    }
+    row("$name: event", mut own)
+    row("$name: ready", mut ready)
+    if f.gives { row("$name: given", mut given) }
+}
+
+fn page_time(path: str, move file: Vec<u8>, theme: monacula.colors.Theme) -> u8 needs { ui.WindowHost, std.sys.Stdio, monacula.markdown.Letters } {
+    let window = page_stage(980.0, 900.0)
+    let host = window.host_handle()
+    // Without a graphics card that takes 0.1 s.
+    let f = Film { window: move window, scene: ui.Scene.open<PageMsg>(256, 980.0, 900.0), gives: std.os.target_os() == 1 }
+    let look = monacula.host.with_faces(monacula.view.Look { size_pt: 13.0 }, f.window)
+    std.sys.Stdio.eprintln("${file.len()} bytes\tp50\tp99\tmax\truns")
+    let first: Vec<u64> = []
+    for i in 0..11u64 {
+        let b = file.clone()
+        let a = std.perf.now_ns()
+        let s = Reading.open(path, move b, theme, host, look)
+        let _ = s.block.pane.work(mut s.block.code, s.look_now(), mut s.engine, STEP)
+        let _ = f.frame(s)
+        let all = std.perf.now_ns() - a
+        if i == 0 { std.sys.Stdio.eprintln("first page, fonts cold\t${us(all)}") } else { first.push(all) }
+    }
+    row("first page", mut first)
+    let s = Reading.open(path, move file, theme, host, look)
+    jumps(mut s, "before all is counted")
+    let (a, steps) = (std.perf.now_ns(), 0u64)
+    while !s.work() { steps += 1 }
+    std.sys.Stdio.eprintln("all lines read, counted and colored, ms\t${us((std.perf.now_ns() - a) / 1000)} in $steps steps")
+    std.sys.Stdio.eprintln("memory KB: page, text and colors\t${s.page.memory() / 1024}\t${s.block.code.memory() / 1024}")
+    jumps(mut s, "all counted")
+    for (name, dy) in [("scroll 3 rows", 78.0f32), ("scroll a page", 820.0)] {
+        s.event(.Do { act: .Top, extend: false })
+        f.times(mut s, name, 400) { mut s, i => s.event(.Scroll { dx: 0.0, dy: if i % 200 < 100 { dy } else { 0.0 - dy } }); let _ = s.work() }
+    }
+    for (name, long) in [("key in a paragraph", 300u64), ("key in a heading", 0)] {
+        let (t, n) = (s.block.code.text(), s.block.code.text().lines() / 2)
+        while n + 1 < t.lines() { let l = t.line(n); if if long > 0 { l.to - l.from >= long && l.to - l.from < 700 && t.byte_at(l.from) >= 'A' } else { l.to > l.from && t.byte_at(l.from) == '#' } { break }; n += 1 }
+        let at = s.block.code.text().line(n).to
+        s.block.pane.go(at, at)
+        s.event(.Do { act: .Left, extend: false })
+        while !s.work() {}
+        f.times(mut s, name, 300) { mut s, i => if i % 64 < 32 { s.event(.Type(if i % 6 == 5 { " " } else { "n" })) } else { s.event(.Do { act: .DeleteLeft, extend: false }) } }
+    }
+    for kb in [10u64, 100] {
+        let long = ""
+        while long.len() < kb * 1000 { long.push("A paragraph with **bold words** and `code` that goes on. ") }
+        s.pasted(long)
+        for _ in 0..40u64 { s.event(.Do { act: .Left, extend: false }) }
+        f.times(mut s, "key in a paragraph of $kb KB", 60) { mut s, i => s.event(.Type(if i % 6 == 5 { " " } else { "n" })) }
+        s.event(.Do { act: .DeleteLines, extend: false })
+    }
+    // A fence in the middle changes all lines below it.
+    let (fence, rest): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..30u64 {
+        let a = std.perf.now_ns()
+        if i % 2 == 0 { s.event(.Do { act: .AddBelow, extend: false }); s.event(.Type("```")) } else { s.event(.Do { act: .DeleteLines, extend: false }) }
+        fence.push(std.perf.now_ns() - a)
+        let b = std.perf.now_ns()
+        while !s.work() {}
+        rest.push(std.perf.now_ns() - b)
+    }
+    row("a fence comes or goes: event", mut fence)
+    row("a fence comes or goes: all lines below", mut rest)
+    let turned: Vec<u64> = []
+    for _ in 0..30u64 { let a = std.perf.now_ns(); s.turn(); let _ = f.frame(s); turned.push(std.perf.now_ns() - a); let _ = s.work() }
+    row("source to page or back, with its frame", mut turned)
+    f.window.close()
+    0
+}
+
+/// Far down by points and back: is it the same line, and how long does each jump take?
+priv fn jumps(mut s: Reading, name: str) needs { ui.WindowHost, std.sys.Stdio, monacula.markdown.Letters } {
+    let (same, took, seed) = (0u64, Vec.new<u64>(), 7u64)
+    for _ in 0..40u64 {
+        seed = (seed * 1_103_515 + 12_345) % 1_000_003
+        let look = s.look_now()
+        let was = s.block.pane.lines(s.block.code, look).from
+        let dy = (s.block.pane.height(s.block.code, look) * seed.to_f64() / 2_500_000.0).to_f32()
+        for d in [dy, 0.0 - dy] {
+            let a = std.perf.now_ns()
+            s.event(.Scroll { dx: 0.0, dy: d })
+            took.push(std.perf.now_ns() - a)
+        }
+        if s.block.pane.lines(s.block.code, look).from == was { same += 1 }
+        s.event(.Scroll { dx: 0.0, dy: 700.0 })
+    }
+    std.sys.Stdio.eprintln("$same of 40 jumps by points and back end at the same line, $name")
+    row("a far jump, $name: event", mut took)
+}
