@@ -65,19 +65,19 @@ git tag -a app-v0.1.0 -m "Monacula, the app, 0.1.0" && git push origin app-v0.1.
 The job makes a **draft** with the four files and `SHA256SUMS`. Nobody else sees it. Take them, and sign the list on your computer:
 
 ```sh
-gh release download app-v0.1.0 --dir files
-bun tools/app-release.ts make files             # checks the sums, the key and the commit in each program; writes notes.md and latest.json
+gh release download app-v0.1.0 --dir .deps/release
+bun tools/app-release.ts make .deps/release    # checks the sums, the key and the commit in each program, also in the installer; writes notes.md and latest.json
 ```
 
-Now start the app out of `files` on a Mac and on Windows, by hand. Then, in this order:
+Now start the app out of `.deps/release` on a Mac and on Windows, by hand. Then, in this order:
 
 ```sh
-gh release edit app-v0.1.0 --notes-file files/notes.md --draft=false
+gh release edit app-v0.1.0 --notes-file .deps/release/notes.md --draft=false
 ```
 
 Open one of the addresses in `latest.json`: the file has to come. Last of all the [site](../site/README.md#going-online), by a pull request and a new `prod`: `latest.json` goes to `site/public/releases/latest.json`, and the number into `site/pages/release.blood`. Once it stands at `https://monacula.mark-life.com/releases/latest.json`, all apps see it.
 
-`bun tools/app-release.ts dry FOLDER` does all of it with the "downloads" of any run and a key that it throws away. Each run of app.yml does so too.
+`bun tools/app-release.ts dry FOLDER` tries it with the "downloads" of a run, in a checkout of the same commit, and a key that it throws away. It makes the same checks but three: that the programs are builds for a release, that they know the key, and that the tag fits. Each run of app.yml does so too.
 
 ### If a release is bad
 

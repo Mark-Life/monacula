@@ -1,7 +1,7 @@
 // bun tools/app-release.ts key              once in a life: makes the key that signs new versions, on this computer, and writes its public half into app/name.blood
 // bun tools/app-release.ts version 0.2.0    writes the version into the app, and a title for it into app/NEWS.md
 // bun tools/app-release.ts make FOLDER      FOLDER has the files of the draft: checks them, writes notes.md and the signed latest.json beside them
-// bun tools/app-release.ts dry FOLDER       the same with a key that it throws away. The files may be of any run of app.yml.
+// bun tools/app-release.ts dry FOLDER       the same with a key that it throws away. The files are the "downloads" of a run of app.yml for this commit.
 // It sends nothing anywhere. What the owner does with the results: docs/release.md. What the app reads: app/feed.blood.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -23,7 +23,7 @@ export const SYSTEMS = [
   { system: 'windows-x64', file: 'Monacula-windows-x64.zip', program: 'Monacula/Monacula.exe' },
   { system: 'linux-x64', file: 'Monacula-linux-x64.tar.gz', program: 'monacula-linux-x64/lib/monacula' },
 ] as const
-const OTHERS = ['Monacula-Setup.exe']
+const SETUP = 'Monacula-Setup.exe'
 
 export type Parcel = { system: string; url: string; size: number; sha256: string }
 export type Release = { version: string; channel: string; date: string; notes: string; made: number; files: Parcel[] }
@@ -79,7 +79,7 @@ const setVersion = (version = '') => {
 
 const checkSums = (folder: string) => {
   const sums = new Map(read(join(folder, 'SHA256SUMS')).trim().split('\n').map((l) => l.trim().split(/\s+\*?/)).map(([sum, name]) => [name, sum]))
-  for (const name of [...SYSTEMS.map((s) => s.file), ...OTHERS]) {
+  for (const name of [...SYSTEMS.map((s) => s.file), SETUP]) {
     if (!existsSync(join(folder, name))) fail(`${name} is not in ${folder}`)
     if (sums.get(name) !== sumOf(readFileSync(join(folder, name)))) fail(`${name} is not the file of SHA256SUMS`)
   }
@@ -91,13 +91,24 @@ const programIn = (folder: string, { file, program }: (typeof SYSTEMS)[number]) 
   return status === 0 && stdout.length > 0 ? stdout : fail(`${file} has no ${program}`)
 }
 
-// A program of another commit, or without the key, would be the last version that its users ever get.
-const checkPrograms = (folder: string, key: string, commit: string) => {
+// As app/windows/package.sh writes it: the program, the archive, the size of the archive in 8 bytes, 8 letters.
+const loadOf = (setup: Buffer) => {
+  const end = setup.length - 16
+  if (end < 0 || setup.toString('latin1', end + 8) !== 'MNCLLOAD') return fail(`${SETUP} has no app in it`)
+  return setup.subarray(Math.max(0, end - Number(setup.readBigUInt64LE(end))), end)
+}
+
+// A program of another commit, or without the key, would be the last version that its users ever get. `key` is null in a dry run.
+const checkPrograms = (folder: string, key: string | null, commit: string) => {
   for (const s of SYSTEMS) {
     const bytes = programIn(folder, s)
+    if (!bytes.includes(`${commit}\0`)) fail(`${s.file} is not of the commit ${commit}`)
+    if (key === null) continue
     if (!bytes.includes(key)) fail(`${s.file} does not know the key of app/name.blood`)
-    if (!bytes.includes(`${commit}\0`) || !bytes.includes('release\0')) fail(`${s.file} is no release of the commit ${commit}`)
+    if (!bytes.includes('release\0')) fail(`${s.file} is no build for a release`)
   }
+  const zip = SYSTEMS.find((s) => s.system === 'windows-x64')?.file ?? ''
+  if (!loadOf(readFileSync(join(folder, SETUP))).equals(readFileSync(join(folder, zip)))) fail(`${SETUP} does not install the app of ${zip}`)
 }
 
 const make = (folder: string, dry: boolean) => {
@@ -114,7 +125,7 @@ const make = (folder: string, dry: boolean) => {
     if (word('VERSION', git('show', `${tag}:app/name.blood`)) !== version) fail(`The tag ${tag} has another version`)
     if (publicHex(key) !== inTag) fail('The key in app/name.blood is not the public half of yours')
     checkPrograms(folder, inTag, commit)
-  }
+  } else checkPrograms(folder, null, commit)
   const notes = notesOf(version)
   const release: Release = {
     version, channel: CHANNEL, date: new Date().toISOString().slice(0, 10), notes, made: Number(git('log', '-1', '--format=%ct', commit)),
