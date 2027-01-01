@@ -5,18 +5,17 @@ namespace monacula.markdown
 fn Page.in_list(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
     let act = match x { .Key { key, mods } => { let (act, extend) = pane.act(key, mods); if extend { monacula.view.Act.Nothing } else { act } }, .Do { act, extend: false } => act, _ => return .None }
     if !(act is .Enter | .Indent | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes() { return .None }
-    let .Some((cuts, bytes)) = p.list_edit(c, pane.caret(), act) else { return .None }
+    let .Some((at, bytes)) = p.list_edit(c, pane.caret(), act) else { return .None }
     let out = e.settle(mut c, mut pane, look, x, now)
-    let more = e.replace(mut c, mut pane, look, move cuts, move bytes)
+    let more = if act is .Enter { e.put(mut c, mut pane, look, at, bytes) } else { e.replace(mut c, mut pane, look, [monacula.text.Cut { at, from: 0, to: bytes.len() }], move bytes) }
     for y in more.changes { out.changes.push(y) }
     pane.reveal(c, look)
     .Some(move out)
 }
 
-/// A replacement that leaves the caret behind the new text.
-priv fn one(from: u64, to: u64, text: [u8]) -> Option<(Vec<monacula.text.Cut>, Vec<u8>)> { .Some(([monacula.text.Cut { at: monacula.text.Range { from, to }, from: 0, to: text.len }], text.to_vec())) }
+priv fn one(from: u64, to: u64, text: [u8]) -> Option<(monacula.text.Range, Vec<u8>)> { .Some((monacula.text.Range { from, to }, text.to_vec())) }
 
-priv fn Page.list_edit(mut p: Page, c: monacula.code.Code, caret: u64, act: monacula.view.Act) -> Option<(Vec<monacula.text.Cut>, Vec<u8>)> {
+priv fn Page.list_edit(mut p: Page, c: monacula.code.Code, caret: u64, act: monacula.view.Act) -> Option<(monacula.text.Range, Vec<u8>)> {
     let t = c.text()
     let n = t.line_of(caret)
     let (l, b) = (t.line(n), Vec.new<u8>())
