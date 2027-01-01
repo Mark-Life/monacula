@@ -4,6 +4,12 @@ namespace monacula.app
 @derive(Copy, Eq, Show)
 pub enum Do {
     New, Open, Save, SaveAs, Close, Quit
+    NewTab, NewWindow, CloseWindow, Reopen
+    NextTab, LastTab, TabLeft, TabRight, MoveOut, Tabs
+    /// Counts from 1, and 9 is the last one.
+    Tab(u64)
+    /// The tab that was used last, and on from there while Ctrl is held.
+    Used, UsedBack
     Find, Replace, Next, Last, SwapOne, SwapAll, SameCase, WholeWords, Regex, EndFind
     GoTo, Lang, Encoding, Ending, Indent
     /// The file has changed outside, and here is own text.
@@ -30,13 +36,18 @@ const CMD: ui.Mods = ui.Mods { cmd: true }
 const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
 
 /// `ui` gives Ctrl on Linux and Windows as `cmd`.
-priv const ALL: [monacula.view.Bind<Do>; 20] = [
+priv const ALL: [monacula.view.Bind<Do>; 25] = [
     monacula.view.Bind { key: .Char { ch: 'n' }, mods: CMD, act: .New }
     monacula.view.Bind { key: .Char { ch: 'o' }, mods: CMD, act: .Open }
     monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD, act: .Save }
     monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD_SHIFT, act: .SaveAs }
     monacula.view.Bind { key: .Char { ch: 'w' }, mods: CMD, act: .Close }
     monacula.view.Bind { key: .Char { ch: 'q' }, mods: CMD, act: .Quit }
+    monacula.view.Bind { key: .Char { ch: 't' }, mods: CMD, act: .NewTab }
+    monacula.view.Bind { key: .Char { ch: 't' }, mods: CMD_SHIFT, act: .Reopen }
+    monacula.view.Bind { key: .Char { ch: 'n' }, mods: CMD_SHIFT, act: .NewWindow }
+    monacula.view.Bind { key: .Char { ch: 'w' }, mods: CMD_SHIFT, act: .CloseWindow }
+    monacula.view.Bind { key: .Char { ch: 'o' }, mods: CMD_SHIFT, act: .MoveOut }
     monacula.view.Bind { key: .Char { ch: 'f' }, mods: CMD, act: .Find }
     monacula.view.Bind { key: .Char { ch: 'l' }, mods: CMD, act: .GoTo }
     monacula.view.Bind { key: .F { n: 3 }, act: .Next }
@@ -52,7 +63,9 @@ priv const ALL: [monacula.view.Bind<Do>; 20] = [
     monacula.view.Bind { key: .Char { ch: ']' }, mods: CMD, act: .Text(.IndentLines) }
     monacula.view.Bind { key: .Char { ch: '[' }, mods: CMD, act: .Text(.OutdentLines) }
 ]
-priv const MAC: [monacula.view.Bind<Do>; 3] = [
+priv const MAC: [monacula.view.Bind<Do>; 5] = [
+    monacula.view.Bind { key: .Char { ch: ']' }, mods: CMD_SHIFT, act: .NextTab }
+    monacula.view.Bind { key: .Char { ch: '[' }, mods: CMD_SHIFT, act: .LastTab }
     monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD, act: .Next }
     monacula.view.Bind { key: .Char { ch: 'g' }, mods: CMD_SHIFT, act: .Last }
     monacula.view.Bind { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true, ctrl: true }, act: .Wrap }
@@ -68,6 +81,10 @@ pub fn keys(p: monacula.view.Platform) -> Vec<monacula.view.Bind<Do>> {
     let all: Vec<monacula.view.Bind<Do>> = []
     if p == .Mac { for k in MAC { all.push(k) } } else { for k in PC { all.push(k) } }
     for k in ALL { all.push(k) }
+    // `ui` gives Ctrl as `cmd` on Linux and Windows.
+    let (ctrl, held) = if p == .Mac { (ui.Mods { ctrl: true }, ui.Mods { ctrl: true, shift: true }) } else { (CMD, CMD_SHIFT) }
+    for (key, mods, act) in [(ui.KeyIn.Tab, ctrl, Do.Used), (.Tab, held, .UsedBack), (.PageDown, ctrl, .NextTab), (.PageUp, ctrl, .LastTab), (.PageDown, held, .TabRight), (.PageUp, held, .TabLeft)] { all.push(monacula.view.Bind { key, mods, act }) }
+    for n in 1u32..=9 { all.push(monacula.view.Bind { key: .Char { ch: '0' + n }, mods: CMD, act: .Tab(n.to_u64()) }) }
     all
 }
 
@@ -75,7 +92,7 @@ fn State.act(mut s: State, id: u64, a: Do) {
     if s.anywhere(id, a) { return }
     let .Some(i) = s.place(id) else { return }
     if a == .Close { s.ask_to_close(i); return }
-    if s.docs[i].loading { return }
+    if s.on_tabs(id, a) || s.docs[i].loading { return }
     let (look, now) = (s.docs[i].seen(s.look), std.perf.now_ns())
     match a {
         // Whoever wanted to close it before wants to go on with it now.
@@ -85,8 +102,8 @@ fn State.act(mut s: State, id: u64, a: Do) {
         .LoadTheirs => { take_theirs(mut s.docs[i], look, now); aim(mut s.docs[i], .Text) }
         .Compare => { let read_aloud = s.wants.read_aloud; compare(mut s.docs[i], look, read_aloud); aim(mut s.docs[i], .Text) }
         .Text(t) => s.need = run(mut s.docs[i], look, t, now)
-        .Quick | .Commands | .Theme | .Blood => {
-            s.docs[i].box = [match a { .Quick => { s.openings += 1; pick_file(s.openings) }, .Commands => s.pick_command(), .Theme => s.pick_theme(), _ => s.pick_style() }]
+        .Quick | .Commands | .Theme | .Blood | .Tabs => {
+            s.docs[i].box = [match a { .Tabs => s.pick_tab(s.home_of(id) ?? 0), .Quick => { s.openings += 1; pick_file(s.openings) }, .Commands => s.pick_command(), .Theme => s.pick_theme(), _ => s.pick_style() }]
             aim(mut s.docs[i], .Box)
         }
         _ => act(mut s.docs[i], look, a, now)
@@ -97,6 +114,9 @@ fn State.act(mut s: State, id: u64, a: Do) {
 fn State.anywhere(mut s: State, id: u64, a: Do) -> bool {
     match a {
         .New => { let _ = s.put(Doc.blank()) }
+        .NewTab => { let _ = s.put_in(Doc.blank(), .Tab) }
+        .NewWindow => { let _ = s.put_in(Doc.blank(), .Own) }
+        .Reopen => s.reopen()
         .Open => s.todo.push(.AskOpen(id))
         .Quit => s.quit(std.perf.now_ns())
         .Settings => s.open_settings()
@@ -170,6 +190,9 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
     match x {
         .Save => if s.docs[i].changed || s.docs[i].unsure { s.docs[i].closing = true; s.save(i) } else { s.close(id) }
         .Discard => s.close(id)
+        .SaveAll => if s.home_of(id) is .Some(w) { s.save_all(w) }
+        .DiscardAll => if s.home_of(id) is .Some(w) { s.close_all(w) }
+        .ToTab(t) => s.show(t)
         .SaveAs => s.todo.push(.AskSave(id))
         .OpenWords => if !words.is_empty() { s.ask_open(s.at_home(words)) }
         .SaveWords => if !words.is_empty() { s.save_as(i, s.at_home(words), false) }

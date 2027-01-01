@@ -1,0 +1,405 @@
+/// The windows and their tabs. A text has a number (`Doc.id`), a window has one too: messages of `ui` name the window, work for the disk names the text.
+namespace monacula.app
+
+pub struct Win {
+    pub id: u64
+    /// The texts from left to right, and the one that is seen.
+    pub tabs: Vec<u64>
+    pub shown: u64
+    /// The one that was seen last comes first.
+    used: Vec<u64>
+    /// Ctrl is held, and Tab went so far through `used`.
+    walk: Option<u64> = .None
+    walked: u64 = 0
+    pub size: ui.Size = SIZE
+    focused: bool = false
+    /// How large it opens and where. A change of the size here would change that of the window.
+    pub born: Frame = Frame { w: 960.0, h: 760.0 }
+    pub placed: bool = false
+    /// It may have the name of the file now.
+    titled: bool = false
+    pulling: bool = false
+    blinking: bool = false
+    /// It closes when all its texts are saved. `asked`: the text whose new name the user is asked for.
+    closing: bool = false
+    asked: u64 = 0
+    /// The tab that the mouse holds.
+    held: u64 = 0
+    /// The first one in the row, when not all fit.
+    first: u64 = 0
+}
+
+fn Win.of(id: u64, doc: u64) -> Win { Win { id, tabs: [doc], shown: doc, used: [doc] } }
+
+fn place_in(all: [u64], x: u64) -> Option<u64> { for i in 0..all.len { if all[i] == x { return .Some(i) } }; .None }
+
+priv fn take_from(mut all: Vec<u64>, x: u64) { if place_in(all, x) is .Some(i) { let _ = try all.remove(i) } }
+
+/// Where a text goes: as the settings say, or beside the one in front, or into a window of its own.
+@derive(Copy, Eq)
+enum Goes { AsSet, Tab, Own }
+
+/// A tab that was closed.
+struct Shut { path: str, select: monacula.text.Range, win: u64, at: u64 }
+
+/// The place of a window in `wins`.
+fn State.win(s: State, id: u64) -> Option<u64> { for w in 0..s.wins.len() { if s.wins[w].id == id { return .Some(w) } }; .None }
+
+/// The window that has this text.
+fn State.home_of(s: State, doc: u64) -> Option<u64> { for w in 0..s.wins.len() { if s.wins[w].tabs.contains(doc) { return .Some(w) } }; .None }
+
+/// The place in `docs` of what a window shows.
+pub fn State.seen_in(s: State, id: u64) -> Option<u64> { let .Some(w) = s.win(id) else { return .None }; s.place(s.wins[w].shown) }
+
+pub fn State.at_front(s: State) -> Option<u64> { s.seen_in(s.front) }
+
+/// A text gets a place. That of an empty one in front, or of one that waits for this file, is taken over. Gives the number of the text.
+pub fn State.put(mut s: State, move d: Doc) -> u64 { s.put_in(move d, .AsSet) }
+
+fn State.put_in(mut s: State, move d: Doc, goes: Goes) -> u64 {
+    s.make_ready(mut d)
+    let waits = s.waits_for(d)
+    let spot = if waits is .Some(_) { waits } else { s.empty_front(d) }
+    if spot is .Some(i) {
+        let id = s.sit_down(i, move d)
+        if waits is .None || s.at_front() == .Some(i) { s.show(id) } else { s.seat_of(id) }
+        let _ = s.color(PATIENCE)
+        return id
+    }
+    let id = s.number()
+    d.id = id
+    s.docs.push(move d)
+    let w = if goes is .Tab || (goes is .AsSet && s.settings.open == "tab") { s.win(s.front) } else { Option<u64>.None }
+    match w {
+        .Some(w) => { let at = (place_in(s.wins[w].tabs, s.wins[w].shown) ?? 0) + 1; let _ = try s.wins[w].tabs.insert(at, id) }
+        .None => { s.wins.push(Win.of(id, id)); s.front = id }
+    }
+    s.show(id)
+    let _ = s.color(PATIENCE)
+    id
+}
+
+fn State.number(mut s: State) -> u64 { let n = s.next; s.next += 1; n }
+
+fn State.make_ready(mut s: State, mut d: Doc) {
+    d.pane.read_aloud = s.wants.read_aloud
+    d.pane.focused = true
+    d.wraps = s.settings.wraps(d.code.lang())
+    d.shown_indent = d.indent()
+    d.old = s.place_before(d)
+    s.waiting = false
+}
+
+priv fn State.waits_for(s: State, d: Doc) -> Option<u64> { for i in 0..s.docs.len() { if !d.loading && s.docs[i].loading && s.docs[i].path == d.path { return .Some(i) } }; .None }
+
+fn State.empty_front(s: State, d: Doc) -> Option<u64> { if d.is_blank() { return .None }; let .Some(i) = s.at_front() else { return .None }; if s.docs[i].is_blank() { .Some(i) } else { .None } }
+
+/// In the place of another text, with its number.
+fn State.sit_down(mut s: State, i: u64, move d: Doc) -> u64 {
+    d.sit_for(s.docs[i])
+    s.let_go(i)
+    s.docs[i] = move d
+    s.docs[i].id
+}
+
+/// The size of the window, for the text that it shows.
+fn State.seat(mut s: State, w: u64) {
+    let .Some(i) = s.place(s.wins[w].shown) else { return }
+    let look = s.look_at(i)
+    s.docs[i].size = s.wins[w].size
+    s.docs[i].tabbed = s.wins[w].tabs.len() > 1
+    fit(mut s.docs[i], look)
+}
+
+fn State.seat_of(mut s: State, doc: u64) { if s.home_of(doc) is .Some(w) { s.seat(w) } }
+
+/// Its window shows this text. What is typed from now on goes there.
+fn State.show(mut s: State, doc: u64) {
+    let (.Some(w), .Some(new)) = (s.home_of(doc), s.place(doc)) else { return }
+    let old = s.wins[w].shown
+    if old != doc && s.place(old) is .Some(i) {
+        let look = s.look_at(i)
+        let (lively, same) = leave(mut s.docs[i], look, s.docs[new].target())
+        s.docs[new].keyed = same
+        s.docs[new].pane.focused = lively
+        // News of the app is for the one who looks.
+        if s.docs[i].notice.try_pop() is .Some(b) { s.docs[new].notice = [b.clone()] }
+    }
+    s.wins[w].shown = doc
+    s.wins[w].follow()
+    if s.wins[w].walk is .None { take_from(mut s.wins[w].used, doc); let _ = try s.wins[w].used.insert(0, doc) }
+    if old != doc { s.docs[new].looked = 0 }
+    s.seat(w)
+}
+
+/// Ends what the mouse and an input method have begun. Gives whether it had the focus, and whether that is already where the next text needs it.
+priv fn leave(mut d: Doc, look: monacula.view.Look, next: ui.Id) -> (bool, bool) {
+    settle(mut d, look, d.aimed, .Focus(false))
+    if d.compare.is_empty() { d.pane.apply(d.code, look, .Up) } else { d.compare[0].apply(.Up) }
+    let out = (d.pane.focused || d.aimed != .Text, d.keyed && d.target() == next)
+    d.pane.focused = false
+    out
+}
+
+/// The user wants to see this text: its tab, its window, and the app before the others.
+fn State.reveal(mut s: State, doc: u64) {
+    let .Some(w) = s.home_of(doc) else { return }
+    s.front = s.wins[w].id
+    s.show(doc)
+    s.todo.push(.Front(s.front))
+}
+
+/// A window goes with its last tab.
+fn State.take_out(mut s: State, doc: u64) {
+    let .Some(w) = s.home_of(doc) else { return }
+    take_from(mut s.wins[w].tabs, doc)
+    take_from(mut s.wins[w].used, doc)
+    s.wins[w].walk = .None
+    if s.wins[w].tabs.is_empty() {
+        let id = s.wins[w].id
+        let _ = try s.wins.remove(w)
+        if s.front == id && !s.wins.is_empty() { s.front = s.wins[s.wins.len() - 1].id }
+    } else if s.wins[w].shown == doc { s.show(s.wins[w].used[0]) } else { s.seat(w) }
+}
+
+fn State.close(mut s: State, doc: u64) {
+    let .Some(i) = s.place(doc) else { return }
+    for v in s.docs[i].visits { s.left.push((v, true)) }
+    s.let_go(i)
+    s.remember(i)
+    s.take_out(doc)
+    if s.place(doc) is .Some(i) { let _ = try s.docs.remove(i) }
+}
+
+/// So many closed tabs can be opened again.
+priv const SHUT: u64 = 50
+
+priv fn State.remember(mut s: State, i: u64) {
+    if s.docs[i].path.is_empty() || s.docs[i].loading { return }
+    let id = s.docs[i].id
+    let .Some(w) = s.home_of(id) else { return }
+    let shut = Shut { path: s.docs[i].path.clone(), select: s.docs[i].pane.select, win: s.wins[w].id, at: place_in(s.wins[w].tabs, id) ?? 0 }
+    if s.shut.len() == SHUT { let _ = try s.shut.remove(0) }
+    s.shut.push(move shut)
+}
+
+/// The tab that was closed last comes back.
+fn State.reopen(mut s: State) {
+    loop {
+        let .Some(x) = s.shut.try_pop() else { return }
+        if s.shows(x.path) is .Some(_) { continue }
+        s.ask_open(x.path)
+        s.reopening.push(move x)
+        return
+    }
+}
+
+/// It is here again: at its old place, with its caret.
+fn State.back_again(mut s: State, asked: str, doc: u64) {
+    for n in 0..s.reopening.len() {
+        if s.reopening[n].path != asked { continue }
+        let .Ok(x) = move try s.reopening.remove(n) else { return }
+        if s.win(x.win) is .Some(w) { s.move_to(doc, w, x.at) }
+        let .Some(i) = s.place(doc) else { return }
+        let (look, end) = (s.look_at(i), s.docs[i].code.text().len())
+        select(mut s.docs[i], look, monacula.text.Range { from: std.num.min(x.select.from, end), to: std.num.min(x.select.to, end) })
+        return
+    }
+}
+
+priv fn select(mut d: Doc, look: monacula.view.Look, r: monacula.text.Range) { d.pane.show_range(d.code, look, r) }
+
+/// Into this window, at this place. It is seen there.
+fn State.move_to(mut s: State, doc: u64, w: u64, at: u64) {
+    let goal = s.wins[w].id
+    if s.home_of(doc) == .Some(w) { take_from(mut s.wins[w].tabs, doc) } else { s.take_out(doc) }
+    let .Some(w) = s.win(goal) else { return }
+    let _ = try s.wins[w].tabs.insert(std.num.min(at, s.wins[w].tabs.len()), doc)
+    s.front = goal
+    s.show(doc)
+}
+
+/// Into a window of its own.
+fn State.move_out(mut s: State, doc: u64) {
+    let .Some(w) = s.home_of(doc) else { return }
+    if s.wins[w].tabs.len() < 2 { return }
+    let size = s.wins[w].size
+    s.take_out(doc)
+    let id = s.number()
+    s.wins.push(Win { size, ..Win.of(id, doc) })
+    s.front = id
+    if s.place(doc) is .Some(i) { s.docs[i].keyed = false; s.docs[i].pane.focused = true }
+    s.show(doc)
+}
+
+/// What is about tabs. False: it is something else.
+fn State.on_tabs(mut s: State, doc: u64, a: Do) -> bool {
+    let .Some(w) = s.home_of(doc) else { return false }
+    if !(a is .Used | .UsedBack) { s.stop_walk(w) }
+    let (n, at) = (s.wins[w].tabs.len(), place_in(s.wins[w].tabs, doc) ?? 0)
+    match a {
+        .NextTab => s.show(s.wins[w].tabs[(at + 1) % n])
+        .LastTab => s.show(s.wins[w].tabs[(at + n - 1) % n])
+        // As in browsers the 9 is for the last one.
+        .Tab(k) => if k == 9 { s.show(s.wins[w].tabs[n - 1]) } else if k <= n { s.show(s.wins[w].tabs[k - 1]) }
+        .Used | .UsedBack => {
+            let to = ((s.wins[w].walk ?? 0) + (if a == .Used { 1 } else { n - 1 })) % n
+            s.wins[w].walk = .Some(to)
+            s.wins[w].walked = std.perf.now_ns()
+            s.show(s.wins[w].used[to])
+        }
+        .TabLeft => if at > 0 { s.move_to(doc, w, at - 1) }
+        .TabRight => if at + 1 < n { s.move_to(doc, w, at + 1) }
+        .MoveOut => s.move_out(doc)
+        .CloseWindow => s.ask_to_close_all(w)
+        _ => return false
+    }
+    true
+}
+
+/// Once a turn. `ctrl` as `Dress.ctrl` gives it. Where the system does not tell, a short rest ends it.
+fn State.end_walks(mut s: State, now: u64, ctrl: || -> u64) {
+    for w in 0..s.wins.len() {
+        if s.wins[w].walk is .None { continue }
+        let held = ctrl()
+        if held == 0 || (held == 2 && now > s.wins[w].walked + 600_000_000) { s.stop_walk(w) }
+    }
+}
+
+/// Ctrl is up: the tab that is seen now was used last.
+fn State.stop_walk(mut s: State, w: u64) { if std.mem.replace(mut s.wins[w].walk, .None) is .Some(_) { s.show(s.wins[w].shown) } }
+
+/// The user has asked for the tab with the mouse, and may pull it along.
+fn State.on_tab(mut s: State, w: u64, what: Mouse) {
+    match what {
+        .Down(doc) => {
+            s.stop_walk(w)
+            s.wins[w].held = doc
+            s.show(doc)
+            // `ui` has given the keys to the tab.
+            if s.place(doc) is .Some(i) { s.docs[i].keyed = false }
+        }
+        .Page(back) => s.wins[w].page(back)
+        .Over(x) => {
+            let doc = s.wins[w].held
+            let .Some(at) = place_in(s.wins[w].tabs, doc) else { return }
+            let to = s.wins[w].bar().under(x)
+            if to != at { s.move_to(doc, w, to) }
+        }
+        .Up => s.wins[w].held = 0
+        .Close(doc) => if s.place(doc) is .Some(i) { s.ask_to_close(i) }
+    }
+}
+
+fn State.ask_to_close(mut s: State, i: u64) {
+    let id = s.docs[i].id
+    if !s.docs[i].changed { s.close(id); return }
+    // Saved a moment ago: it closes when the disk has it. Asked twice, the disk may hang.
+    if s.docs[i].saving is .Some(_) && !s.docs[i].closing { s.docs[i].closing = true; return }
+    s.show(id)
+    s.docs[i].box = [ask_close(s.docs[i].title())]
+    aim(mut s.docs[i], .Box)
+}
+
+/// A question for all its texts together.
+fn State.ask_to_close_all(mut s: State, w: u64) {
+    if s.wins[w].tabs.len() == 1 { if s.place(s.wins[w].shown) is .Some(i) { s.ask_to_close(i) }; return }
+    let names: Vec<str> = []
+    for t in s.wins[w].tabs { if s.place(t) is .Some(i) && s.docs[i].changed { names.push(s.docs[i].title()) } }
+    if names.is_empty() { s.close_all(w); return }
+    let .Some(i) = s.place(s.wins[w].shown) else { return }
+    s.docs[i].box = [ask_close_all(names)]
+    aim(mut s.docs[i], .Box)
+}
+
+fn State.close_all(mut s: State, w: u64) {
+    let (shown, all) = (s.wins[w].shown, s.wins[w].tabs.clone())
+    for t in all { if t != shown { s.close(t) } }
+    s.close(shown)
+}
+
+/// The window closes when the disk has all of them.
+fn State.save_all(mut s: State, w: u64) {
+    s.wins[w].closing = true
+    s.wins[w].asked = 0
+    for t in s.wins[w].tabs.clone() {
+        let .Some(i) = s.place(t) else { continue }
+        if !s.docs[i].changed && !s.docs[i].unsure { continue }
+        s.docs[i].closing = true
+        if !s.docs[i].path.is_empty() { s.save(i) }
+    }
+}
+
+/// Once a turn. Texts without a name are asked for one after the other. If one is not saved, all stay.
+fn State.go_on_closing(mut s: State) -> bool {
+    for w in 0..s.wins.len() {
+        if !s.wins[w].closing { continue }
+        let left: Vec<u64> = []
+        for t in s.wins[w].tabs { if s.place(t) is .Some(i) && (s.docs[i].changed || s.docs[i].saving is .Some(_)) { left.push(i) } }
+        if left.is_empty() { s.close_all(w); return true }
+        for i in left {
+            if s.docs[i].closing { continue }
+            s.wins[w].closing = false
+            for k in left { s.docs[k].closing = false }
+            s.show(s.docs[i].id)
+            return true
+        }
+        for i in left {
+            let id = s.docs[i].id
+            if !s.docs[i].path.is_empty() || s.docs[i].saving is .Some(_) { continue }
+            if s.wins[w].asked == id { break }
+            s.wins[w].asked = id
+            s.show(id)
+            s.todo.push(.AskSave(id))
+            return true
+        }
+    }
+    false
+}
+
+/// The name of some of these texts, and the folders that tell those with one name apart.
+fn State.labels(s: State, docs: [u64], from: u64, to: u64) -> Vec<(str, str)> {
+    let paths: Vec<str> = []
+    for d in docs { paths.push(match s.place(d) { .Some(i) => s.docs[i].path.clone(), .None => "" }) }
+    told_apart(paths, from, to)
+}
+
+/// The name of each path, and as much of its folders as no other one with that name has.
+fn told_apart(paths: [str], from: u64, to: u64) -> Vec<(str, str)> {
+    let names: Vec<str> = []
+    for p in paths { names.push(if p.is_empty() { "Untitled" } else { name_in(p) }) }
+    let out: Vec<(str, str)> = []
+    for i in from..to {
+        let same: Vec<u64> = []
+        for k in 0..paths.len { if k != i && names[k] == names[i] && paths[k] != paths[i] { same.push(k) } }
+        let (folder, deep) = ("", 0u64)
+        while !same.is_empty() && !paths[i].is_empty() && deep < 32 && (deep == 0 || same.any({ k => folders(paths[k], deep) == folder })) { deep += 1; folder = folders(paths[i], deep) }
+        out.push((names[i].clone(), move folder))
+    }
+    out
+}
+
+/// The last folders of a path, so many.
+priv fn folders(path: str, deep: u64) -> str {
+    let (at, out) = (parent(path) ?? "", "")
+    for _ in 0..deep {
+        let name = name_in(at)
+        if at.is_empty() || name.is_empty() || name == at { break }
+        out = if out.is_empty() { name } else { join(name, out) }
+        at = parent(at) ?? ""
+    }
+    out
+}
+
+/// The list of tabs, to pick one by a few letters.
+fn State.pick_tab(s: State, w: u64) -> Box {
+    let b = Box { title: "Tabs", label: "Name" }
+    let (tabs, p) = (s.wins[w].tabs.clone(), monacula.view.Platform.here())
+    let names = s.labels(tabs, 0, tabs.len())
+    for n in 0..tabs.len() {
+        let key = if n < 8 { Do.Tab(n + 1).key(p) } else if n + 1 == tabs.len() { Do.Tab(9).key(p) } else { Option<(ui.KeyIn, ui.Mods)>.None }
+        b.picks.push(Pick { label: names[n].0.clone(), more: "${names[n].1}${if key is .Some(k) { "  ${key_name(k, p)}" } else { "" }}", does: .ToTab(tabs[n]) })
+    }
+    b.at = place_in(tabs, s.wins[w].shown) ?? 0
+    b
+}

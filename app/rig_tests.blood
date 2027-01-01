@@ -37,6 +37,21 @@ fn answer_of(mut board: str, x: monacula.editor.Need) -> monacula.editor.Got {
 
 fn show(s: State, mut v: ui.View<Msg>) { draw(s.front, s, mut v) }
 
+/// The window of a text. Messages go there.
+fn win_of(s: State, doc: u64) -> u64 { s.window_of(doc) }
+
+/// What is wrong with the windows. Empty: each text has one tab, and each window shows one of its own.
+fn wrong_windows(s: State) -> str {
+    let all: Vec<u64> = []
+    for w in s.wins {
+        if !w.tabs.contains(w.shown) { return "window ${w.id} shows a text that it does not have" }
+        if w.used.len() != w.tabs.len() || w.used.any({ t => !w.tabs.contains(t) }) { return "window ${w.id} remembers ${w.used.len()} tabs of ${w.tabs.len()}" }
+        for t in w.tabs { if all.contains(t) || s.place(t) is .None { return "tab $t stands twice, or has no text" }; all.push(t) }
+    }
+    if all.len() != s.docs.len() { return "${all.len()} tabs for ${s.docs.len()} texts" }
+    if !s.wins.is_empty() && s.win(s.front) is .None { "no window in front" } else { "" }
+}
+
 /// The loop without windows: one turn. Panels of the system are not there.
 fn turn(mut s: State, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
     let now = std.perf.now_ns()
@@ -51,10 +66,17 @@ fn until(mut s: State, mut x: Store, ok: |State| -> bool) -> bool needs { std.sy
     false
 }
 
-fn start(files: [str], drafts: str) -> (State, Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
+/// A window for each file, and no memory.
+fn start(files: [str], drafts: str) -> (State, Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } { start_as(files, drafts, "", "window") }
+
+/// `recent`: where the memory of the app is. `open`: as the settings have it.
+fn start_as(files: [str], drafts: str, recent: str, open: str) -> (State, Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
     let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+    s.settings.open = open.clone()
+    s.recent = recent.clone()
+    if !recent.is_empty() { s.note(.Drop("")); s.send_notes() }
     let _ = s.open_all(mut x, files.to_vec(), std.u64.MAX, true)
-    if s.waiting { let _ = s.put(Doc.blank()) }
+    if s.waiting { s.come_back(mut x); if s.docs.is_empty() { let _ = s.put(Doc.blank()) } }
     x.start(drafts)
     let _ = until(mut s, mut x, { s => s.docs.all({ d => d.guard.len() > 0 }) })
     (move s, move x)
