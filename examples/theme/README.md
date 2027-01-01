@@ -40,7 +40,13 @@ The other parts keep their colors when you change the ground. For a very differe
 
 Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
 
-Where each theme comes from, and which were left out: [themes/NOTICE.md](../../themes/NOTICE.md). A VS Code theme that takes colors from a second file (`include`) is refused: the error `Elsewhere` names that file.
+Where each theme comes from, and which were left out: [themes/NOTICE.md](../../themes/NOTICE.md).
+
+A VS Code theme can take colors from a second file (`include`), as Dark+ does. The package opens no files, so you give it that one. The name is relative to the folder of the first file. `read` alone gives the error `Elsewhere` with that name:
+
+```blood
+let one = monacula.vscode_theme.read_with(file, { name => .Some(std.sys.Fs.read(std.path.join(folder, name)) catch { _ => return .None }) })?
+```
 
 To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 

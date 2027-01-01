@@ -6,7 +6,7 @@ out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 root=$(pwd)
 dir=.deps/build/web.src
-members="text notes diff colors languages code find themes zed-theme view editor markdown diff-view hints lsp lsp-run rich rich-copy host window chat demo web"
+members="text notes diff colors languages code find themes zed-theme vscode-theme view editor markdown diff-view hints lsp lsp-run rich rich-copy host window chat demo web"
 rm -rf "$dir"
 mkdir -p "$dir"
 cp -R $members package.lock "$dir"

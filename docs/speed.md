@@ -342,46 +342,62 @@ Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the
 
 ## In a real window
 
-M4, 60 Hz, a window of 1440 x 820 with three panes, 108,251 lines in the file and in the editor. From event to screen, median / slowest 1%, milliseconds:
+**Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 1 Jan 2027, on battery with Low Power Mode on, 108,251 lines, a window of 1440 x 840. "Before" is commit `445d3f8`. 4 runs of each build in turns, the lowest and the highest median:
 
-| Input | Blood's `ui` by itself | With the loop of the demo |
-|---|---:|---:|
-| Single keys | 34.1 / 49.8 | 33.8 / 53.8 |
-| Held key, 30 ms apart | 34.0 / 45.7 | 32.7 / 42.5 |
-| Keys 8 ms apart | 72.9 / 81.4 | 34.9 / 46.7 |
-| The same while text streams in | 73.0 / 81.0 | 47.8 / 61.2 |
-| Steady scroll, 120 events a second | 73.4 / 74.6 | 40.1 / 41.2 |
-| Flings | 51.0 / 78.1 | 34.4 / 55.2 |
-| Very long lines: keys 8 ms apart | 73.1 / 81.4 | 40.3 / 66.3 |
-| Very long lines: steady scroll | 66.2 / 74.6 | 41.2 / 57.9 |
-
-The screen itself takes 16.7 to 33.3 ms of that: a frame is taken at one refresh and seen at the next. The loop: [DESIGN.md](../DESIGN.md#in-a-real-window).
-
-Refreshes for which no new frame was ready, and the CPU time of the main thread for a frame:
-
-| What | Missed, `ui` by itself | Missed, with the loop | CPU, with the loop, median / slowest 1% |
+| Goal | The least that is possible | Now | Before |
 |---|---:|---:|---:|
-| Keys 8 ms apart | 0 of 226 | 1 of 226 | 1.6 / 2.8 ms |
-| Steady scroll | 0 of 936 | 2 of 936 | 1.6 / 2.5 ms |
-| Flings | 1 of 864 | 2 of 864 | 1.5 / 2.5 ms |
-| The window gets another size at each refresh | 10 of 364 | 6 of 362 | 4.7 / 7.0 ms |
-| Another theme at each refresh | 0 of 346 | **166 of 345** | 5.4 / 7.8 ms |
-| Long lines wrapped: keys 8 ms apart | 0 of 113 | 0 of 113 | 1.8 / 2.7 ms |
-| Long lines wrapped: steady scroll | 0 of 234 | 0 of 234 | 1.7 / 2.4 ms |
-| Long lines wrapped: flings | 0 of 432 | 0 of 432 | 1.8 / 2.5 ms |
-| Text streams in: keys 8 ms apart | 0 of 113 | 0 of 113 | 2.6 / 3.7 ms |
-| Text streams in: steady scroll | 0 of 234 | 1 of 234 | 2.4 / 3.5 ms |
-| Text streams in: flings | 0 of 432 | 2 of 432 | 2.5 / 3.7 ms |
-| Diff of 1,006,725 lines, one of 20 changed: steady scroll | 0 of 468 | 1 of 468 | 2.1 / 9.6 ms |
-| The same: flings | 0 of 432 | 1 of 432 | 1.9 / 3.0 ms |
-| Patch of 1,974 files, 8.5 MB: steady scroll | 0 of 468 | 1 of 468 | 1.8 / 2.9 ms |
-| The same: flings | 0 of 432 | 1 of 432 | 1.5 / 2.5 ms |
-| Very long lines: keys 8 ms apart | 0 of 226 | **21 of 226** | 4.5 / 8.0 ms |
-| Very long lines: steady scroll | 0 of 468 | 5 of 468 | 3.9 / 6.5 ms |
+| From a single key to the screen | 25.0 ms | **27.4 to 29.3 ms** | 34.2 to 35.6 ms |
+| Keys 8 ms apart | 24.7 ms | **30.3 ms, in 2 of the 4 runs 47** | 43.8 to 53.9 ms |
+| Steady scroll | 32.8 ms | **32.8 ms** | 49.5 to 66.2 ms |
+| Flings | 32.3 ms | **32.3 to 32.4 ms** | 49.0 ms |
+| Refreshes without a new picture: keys, scroll and flings | 0 | **1 of 1,363** | 7 of 1,364 |
+| The same, another theme at each refresh, the demo | 0 | **47 of 2,608** | 49 of 113 |
 
-"Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it.
+**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; of the 16 parts of the 4 runs here 2, both with keys 8 ms apart. Some numbers of "before" may have it too: there it looks the same as pictures that wait in line. The goals are for the usual mode. [More](#limits).
 
-**The loop pays for the shorter delay with missed refreshes.** `ui` by itself has up to three frames that wait, and they cover for a slow one. The loop starts each frame as late as fits, so one that takes longer than the last is too late.
+**Why 25 ms is the floor:** the screen takes a picture at a refresh, 60 times a second, and shows it at the next one. A key that comes between two refreshes waits 8.3 ms on average for the first and 16.7 ms more for the second. No program can be faster on this screen. Of the 2 to 4 ms above the floor our code takes 1.5, `ui` 0.4; the rest is the graphics card and a reserve. The way of each millisecond: [DESIGN.md](../DESIGN.md#in-a-real-window).
+
+Not in these numbers: the keyboard, the way of the key through the system, and the light of the screen. The program sends the keys to itself.
+
+One run is 40 single keys, 250 fast ones, 2 s each of steady scroll and flings. The floor of scroll is higher, as its events come at a fixed place between two refreshes. The row with themes is the demo with three panes, 13 runs of 2 to 4 s: in the median run 2 refreshes were empty, in the worst 16. "Before" is there one run of 2 s.
+
+In a window of 800 x 500 a single key took 27.4 ms (before 29.2) and keys 8 ms apart 29.4 (35.2), one run each.
+
+Right after the start at most 2 pictures are made that no one sees. 100 keys, 8 ms apart, as the first thing the app gets, 3 runs of each: 145 pictures made and 4 not shown, before 141 and none.
+
+The tables from here to "Two windows" are from commit `5a6dd1f`, one or two runs each. Since then the loop waits a little longer when the work goes up and down. In the demo with three panes, 1440 x 820, median / slowest 1%, milliseconds:
+
+| Input | Blood's `ui` by itself | The loop before | Now |
+|---|---:|---:|---:|
+| Single keys | 34.3 / 46.7 | 35.7 / 43.4 | 27.1 / 43.5 |
+| Keys 8 ms apart | 72.9 / 80.9 | 35.5 / 43.5 | 29.7 / 37.8 |
+| Flings | 46.9 / 65.7 | 30.3 / 42.8 | 30.3 / 32.4 |
+| Very long lines: keys 8 ms apart | not run | 41.5 / 64.8 | 34.0 / 44.7 |
+| Very long lines: steady scroll | not run | 41.3 / 58.0 | 33.0 / 41.3 |
+| 10 ms more CPU in each frame: steady scroll | not run | 49.6 / 49.6 | 33.0 / 41.3 |
+| 12 ms more of the graphics card: steady scroll | 91.1 / 107.8 | 74.4 / 91.1 | 49.5 / 66.1 |
+| A page of Markdown, 63 KB: single keys | not run | 35.5 / 43.2 | 32.7 / 43.4 |
+| The same: keys 8 ms apart | not run | 45.3 / 67.3 | 39.1 / 55.8 |
+
+Refreshes for which no new picture was ready:
+
+| What | `ui` by itself | The loop before | Now |
+|---|---:|---:|---:|
+| The window gets another size at each refresh | 5 of 179 | 4 of 180 | 2 of 179 |
+| Very long lines: keys 8 ms apart | not run | 3 of 50 | 0 of 50 |
+| Very long lines: steady scroll | not run | 2 of 114 | 0 of 114 |
+| 12 ms more of the graphics card: keys 8 ms apart | 1 of 50 | 0 of 50 | **1 of 50** |
+| A page of Markdown: keys 8 ms apart | not run | 8 of 41 | 0 of 113 |
+| The same: steady scroll | not run | 0 of 53 | **2 of 114** |
+| A diff of two small files: steady scroll and flings | not run | not run | 0 of 228 |
+
+"Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest, with a caret that stands still, the app takes 2 ms of CPU a second, as before.
+
+**Still slow: the page of Markdown.** A single key costs 5 to 6 ms of CPU there, the app 2.
+
+**Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest, with a caret that stands still, both together take 2 ms of CPU a second.
+
+Large diffs and patches, and text that streams in, were last measured on 31 Dec with the loop before: 0 to 2 of 113 to 468 refreshes without a new picture.
 
 A frame without a window, with the time of the graphics system, three panes of 1440 x 900 in all at double resolution: 2.2 ms when nothing changes, 2.2 for typing, 2.5 for a new page, 2.4 for another theme, slowest 1% up to 3.1 (the middle one of three runs). Our own part of it is 0.08 to 0.13 ms.
 
@@ -665,8 +681,6 @@ On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 
 - **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` we tried a fix. On the EPYC Python was 5% faster, shell 4% slower, the others the same. On the M4 all were 0.4 to 1.2% faster (5 languages, 8 rounds in turns). That is too little, so it is not in.
 - **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
 - **On the EPYC, HTML can take 16% longer in one build than in the next, without a change to its lexer.** The cause is the place of its functions in the program file. A file of 11,328 lines took 1.38, 1.61, 1.62, 1.40 and 1.45 ms in five builds of this project, one after the other in its history (9 rounds in turns): it comes and goes. One program with the same functions in 8 other orders took 1.38 to 1.54 ms, the machine code the same each time. On the M4 there is none of it: 0.93 to 0.94 ms in four of these builds. Blood 0.0.28 gives no say in the order, so we left it.
-- **Many very long lines** in view: with the loop 1 in 11 refreshes has no new frame for fast keys and 1 in 94 for steady scroll. `ui` by itself misses none, but shows them later.
-- **Another theme at each refresh:** the loop of the demo misses every second one, `ui` by itself none. Such a press with Command also goes through the menus of macOS, which takes time. We did not measure how much of it that explains.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
-- **Delays in a window differ by up to one refresh from one set of runs to the next.** One old build gave 41, 50 and 58 ms for steady scroll on the same day. We do not know why.
+- **Some runs are one refresh slower as a whole,** 16.7 ms for each delay. A second program, a few lines of Metal without our code, was slower in the same 3 of 6 runs and no other, and alone on the screen in 2 of 6. So it is macOS that shows all programs later then; we do not know why. The goals table counts such runs and says so. The other tables leave them out: the delay of each frame is compared with the refreshes, so they can be told apart.
 - **Languages without a lexer by hand** use translated ones: MDX, patterns and the 152 of the add-on. In Markdown the tags of HTML, front matter and the marks of a quote with a fence use them too.
