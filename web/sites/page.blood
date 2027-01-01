@@ -1,0 +1,46 @@
+/// Markdown as a page to write on.
+namespace monacula.web
+
+struct Site { demo: monacula.demo.Reading, surface: ui.web.Surface<monacula.demo.PageMsg> }
+
+/// The page itself does the work with the clipboard.
+priv fn act(mut s: monacula.demo.Reading, move m: monacula.demo.PageMsg, move cmds: ui.Cmds<monacula.demo.PageMsg>) -> ui.Cmds<monacula.demo.PageMsg> needs { monacula.markdown.Letters } {
+    monacula.demo.on_page(mut s, move m, mut cmds) { x => if x is .Plain(.Cut(_)) { .Cut } else { .Nothing } }
+    move cmds
+}
+
+fn Site.open(size: ui.Size, cell: f32, files: Vec<(str, Vec<u8>)>) -> Site needs { Paper } {
+    provide { Letters.Measured } {
+        let look = faces(monacula.view.Look { size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true }, cell)
+        let demo = monacula.demo.Reading.open(files[0].0, files[0].1.clone(), monacula.colors.Theme.dark(), 0, look)
+        demo.wants = wants()
+        demo.block.pane.read_aloud = true
+        demo.resize(size)
+        let _ = demo.work()
+        Site { demo: move demo, surface: ui.web.Surface.open_with_capacity<monacula.demo.PageMsg>(1024, size.w, size.h, true) }
+    }
+}
+
+fn Site.id() -> ui.Id { monacula.view.focus_id(ui.key("root").child("pane")) }
+fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader needs { Paper } {
+    provide { Letters.Measured } { s.surface.step_with(mut s.demo, now, kind, mods, a, b, monacula.demo.draw_page, act) }
+}
+fn Site.changed(mut s: Site) needs { Paper } { provide { Letters.Measured } { ui.dispatch_with(mut s.surface.win, mut s.demo, monacula.demo.PageMsg.Tick, monacula.demo.draw_page, act) } }
+fn Site.resize(mut s: Site, size: ui.Size) needs { Paper } { provide { Letters.Measured } { s.demo.resize(size) } }
+fn Site.look(s: Site) -> monacula.view.Look { s.demo.look }
+fn Site.restyle(mut s: Site, look: monacula.view.Look) needs { Paper } { provide { Letters.Measured } { s.demo.wear(look, 0) } }
+fn Site.wear(mut s: Site, n: u64, move theme: monacula.colors.Theme) { s.demo.chosen = n; s.demo.theme = move theme }
+fn Site.worn(s: Site) -> (u64, monacula.colors.Theme) { (s.demo.chosen, s.demo.theme.clone()) }
+
+/// Into the search, or into the text.
+fn Site.write(mut s: Site, words: str, typed: bool) -> bool needs { Paper } {
+    provide { Letters.Measured } { if s.demo.block.search.open { s.demo.event(.Type(ui.field_single_line(words))) } else if typed { s.demo.event(.Type(words.clone())) } else { s.demo.pasted(words) } }
+    true
+}
+
+fn Site.select(mut s: Site, anchor: i32, caret: i32) -> bool needs { Paper } { provide { Letters.Measured } { s.demo.select(anchor, caret) } }
+
+fn Site.selected(s: Site) -> str { s.demo.block.pane.selected(s.demo.block.code) }
+fn Site.rich(mut s: Site) -> monacula.rich.Rich { let look = s.demo.look; s.demo.block.rich(mut s.demo.engine, s.demo.theme, look) }
+fn Site.wish(mut s: Site) -> str { if s.demo.page.take_open() is .Some(address) { "l$address" } else { "" } }
+fn Site.field(s: Site) -> Option<(str, (str, u32, u32))> { .Some(if s.demo.block.search.open { FIND } else { ("Page", s.demo.block.pane.field_text(s.demo.block.code.text())) }) }

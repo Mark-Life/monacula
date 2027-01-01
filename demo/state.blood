@@ -15,7 +15,7 @@ pub struct State {
     pub engine: monacula.languages.Engine
     pub theme: monacula.colors.Theme
     /// The place of `theme` among the two of the core and those of the add-on.
-    priv chosen: u64 = 0
+    pub chosen: u64 = 0
     pub look: monacula.view.Look = monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true }
     pub size: ui.Size = ui.Size { w: 1440.0, h: 900.0 }
     pub blocks: Vec<Block>
@@ -65,10 +65,12 @@ pub fn State.new(path: str, file: Vec<u8>, source_path: str, move source: Vec<u8
 
 const HELLO: str = "// Type here. Option and a click give one more caret, Command and D the next same word.\nexport const greet = (name: string, times = 3) => {\n  const line = `Hello, $${name.trim()}!`\n  return Array.from({ length: times }, () => line)\n}\n\n/* Wide text keeps its columns: 日本語, 한국어, emoji 👩‍💻 and é. */\nconst cells = { \"日本\": 2, tab:\t'stop', ok: /^[a-z]+$$/i }\n\n"
 
+/// A window less wide than this has the panes below each other.
+priv const NARROW: f32 = 640.0
+
 /// Gives each pane a third of the window.
 pub fn State.lay_out(mut s: State) {
-    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-    for i in 0..s.blocks.len() { s.blocks[i].apply(s.look, .Size(ui.Size { w, h: std.num.max(s.size.h - HEAD, 0.0) })) }
+    for i in 0..s.blocks.len() { let at = s.place(i); s.blocks[i].apply(s.look, .Size(ui.Size { w: at.w, h: at.h })) }
 }
 
 /// Colors what a pane shows, then the rest, for as long as a frame can wait. True when nothing is left.
@@ -122,10 +124,13 @@ priv fn Block.paste(mut b: Block, look: monacula.view.Look, text: str) { let r =
 
 priv fn Block.cut(mut b: Block, look: monacula.view.Look) { let r = b.editor.cut(mut b.code, mut b.pane, look); let _ = b.told(r) }
 
-/// Where a pane is in the window.
-priv fn State.place(s: State, i: u64) -> ui.Rect {
-    let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-    ui.Rect { x: i.to_f32() * (w + GAP), y: HEAD, w, h: std.num.max(s.size.h - HEAD, 0.0) }
+priv fn third(all: f32) -> f32 { std.f32.floor((all - 2.0 * GAP) / 3.0) }
+
+/// Where a pane is in the window, without its title.
+fn State.place(s: State, i: u64) -> ui.Rect {
+    let down = s.size.w < NARROW
+    let (w, h) = (if down { s.size.w } else { third(s.size.w) }, if down { third(s.size.h) } else { s.size.h })
+    ui.Rect { x: if down { 0.0 } else { i.to_f32() * (w + GAP) }, y: HEAD + if down { i.to_f32() * (h + GAP) } else { 0.0 }, w, h: std.num.max(h - HEAD, 0.0) }
 }
 
 /// Once a turn: the caret for input methods, and words for a screen reader.
@@ -154,13 +159,13 @@ pub fn State.turn_theme(mut s: State, back: bool) {
 }
 
 /// The two of the core, then those of the add-on, round and round.
-fn theme_at(i: u64) -> monacula.colors.Theme {
+pub fn theme_at(i: u64) -> monacula.colors.Theme {
     let n = i % (monacula.themes.IDS.len + 2)
     if n == 0 { monacula.colors.Theme.dark() } else if n == 1 { monacula.colors.Theme.light() } else { monacula.themes.named(monacula.themes.IDS[n - 2]) ?? monacula.colors.Theme.dark() }
 }
 
 /// The theme with a number, for this user. Blood wears `style` in it.
-fn theme_for(w: monacula.host.Wants, i: u64, style: monacula.colors.Style) -> monacula.colors.Theme {
+pub fn theme_for(w: monacula.host.Wants, i: u64, style: monacula.colors.Style) -> monacula.colors.Theme {
     let t = theme_at(i)
     t.wear(monacula.colors.BLOOD, style)
     if w.contrast { t.sharpen(7.0) }
@@ -266,13 +271,16 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> mo
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(monacula.view.color(s.theme.ground), monacula.view.color(s.theme.text()), 0.12)) })
-    v.row("root", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
-        for i in 0..s.blocks.len() {
-            let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
-            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                title_bar(mut v, s.theme, i == 0, if s.blocks[i].search.open { s.blocks[i].found() } else { "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}" })
-                if !s.blocks[i].editor.read_only { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
-            }
+    let box = ui.Box { h: .Fill, gap: GAP, style: root }
+    if s.size.w < NARROW { v.col("root", box) { mut v => panes(s, mut v) } } else { v.row("root", box) { mut v => panes(s, mut v) } }
+}
+
+priv fn panes(s: State, mut v: ui.View<Msg>) {
+    for i in 0..s.blocks.len() {
+        let at = s.place(i)
+        v.col_ix(i, ui.Box { w: .Fixed(at.w), h: .Fixed(at.h + HEAD) }) { mut v =>
+            title_bar(mut v, s.theme, i == 0, if s.blocks[i].search.open { s.blocks[i].found() } else { "${s.blocks[i].title} : ${s.blocks[i].code.lang().name()}, ${s.blocks[i].code.text().lines()} lines${if i == EDITOR { ", ${s.theme.name}" } else { "" }}" })
+            if !s.blocks[i].editor.read_only { monacula.view.edit(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } } else { monacula.view.read(mut v, "pane", s.blocks[i].code, s.blocks[i].pane, s.look, s.theme) { move e => .At(i, move e) } }
         }
     }
 }

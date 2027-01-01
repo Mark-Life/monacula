@@ -4,25 +4,42 @@ set -eu
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
+root=$(pwd)
 dir=.deps/build/web.src
+members="text notes diff colors languages code find themes zed-theme vscode-theme view editor markdown diff-view hints lsp lsp-run rich rich-copy host window chat demo web"
 rm -rf "$dir"
 mkdir -p "$dir"
-cp -R text notes diff colors languages code find themes zed-theme vscode-theme view editor markdown diff-view hints lsp lsp-run rich rich-copy host window chat demo web package.lock "$dir"
-echo 'Workspace { members: ["text", "notes", "diff", "colors", "languages", "code", "find", "themes", "zed-theme", "vscode-theme", "view", "editor", "markdown", "diff-view", "hints", "lsp", "lsp-run", "rich", "rich-copy", "host", "window", "chat", "demo", "web"] }' >"$dir/workspace.blood"
+cp -R $members package.lock "$dir"
+echo "Workspace { members: [$(printf '"%s", ' $members | sed 's/, $//')] }" >"$dir/workspace.blood"
 cd "$dir"
+# The rare languages would be a third of each program, and no text here is in one.
+sed -i.bak 's/monacula\.languages\.Engine/monacula.colors.Engine/g; /name: "monacula\.languages"/d' demo/*.blood
+rm demo/*.bak
 # One cache for each copy, outside the checkout.
 export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}-web"
 # `ui.web` is only used here, so the lock of the repo does not hold it.
 blood pkg lock >/dev/null
-blood build monacula.web --target wasm32-unknown-unknown --emit cdylib -o "$out/demo.wasm"
+# One program for each part, so that a page loads only what it shows.
+rm -rf ../sites
+mv web/sites ../sites
+for site in code changes chat page; do
+  cp "../sites/$site.blood" web/site.blood
+  blood build monacula.web --target wasm32-unknown-unknown --emit cdylib -o "$out/$site.wasm"
+done
 # The page uses the names and the reader of `ui.web`, from the copy that Blood has fetched.
 hash=$(grep -A 6 'name: "ui.web"' package.lock | sed -n 's/.*hash: "blake3:\(.*\)"/\1/p')
 cp -R "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/$hash/js" web/ui
 bun build web/page.ts --minify --outfile "$out/page.js"
-cp web/index.html "$out"
+cp web/index.html web/demo.html "$out"
 # Browsers take .ts for a film.
-for f in queue.ts answer.md; do cp "$OLDPWD/docs/sample/$f" "$out/$f.txt"; done
-for f in LICENSE NOTICE licenses/Apache-2.0.txt licenses/Blood-MIT.txt app/licenses/Blood-THIRD-PARTY-NOTICES.txt app/licenses/UNICODE-LICENSE.txt; do cp "$OLDPWD/$f" "$out/$(basename "$f")"; done
-cp "$OLDPWD/themes/NOTICE.md" "$out/NOTICE-themes.md"
-wc -c "$out/demo.wasm" "$out/page.js"
-echo "with gzip: $(gzip -9 -c "$out/demo.wasm" | wc -c) and $(gzip -9 -c "$out/page.js" | wc -c)"
+for f in queue.ts weather.ts reply.md page.md; do cp "$root/docs/sample/$f" "$out/$f.txt"; done
+for f in queue weather; do cp "$root/docs/sample/before/$f.ts" "$out/$f.before.ts.txt"; done
+# The colors of Blood have styles of their own, so the text that streams in has some.
+{ cat "$root/docs/sample/answer.md"; printf '\n## In Blood\n\n```blood\n'; cat "$root/docs/sample/note.blood"; echo '```'; } >"$out/answer.md.txt"
+cp "$root/web/licenses.html" "$out"
+for f in LICENSE NOTICE themes/NOTICE.md licenses/Apache-2.0.txt licenses/Blood-MIT.txt licenses/VSCode-MIT.txt app/licenses/Blood-THIRD-PARTY-NOTICES.txt app/licenses/UNICODE-LICENSE.txt; do
+  name=$(echo "$f" | sed 's|^themes/NOTICE|NOTICE-themes|; s|.*/||; s|\.md$||; s|\.txt$||')
+  cp "$root/$f" "$out/$name.txt"
+done
+cd "$out"
+for f in *.wasm page.js; do echo "$f: $(wc -c <"$f" | tr -d ' ') bytes, with gzip $(gzip -9 -c "$f" | wc -c | tr -d ' ')"; done
