@@ -341,18 +341,20 @@ A trap ends the whole app, so nothing that comes from outside may cause one. "An
 | A line over 16 MB, a token over 16 MB | Plain; split |
 | A lexer that stands still | Rule 10 |
 | A state id of another `States`, or of a text in another language | Some state or that of a new text |
-| A file where each line opens a bracket | A text that needs over 64 MB of states gets no colors: it is plain. See below |
+| A file where each line opens a bracket | Colors as far down as their states fit in 48 MB, plain below. See below |
 | A window or look with sizes that are zero, below it, huge or no number | The nearest size that can be drawn |
 | A pane that missed a change, or has a change of another text | Selection and scroll place are cut to the text |
 
-**When the states do not fit.** The colors are right or there are none, never wrong ones.
+**When the states do not fit.** The colors are right or there are none, never wrong ones, and never all gone.
 
 1. The store reaches 64 MB: `Code` stops and drops the states that no line uses.
-2. Over 48 MB are still in use: the text starts over, without the states of what stood there before.
-3. The same again: the text is lexed as plain text, and all its states are dropped.
-4. An eighth of the text is taken out: it is tried in colors again.
+2. Over 56 MB are still in use: the text starts over from the top down, without what is on screen first.
+3. At 48 MB it stops. That line is the edge: all above it keeps its colors, all from it on is plain. The edge moves with edits above it, and the 16 MB that are free are for these.
+4. An eighth of the text is taken out: the whole text is tried again.
 
-So size and order of the steps do not change the colors. Only between 48 and 64 MB can they decide whether a text is plain. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep. Dropping states at that size may take longer than a frame: not measured.
+Size and order of the steps do not move the edge. Only with 48 to 64 MB can they decide whether there is one. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep.
+
+**How likely.** No real file came near. 10,523 files over 100 KB from working folders and packages of npm, 4.4 GB and 81 million lines, minified and generated ones too: the states of the worst one, 146,000 lines made by a compiler, take 0.8 MB, a bundle of 39 MB 0.7 MB. 99 of 100 need under 80 KB. Dropping states at 64 MB may take longer than a frame: not measured.
 
 What is left:
 
@@ -1155,7 +1157,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 14 places in `places.blood`, `page.blood`, `screen.blood` and `line.blood` broken on purpose, by a script that is not in this repo | 10 fail a test, three of these added for it, and 3 are found by `tools/random`, one only after more than 12 s. The last one changes nothing that can be seen |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test. After the next review 14, by a script that is not in this repo: 13 fail a test, one was code without use, now gone |
-| The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
+| The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none. With the edge, 1 Jan 2027: 5,336 sessions, 373,116 steps in two runs of 60 s: each line has the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | 60 themes of the package @shikijs/themes 3.4.2, 22 kinds each, against a small matcher with the rules of VS Code, by a program that is not in this repo | 1,224 of 1,320 colors the same. In 27 a kind has the plain color of the text, but not in VS Code; in 69 it has another color |
 | `check twin`, lexers by hand against translated | The gate runs 390,000 random texts, about 4,700,000 lines, half of them other ones for each commit, also in HTML, Vue, Svelte, Astro and Markdown, each after a text of another language in the same engine: all equal |
