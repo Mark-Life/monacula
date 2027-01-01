@@ -588,8 +588,8 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 
 | Program | Linux x86-64 | M4 |
 |---|---:|---:|
-| [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,741,320 bytes | 3,709,009 bytes |
-| The same when the app draws the text: `Prose.Own` | 3,594,072 | not built |
+| [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,746,504 bytes | 3,709,009 bytes |
+| The same when the app draws the text: `Prose.Own` | 3,599,256 | not built |
 | [show](../examples/show/README.md) | 3,869,880 | 3,824,833 |
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
