@@ -1,0 +1,220 @@
+/// Cuts Markdown that arrives in pieces of any size into text and blocks between fences.
+/// Nothing that it has given out is ever taken back: what may still be a fence waits until that is known.
+namespace monacula.chat
+
+/// What a part of an answer holds.
+@derive(Copy, Eq)
+pub enum Kind {
+    Text
+    Code
+    /// A block whose fence says `diff` or `patch`.
+    Diff
+    /// A row of the app, such as a question.
+    Own
+}
+
+/// What came next. All parts come one after the other; the strings together are the source again.
+enum Step {
+    /// A part begins. `lead`: the line breaks before it. `fence`: the line that opens a block, without its line break.
+    Open { block: bool, lead: str, fence: str }
+    /// More of the open part.
+    More(Vec<u8>)
+    /// It is done. `close`: what follows in the source up to the end of the line that closes it.
+    Close { close: str }
+}
+
+/// `sign` at least `count` times, `indent` columns from the left.
+@derive(Copy)
+struct Fence { sign: u8, count: u64, indent: u64 }
+
+/// The place in the answer.
+struct Split {
+    fence: Option<Fence> = .None
+    /// A part is open.
+    open: bool = false
+    /// Inside of a line whose kind is known.
+    inside: bool = false
+    /// Line breaks and blank lines that may be the last ones of the part.
+    breaks: Vec<u8> = []
+    /// The start of a line, or all of it, that may be a fence.
+    line: Vec<u8> = []
+    /// The first bytes of the line of text at hand, and the column of the text in the last item of a list: a fence may stand that far to the right.
+    head: Vec<u8> = []
+    column: u64 = 0
+}
+
+/// Enough to see the sign of an item: `  10. `.
+priv const HEAD: u64 = 24
+
+@derive(Copy, Eq)
+priv enum Verdict { Unknown, Plain, Blank, Fence }
+
+/// The column behind the blanks at the start of `d`, which begins at column `from`, and their bytes.
+priv fn blanks(d: [u8], from: u64) -> (u64, u64) {
+    let (to, k) = (from, 0u64)
+    while k < d.len && (d[k] == ' ' || d[k] == '\t') { to += if d[k] == '\t' { 4 - to % 4 } else { 1 }; k += 1 }
+    (to, k)
+}
+
+/// Where the text of a line begins: its column and byte, behind the signs of `items` items, as in `1. - text`. `at` is the end when it may still go on.
+@derive(Copy)
+priv struct Begin { column: u64, at: u64, items: u64 = 0 }
+
+/// `limit`: a sign further to the right is text.
+priv fn begin_of(d: [u8], limit: u64) -> Begin {
+    let (column, at) = blanks(d, 0)
+    let (b, most) = (Begin { column, at }, limit)
+    while b.column <= most {
+        let k = b.at
+        while k < d.len && k < b.at + 9 && d[k] >= '0' && d[k] <= '9' { k += 1 }
+        if k == d.len { b.at = k; return b }
+        if !(if k > b.at { d[k] == '.' || d[k] == ')' } else { d[k] == '-' || d[k] == '*' || d[k] == '+' }) { return b }
+        k += 1
+        let behind = b.column + k - b.at
+        let (to, n) = blanks(d[k..], behind)
+        if k + n == d.len { return Begin { column: if n == 0 { behind + 1 } else { to }, at: d.len, items: b.items + 1 } }
+        if n == 0 { return b }
+        // More than 4 blanks: all but the first belong to the text.
+        if to > behind + 4 { return Begin { column: behind + 1, at: k + 1, items: b.items + 1 } }
+        b = Begin { column: to, at: k + n, items: b.items + 1 }
+        most = to
+    }
+    b
+}
+
+priv fn run_of(d: [u8], from: u64) -> u64 {
+    let k = from
+    while k < d.len && d[k] == d[from] { k += 1 }
+    k - from
+}
+
+/// `d`: the line so far, without its line break. `whole`: that is all of it.
+priv fn Split.judge(s: Split, d: [u8], whole: bool) -> Verdict {
+    let (columns, at) = blanks(d, 0)
+    if at == d.len { return if whole { .Blank } else { .Unknown } }
+    if s.fence is .Some(f) {
+        let n = run_of(d, at)
+        let rest = d[at + n..]
+        if d[at] != f.sign || columns > f.indent + 3 || (n < f.count && (rest.len > 0 || whole)) { return .Plain }
+        if n < f.count { return .Unknown }
+        return if blanks(rest, 0).1 < rest.len { .Plain } else if whole { .Fence } else { .Unknown }
+    }
+    let b = begin_of(d, s.column + 3)
+    if b.at == d.len { return if whole { .Plain } else { .Unknown } }
+    let sign = d[b.at]
+    let n = run_of(d, b.at)
+    let rest = d[b.at + n..]
+    if (sign != '`' && sign != '~') || (b.column > s.column + 3 && b.items == 0) || (n < 3 && (rest.len > 0 || whole)) { return .Plain }
+    if sign == '`' && std.bytes.count_byte(rest, '`') > 0 { return .Plain }
+    if n >= 3 && whole { .Fence } else { .Unknown }
+}
+
+priv fn Split.take_breaks(mut s: Split) -> str { lossy(std.mem.take(mut s.breaks)) }
+
+fn lossy(move b: Vec<u8>) -> str { std.text.from_utf8_lossy(b) }
+
+/// A line has ended. After one of text: does a list go on below it?
+priv fn Split.end_line(mut s: Split) {
+    s.inside = false
+    s.breaks.push('\n')
+    if s.fence.is_some() || s.head.is_empty() { return }
+    let b = begin_of(s.head, s.column + 3)
+    if b.items > 0 { s.column = b.column } else if blanks(s.head, 0).1 == 0 { s.column = 0 }
+    s.head.clear()
+}
+
+priv fn Split.emit(mut s: Split, d: [u8], mut out: Vec<Step>) {
+    if d.len == 0 { return }
+    if s.fence is .None && s.head.len() < HEAD { s.head.push_bytes(d[0..std.num.min(d.len, HEAD - s.head.len())]) }
+    if out.len() > 0 && out[out.len() - 1] is .More(_) { if out.try_pop() is .Some(.More(b)) { b.push_bytes(d); out.push(.More(move b)) }; return }
+    out.push(.More(d.to_vec()))
+}
+
+/// A line that is no fence: it belongs to the open part, or begins one.
+priv fn Split.begin_line(mut s: Split, mut out: Vec<Step>) {
+    if !s.open {
+        out.push(.Open { block: false, lead: s.take_breaks(), fence: "" })
+        s.open = true
+    }
+    let b = std.mem.take(mut s.breaks)
+    s.emit(b, mut out)
+    s.inside = true
+    let line = std.mem.take(mut s.line)
+    let from: u64 = 0
+    if s.fence is .Some(f) { while from < line.len() && from < f.indent && line[from] == ' ' { from += 1 } }
+    s.head.clear()
+    s.emit(line.view_of()[from..], mut out)
+}
+
+priv fn Split.close(mut s: Split, move close: str, mut out: Vec<Step>) {
+    if s.open { out.push(.Close { close: move close }) }
+    s.open = false
+    s.fence = .None
+}
+
+priv fn Split.fence_line(mut s: Split, end: str, mut out: Vec<Step>) {
+    let line = lossy(std.mem.take(mut s.line))
+    if s.fence is .Some(_) {
+        let b = s.take_breaks()
+        s.close("$b$line$end", mut out)
+        return
+    }
+    let b = begin_of(line, s.column + 3)
+    if b.items > 0 {
+        // The sign of the item is text in front of the block.
+        s.line = std.bytes.of_str(line[0..b.at])
+        s.begin_line(mut out)
+        s.inside = false
+        s.head.clear()
+        s.column = b.column
+        line = line[b.at..line.len()].clone()
+    }
+    s.close("", mut out)
+    let at = blanks(line, 0).1
+    s.fence = .Some(Fence { sign: line.byte(at), count: run_of(line, at), indent: b.column })
+    out.push(.Open { block: true, lead: s.take_breaks(), fence: "$line$end" })
+    s.open = true
+}
+
+/// The next bytes of the answer.
+fn Split.push(mut s: Split, bytes: [u8]) -> Vec<Step> {
+    let out: Vec<Step> = []
+    // A carriage return means nothing here.
+    let clean: Vec<u8> = []
+    if std.bytes.count_byte(bytes, '\r') > 0 { for b in bytes { if b != '\r' { clean.push(b) } } }
+    let d = if clean.is_empty() && std.bytes.count_byte(bytes, '\r') == 0 { bytes } else { clean.view_of() }
+    let at: u64 = 0
+    while at < d.len {
+        let end = std.num.min(std.bytes.find_byte(d, at, d.len, '\n'), d.len)
+        let (now, whole) = (d[at..end], end < d.len)
+        at = end + 1
+        if s.inside {
+            s.emit(now, mut out)
+            if whole { s.end_line() }
+            continue
+        }
+        s.line.push_bytes(now)
+        match s.judge(s.line, whole) {
+            .Unknown => ()
+            .Blank => { let l = std.mem.take(mut s.line); s.breaks.push_bytes(l); s.breaks.push('\n') }
+            .Fence => s.fence_line("\n", mut out)
+            .Plain => { s.begin_line(mut out); if whole { s.end_line() } }
+        }
+    }
+    out
+}
+
+/// The answer is complete. Gives the last steps, and the line breaks behind the last part.
+fn Split.finish(mut s: Split) -> (Vec<Step>, str) {
+    let out: Vec<Step> = []
+    if !s.line.is_empty() {
+        match s.judge(s.line, true) {
+            .Fence => s.fence_line("", mut out)
+            .Plain => s.begin_line(mut out)
+            _ => { let l = std.mem.take(mut s.line); s.breaks.push_bytes(l) }
+        }
+    }
+    let tail = s.take_breaks()
+    s.close("", mut out)
+    (move out, move tail)
+}

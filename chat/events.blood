@@ -1,0 +1,159 @@
+/// Mouse, keys, clipboard and what has to be done once a turn.
+namespace monacula.chat
+
+/// What the list hears. The app gives it to `on`.
+pub enum Event {
+    At(monacula.view.Event)
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 }
+    /// The button of a block: copy it.
+    Copy(Key)
+    /// The bar of a block: show all of it, or less.
+    All(Key)
+}
+
+/// Takes an event of `draw`.
+pub fn Chat.on<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, x: Event) {
+    match x {
+        .At(heard) => c.hear(heard)
+        .Wheel { y, dx, dy, .. } => if std.num.max(dy, 0.0 - dy) >= std.num.max(dx, 0.0 - dx) { c.scroll(dy.to_f64()) } else if c.seat_at(y) is .Some((s, _)) { if !c.is_apps(c.part(s.key)) { c.tell(s.key, .Scroll { dx, dy: 0.0 }) } }
+        .Copy(k) => c.take = .Text(monacula.view.whole_text(c.part(k).code))
+        .All(k) => {
+            let was = c.part(k).high
+            c.answers[k.answer].parts[k.part].all = !c.part(k).all
+            c.measure(k)
+            // More: the rows on screen stay. Less: the bar stays when the block begins above the screen.
+            if k == c.at && c.off > 0.0 && c.part(k).high < was { c.off += c.part(k).high - was }
+            c.down = c.follow
+            c.follow = false
+        }
+    }
+    let _ = c.settle(mut e)
+}
+
+priv fn Chat.hear(mut c: Chat, e: monacula.view.Event) {
+    match e {
+        .Down { x, y, clicks, extend } => c.press(x, y, clicks, extend)
+        .Drag { x, y } => if c.drag.on { c.drag_to(x, y) }
+        .Up => { c.drag.on = false; if !c.answers.is_empty() && c.from.key.part < c.answers[c.from.key.answer].parts.len() { let k = c.from.key; c.tell(k, .Up) } }
+        .Focus(on) => c.focused = on
+        .Key { key, mods } => c.key(key, mods)
+        _ => ()
+    }
+}
+
+priv fn Chat.key(mut c: Chat, key: ui.KeyIn, mods: ui.Mods) {
+    if key is .Char { ch } { if ch == 'c' && mods.shift && monacula.host.chord(mods) { c.take = .Colors; return } }
+    let (row, page) = (c.look.row().to_f64(), c.size.h.to_f64() - c.look.row().to_f64())
+    let (act, extend) = c.hand.act(key, mods)
+    if extend && !c.is_wide() && c.from != (Place {}) {
+        let k = c.from.key
+        if !(c.part(k).kind is .Diff) { c.tell(k, .Key { key, mods }); c.read_back(k) }
+        return
+    }
+    match act {
+        .Copy => c.take = .Text(c.selected())
+        .SelectAll => c.select_all()
+        .Up | .ScrollUp => c.scroll(0.0 - row)
+        .Down | .ScrollDown => c.scroll(row)
+        .PageUp => c.scroll(0.0 - page)
+        .PageDown | .Space => c.scroll(page)
+        .Top | .LineStart => { c.follow = false; c.at = Key {}; c.off = 0.0 - SPACE }
+        .Bottom | .LineEnd => c.to_end()
+        _ => ()
+    }
+}
+
+/// True while a drag past the edge pulls the list along: call `pull` about 60 times a second, with the seconds since the last call. `turn` does it too.
+pub fn Chat.pulls(c: Chat) -> bool { c.drag.pull(c.side, c.size) != (0.0, 0.0) }
+
+/// See `pulls`.
+pub fn Chat.pull(mut c: Chat, seconds: f32) {
+    let (dx, dy) = c.drag.pull(c.side, c.size)
+    if dy != 0.0 { c.scroll((dy * seconds).to_f64()) }
+    let k = c.from.key
+    if dx != 0.0 && !c.is_wide() { c.tell(k, .Scroll { dx: dx * seconds, dy: 0.0 }) }
+    let (x, y) = c.drag.at()
+    c.drag_to(x, y)
+}
+
+/// What the user has copied since the last call, for an app that has the clipboard itself. `turn` does it else.
+pub fn Chat.take_copy(mut c: Chat) -> Option<str> {
+    match std.mem.replace(mut c.take, .Nothing) {
+        .Text(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .Colors => { let s = c.selected(); if s.is_empty() { .None } else { .Some(s) } }
+        .Nothing => .None
+    }
+}
+
+/// The selection with its colors after Command, Shift and C, for `monacula.rich_copy.put`. Ask before `turn`, which copies it plain else.
+pub fn Chat.take_rich<E: monacula.colors.Lexer>(mut c: Chat, mut e: E) -> Option<monacula.rich.Rich> {
+    if !(c.take is .Colors) { return .None }
+    c.take = .Nothing
+    Chat.rich(mut c, mut e)
+}
+
+/// Bytes that are colored for a copy at most: about 10 ms.
+priv const COPIED: u64 = 1_048_576
+
+/// The selection with its colors. None when nothing is selected.
+pub fn Chat.rich<E: monacula.colors.Lexer>(mut c: Chat, mut e: E) -> Option<monacula.rich.Rich> {
+    let out = monacula.rich.Rich { text: c.selected() }
+    if out.text.is_empty() { return .None }
+    let (k, last) = if c.to.key.before(c.from.key) { (c.to.key, c.from.key) } else { (c.from.key, c.to.key) }
+    let o = options(c.look)
+    loop {
+        let (r, theme) = (c.chosen(k), if c.part(k).kind is .Text { c.theme.clone() } else { c.inset.clone() })
+        let one = c.answers[k.answer].parts[k.part].rich(mut e, r, theme, o)
+        out.html.push(one.html)
+        // Two texts of this kind make no third one.
+        if k == last { if !c.is_wide() { out.rtf = one.rtf }; return .Some(out) }
+        k = c.after(k) ?? return .Some(out)
+    }
+}
+
+priv fn options(look: monacula.view.Look) -> monacula.rich.Options {
+    let os = std.os.target_os()
+    monacula.rich.Options { face: if os == 1 { "Menlo" } else if os == 2 { "Consolas" } else { "DejaVu Sans Mono" }, size_pt: look.size_pt, tab: look.tab }
+}
+
+priv fn Part.rich<E: monacula.colors.Lexer>(mut p: Part, mut e: E, r: monacula.text.Range, theme: monacula.colors.Theme, o: monacula.rich.Options) -> monacula.rich.Rich {
+    if p.diff.len() > 0 && r.from == r.to {
+        let x = p.diff[0].selection()
+        if x.parts.is_empty() { return monacula.rich.Rich {} }
+        let _ = p.diff[0].color_selection(mut e, x, COPIED)
+        return monacula.rich.of(p.diff[0].sheet(x.file).code(x.side), x.parts, theme, o)
+    }
+    let _ = p.code.color(mut e, [r], COPIED)
+    monacula.rich.of(p.code, [r], theme, o)
+}
+
+/// Where the list is in the window: call it when that changes, also at the start.
+pub fn Chat.put<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, place: ui.Rect) {
+    if place.w != c.size.w { c.unmeasured = c.answers.len() }
+    c.size = ui.Size { w: std.num.max(place.w, 0.0), h: std.num.max(place.h, 0.0) }
+    let _ = c.settle(mut e)
+}
+
+/// For `Spec.focus`, when `draw` puts the list right into the window under this key.
+pub fn Chat.focus(_c: Chat, key: str) -> Option<ui.Id> { .Some(monacula.window.id_of(key)) }
+
+/// Once a turn, as `monacula.window.Page.turn`: fonts, clipboard, new text, heights and colors. Also in a loop of your own.
+pub fn Chat.turn<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> monacula.window.Next needs { ui.WindowHost } {
+    let next = monacula.window.Next {}
+    if c.drawn != .Some(c.look) {
+        c.look = monacula.host.with_faces(c.look, w)
+        c.drawn = .Some(c.look)
+        c.restyle()
+        next.draw = true
+    }
+    if c.take_copy() is .Some(text) { let _ = w.clipboard_write(text) }
+    let was = c.seats.clone()
+    let pulls = c.pulls()
+    let seconds = monacula.window.held(mut c.held, pulls)
+    if pulls { c.pull(seconds); next = next.with(monacula.window.Next { draw: true, after: 16_000_000 }) }
+    next.draw = next.draw || !c.colored || c.unmeasured > 0
+    if c.read_aloud != wants.read_aloud { c.read_aloud = wants.read_aloud; next.draw = true }
+    if !c.settle(mut e) { next.after = 0 }
+    next.draw = next.draw || was != c.seats
+    next
+}

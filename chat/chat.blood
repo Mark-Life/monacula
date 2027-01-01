@@ -1,0 +1,153 @@
+/// Answers of a model in one list, as they arrive: text, blocks of code, diffs and rows of the app.
+///
+/// The app gives the bytes (`push`), the place (`put`) and the events (`on`), draws (`draw`) and calls `turn` once a turn.
+namespace monacula.chat
+
+priv struct Answer { parts: Vec<Part> = [], split: Split = Split {}, high: f64 = 0.0, tail: str = "", done: bool = false }
+
+/// A part on screen: its top, and which points of it can be seen.
+@derive(Copy, Eq)
+struct Seat { key: Key, y: f64, from: f64, to: f64 }
+
+/// What the clipboard has to take.
+enum Take { Nothing, Text(str), Colors }
+
+/// A list of answers that scrolls. The app owns it.
+pub struct Chat {
+    /// Font, size and line height of text and code. Call `restyle` after a change.
+    pub look: monacula.view.Look = monacula.host.expected(monacula.view.Look { numbers: false })
+    /// Long lines of code go on in the next row. Else a block scrolls sideways. Call `restyle` after a change.
+    pub wrap: bool = false
+    /// A block with more rows gets a button that shows them all. 0: no limit. Call `restyle` after a change.
+    pub limit: u64 = 0
+    /// Free room left and right of the text.
+    pub side: f32 = 24.0
+    /// The app draws the text, see `draw_with`, and gives its height to `set_high`.
+    pub own_text: bool = false
+    theme: monacula.colors.Theme
+    /// Blocks lie on a ground of their own.
+    inset: monacula.colors.Theme
+    answers: Vec<Answer> = []
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// The part at the top edge, and how far it is scrolled. So nothing above it can move it.
+    at: Key = Key {}
+    off: f64 = 0.0
+    /// At the end: what comes next scrolls up.
+    follow: bool = true
+    /// The reader has just gone down.
+    down: bool = false
+    /// All of it is on screen.
+    fits: bool = true
+    seats: Vec<Seat> = []
+    /// Answers whose parts are to be measured, from the last one.
+    unmeasured: u64 = 0
+    /// Parts with colors, the one seen last at the end.
+    lit: Vec<Key> = []
+    /// So many of them stay that are not on screen.
+    keeps: u64 = 96
+    colored: bool = true
+    from: Place = Place {}
+    to: Place = Place {}
+    drag: monacula.view.Drag = monacula.view.Drag {}
+    focused: bool = false
+    hand: monacula.view.Pane = monacula.view.Pane.new()
+    take: Take = .Nothing
+    held: u64 = 0
+    drawn: Option<monacula.view.Look> = .None
+    read_aloud: bool = false
+}
+
+/// An empty list.
+pub fn Chat.new(theme: monacula.colors.Theme) -> Chat { Chat { theme: theme.clone(), inset: inset(theme) } }
+
+priv fn inset(theme: monacula.colors.Theme) -> monacula.colors.Theme {
+    let t = theme.clone()
+    t.ground = t.ground.mix(t.text(), 13)
+    t.refit()
+    t
+}
+
+/// The colors now.
+pub fn Chat.theme(c: Chat) -> view monacula.colors.Theme from { c } { c.theme }
+
+/// Other colors.
+pub fn Chat.set_theme(mut c: Chat, move theme: monacula.colors.Theme) { c.inset = inset(theme); c.theme = move theme }
+
+/// Call after a change of `look`, `wrap` or `limit`.
+pub fn Chat.restyle(mut c: Chat) {
+    for a in mut c.answers { for p in mut a.parts { p.wide = 0.0 } }
+    c.unmeasured = c.answers.len()
+}
+
+fn Chat.is_apps(c: Chat, p: Part) -> bool { p.kind is .Own || (p.kind is .Text && c.own_text) }
+
+/// The look of a part: text has no ground of its own, so it needs no room around it.
+fn Chat.look_of(c: Chat, kind: Kind) -> monacula.view.Look {
+    if kind is .Text { monacula.view.Look { numbers: false, folds: false, copy: false, wrap: true, pad_x: 0.0, pad_y: 0.0, ..c.look } } else { monacula.view.Look { numbers: false, folds: false, copy: false, wrap: c.wrap, pad_x: 6.0, pad_y: 10.0, ..c.look } }
+}
+
+/// How many answers and rows of the app there are.
+pub fn Chat.answers(c: Chat) -> u64 { c.answers.len() }
+
+/// The parts of an answer that have come so far. Those before the last one do not change any more.
+pub fn Chat.parts(c: Chat, answer: u64) -> [Part] from { c } { c.answers[answer].parts.view_of() }
+
+/// Begins an answer at the end of the list and gives its number.
+pub fn Chat.begin(mut c: Chat) -> u64 { c.answers.push(Answer {}); c.answers.len() - 1 }
+
+/// A row of the app, such as a question, `high` points high. See `draw_with`.
+pub fn Chat.add_own(mut c: Chat, high: f32) -> Key {
+    let k = Key { answer: c.begin() }
+    c.answers[k.answer].parts.push(Part { kind: .Own, open: false, code: monacula.code.Code.stream(monacula.colors.PLAIN) })
+    c.answers[k.answer].done = true
+    c.set_high(k, high)
+    k
+}
+
+/// The height of a row of the app, or of a text that the app draws.
+pub fn Chat.set_high(mut c: Chat, k: Key, high: f32) {
+    if k.answer >= c.answers.len() || k.part >= c.answers[k.answer].parts.len() || !c.is_apps(c.answers[k.answer].parts[k.part]) { return }
+    let to = std.f32.round(std.num.max(high, 0.0)).to_f64()
+    c.answers[k.answer].high += to - c.answers[k.answer].parts[k.part].high
+    c.answers[k.answer].parts[k.part].high = to
+}
+
+/// The next bytes of an answer, cut at any place. Old answers come in fastest before the first `put`.
+pub fn Chat.push<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64, bytes: [u8]) {
+    if answer >= c.answers.len() || c.answers[answer].done { return }
+    let steps = c.answers[answer].split.push(bytes)
+    if steps.is_empty() { return }
+    c.take_steps(answer, move steps)
+    let _ = c.settle(mut e)
+}
+
+/// The answer is complete.
+pub fn Chat.finish<E: monacula.colors.Lexer>(mut c: Chat, mut e: E, answer: u64) {
+    if answer >= c.answers.len() || c.answers[answer].done { return }
+    let (steps, tail) = c.answers[answer].split.finish()
+    c.take_steps(answer, move steps)
+    c.answers[answer].tail = move tail
+    c.answers[answer].done = true
+    let _ = c.settle(mut e)
+}
+
+priv fn Chat.take_steps(mut c: Chat, answer: u64, move steps: Vec<Step>) {
+    for x in move steps {
+        if x is .Open { .. } { let .Open { block, lead, fence } = move x else { continue }; c.answers[answer].parts.push(Part.of(block, move lead, move fence)); c.measure(Key { answer, part: c.answers[answer].parts.len() - 1 }); continue }
+        let k = Key { answer, part: c.answers[answer].parts.len() - 1 }
+        let look = c.look_of(c.answers[answer].parts[k.part].kind)
+        match move x {
+            .More(b) => c.answers[answer].parts[k.part].add(b, look)
+            .Close { close } => c.answers[answer].parts[k.part].end(move close, look)
+            _ => ()
+        }
+        c.measure(k)
+    }
+}
+
+/// Bytes of all parts.
+pub fn Chat.memory(c: Chat) -> u64 {
+    let n: u64 = 0
+    for a in c.answers { n += std.mem.size_of<Answer>(); for p in a.parts { n += p.memory() } }
+    n
+}

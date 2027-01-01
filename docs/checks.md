@@ -51,7 +51,7 @@ One part alone:
 ```sh
 sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, people, editor, key, crowd, notes, all
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, answers, people, editor, crowd, key, notes, all
 .deps/times .deps/texts file python FILE     # a file of your own
 .deps/times .deps/texts reviews              # edits, wrap and find in diffs
 .deps/times .deps/texts changes              # diffs; patches of your own may follow
@@ -62,7 +62,7 @@ sh bench/times.sh .deps/times
 On macOS. A window opens, takes the focus and gets keys and scrolling from the program itself. Each run stops after 60 s at most.
 
 ```sh
-sh bench/build.sh .deps/stock     # not on a Mac: only checks that it still builds
+sh bench/build.sh .deps/stock
 sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
 sh bench/run.sh ".deps/stock|people"                                  # an input method; with READER=1 the tree for screen readers
 F="fling 1,fling 1,fling 1,fling 1"
@@ -71,6 +71,7 @@ bun bench/report.ts .deps/times.txt
 STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
 ```
 
+- `VIEW=answers`, with the plan `stream 10`: a chat whose answers arrive, also on Linux. `RATE`, `ANSWERS`, `UP`: see [answers.blood](../bench/answers.blood). On Linux `RATE=500 ANSWERS=1 UP=0 sh bench/film.sh .deps/stock .deps/film.raw` films it and looks for flicker and jumps with [frames.ts](../bench/frames.ts), which also says what it does not see.
 - `FILE` and `STREAM` name the texts. `WRAP=1` wraps long lines. `AT=end` starts at the end of a line, for texts with very long ones. `PROBE_CPU_MS` and `PROBE_GPU_MS` make each frame heavier. `PROBE_STRAY_MS` makes scroll events come late, by chance up to so much.
 - `theme 3` in the plan presses Command and T at each refresh for 3 seconds.
 - `STILL=1`: a caret that does not blink. `SHOT=file.png` with `people` keeps a picture.

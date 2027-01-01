@@ -46,7 +46,7 @@ const row = (app: string, mode: string, all: Block[]) => {
   const s = all.flatMap(steps), refreshes = s.reduce((n, x) => n + x.refreshes, 0)
   const frames = all.flatMap(b => b.frames.filter(f => f.at >= b.begin && f.at <= b.end))
   const cpu = all.flatMap(b => b.frames.filter(f => f.at > b.begin + 0.1 && f.at <= b.end).map(f => f.cpu))
-  const typing = ['single', 'repeat', 'fast'].includes(mode)
+  const typing = ['single', 'repeat', 'fast', 'stream'].includes(mode)
   return [
     app, mode, all.length, all.filter(b => b.front).length, d.length, lost,
     ...[0.5, 0.9, 0.99].map(p => ms(at(d, p))),
@@ -61,10 +61,11 @@ const row = (app: string, mode: string, all: Block[]) => {
     Math.round(all.reduce((n, b) => n + b.cpu, 0) / all.reduce((n, b) => n + b.end - b.begin, 0)),
     `${Math.round(100 * frames.filter(f => f.waited > 0.005).length / frames.length)}%`,
     ms(mean(d)), ms(at(all.flatMap(least), 0.5)), ms(mean(all.flatMap(least))),
+    ms(Math.max(...d)), ms(Math.max(...cpu)), cpu.filter(x => x > 0.016).length,
   ].join('\t')
 }
 
-console.log(['app', 'case', 'blocks', 'in front', 'events', 'lost', 'p50', 'p90', 'p99', 'p50 of each block', 'frames', 'replaced', 'missed/refreshes', 'missed in each block', 'longest gap', 'even steps', 'off grid', 'cpu p50', 'cpu p99', 'cpu ms a second, all threads', 'waited over 5 ms', 'mean', 'least p50', 'least mean'].join('\t'))
+console.log(['app', 'case', 'blocks', 'in front', 'events', 'lost', 'p50', 'p90', 'p99', 'p50 of each block', 'frames', 'replaced', 'missed/refreshes', 'missed in each block', 'longest gap', 'even steps', 'off grid', 'cpu p50', 'cpu p99', 'cpu ms a second, all threads', 'waited over 5 ms', 'mean', 'least p50', 'least mean', 'slowest', 'cpu slowest', 'cpu over 16 ms'].join('\t'))
 for (const mode of new Set(blocks.map(b => b.mode))) for (const app of [...new Set(blocks.map(b => b.app))].toSorted()) {
   const all = blocks.filter(b => b.app === app && b.mode === mode)
   if (all.length) console.log(row(app, mode, all))
