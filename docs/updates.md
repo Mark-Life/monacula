@@ -28,6 +28,8 @@ the new one starts, with the same tabs, texts and places
 
 ## What you see
 
+![The question, and below it the message after a new version that did not start well](updates.png)
+
 - **It asks, and installs nothing before "Update".** The question is a line above the text. It takes no key, so you can go on writing.
 - **"Later"** is for this version: the app does not ask again until there is a newer one. The menu still finds it.
 - **You went on writing while it was fetched?** Then it asks once more before it starts anew.
