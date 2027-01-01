@@ -1,21 +1,42 @@
 # Markdown as a page
 
-`monacula.markdown` shows a Markdown text as a page that you write on. Each letter of the file stays on the page, the signs (`#`, `**`) in a quiet ink. Carets, undo, search, clipboard and input methods are those of `monacula.editor` and `monacula.view`.
+`monacula.markdown` shows a Markdown text as a page that you write on. The signs (`#`, `**`) hide, and come back where a caret is. The text stays the file, byte for byte. Carets, undo, search, clipboard and input methods are those of `monacula.editor` and `monacula.view`.
 
-![The same file in a window on macOS, dark and light](page.png)
+![The app on macOS with the same file, dark and light](page.png)
 
 ```sh
-.deps/demo --page docs/sample/page.md    # Command and E: the source, and back
+.deps/demo --page docs/sample/page.md    # Command and E: the source, and back. So in the app, too
 ```
 
 | On the page | Keys |
 |---|---|
-| Headings in six sizes, bold, italic, struck out, code, links | Enter in a list: the next item, with its number or an empty checkbox |
-| Lists with right indents, numbers, checkboxes as text | Enter in an empty item: the list ends |
-| Quotes with a bar, rules | Tab: the item goes into the one above, if there is one. Shift and Tab: out again. Its number follows the item before it, or is 1 |
-| Blocks of code with the colors of their language | Each of them is one step of undo |
-| Tables and HTML as they are written, in cells | |
-| Properties at the top of a file, between two lines of `---`, as code | |
+| Headings in six sizes, bold, italic, struck out, code, links | Command and B, I: bold and italic, on and off, for the selection or the word. Off is for the whole part: `**one two**` with the caret in `two` loses both stars |
+| Lists with dots and numbers, checkboxes to click | Command and K: makes a link, or takes it away. The caret waits where the address goes |
+| Quotes with a bar, rules | Command and Enter: opens the link at the caret, else checks the boxes of the lines with a caret |
+| Blocks of code with the colors of their language | Enter in a list: the next item, with its number or an empty checkbox. In an empty item: the list ends |
+| Tables and HTML as they are written, in cells | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
+| Properties at the top of a file, between two lines of `---`, as code | Each of them is one step of undo |
+
+On Linux and Windows it is Ctrl in place of Command.
+
+## Which signs are seen
+
+| Where a caret or an end of a selection is | What is seen |
+|---|---|
+| In bold text, a link, code in a line, or right beside it | The signs of this part, and of those around it |
+| In a heading | Its `#`, left of the page, so the words stay |
+| In an item or a quote | Its `-` in place of the dot, its `>` beside the bar |
+| At a checkbox | `[ ]` in place of the box |
+| Elsewhere | None |
+
+- **The page stays calm.** A line with signs keeps its rows, as long as the words have room at the right. Else it wraps anew, as with a long address. The row of the caret stays where it is then, and the text around it moves. Only near the top of the text, where nothing is left to scroll away, the row you clicked can go up.
+- **While the mouse is held nothing changes.** The signs come when you let go.
+- **No hidden byte is ever skipped.** Signs come before the caret is beside them, so Left and Right go through each, and each step is seen.
+- **Delete takes the letter that you see,** as in the source: once the caret is beside a sign, the sign is seen. Command and B takes both ends away.
+- **Delete by word** (Option, or Ctrl on Linux and Windows) takes a word with its signs: `**so**`. Before a longer part, such as `**so it is**`, it stops, and the signs are seen. Deleting to the start or the end of a line stops there too, if it would take only one of the signs.
+- **A selection by mouse** from one side of a part to the other takes the signs at both ends, or none. One that ends in the middle of a part has one of them: you see it then. What you copy is the source.
+- **Find** shows the signs around what it found.
+- `Type { signs: true }` keeps all of them on the page, in a quiet ink.
 
 ## In your app
 
@@ -38,6 +59,19 @@ monacula.markdown.edit(mut v, "pane", code, page, pane, look, theme, monacula.ma
 - `Pane.turn_page` goes from page to source and back: the same line at the top, the same carets.
 
 The full example: [demo/page.blood](../demo/page.blood).
+
+## Links
+
+The package opens nothing. It tells which address was clicked, as it is written in the text:
+
+```blood
+if page.take_open() is .Some(address) { ... }      // after page.on: a click with Command, or Command and Enter
+let hint = page.pointed()                          // the address under the pointer
+let hand = page.is_over(code, pane, look)          // a link or a checkbox: another pointer
+let byte = page.heading(code.text(), "fonts")      // where `#fonts` goes
+```
+
+The text decides what an address is, so let only few through. [The app](../app/README.md#markdown) gives `http`, `https` and `mailto` to the system, opens paths beside the file as tabs, and refuses all else. It never runs anything.
 
 ## Text to read, also while it arrives
 
@@ -87,9 +121,13 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 
 ## Limits
 
-- On the page to edit the signs are always there. Hidden signs, links to click, checkboxes to click, drawn tables and images are to come.
+- Tables are not drawn yet, images neither: both are seen as they are written.
+- Styles in a table or in HTML keep their signs.
+- Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
+- Where Markdown cannot read a style, such as `(a)` in the middle of `x(a)y`, Command and B does nothing.
+- A loose `*` right beside a sign can become a sign when the other goes, as in `**a*/ b /*<`. Then the text is still italic, and the key has to be pressed once more.
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
-- Tab moves one item, not those below it, and the numbers below it stay as they are.
+- With a selection or many carets Enter and Tab do in a list what they do in code.
 - On Linux emoji are empty boxes. Without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
-- A letter in one paragraph of 100 KB takes 1.7 ms on the M4, a letter in a normal one 0.13 ms.
+- A letter in one paragraph of 100 KB takes 2.1 ms on the M4, a letter in a normal one 0.14 ms.

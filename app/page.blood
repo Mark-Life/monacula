@@ -1,0 +1,173 @@
+/// Markdown files as a page: turning, laying out behind each message, and where links go.
+namespace monacula.app
+
+fn Doc.is_markdown(d: Doc) -> bool { d.code.lang().name() == "markdown" }
+
+fn Doc.is_page(d: Doc) -> bool { !d.page.is_empty() }
+
+/// The text of a page is larger than code, as it has to be read for longer.
+fn State.type_of_page(s: State) -> monacula.markdown.Type { monacula.markdown.Type { size_pt: std.f32.round(s.look.size_pt * 1.25), letters: s.settings.page_width, code: s.look } }
+
+/// From the source to the page, or back. New files open the same way from now on.
+fn State.turn(mut s: State, i: u64) {
+    if !s.docs[i].is_markdown() || !s.docs[i].compare.is_empty() { return }
+    let look = s.look_at(i)
+    settle(mut s.docs[i], look, .Text, .Key { key: .Char { ch: 'e' }, mods: CMD })
+    s.docs[i].as_page = !s.docs[i].as_page
+    let now = if s.docs[i].as_page { PAGE } else { SOURCE }
+    if s.settings.markdown != now { s.set("markdown", now) }
+    aim(mut s.docs[i], .Text)
+}
+
+/// Before the frames: each text that is seen becomes what it should be, with the line at the top and the carets it had. Only then the windows get the fonts of a page.
+/// True when one has turned.
+fn State.turn_pages(mut s: State, fonts: |str| -> ()) -> bool needs { monacula.markdown.Letters } {
+    let (t, look, out) = (s.type_of_page(), s.look, false)
+    for w in 0..s.wins.len() {
+        let (host, .Some(i)) = (s.wins[w].host, s.place(s.wins[w].shown)) else { continue }
+        let on = s.docs[i].as_page && s.docs[i].is_markdown()
+        if host == 0 || (on == s.docs[i].is_page() && (!on || s.docs[i].measured_in == host)) { continue }
+        if on && !s.page_fonts { s.page_fonts = true; fonts(s.page_font) }
+        set_page(mut s.docs[i], t, look, host, on)
+        out = true
+    }
+    out
+}
+
+priv fn set_page(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look, host: u64, on: bool) needs { monacula.markdown.Letters } {
+    let (was, old) = (d.seen(all), d.is_page())
+    d.measured_in = host
+    if on && old { d.page[0].set_type(t, host); d.pane.restyle(d.code, was, d.seen(all)); return }
+    d.page = if on { [monacula.markdown.Page.of(d.code, t, host)] } else { [] }
+    d.unlaid = []
+    d.pane.hovers = on
+    d.pane.turn_page(d.code, was, d.seen(all), on)
+}
+
+/// Behind each message, and before the frames.
+fn State.lay_pages(mut s: State) needs { monacula.markdown.Letters } {
+    let (t, look) = (s.type_of_page(), s.look)
+    for w in 0..s.wins.len() {
+        let .Some(i) = s.place(s.wins[w].shown) else { continue }
+        // Its window can have gone with the last message, and another one not be there yet.
+        if s.docs[i].is_page() && s.docs[i].measured_in == s.wins[w].host { lay(mut s.docs[i], t, look) }
+    }
+}
+
+priv fn lay(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look) needs { monacula.markdown.Letters } {
+    if d.page[0].kind() != t {
+        let was = d.seen(all)
+        d.page[0].set_type(t, d.measured_in)
+        d.pane.restyle(d.code, was, d.seen(all))
+    }
+    let (look, changes) = (d.seen(all), std.mem.take(mut d.unlaid))
+    d.page[0].heard(d.code, mut d.pane, look, changes)
+    if d.search.find.is_on() && d.compare.is_empty() {
+        let _ = d.hunt(look, std.perf.now_ns())
+        let more = std.mem.take(mut d.unlaid)
+        d.page[0].heard(d.code, mut d.pane, look, more)
+    }
+}
+
+/// Heights far from the screen, in spare time. True when nothing is left.
+fn State.work_pages(mut s: State, patience: u64) -> bool needs { monacula.markdown.Letters } {
+    let (all, end) = (s.look, std.perf.now_ns() + patience)
+    for w in 0..s.wins.len() {
+        let .Some(i) = s.place(s.wins[w].shown) else { continue }
+        if !s.docs[i].is_page() || s.docs[i].measured_in != s.wins[w].host { continue }
+        let look = s.docs[i].seen(all)
+        while !heights(mut s.docs[i], look) { if std.perf.now_ns() > end { return false } }
+    }
+    true
+}
+
+priv fn heights(mut d: Doc, look: monacula.view.Look) -> bool needs { monacula.markdown.Letters } { d.page[0].work(d.code, mut d.pane, look, STEP) }
+
+/// `on` with the pages: for the loop of the windows.
+fn on_pages(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> monacula.editor.Got) needs { monacula.markdown.Letters } {
+    let sizing = m is .Size(_, _)
+    on(mut s, move m, mut cmds, board)
+    s.lay_pages()
+    if !s.working && !sizing && !s.work_pages(PATIENCE) { s.working = true; cmds.after(std.time.millis(1), .Work) }
+}
+
+/// Command and B, I or K in the source: as on the page.
+fn Doc.styles(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> Option<monacula.editor.Reply> {
+    let .Key { key: .Char { ch }, mods } = e else { return .None }
+    if mods != CMD || !(ch is 'b' | 'i' | 'k') || !d.is_markdown() || d.editor.read_only { return .None }
+    let out = d.editor.settle(mut d.code, mut d.pane, look, e, std.perf.now_ns())
+    if !out.changes.is_empty() { return .Some(move out) }
+    let (t, book) = (d.code.text(), monacula.markdown.Book.of(d.code.text()))
+    let last = t.line_of(d.pane.select.to)
+    while book.unread() is .Some(n) && n <= last { let _ = book.work(t, STEP) { _, _, _, _ => () } }
+    .Some(book.style(mut d.editor, mut d.code, mut d.pane, look, match ch { 'b' => monacula.markdown.BOLD, 'i' => monacula.markdown.ITALIC, _ => monacula.markdown.LINK }))
+}
+
+/// Where a link may go: to the system, to a heading here, or to a file beside this one.
+@derive(Eq, Show)
+enum Way { System(str), Heading(str), File(str), Nowhere }
+
+/// The text of a file decides what `address` is, so only these few are let through.
+fn way_of(address: str) -> Way {
+    let a = address.trim()
+    if a.is_empty() || a.len() > 4096 { return .Nowhere }
+    for b in std.bytes.of_str(a) { if b < 32 || b == 127 { return .Nowhere } }
+    let low = std.text.ascii_lower_str(a)
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") { return .System(coded(a)) }
+    if a.starts_with("#") { return .Heading(std.text.ascii_lower_str(decoded(a[1..a.len()]))) }
+    let path = decoded(std.text.split(std.text.split(a, "#")[0], "?")[0])
+    // `C:\`, `javascript:` and `file:` have a colon, and a path from the root can be one of another machine.
+    if path.is_empty() || path.contains(":") || path.contains("\\") || path.starts_with("/") || path.contains("\0") { .Nowhere } else { .File(path) }
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// All bytes that no address has, as `%20`.
+priv fn coded(a: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(a) { if b <= 32 || b >= 127 || b is '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' { out.push(37); out.push(HEX[(b >> 4).to_u64()]); out.push(HEX[(b & 15).to_u64()]) } else { out.push(b) } }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `%20` is a blank.
+priv fn decoded(a: str) -> str {
+    let (b, out, i) = (std.bytes.of_str(a), Vec.new<u8>(), 0u64)
+    while i < b.len() {
+        let (x, y) = if b[i] == '%' && i + 2 < b.len() { (digit(b[i + 1]), digit(b[i + 2])) } else { (16u8, 16u8) }
+        if x < 16 && y < 16 { out.push(x * 16 + y); i += 3 } else { out.push(b[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - 48 } else if (c | 32) >= 'a' && (c | 32) <= 'f' { (c | 32) - 87 } else { 16 } }
+
+/// The user has opened a link of this text.
+fn State.follow(mut s: State, i: u64, address: str) {
+    match way_of(address) {
+        .System(url) => s.todo.push(.Visit(url))
+        .Heading(name) => { let look = s.look_at(i); if !to_heading(mut s.docs[i], look, name) { s.docs[i].note = "No heading \"$name\" here" } }
+        .File(path) => match parent(s.docs[i].path) {
+            .Some(folder) => s.ask_open(whole(native(path), folder))
+            .None => s.docs[i].note = "Save this text first: the link goes to a file beside it"
+        }
+        .Nowhere => s.docs[i].note = "Monacula does not open this link: $address"
+    }
+}
+
+priv fn to_heading(mut d: Doc, look: monacula.view.Look, name: str) -> bool {
+    let t = d.code.text()
+    let .Some(n) = d.page[0].heading(t, name) else { return false }
+    let at = t.line(n).to
+    d.pane.show_range(d.code, look, monacula.text.Range { from: at, to: at })
+    true
+}
+
+/// The address under the pointer, if a click opens it.
+fn Doc.pointed(d: Doc) -> Option<str> {
+    if !d.is_page() || !d.compare.is_empty() { return .None }
+    let address = d.page[0].pointed()?
+    if way_of(address) == .Nowhere { .None } else { .Some(address) }
+}
+
+/// Is the pointer over something to click?
+fn Doc.is_hand(d: Doc, look: monacula.view.Look) -> bool { d.is_page() && d.compare.is_empty() && d.box.is_empty() && d.page[0].is_over(d.code, d.pane, look) }

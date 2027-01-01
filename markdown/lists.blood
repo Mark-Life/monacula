@@ -1,49 +1,87 @@
-/// Enter and Tab in a list.
+/// Enter and Tab in a list. Tab takes the inner items along, and the numbers below are counted again.
 namespace monacula.markdown
+
+/// What a key does to a list: cuts in the order of the text, and where the caret goes if it does not stay in its text.
+priv struct Change { cuts: Vec<monacula.text.Cut> = [], bytes: Vec<u8> = [], caret: Option<u64> = .None }
+
+priv fn Change.put(mut x: Change, from: u64, to: u64, b: [u8]) { let at = x.bytes.len(); x.bytes.push_bytes(b); x.cuts.push(monacula.text.Cut { at: monacula.text.Range { from, to }, from: at, to: at + b.len }) }
+
+/// Only the bytes in which a line becomes another one.
+priv fn Change.line(mut x: Change, at: u64, old: [u8], new: [u8]) {
+    let (from, end) = (0u64, 0u64)
+    while from < old.len && from < new.len && old[from] == new[from] { from += 1 }
+    while end < old.len - from && end < new.len - from && old[old.len - 1 - end] == new[new.len - 1 - end] { end += 1 }
+    if from < old.len - end || from < new.len - end { x.put(at + from, at + old.len - end, new[from..new.len - end]) }
+}
 
 /// What the keys do there, or none if they do what they do everywhere. For one caret without a selection.
 fn Page.in_list(mut p: Page, mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, x: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
     let act = match x { .Key { key, mods } => { let (act, extend) = pane.act(key, mods); if extend { monacula.view.Act.Nothing } else { act } }, .Do { act, extend: false } => act, _ => return .None }
-    if !(act is .Enter | .Indent | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes().is_some() { return .None }
-    let .Some((at, bytes)) = p.list_edit(c.text(), pane.caret(), act) else { return .None }
+    if !(act is .Enter | .Indent | .IndentLines | .OutdentLines) || e.read_only || pane.count_carets() > 1 || pane.select.from < pane.select.to || pane.composes().is_some() { return .None }
+    let .Some(y) = p.book.list_edit(c.text(), pane.caret(), act) else { return .None }
     let out = e.settle(mut c, mut pane, look, x, now)
     // An item that has no place to go to.
-    if at.from == at.to && bytes.is_empty() { return .Some(move out) }
-    let more = if act is .Enter { e.put(mut c, mut pane, look, at, bytes) } else { e.replace(mut c, mut pane, look, [monacula.text.Cut { at, from: 0, to: bytes.len() }], move bytes) }
-    for y in more.changes { out.changes.push(y) }
+    if y.cuts.is_empty() { return .Some(move out) }
+    let caret = y.caret
+    let (cuts, bytes) = (std.mem.take(mut y.cuts), std.mem.take(mut y.bytes))
+    join(mut out, if caret is .Some(at) { e.rewrite(mut c, mut pane, look, move cuts, move bytes, monacula.view.Carets { list: [monacula.view.Caret.of(at, at)] }) } else { e.replace(mut c, mut pane, look, move cuts, move bytes) })
     pane.reveal(c, look)
     .Some(move out)
 }
 
-priv fn Page.list_edit(mut p: Page, t: monacula.text.Text, caret: u64, act: monacula.view.Act) -> Option<(monacula.text.Range, Vec<u8>)> {
+priv fn Book.list_edit(mut b: Book, t: monacula.text.Text, caret: u64, act: monacula.view.Act) -> Option<Change> {
     let n = t.line_of(caret)
     let l = t.line(n)
     if l.to - l.from > WIDE { return .None }
-    let b = bytes_of(t, n)
-    p.book.shape(t, n, b, false, mut p.shape)
-    let (kind, boxes, task) = (p.shape.line.kind, p.shape.boxes.clone(), p.shape.line.task)
+    let (text, x) = (bytes_of(t, n), Shape {})
+    b.shape(t, n, text, false, mut x)
+    let (kind, boxes, task) = (x.line.kind, x.boxes.clone(), x.line.task)
     if boxes.is_empty() || kind.in_cells() && kind != .Table { return .None }
-    let last = boxes[boxes.len() - 1]
+    let (k, last, out) = (boxes.len() - 1, boxes[boxes.len() - 1], Change {})
     if act != .Enter {
         if last.quote || last.mark.from == last.mark.to { return .None }
-        let (from, to, out) = p.book.item_moved(t, n, b, boxes, act == .Indent)
-        return .Some((monacula.text.Range { from: l.from + from, to: l.from + to }, out))
+        b.move_item(t, n, text, boxes, act != .OutdentLines, mut out)
+        return .Some(move out)
     }
     // A caret between the two bytes of a line break stands at the end of the line.
     let at = std.num.min(caret, l.to) - l.from
     let first = if task.from < task.to { task.to } else { last.to }
-    let end = blanks_before(b, last.to, b.len())
+    let end = blanks_before(text, last.to, text.len())
     // An item or a quote without text: Enter takes its sign away.
-    if end <= first && at >= last.to { return if last.mark.from < last.mark.to { .Some((monacula.text.Range { from: l.from + last.from, to: l.to }, [])) } else { .None } }
+    if end <= first && at >= last.to {
+        if last.mark.from == last.mark.to { return .None }
+        out.put(l.from + last.from, l.to, [])
+        out.caret = .Some(l.from + last.from)
+        return .Some(move out)
+    }
     if at < first { return .None }
-    let out = std.bytes.of_str(monacula.editor.line_break(t) ?? "\n")
+    let new: Vec<u8> = []
     for i in 0..boxes.len() {
         let q = boxes[i]
-        if q.mark.from == q.mark.to { out.push_bytes(b.view_of()[q.from..q.to]); continue }
-        if q.quote || i + 1 == boxes.len() { next_sign(b.view_of()[q.from..q.to], q, mut out) } else { for _ in q.from..q.to { out.push(' ') } }
+        if q.mark.from == q.mark.to { new.push_bytes(text.view_of()[q.from..q.to]); continue }
+        if q.quote || i == k { next_sign(text.view_of()[q.from..q.to], q, mut new) } else { for _ in q.from..q.to { new.push(' ') } }
     }
-    if task.from < task.to { out.push_bytes(b"[ ] ") }
-    .Some((monacula.text.Range { from: l.from + blanks_before(b, last.to, at), to: l.from + at }, out))
+    if task.from < task.to { new.push_bytes(b"[ ] ") }
+    let ends = monacula.editor.line_break(t) ?? "\n"
+    let cut = blanks_before(text, last.to, at)
+    let all = std.bytes.of_str(ends)
+    all.push_bytes(new)
+    out.put(l.from + cut, l.from + at, all)
+    out.caret = .Some(l.from + cut + all.len())
+    // The items below it go on from its number.
+    if last.quote || last.mark.from == last.mark.to || number_of(text.view_of()[last.mark.from..last.mark.to]) is .None { return .Some(move out) }
+    new.push_bytes(text.view_of()[at..text.len()])
+    let w = b.walk(t, n, k)
+    let inner: Vec<Box> = []
+    w.state = read(w.state, text.view_of()[0..cut], new, mut inner).1
+    note(mut w.old, text, boxes)
+    w.now = w.old.clone()
+    w.state = read(w.state, new, [], mut inner).1
+    // The next number can have more digits than a list may have.
+    if inner.len() <= k || inner[k].mark.from == inner[k].mark.to { return .Some(move out) }
+    w.now[k] = .Some((number_of(new.view_of()[inner[k].mark.from..inner[k].mark.to]) ?? 0))
+    b.count_on(t, n + 1, move w, [], mut out)
+    .Some(move out)
 }
 
 /// The start of the blanks that end at `to`.
@@ -75,6 +113,8 @@ priv fn Book.item_moved(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], 
     for q in boxes[first..k] { if q.mark.from < q.mark.to { return (0, 0, []) } }
     let depth = if inside { k + 1 } else { k.saturating_sub(1) }
     if inside && (depth >= DEEP || above.box(k) is 0 | QUOTE) { return (0, 0, []) }
+    // A new item around the quote: nothing above is in the same one.
+    if inside && (std.slice.any(boxes[0..first]) { q => !q.quote && q.mark.from < q.mark.to }) { return (0, 0, []) }
     // The code of a fence in the item above goes on.
     if inside && above.depth() == depth && above.leaf() is FENCE | HTML { return (0, 0, []) }
     let wide = if inside { above.box(k) } else { 0 }
@@ -91,7 +131,7 @@ priv fn Book.item_moved(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], 
 }
 
 /// So many lines are looked at for a number.
-priv const LOOK_UP: u64 = 1000
+priv const LOOK_UP: u64 = 10_000
 
 /// The number of the last item that has `depth` quotes and items around it, if line `n` can go on with its list.
 priv fn Book.number_above(mut b: Book, t: monacula.text.Text, n: u64, depth: u64) -> Option<u64> {
@@ -104,3 +144,154 @@ priv fn Book.number_above(mut b: Book, t: monacula.text.Text, n: u64, depth: u64
     }
     .None
 }
+
+/// A walk down a list that gets other numbers. The stacks have the number of the last item for each box around the line, `old` as the text was, `now` as it will be.
+/// `outer`: an item so deep that keeps its number ends the walk.
+priv struct Walk { state: State, old: Vec<Option<u64>> = [], now: Vec<Option<u64>> = [], more: Vec<i64> = [], outer: u64 }
+
+/// At the start of line `n`.
+priv fn Book.walk(mut b: Book, t: monacula.text.Text, n: u64, outer: u64) -> Walk {
+    let w = Walk { state: b.state(n), outer }
+    for d in 0..w.state.depth() { w.old.push(if w.state.box(d) > QUOTE { b.number_above(t, n, d) } else { .None }) }
+    w.now = w.old.clone()
+    w
+}
+
+/// The first item that starts in a line, or the count of its boxes.
+priv fn first_sign(boxes: [Box]) -> u64 { let j: u64 = 0; while j < boxes.len && (boxes[j].quote || boxes[j].mark.from == boxes[j].mark.to) { j += 1 }; j }
+
+/// The items of this line are the last ones now.
+priv fn note(mut list: Vec<Option<u64>>, line: [u8], boxes: [Box]) {
+    let j = first_sign(boxes)
+    list.truncate(j)
+    while list.len() < j { list.push(.None) }
+    for q in boxes[j..boxes.len] { list.push(if q.quote { .None } else { number_of(line[q.mark.from..q.mark.to]) }) }
+}
+
+/// A line of the text as it will be: one of `lines`, which start with number `first`, or the old one.
+priv fn line_now(t: monacula.text.Text, lines: [Vec<u8>], first: u64, m: u64) -> Vec<u8> { if m >= first && m - first < lines.len { lines[m - first].clone() } else if m < t.lines() { bytes_of(t, m) } else { [] } }
+
+/// Is one of these quotes not open yet? Then the lists in it are others than those above.
+priv fn starts_quote(s: State, boxes: [Box]) -> bool { for k in 0..boxes.len { if boxes[k].quote && s.box(k) != QUOTE { return true } }; false }
+
+/// Counts on from line `from` to the end of the list. An item that had the next number has it again; others keep theirs. `lines`: what the lines from there on will be.
+priv fn Book.count_on(b: Book, t: monacula.text.Text, from: u64, move w: Walk, lines: [Vec<u8>], mut out: Change) {
+    let (m, boxes, was): (u64, Vec<Box>, Vec<Box>) = (from, [], [])
+    while m < t.lines() {
+        let (old, new) = (bytes_of(t, m), line_now(t, lines, from, m))
+        let line = read(b.state(m), old, [], mut was).0
+        let (before, below) = (w.state, line_now(t, lines, from, m + 1))
+        w.state = read(before, new, below, mut boxes).1
+        // Blank lines are in any list.
+        if line.kind == .Blank && first_sign(was) == was.len() { if old != new { out.line(t.line(m).from, old, new) }; m += 1; continue }
+        let (i, j) = (first_sign(was), first_sign(boxes))
+        if !(std.slice.any(boxes.view_of()) { q => !q.quote }) { break }
+        let follows = !starts_quote(b.state(m), was.view_of()[0..i]) && i < was.len() && i < w.old.len() && number_of(old.view_of()[was[i].mark.from..was[i].mark.to]) is .Some(v) && w.old[i] is .Some(u) && v == u + 1
+        note(mut w.old, old, was)
+        let least: i64 = 0
+        if follows && j == boxes.len() && new == old {
+            // Below text only number 1 starts a list: so it is the first one there.
+            let q = was[i].mark
+            new = old.slice(0, q.from)
+            new.push('1')
+            new.push_bytes(old.view_of()[q.to - 1..old.len()])
+            w.state = read(before, new, below, mut boxes).1
+            j = first_sign(boxes)
+            least = 2 - (q.to - q.from).to_i64()
+        }
+        // What was added to the signs of the items around it.
+        w.more.truncate(j)
+        while w.more.len() < j { w.more.push(0) }
+        let more: i64 = 0
+        for x in w.more { more += x }
+        let now: Vec<u8> = []
+        let end = if j > 0 { boxes[j - 1].to } else { 0 }
+        now.push_bytes(new.view_of()[0..end])
+        if more > 0 && end > 0 && boxes[j - 1].from < end { for _ in 0..more { now.push(' ') } }
+        if more < 0 { for _ in 0..0 - more { if now.len() > 0 && now[now.len() - 1] == ' ' { let _ = now.pop() catch { _ => 0 } } } }
+        let (rest, same) = (end, true)
+        if j < boxes.len() {
+            let q = boxes[j].mark
+            let number = number_of(new.view_of()[q.from..q.to])
+            if number is .Some(v) {
+                let want = if !follows || m == from && lines.len > 0 { v } else if j < w.now.len() && w.now[j] is .Some(u) { u + 1 } else { 1 }
+                let z = "$want"
+                if least != 0 { w.more.push(least) }
+                if want != v {
+                    same = false
+                    now.push_bytes(new.view_of()[end..q.from])
+                    now.push_str(z)
+                    rest = q.to - 1
+                    w.more.push(z.len().to_i64() - (q.to - 1 - q.from).to_i64())
+                    number = .Some(want)
+                }
+            }
+            note(mut w.now, new, boxes)
+            w.now[j] = number
+            if same && m >= from + lines.len && j <= w.outer && more == 0 { break }
+        } else { note(mut w.now, new, boxes) }
+        now.push_bytes(new.view_of()[rest..new.len()])
+        if now != old { out.line(t.line(m).from, old, now) }
+        m += 1
+    }
+}
+
+/// Moves item `n` with all that is in it.
+priv fn Book.move_item(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], boxes: [Box], inside: bool, mut out: Change) {
+    let (from, to, new) = b.item_moved(t, n, line, boxes, inside)
+    if from == to && new.is_empty() { return }
+    let (k, first) = (boxes.len - 1, boxes.len - 1)
+    while first > 0 && !boxes[first - 1].quote { first -= 1 }
+    let text: Vec<u8> = []
+    text.push_bytes(line[0..from])
+    text.push_bytes(new)
+    // A tab behind the sign would have another width now.
+    let sign = boxes[k].mark.to
+    let (gap, letter) = Cursor { at: sign, col: columns_to(line, sign) }.blanks(line)
+    text.push_bytes(line[to..sign])
+    if std.bytes.find_byte(line, sign, letter, '\t') < letter { for _ in 0..gap { text.push(' ') } } else { text.push_bytes(line[sign..letter]) }
+    text.push_bytes(line[letter..line.len])
+    let (now, w): (Vec<Box>, Walk) = ([], b.walk(t, n, if inside { k } else { k.saturating_sub(1) }))
+    let _ = read(w.state, text, [], mut now)
+    let (was, is) = (0u64, 0u64)
+    for q in boxes[first..boxes.len] { was += q.columns }
+    for i in first..now.len() { is += now[i].columns }
+    let lines: Vec<Vec<u8>> = [move text]
+    let (m, inner, size): (u64, Vec<Box>, u64) = (n + 1, [], 1)
+    while m < t.lines() {
+        let old = bytes_of(t, m)
+        let x = read(b.state(m), old, [], mut inner).0
+        if x.kind == .Blank && first_sign(inner) == inner.len() { lines.push(move old); m += 1; continue }
+        if inner.len() <= k || first_sign(inner) <= k || inner[k].quote { break }
+        lines.push(shifted(old, inner, x.kind == .Code, first, k, was, is))
+        m += 1
+        size = lines.len()
+    }
+    lines.truncate(size)
+    b.count_on(t, n, move w, lines, mut out)
+}
+
+/// A line in an item whose text starts at column `is` of the list, not `was`. One that leaves its blanks out stays as it is.
+/// `code`: in a block between fences, where the bytes count and not the columns.
+priv fn shifted(line: Vec<u8>, boxes: [Box], code: bool, first: u64, k: u64, was: u64, is: u64) -> Vec<u8> {
+    let (from, to) = (if first > 0 { boxes[first - 1].to } else { 0 }, boxes[k].to)
+    let out = line.slice(0, from)
+    let (all, at) = Cursor { at: from, col: columns_to(line, from) }.blanks(line)
+    // A tab would have another width now.
+    let until = if code || is % 4 == was % 4 { to } else { std.num.max(at, to) }
+    let plain = to - from == was && std.bytes.find_byte(line, from, until, '\t') >= until
+    if all < was { return line.clone() }
+    for _ in 0..if plain { is } else { all.saturating_sub(was) + is } { out.push(' ') }
+    let start = if plain { to } else { at }
+    let last = boxes[boxes.len - 1]
+    // A tab behind an inner sign would have another width now.
+    if is % 4 != was % 4 && boxes.len > k + 1 && last.mark.from < last.mark.to {
+        let (letter, col) = (Cursor { at: last.to, col: columns_to(line, last.to) }.blanks(line).1, columns_to(line, start))
+        for i in start..letter { let wide = if line[i] == '\t' { 4 - col % 4 } else { 1 }; if line[i] == '\t' { for _ in 0..wide { out.push(' ') } } else { out.push(line[i]) }; col += wide }
+        start = std.num.max(letter, start)
+    }
+    out.push_bytes(line.view_of()[start..line.len()])
+    out
+}
+
+priv fn columns_to(b: [u8], to: u64) -> u64 { let col: u64 = 0; for i in 0..to { col += if b[i] == '\t' { 4 - col % 4 } else { 1 } }; col }
