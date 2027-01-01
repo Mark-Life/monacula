@@ -113,8 +113,16 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
     std.sys.Clock.sleep(std.time.Duration { ns: 200_000 })
 }
 
-/// Until the disk has all, and the app has seen all.
+/// Until the disk has all, and each file was looked at after that.
 priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    w.calm(mut x)
+    w.calm(mut x)
+    for p in w.places { if !p.may.contains(file_of(p.path)) { w.blame("${p.path} holds what nobody saved: ${file_of(p.path)}") } }
+    for p in mut w.places { narrow(mut p) }
+    for d in w.s.docs { if !d.changed && !d.path.is_empty() && !d.loading && file_of(d.path) != text_of(d) { w.blame("${d.path} is not the text that seems to be saved") } }
+}
+
+priv fn World.calm(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
     for d in mut w.s.docs { d.looked = 0 }
     let from = std.perf.now_ns()
     for n in 0..20_000 {
@@ -123,9 +131,6 @@ priv fn World.rest(mut w: World, mut x: Store) needs { std.sys.Threads, std.sys.
         if quiet && std.perf.now_ns() > from + 30_000_000 { break }
         if n == 19_999 { w.blame("no rest") }
     }
-    for p in w.places { if !p.may.contains(file_of(p.path)) { w.blame("${p.path} holds what nobody saved: ${file_of(p.path)}") } }
-    for p in mut w.places { narrow(mut p) }
-    for d in w.s.docs { if !d.changed && !d.path.is_empty() && !d.loading && file_of(d.path) != text_of(d) { w.blame("${d.path} is not the text that seems to be saved") } }
 }
 
 /// The start of an app over the files and drafts that are there.
@@ -233,6 +238,9 @@ priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
     }
 }
 
+/// Is it here, or in a file?
+priv fn World.has(w: World, k: Known) -> bool { k.safe.is_empty() || w.s.docs.any({ d => d.changed && k.safe.contains(text_of(d)) }) || w.places.any({ p => p.may.any({ t => k.safe.contains(t) }) }) }
+
 /// The end of the app, by the user or by a kill, and what the next start has to find.
 priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) -> Store needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, monacula.files.Extras, Rights } {
     let killed = r.below(3) > 0
@@ -255,15 +263,14 @@ priv fn World.again(mut w: World, move x: Store, mut r: std.rand.Rng, end: str) 
     let (s, x) = start(files, "${w.dir}/drafts")
     w.s = move s
     for _ in 0..50_000 { if w.s.docs.len() > 0 && x.keeper is .Some(_) && x.disk.is_idle() && w.s.awaited.is_empty() { break }; w.turn(mut x, 0) }
+    // The drafts come from another thread, when it has looked at their files.
+    for _ in 0..50_000 { if was.all({ k => w.has(k) }) { break }; w.turn(mut x, 0) }
     w.known = []
     for p in mut w.places { narrow(mut p) }
     w.rest(mut x)
     w.say("   files ${std.text.join(files, " ")}")
     for d in w.s.docs { w.say("   back: ${d.id} ${d.changed} ${d.title()}: ${text_of(d)}") }
-    for k in was {
-        let back = w.s.docs.any({ d => d.changed && k.safe.contains(text_of(d)) }) || w.places.any({ p => k.safe.contains(p.may[0]) })
-        if !k.safe.is_empty() && !back { w.blame("gone after the next start: ${k.safe[0]}") }
-    }
+    for k in was { if !w.has(k) { w.blame("gone after the next start: ${k.safe[0]}") } }
     if !killed { for d in w.s.docs { if d.changed && !was.any({ k => k.changed && k.text == text_of(d) }) { w.blame("came back, but was not there before: ${text_of(d)}") } } }
     move x
 }
