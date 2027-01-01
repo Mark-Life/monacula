@@ -405,7 +405,7 @@ folds: lines that are hidden: 0 points ─────────────�
 - **Where a row ends** (`cuts.blood`): after a blank or before a Chinese or Japanese letter, else beside a sign, else anywhere between two characters. Rows after the first stand two cells right of the indent of their line, at most at half the width. One cell on the right stays free: for a blank, the second half of a wide letter, or the caret.
 - **A line of 16 KB or more** is cut at fixed columns, not at words. Then its ruler gives any row of it at once, and a key moves no list of rows.
 - **The tree** (`text.tree.Runs`) has one item for each run of lines of equal height. So a point and a line find each other in log time, also with a million lines. The diff view keeps its rows in the same kind of tree.
-- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. One use is left: with `Pane.hovers` the pointer is told once for each cell of the plain height (`cell_of`). In the product all have the one of `Look`; tests also take a height from the length of the line. Points are whole 64-bit numbers, so no place in a huge file is rounded.
+- **Only `Rows` knows how high a row is.** All other code asks it for the row at a point or the points above a row, so a line may have rows of its own height. In the product all have the one of `Look`; on a page each row has its own. Points are whole 64-bit numbers, so no place in a huge file is rounded.
 - **Another width** makes the height of all lines a guess: one row. The lines on screen and a screen above and below are measured in the same event. `Pane.work` counts the rest in steps. Only the scroll thumb moves meanwhile.
 - **Another line height** with the same width keeps the rows of all lines and changes the points in the tree: 1.6 ms for a million wrapped lines on the M4.
 - **A look that the pane was not told of.** An app calls `Pane.restyle`. If it does not, the next frame draws each line as one row, folded ones too; the next event puts all right, with the same place at the top.
@@ -413,6 +413,39 @@ folds: lines that are hidden: 0 points ─────────────�
 - **What stays:** the byte that starts the row at the top edge. Going to another width and back gives the same place, as long as nothing scrolls in between.
 - **While a window changes its size** the demo leaves the rest for later: each size makes all rows new again. A frame of three panes with 108,251 lines each then costs as much as without wrap.
 - The caret has one place at a border of two rows: the start of the lower one. In a long line a tab can be wider than a row: Up goes past the rows that have no character. A click behind the end of a row takes the last place before it, a drag the end.
+
+### Places
+
+`view/places.blood` is the one part that knows where letters stand. Outside of it, and of the code that cuts rows and draws runs, a place is a byte of the text or a point. Points from the left count from the start of the text, as `f64`.
+
+```
+byte ──> spot ────> row, points from the left
+point ─> nearest ─> the place between two letters
+         letter ──> the letter under it
+byte ──> cross ───> the place above or below it, for Up, Down and dragged columns
+bytes ─> Part.boxes > what selection, marks, waves, signs and the caret fill
+```
+
+- **Two forms.** Cells of one width: all code, and all that the product shows. Or a page, where a line says where each of its letters stands. The same questions, the same code around them.
+- The view of changes asks with `nearest`, `clicked` and `x_of`. It has rows of its own, so it does not ask its pane.
+- What Up and Down keep is in widths of a letter: it fits after another font size.
+
+### A page
+
+`Pane.page()` is for a text whose lines somebody else lays out: Markdown with headings is the plan, in a package of its own. Nothing in the product uses it yet; the tests do. The width of a letter takes the window, which `view` does not know. So the pane says what it lacks, and is told:
+
+```
+event ──> Pane.apply ──┐
+                       v
+        Pane.asks: lines near the screen and the carets ──> none: draw
+                       ^                                 └─> the package asks `ui` for widths ──> Pane.lay: rows, each with its letters
+                       └────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Data, no callback.** A trait in Blood cannot use the window and a closure cannot be kept, so two calls stand where one part would ask the other.
+- **An event never waits.** A line that is not laid out counts as one row of cells. Its real height comes with `lay`, and what stands at the top edge stays there. Only when nothing near is missing the caret comes into view: else the line above it could push it off again.
+- `lay_again` forgets lines that look different although their text has not changed, as all lines below the start of a block of code.
+- **Limits:** no text from right to left. The pane does not count lines far from the screen: their height is a guess of one row until somebody reads there. A draft in a line of 16 KB or more lies over the text, as in code.
 
 ### Mouse
 
