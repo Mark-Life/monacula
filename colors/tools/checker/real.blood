@@ -22,11 +22,32 @@ fn Twins.compare(mut s: Twins, mut r: Random, name: str, text: Vec<u8>, deep: bo
     s.texts += 1
     s.lines += got.lines.len()
     s.split += finer(want, got)
-    let same = got.tokens == want.tokens
+    let same = got.tokens == want.tokens || (has_ruby(name, text) && as_whole(mut s.old, lang, text, got))
     let steady = !deep || (alone(mut s.e, mut states, lang, got) && paused(mut r, mut s.e, mut states, lang, got))
     if same && steady { return }
     s.bad += 1
     if s.bad <= 12 { std.sys.Stdio.eprintln("BAD $name, tokens $same, alone and paused $steady\n$name ${std.enc.hex_str(text[0..std.num.min(text.len(), 400)])}\n${first(text, got.tokens, want.tokens, false)}") }
+}
+
+priv fn has_ruby(name: str, text: [u8]) -> bool { name == "ruby" || (name == "markdown" && text.len > 13 && (text[0..7] == b"```ruby" || text[6..13] == b"```ruby")) }
+
+/// The whole text as one line gives these colors. Pierre's lexer of Ruby fed line by line loses the word of a `<<` if a string
+/// that goes on in the next line stands behind it.
+priv fn as_whole(mut old: monacula.colors.Engine, lang: monacula.colors.Lang, text: [u8], got: Doc) -> bool {
+    old.open(monacula.colors.States.new(), lang, monacula.colors.START, text.len)
+    feed(mut old, text)
+    let want: Vec<monacula.colors.Kind> = []
+    for t in lex(mut old, std.u64.MAX) { for _ in 0..t.len() { want.push(t.kind()) } }
+    let start: u64 = 0
+    for i in 0..got.lines.len() {
+        let at = start
+        for t in got.tokens[i] {
+            for k in at..at + t.len() { if text[k] > ' ' && !(k < start + 4 && text[k] & 0xc0 == 0x80) && (k >= want.len() || want[k] != t.kind()) { return false } }
+            at += t.len()
+        }
+        start += got.lines[i].len()
+    }
+    true
 }
 
 fn Twins.report(s: Twins, what: str) -> (str, bool) {
