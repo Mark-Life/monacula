@@ -71,7 +71,7 @@ chat ──> window, diff-view, rich, markdown     (add-on: answers of a model a
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
-| `bench`, `bench/times`, `tools/random` | `monacula.bench`, `.bench.times`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
+| `bench`, `bench/times`, `bench/compare/own`, `tools/random` | `monacula.bench`, `.bench.times`, `.compare`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 Packages name each other without a folder: Blood refuses a package from outside whose `package.blood` has a path in it, and finds the others in `workspace.blood`. Blood takes only the folder of a package, so each has a copy of its licenses. `bun tools/release.ts` checks both.
 
@@ -504,13 +504,14 @@ Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens not
 - **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows, `view/acts.blood` has a table for them. The page takes that table too, `keys.ts` turns the keys of a Mac into it. So Option and an arrow must arrive as Ctrl and an arrow.
 - **Double click.** Windows tells of a mouse move after each press, so a word just selected must stay when the mouse has not moved: `view.Drag` does that.
 - **Fonts.** `ui` on Linux knows one font for letters that the first one lacks, without Chinese. `Look.wide_face` names a font for wide letters; the demo sets it on Linux only.
-- **Web.** `web.blood` runs the demo as it is and gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps. `ui` draws again only after an event that reaches the demo; text, size and letters come from the page past `ui`, so each ends with a message. Moves and wheel wait for the next picture, and any other event first sends what waits.
+- **Web.** Each file in `web/sites` is one part of the demo as a program: all have a `Site` with the same functions, and `web.blood` exports them. So a page loads only what it shows. The build takes the 152 languages of the add-on out: with them the part "Code" was 1.62 MB with gzip, without them it is 1.26. `web.blood` gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps. `ui` draws again only after an event that reaches the demo; text, size and letters come from the page past `ui`, so each ends with a message. Moves and wheel wait for the next picture, and any other event first sends what waits.
+- **Words in the page.** A hidden field has the focus. It holds the lines around the caret (`Pane.field_text`), so a screen reader reads them. Keys do not write in it, but a phone, an input method, dictation and a menu of accents do: they move its caret, and replace words in it. So `field.ts` compares the value with the one before, and the program first selects the same part of its text (`Pane.near_by`, counted from the selection). While a search is open the field holds one selected blank: a search takes letters at its end only. The other words are hidden elements beside the canvas, from the tree that `ui` makes for screen readers. They wait until 0.2 s after the last picture. Only the field is filled after each one, in 0.2 to 0.3 ms.
 
 - **Windows.** Blood links with VCRUNTIME140.dll, which not every Windows has. The job puts static libraries under the names the linker looks for, so the demo needs only what Windows brings, and stops if that DLL is back.
 
-What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. In the page there are no elements for screen readers or for the search of the browser.
+What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. The search of the browser does not find the words in the page.
 
-Times of the page: [docs/speed.md](docs/speed.md#in-a-browser). `demo.wasm` is 3.75 MB, 1.42 MB with gzip, with all 192 languages and 71 themes; `page.js` 12 KB.
+Times of the page: [docs/speed.md](docs/speed.md#in-a-browser). Each part is 3.4 to 3.7 MB, 1.25 to 1.37 MB with gzip, with 40 languages and 73 themes; `page.js` is 20 KB.
 
 Frames without a window and without a graphics card, `demo --time`, 2880 x 1800, median: lay out 0.3 to 0.4 ms on Linux and 0.2 to 0.4 ms on Windows. The processor then draws for 0.2 to 0.35 s, which says nothing about a graphics card.
 

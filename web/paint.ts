@@ -1,19 +1,29 @@
-// Draws a frame of `ui` on a canvas: filled rectangles, then text. The demo has nothing else.
+// Draws a frame of `ui` on a canvas: rectangles, then text. The demo has nothing else.
 import { NO_CLIP, QUAD, QUAD_CLIP_INDEX, STRIDE, CLIP } from './ui/abi.js'
 import { decodeHalf, readRuns } from './ui/render.js'
 
 const MONO = '"DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-const STYLES: Record<number, string> = { 16: '', 17: 'bold ', 18: 'italic ', 19: 'italic bold ' }
-const font = (face: number, size: number) => face >= 16 ? `${STYLES[face]}${size}px ${MONO}` : `${face === 1 ? 500 : 400} ${size}px system-ui, sans-serif`
+const PAGE = 'Verdana, "DejaVu Sans", system-ui, sans-serif'
+const STYLES = ['', 'bold ', 'italic ', 'italic bold ']
+/** The faces of `monacula.host` for code, those of `monacula.markdown` for a page, and the ones of `ui`. */
+const font = (face: number, size: number) => face >= 24 ? `${STYLES[face - 24] ?? ''}${size}px ${PAGE}` : face >= 16 ? `${STYLES[face - 16] ?? ''}${size}px ${MONO}` : `${face === 1 ? 500 : 400} ${size}px system-ui, sans-serif`
 
 export type Plane = { at: number, n: number }
 export type Planes = { quads: Plane, runs: Plane, clips: Plane, words: Plane }
 type Box = [number, number, number, number]
 
-export function cellOf(ink: CanvasRenderingContext2D, size: number): number {
-  ink.font = font(16, size)
-  return ink.measureText('M'.repeat(100)).width / 100
+/** Measures on a canvas of its own, so the one on screen keeps its font. */
+const ruler = document.createElement('canvas').getContext('2d')
+let ruled = ''
+const measure = (s: string, size: number, face: number) => {
+  const wanted = font(face, size)
+  if (wanted !== ruled) ruler!.font = ruled = wanted
+  return ruler!.measureText(s)
 }
+export const widthOf = (s: string, size: number, face: number) => measure(s, size, face).width
+export const ascentOf = (size: number, face: number) => measure('M', size, face).fontBoundingBoxAscent
+export const descentOf = (size: number, face: number) => measure('M', size, face).fontBoundingBoxDescent
+export const cellOf = (size: number) => widthOf('M'.repeat(100), size, 16) / 100
 
 const toByte = (c: number) => Math.round(255 * Math.min(1, c < 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055))
 
@@ -37,7 +47,8 @@ export function paint(ink: CanvasRenderingContext2D, memory: ArrayBuffer, p: Pla
   for (let i = 0; i < p.quads.n; i++) {
     const q = p.quads.at + i * STRIDE.quad
     const fill = colorAt(d, q + QUAD.fill)
-    if (!fill) continue
+    const line = decodeHalf(d.getUint16(q + QUAD.border, true)), lined = line > 0 ? colorAt(d, q + QUAD.secondInk) : ''
+    if (!fill && !lined) continue
     const flags = d.getUint32(q + QUAD.flags, true)
     const slot = flags & QUAD_CLIP_INDEX ? flags >>> 16 : NO_CLIP
     const whole = boxAt(d, q + QUAD.rect)
@@ -45,9 +56,10 @@ export function paint(ink: CanvasRenderingContext2D, memory: ArrayBuffer, p: Pla
     const [x, y, bw, bh] = clip[2] > 0 ? cut(whole, clip) : whole
     if (!(bw > 0 && bh > 0)) continue
     if (whole[2] === 2 && whole[3] > 4) caret = whole
-    ink.fillStyle = fill
     const radius = decodeHalf(d.getUint16(q + QUAD.radii, true))
-    if (radius > 0) { ink.beginPath(); ink.roundRect(x, y, bw, bh, radius); ink.fill() } else ink.fillRect(x, y, bw, bh)
+    if (fill) ink.fillStyle = fill
+    if (fill && radius > 0) { ink.beginPath(); ink.roundRect(x, y, bw, bh, radius); ink.fill() } else if (fill) ink.fillRect(x, y, bw, bh)
+    if (lined) { ink.strokeStyle = lined; ink.lineWidth = line; ink.beginPath(); ink.roundRect(x + line / 2, y + line / 2, bw - line, bh - line, Math.max(radius - line / 2, 0)); ink.stroke() }
   }
   const clips = new Uint8Array(memory, p.clips.at, p.clips.n * STRIDE.clip)
   let within = '', face = -1, size = 0, below = 0

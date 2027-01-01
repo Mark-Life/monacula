@@ -14,7 +14,7 @@ pub struct Reading {
     pub on_page: bool = true
     pub engine: monacula.languages.Engine
     pub theme: monacula.colors.Theme
-    priv chosen: u64 = 0
+    pub chosen: u64 = 0
     pub look: monacula.view.Look = monacula.view.Look { size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true }
     pub size: ui.Size = ui.Size { w: 980.0, h: 900.0 }
     /// Of the window, for the widths of letters.
@@ -114,7 +114,14 @@ priv fn Reading.settle(mut s: Reading, board: |Need| -> monacula.editor.Got) nee
     }
 }
 
-fn Reading.pasted(mut s: Reading, text: str) needs { monacula.markdown.Letters } {
+pub fn Reading.select(mut s: Reading, anchor: i32, caret: i32) -> bool needs { monacula.markdown.Letters } {
+    let look = s.look_now()
+    if !s.block.select(look, anchor, caret) { return false }
+    s.fill([])
+    true
+}
+
+pub fn Reading.pasted(mut s: Reading, text: str) needs { monacula.markdown.Letters } {
     let look = s.look_now()
     let r = if s.on_page { s.page.paste(mut s.block.editor, mut s.block.code, mut s.block.pane, look, text) } else { s.block.editor.paste(mut s.block.code, mut s.block.pane, look, text) }
     let _ = s.block.told(r)
@@ -133,7 +140,8 @@ pub fn Reading.work(mut s: Reading) -> bool needs { monacula.markdown.Letters } 
     true
 }
 
-fn on_page(mut s: Reading, move m: PageMsg, mut cmds: ui.Cmds<PageMsg>, board: |Need| -> monacula.editor.Got) needs { monacula.markdown.Letters } {
+/// `board` does the work with the clipboard.
+pub fn on_page(mut s: Reading, move m: PageMsg, mut cmds: ui.Cmds<PageMsg>, board: |Need| -> monacula.editor.Got) needs { monacula.markdown.Letters } {
     let sizing = m is .Window(_)
     match move m {
         .Window(w) => s.resize(ui.Size { w: w.w, h: w.h })
@@ -148,7 +156,7 @@ fn on_page(mut s: Reading, move m: PageMsg, mut cmds: ui.Cmds<PageMsg>, board: |
     if !done && !s.working { s.working = true; cmds.after(std.time.millis(if sizing { 50 } else { 8 }), .Tick) }
 }
 
-fn draw_page(s: Reading, mut v: ui.View<PageMsg>) {
+pub fn draw_page(s: Reading, mut v: ui.View<PageMsg>) {
     let lines = s.block.code.text().lines()
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         title_bar(mut v, s.theme, true, if s.block.search.open { s.block.found() } else if s.on_page && s.page.pointed() is .Some(address) { address } else { "${s.block.title} : ${if s.on_page { "page" } else { "source" }}, $lines lines" })
@@ -202,9 +210,14 @@ fn page_faces() -> Vec<(u8, str)> { let all = monacula.host.faces(); for f in mo
 
 /// The fonts of this window: all widths are measured again.
 fn Reading.meet(mut s: Reading, sh: ui.Window) needs { ui.WindowHost, monacula.markdown.Letters } {
+    s.wear(monacula.host.with_faces(s.look, sh), sh.host_handle())
+}
+
+/// Other fonts for code. All widths are measured again in the window `host`.
+pub fn Reading.wear(mut s: Reading, look: monacula.view.Look, host: u64) needs { monacula.markdown.Letters } {
     let was = s.look_now()
-    s.host = sh.host_handle()
-    s.look = monacula.host.with_faces(s.look, sh)
+    s.host = host
+    s.look = look
     s.page.set_type(monacula.markdown.Type { code: s.look, ..s.page.kind() }, s.host)
     let now = s.look_now()
     s.block.pane.restyle(s.block.code, was, now)

@@ -1,0 +1,47 @@
+/// The same four jobs that `engines.ts` gives the others. A build for the web exports them.
+namespace monacula.compare
+
+struct Side { engine: monacula.colors.Engine, lang: monacula.colors.Lang, out: Vec<monacula.colors.Token> = [], code: monacula.code.Code }
+
+fn Side.of(lang: str) -> Side {
+    let l = monacula.colors.Lang.named(lang) ?? monacula.colors.PLAIN
+    Side { engine: monacula.colors.Engine.new(), lang: l, code: monacula.code.Code.of(l, []) }
+}
+
+/// Every token of the text, in one go.
+fn Side.whole(mut s: Side, text: [u8]) -> u64 {
+    let states = monacula.colors.States.new()
+    s.engine.open(states, s.lang, monacula.colors.START, text.len)
+    s.engine.put(text)
+    s.out.clear()
+    while !s.engine.run(std.u64.MAX, mut s.out) {}
+    s.out.len()
+}
+
+priv fn Side.finish(mut s: Side) { while !s.code.work(mut s.engine, monacula.text.Range { from: 0, to: 60 }, 65_536) {} }
+
+/// A document to edit, with all its colors.
+fn Side.load(mut s: Side, text: [u8]) -> u64 { s.code = monacula.code.Code.of(s.lang, text.to_vec()); s.finish(); s.code.text().lines() }
+
+/// `new` in place of `drop` bytes, then the colors of all lines that change.
+fn Side.replace(mut s: Side, line: u64, column: u64, drop: u64, new: [u8]) -> u64 {
+    let from = s.code.text().line(line).from + column
+    let _ = s.code.edit(monacula.text.Range { from, to: from + drop }, new)
+    s.finish()
+    s.code.tokens(line).len
+}
+
+priv fn with(handle: u64, f: |mut Side| -> u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Side>(handle) else { return 0 }
+    defer { std.hot.box_put<Side>(handle, move s) }
+    f(mut s).to_u32()
+}
+
+@export("compare_open")
+pub fn compare_open(lang: [u8]) -> u64 { std.hot.box_new<Side>(Side.of(std.text.from_utf8_lossy(lang))) }
+@export("compare_whole")
+pub fn compare_whole(handle: u64, text: [u8]) -> u32 { with(handle) { mut s => s.whole(text) } }
+@export("compare_load")
+pub fn compare_load(handle: u64, text: [u8]) -> u32 { with(handle) { mut s => s.load(text) } }
+@export("compare_replace")
+pub fn compare_replace(handle: u64, line: u32, column: u32, drop: u32, new: [u8]) -> u32 { with(handle) { mut s => s.replace(line.to_u64(), column.to_u64(), drop.to_u64(), new) } }

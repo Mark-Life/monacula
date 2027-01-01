@@ -113,7 +113,20 @@ Blood needs Clang and the Windows SDK; from another system the program cannot be
 ```sh
 sh web/build.sh .deps/web    # needs wasm-ld and Bun
 bun web/serve.ts .deps/web
-bun web/check.ts .deps/web   # the check, in a Chrome without a window
+sh web/check/get.sh chromium          # Playwright and its browser into .deps; also: firefox, webkit
+bun web/check.ts .deps/web chromium   # the check, in that browser without a window
 ```
+
+`index.html` says what there is, `demo.html` shows one part: `#code`, `#changes`, `#chat` or `#page`. Each part is a program of its own, and the page loads only the one it shows. The folder works under any address, also in a frame. In the bar you choose a theme and a style for Blood.
+
+![The four parts in Chromium](web.png)
+
+It draws on a 2D canvas, so it needs neither WebGPU nor WebGL. Without a canvas or WebAssembly, or when a file is missing, it says so.
+
+A finger scrolls, and a tap places the caret or presses a button. To select with a finger is not there. On a narrow screen the three panes of `#code` lie below each other; in `#changes` the buttons still cover the end of the first line of a change.
+
+Without a mouse: Tab writes in the editor. Escape, then Tab, leaves it, with Shift to the bar above. Where nothing can be written, Tab leaves at once.
+
+For a screen reader the field with the focus holds the lines around the caret, and all other words on the screen lie beside the canvas as hidden elements, with buttons to press. Nobody has listened to it yet.
 
 The browser keeps Ctrl and T for itself, and Ctrl and F. In the page the keys of the demo take Alt, on a Mac Control.
