@@ -25,6 +25,11 @@ static void drop(const void *key, const void *display) {
         if ((key && all[i].key == key) || (display && all[i].display == display)) { memmove(&all[i], &all[i + 1], (size_t)(--count - i) * sizeof *all); }
 }
 
+static Window *at(uint64_t host) {
+    for (int i = 0; i < count; i++) if (host && all[i].host == host) return &all[i];
+    return NULL;
+}
+
 // In each turn, with the windows in the order in which they were opened: a new one belongs to the oldest connection without a window.
 void linux_window(uint64_t host) {
     Window *free = NULL;
@@ -38,7 +43,12 @@ void linux_window(uint64_t host) {
 static void sideways(const Window *w, int64_t by, uint64_t how) { if (w && w->host) blood_ui_post_event(w->host, EV_SCROLL, how, by, 0); }
 
 #if __has_include(<xcb/xcb.h>)
+#include <stdlib.h>
 #include <xcb/xcb.h>
+
+int letters_key(xcb_connection_t *, const xcb_generic_event_t *);
+void linux_caret(uint64_t host, float x, float y, float w, float h, float wide);
+void idle_wake(void);
 
 void xcb_disconnect(xcb_connection_t *c) {
     static void (*real)(xcb_connection_t *);
@@ -52,12 +62,48 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     if (!real && !(real = linux_real("xcb_poll_for_event"))) return NULL;
     if (!of(c)) add(c, NULL);
     xcb_generic_event_t *e = real(c);
-    if (e && (e->response_type & 0x7f) == XCB_BUTTON_PRESS) {
-        int button = ((xcb_button_press_event_t *)e)->detail;
-        if (button == 6 || button == 7) sideways(of(c), button == 6 ? NOTCH : -NOTCH, WHEEL_NOTCH);
+    if (!e) return e;
+    int kind = e->response_type & 0x7f, button = ((xcb_button_press_event_t *)e)->detail;
+    const xcb_focus_in_event_t *f = (const void *)e;
+    if (kind == XCB_BUTTON_PRESS && (button == 6 || button == 7)) sideways(of(c), button == 6 ? NOTCH : -NOTCH, WHEEL_NOTCH);
+    if ((kind == XCB_FOCUS_IN || kind == XCB_FOCUS_OUT) && f->mode != XCB_NOTIFY_MODE_GRAB && f->mode != XCB_NOTIFY_MODE_UNGRAB && f->detail != XCB_NOTIFY_DETAIL_POINTER) {
+        Window *w = of(c);
+        if (w) w->xwin = kind == XCB_FOCUS_IN ? f->event : 0;
+        if (w && !w->xwin) linux_caret(w->host, 0, 0, 0, 0, 0);
     }
+    if (letters_key(c, e)) { free(e); return xcb_poll_for_event(c); }
     return e;
 }
+
+// The caret of a field of `ui` in points, and how wide the window is. A height of 0: no such field, but then maybe an editor.
+void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) {
+    static uint64_t active;
+    static float old[5];
+    const Window *me = at(host);
+    float told[4];
+    if (letters_caret_of(host, told) && h <= 0) x = told[0], y = told[1], w = told[2], h = told[3];
+    if (!me || me->display || !letters_keys_wanted()) return;
+    if (!me->xwin || h <= 0) { if (active == host) letters_keys_to(active = 0, 0, 0, 0, 0, idle_wake); return; }
+    float now[5] = { x, y, w, h, wide };
+    if (active == host && !memcmp(now, old, sizeof now)) return;
+    memcpy(old, now, sizeof now);
+    active = host;
+    xcb_connection_t *c = (xcb_connection_t *)me->key;
+    xcb_get_geometry_cookie_t (*ask_size)(xcb_connection_t *, xcb_drawable_t) = linux_real("xcb_get_geometry");
+    xcb_get_geometry_reply_t *(*size)(xcb_connection_t *, xcb_get_geometry_cookie_t, xcb_generic_error_t **) = linux_real("xcb_get_geometry_reply");
+    xcb_translate_coordinates_cookie_t (*ask_place)(xcb_connection_t *, xcb_window_t, xcb_window_t, int16_t, int16_t) = linux_real("xcb_translate_coordinates");
+    xcb_translate_coordinates_reply_t *(*place)(xcb_connection_t *, xcb_translate_coordinates_cookie_t, xcb_generic_error_t **) = linux_real("xcb_translate_coordinates_reply");
+    xcb_get_geometry_reply_t *g = size(c, ask_size(c, me->xwin), NULL);
+    xcb_translate_coordinates_reply_t *t = g ? place(c, ask_place(c, me->xwin, g->root, 0, 0), NULL) : NULL;
+    if (t && wide > 0) {
+        float scale = g->width / wide;
+        letters_keys_to(host, t->dst_x + (int)(x * scale), t->dst_y + (int)(y * scale), (int)(w * scale + 1), (int)(h * scale), idle_wake);
+    }
+    free(g);
+    free(t);
+}
+#else
+void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) { (void)host; (void)x; (void)y; (void)w; (void)h; (void)wide; }
 #endif
 
 #if __has_include(<wayland-client.h>)

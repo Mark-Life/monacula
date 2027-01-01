@@ -8,7 +8,7 @@ typedef struct {
     const void *key;  // X11: the connection. Wayland: what `ui` gives to its listeners.
     void *display;    // Wayland only
     uint64_t host;    // the number that `ui` has for it, 0 while not known
-    uint32_t xwin;    // X11 only
+    uint32_t xwin;    // X11 only, 0 without the focus
 } Window;
 
 // From ui_host_abi.h of `ui`.
@@ -17,3 +17,8 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 
 // The function of that name in the libraries. Null without the library.
 void *linux_real(const char *name);
+
+// letters/native/keys.c
+int letters_caret_of(uint64_t host, float into[4]);
+int letters_keys_wanted(void);
+void letters_keys_to(uint64_t host, int x, int y, int w, int h, void (*ring)(void));

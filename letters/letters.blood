@@ -8,7 +8,13 @@ pub shareable extern service Fonts {
     fn picture(window: u64, text: [u8], pixels: u64) -> u64 = "letters_picture";
     fn known(face: u64, name: [u8], weight: u64, mut into: [u8]) -> u64 = "letters_known";
     fn frame(window: u64) = "letters_frame";
+    fn kept(window: u64, text: [u8], form: u64, size_pt: f32, w: f32, mut into: [f32]) -> u64 = "letters_kept";
+    fn keep(form: u64, size_pt: f32, y: f32) = "letters_keep";
+    fn caret(window: u64, x: f32, y: f32, w: f32, h: f32) = "letters_caret";
 }
+
+/// Where the next letter goes in a window, told once a turn: an input method under X11 puts its box there. `monacula.view.Pane.tell_host` does it.
+pub fn caret_at(window: u64, at: ui.Rect) needs { Fonts } { Fonts.caret(window, at.x, at.y, at.w, at.h) }
 
 pub const LINUX: bool = std.os.target_os() == 0
 
@@ -36,7 +42,7 @@ pub fn known(all: Vec<ui.app.FontSpec>) -> Vec<ui.app.FontSpec> needs { Fonts } 
 }
 
 /// Is this one emoji, which has a picture on Linux?
-pub fn is_picture(s: [u8]) -> bool { LINUX && s.len >= 3 && s.len <= 64 && has_picture(s) && std.text.next_grapheme_bytes(s, 0) == s.len }
+pub fn is_picture(s: [u8]) -> bool { LINUX && s.len >= 3 && s.len <= 64 && (s[0] >= 0xC2u8 || s[1] == 0xEFu8) && has_picture(s) && std.text.next_grapheme_bytes(s, 0) == s.len }
 
 priv fn has_picture(b: [u8]) -> bool {
     if b.len >= 5 && std.bytes.find(b, 0, b.len, b"\xEF\xB8\x8F") < b.len { return true }
@@ -49,7 +55,7 @@ priv fn has_picture(b: [u8]) -> bool {
 
 /// Can there be one in this text? Quick, and right when it says no.
 @inline
-pub fn has_pictures(s: [u8]) -> bool { LINUX && std.slice.any(s) { c => c == 0xE2u8 || c >= 0xEFu8 } }
+pub fn has_pictures(s: [u8]) -> bool { LINUX && !std.bytes.is_ascii(s) && std.slice.any(s) { c => c == 0xE2u8 || c >= 0xEFu8 } }
 
 /// The width of a word. Call it instead of `measure_text`, which does not know the letters of other fonts.
 pub fn width(window: u64, s: [u8], size_pt: f32, face: u8) -> f32 needs { Fonts, ui.WindowHost } {
@@ -147,16 +153,21 @@ pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost
     for i in 0..v.decl.paint_texts.len() {
         let t = v.decl.paint_texts[i]
         let s = v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]
-        let face = face_of(window, s, t.face)
-        // A word of India is made to fit its cells also when no font has it.
-        if face == t.face && (s.len == 0 || s[0] != 0xE0u8) { continue }
-        v.decl.paint_texts[i].face = face
-        let (room, wide) = (if t.align == END { t.w } else { room_of(s, t.w) }, ui.WindowHost.measure_text(window, s, t.size_pt, face.to_u64(), none))
-        let part: f32 = if wide > room { room / wide } else { 1.0 }
-        // A box much higher than its letters would be one of many lines.
-        v.decl.paint_texts[i].size_pt = t.size_pt * part
-        v.decl.paint_texts[i].h = t.h * part
-        v.decl.paint_texts[i].y = t.y + t.h * (1.0 - part) / 2.0 + middle(window, t.size_pt, t.face) - middle(window, t.size_pt * part, face)
+        if std.bytes.is_ascii(s) { continue }
+        // What fits was found out in an earlier frame, or now.
+        let fit: [f32; 2] = [0.0; 2]
+        let form = t.face.to_u64() | t.align.to_u64() << 8
+        let known = Fonts.kept(window, s, form, t.size_pt, t.w, mut fit)
+        v.decl.paint_texts[i].face = if known > 0 { (known - 1).to_u8() } else {
+            let (face, size, y) = fitted(window, s, t)
+            Fonts.keep(face.to_u64(), size, y)
+            fit = [size, y]
+            face
+        }
+        v.decl.paint_texts[i].h = t.h * fit[0] / t.size_pt
+        v.decl.paint_texts[i].size_pt = fit[0]
+        // The middle of the box: `ui` puts the middle of a font there.
+        v.decl.paint_texts[i].y = t.y + (t.h - v.decl.paint_texts[i].h) / 2.0 + fit[1]
     }
     for i in 0..v.decl.font.len() {
         if v.decl.text_len[i] == 0 { continue }
@@ -165,6 +176,17 @@ pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost
         let face = face_of(window, v.decl.bytes.view_of()[at..at + v.decl.text_len[i].to_u64()], was)
         if face != was { v.decl.font[i].face = face }
     }
+}
+
+/// The face that has the letters of a painted text, its size in the same cells, and how far it goes down to stand on the same line.
+priv fn fitted(window: u64, s: [u8], t: ui.engine.PaintTextAt) -> (u8, f32, f32) needs { Fonts, ui.WindowHost } {
+    let face = face_of(window, s, t.face)
+    // A word of India is made to fit its cells also when no font has it.
+    if face == t.face && s[0] != 0xE0u8 { return (face, t.size_pt, 0.0) }
+    let none: [u8] = []
+    let (room, wide) = (if t.align == END { t.w } else { room_of(s, t.w) }, ui.WindowHost.measure_text(window, s, t.size_pt, face.to_u64(), none))
+    let size = t.size_pt * (if wide > room { room / wide } else { 1.0 })
+    (face, size, middle(window, t.size_pt, t.face) - middle(window, size, face))
 }
 
 /// The room of letters in cells. A box of code is two cells wider than they are.

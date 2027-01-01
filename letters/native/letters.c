@@ -26,6 +26,9 @@ typedef struct { uint64_t host, used; bool told[SLOTS]; Picture pictures[PICTURE
 static Font fonts[SLOTS];
 static uint32_t own = OWN;
 static Answer answers[ANSWERS];
+// What fitted a painted text: most of them are there in the next frame again. `form` is its face, and how it stands in its box.
+typedef struct { uint64_t key; float size, y; uint64_t face; } Fit;
+static Fit fits[4096], *asked;
 static Window *windows[WINDOWS];
 static uint64_t turn;
 
@@ -154,6 +157,7 @@ uint64_t letters_known(uint64_t face, const uint8_t *name, size_t n, uint64_t we
     memcpy(f->spec, name, n);
     f->weight = face & 1 || weight > 3 ? 3 : (uint32_t)weight;
     memset(answers, 0, sizeof answers);
+    memset(fits, 0, sizeof fits);
     if (is_there(f->spec)) return 0;
     FcPattern *ask = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, is_mono((uint32_t)face) ? "monospace" : "sans-serif", FC_WEIGHT, FcTypeInteger, WEIGHTS[f->weight], FC_SLANT, FcTypeInteger, face & 2 ? FC_SLANT_ITALIC : FC_SLANT_ROMAN, (char *)NULL);
     FcConfigSubstitute(NULL, ask, FcMatchPattern);
@@ -306,6 +310,20 @@ uint64_t letters_face(uint64_t host, uint64_t face, const uint8_t *text, size_t 
     }
     return a->face;
 }
+
+
+// One more than the face, and size and place in `into`. 0: not known yet, `letters_keep` has to follow.
+uint64_t letters_kept(uint64_t host, const uint8_t *text, size_t n, uint64_t form, float size, float w, float *into, size_t room) {
+    (void)room;
+    struct { uint64_t host, form; float size, w; } all = { host, form, size, w };
+    uint64_t key = hash(hash(0xCBF29CE484222325ull, text, n), &all, sizeof all);
+    asked = &fits[key % 4096];
+    if (asked->key != key) { *asked = (Fit){ .key = key }; return 0; }
+    into[0] = asked->size, into[1] = asked->y;
+    return asked->face;
+}
+
+void letters_keep(uint64_t face, float size, float y) { asked->face = face + 1, asked->size = size, asked->y = y; }
 
 // Cairo knows all kinds of color fonts. Each desktop has it, and without it a picture is a gray letter.
 typedef struct { unsigned long index; double x, y; } Glyph;
