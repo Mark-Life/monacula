@@ -30,7 +30,7 @@ pub fn Pane.apply(mut p: Pane, c: monacula.code.Code, look: Look, e: Event) {
             let aim = std.mem.take(mut p.aim)
             if aim is .None { if p.sign_under(c, look, x, y) is .Some(line) { p.toggle_fold(c, look, line); return } }
             let r = match aim { .Some(at) => monacula.text.Range { from: at, to: at }, .None => p.pressed(c, look, x, y, clicks) }
-            p.goal = std.u64.MAX
+            p.goal = NO_GOAL
             let from = if extend && clicks <= 1u32 { p.anchor() } else { r.from }
             p.drag = Drag.of(clicks, if from == r.from { r } else { monacula.text.Range { from, to: from } }, x, y)
             p.held = []
@@ -64,7 +64,8 @@ priv fn Pane.press_add(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y
 priv fn Pane.press_column(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32) {
     p.aim = .None
     p.drag = Drag.of(1u32, monacula.text.Range {}, x, y)
-    p.corner = .Some(Corner { at: p.at(c, look, x, y), column: whole(p.row_under(c, look, x, y).1 + 0.5) })
+    let (row, left) = p.row_under(c, look, x, y)
+    p.corner = .Some(Corner { at: p.at(c, look, x, y), goal: At { row, x: left }.goal(look) })
     p.select_columns(c, look, x, y)
 }
 
@@ -115,18 +116,18 @@ priv fn Pane.step(mut p: Pane, c: monacula.code.Code, look: Look, x: Caret, act:
         _ => {
             let up = act is .Up | .PageUp
             let page = if act is .Up | .Down { 1 } else { std.num.max(p.screen(look), 2 * look.high()) - look.high() }
-            let (to, goal) = p.shifted_row(c, look, at, x.goal, page, up) ?? (if up { 0 } else { t.len() }, if x.goal == std.u64.MAX { p.spot(c, look, at).column } else { x.goal })
+            let (to, goal) = p.shifted_row(c, look, at, x.goal, page, up) ?? (if up { 0 } else { t.len() }, if x.goal == NO_GOAL { p.spot(c, look, at).goal(look) } else { x.goal })
             return Caret { goal, ..Caret.of(if extend { x.anchor() } else { to }, to) }
         }
     }
     Caret.of(if extend { x.anchor() } else { to }, to)
 }
 
-/// The place `by` points up or down, but at least one row, in the column `goal`, or in its own, and that column. None past the first and the last row.
-fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, goal: u64, by: u64, up: bool) -> Option<(u64, u64)> {
+/// The place `by` points up or down, but at least one row, at `goal`, or below or above its own place, and that goal. None past the first and the last row.
+fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, was: f64, by: u64, up: bool) -> Option<(u64, f64)> {
     let t = c.text()
     let here = p.spot(c, look, at)
-    let column = if goal == std.u64.MAX { here.column } else { goal }
+    let goal = if was == NO_GOAL { here.goal(look) } else { was }
     let to = here.row
     loop {
         let row = here.row
@@ -139,9 +140,9 @@ fn Pane.shifted_row(mut p: Pane, c: monacula.code.Code, look: Look, at: u64, goa
     }
     loop {
         p.rule(t, to.line, look)
-        let place = p.in_row(c, look, to, column)
+        let place = p.cross(t, look, to, goal).0
         // Rows in a tab that is wider than they are have no character: the place in them is the start of the next row.
-        if !up || place < at || to.top == 0 { return .Some((place, column)) }
+        if !up || place < at || to.top == 0 { return .Some((place, goal)) }
         to = p.rows.at(t, look, to.top - 1)
     }
 }
