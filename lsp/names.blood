@@ -1,0 +1,148 @@
+/// What a server calls the names of a text, known as semantic tokens. They move with the edits until the server sends them again.
+namespace monacula.lsp
+
+/// What a name stands for. A server also tells of keywords, strings, comments and signs: those are left to the lexer.
+@derive(Copy, Eq, Show)
+pub enum Role { Namespace, Type, Constant, Parameter, Variable, Property, Function, Method, Attribute }
+
+priv const ROLES: [(Role, str); 9] = [(.Namespace, "namespace"), (.Type, "type"), (.Constant, "constant"), (.Parameter, "variable.parameter"), (.Variable, "variable"), (.Property, "property"), (.Function, "function"), (.Method, "function.method"), (.Attribute, "attribute")]
+
+/// How themes call it, for `monacula.colors.Kind.named`.
+pub fn Role.name(r: Role) -> str { for x in ROLES { if x.0 == r { return x.1.clone() } }; "" }
+
+/// The number of a role behind a word of the server, from 1 on. 0: not a name.
+fn role_of(word: str) -> u8 {
+    match word {
+        "namespace" | "module" => 1
+        "type" | "class" | "enum" | "interface" | "struct" | "typeParameter" | "typeAlias" | "union" | "concept" => 2
+        "enumMember" | "const" | "static" => 3
+        "parameter" | "constParameter" => 4
+        "variable" => 5
+        "property" | "event" => 6
+        "function" | "macro" => 7
+        "method" | "member" => 8
+        "decorator" | "attribute" | "derive" => 9
+        _ => 0
+    }
+}
+
+/// A name and where it stands now.
+@derive(Copy, Eq)
+pub struct Name { pub at: monacula.text.Range, pub role: Role }
+
+/// Names in the order of the text, none over another. Item: `a` is the gap from the start before, `b` is 1, `d` the length and the role.
+struct Names { tree: monacula.text.tree.Tree = monacula.text.tree.Tree.new() }
+
+fn role_at(tag: u64) -> Role { ROLES[std.num.clamp(tag % 16, 1, ROLES.len) - 1].0 }
+
+fn tag_of(len: u64, role: u8) -> u64 { len * 16 + role.to_u64() }
+
+/// How many start before `at`.
+fn Names.before(n: Names, at: u64) -> u64 {
+    if n.tree.sum.b == 0 { return 0 }
+    let h = n.tree.seek_end(.A, at)
+    if h.before.a + h.item.a < at { n.tree.sum.b } else { h.before.b }
+}
+
+/// Letters put in beside a name are not of it. A name of which a part is left stays.
+@overflow(wrap)
+fn Names.moved(mut n: Names, x: monacula.text.Change) {
+    let count = n.tree.sum.b
+    if count == 0 { return }
+    let i = n.before(x.from)
+    let j = if x.old_to > x.from { n.before(x.old_to) } else { i }
+    let by = x.new_to - x.old_to
+    let items: Vec<monacula.text.tree.Item> = []
+    let (first, last, was) = (i, j, 0u64)
+    if i > 0 {
+        let h = n.tree.seek(.B, i - 1)
+        was = h.before.a + h.item.a
+        let end = was + h.item.d / 16
+        if end > x.from {
+            first = i - 1
+            h.item.d = tag_of((if end >= x.old_to { end + by } else { x.from }) - was, (h.item.d & 15).to_u8())
+            items.push(h.item)
+        }
+    }
+    if j > i {
+        // Only the last one can reach out of the text that is gone.
+        let h = n.tree.seek(.B, j - 1)
+        let end = h.before.a + h.item.a + h.item.d / 16
+        if end > x.old_to { items.push(monacula.text.tree.Item { a: x.new_to - was, b: 1, d: tag_of(end - x.old_to, (h.item.d & 15).to_u8()) }); was = x.new_to }
+    }
+    if j < count {
+        let h = n.tree.seek(.B, j)
+        items.push(monacula.text.tree.Item { a: h.before.a + h.item.a + by - was, b: 1, d: h.item.d })
+        last = j + 1
+    }
+    if first < last || !items.is_empty() { n.tree.splice(.B, first, last, items) }
+}
+
+/// The names that start in `r`, until `f` gives false.
+fn Names.each(n: Names, r: monacula.text.Range, f: |u64, u64| -> bool) {
+    if n.tree.sum.b == 0 || r.from >= r.to { return }
+    let i = n.before(r.from)
+    if i == n.tree.sum.b { return }
+    n.tree.each(.B, i) { h => let at = h.before.a + h.item.a; at < r.to && f(at, h.item.d) }
+}
+
+/// Puts `list` in place of the names that start in `r`. Gives the places of those that had another role or are none any more, or None when all stays as it was.
+fn Names.put(mut n: Names, r: monacula.text.Range, list: [(u64, u64)]) -> Option<Vec<u64>> {
+    let gone: Vec<u64> = []
+    let (k, same) = (0u64, true)
+    n.each(r) { at, tag =>
+        while k < list.len && list[k].0 < at { same = false; k += 1 }
+        if k < list.len && list[k].0 == at { if list[k].1 % 16 != tag % 16 { gone.push(at) }; k += 1 } else { gone.push(at) }
+        true
+    }
+    let (i, j) = (n.before(r.from), n.before(r.to))
+    let was = if i > 0 { let h = n.tree.seek(.B, i - 1); h.before.a + h.item.a } else { 0 }
+    let items: Vec<monacula.text.tree.Item> = Vec.with_capacity(list.len + 1)
+    for x in list { items.push(monacula.text.tree.Item { a: x.0 - was, b: 1, d: x.1 }); was = x.0 }
+    let last = j
+    if j < n.tree.sum.b { let h = n.tree.seek(.B, j); items.push(monacula.text.tree.Item { a: h.before.a + h.item.a - was, b: 1, d: h.item.d }); last = j + 1 }
+    if i < last || !items.is_empty() { n.tree.splice(.B, i, last, items) }
+    if same && k == list.len && gone.is_empty() { .None } else { .Some(gone) }
+}
+
+/// The five numbers of each name, as the server sends them, on their way to places in the text.
+struct Placing { priv k: u64 = 0, priv line: u64 = 0, priv unit: u64 = 0, priv here: Option<(monacula.text.Line, bool)> = .None, list: Vec<(u64, u64)> = [] }
+
+/// Places so many more. True when that was the last one.
+fn Placing.step(mut p: Placing, data: [u32], roles: [u8], t: monacula.text.Text, u: Units, most: u64) -> bool {
+    let end = std.num.min(data.len / 5, p.k + most)
+    for k in p.k..end {
+        let x = data[k * 5..k * 5 + 5]
+        if x[0] > 0u32 { p.line += x[0].to_u64(); p.unit = 0; p.here = .None }
+        p.unit += x[1].to_u64()
+        let (len, role) = (x[2].to_u64(), if x[3].to_u64() < roles.len { roles[x[3].to_u64()] } else { 0u8 })
+        if role == 0u8 || p.line >= t.lines() { continue }
+        let (l, easy) = match p.here { .Some(h) => h, .None => { let l = t.line(p.line); (l, u == .Utf8 || t.units_before(l.to) - t.units_before(l.from) == l.to - l.from) } }
+        p.here = .Some((l, easy))
+        let (from, to) = if easy { (std.num.min(l.from + p.unit, l.to), std.num.min(l.from + p.unit + len, l.to)) } else { (u.byte(t, Place { line: p.line, unit: p.unit }), u.byte(t, Place { line: p.line, unit: p.unit + len })) }
+        let free = if p.list.is_empty() { 0 } else { let y = p.list[p.list.len() - 1]; y.0 + y.1 / 16 }
+        if from < to && from >= free { p.list.push((from, tag_of(to - from, role))) }
+    }
+    p.k = end
+    end == data.len / 5
+}
+
+/// A part of the numbers that the server replaces: `gone` of them from number `from` on.
+@derive(Eq)
+pub struct Patch { from: u64, gone: u64, data: Vec<u32> }
+
+/// None: the changes do not fit the numbers that we have.
+fn patched(was: [u32], all: Vec<Patch>) -> Option<Vec<u32>> {
+    let list = all.clone()
+    list.sort_by_key() { x => x.from }
+    let out: Vec<u32> = Vec.with_capacity(was.len)
+    let at: u64 = 0
+    for x in list {
+        if x.from < at || x.from > was.len || x.gone > was.len - x.from { return .None }
+        out.append_copy(was[at..x.from].to_vec())
+        out.append_copy(x.data)
+        at = x.from + x.gone
+    }
+    out.append_copy(was[at..was.len].to_vec())
+    .Some(out)
+}

@@ -1,0 +1,59 @@
+/// Colors of names from another source, laid over those of the lexer.
+namespace monacula.code.names_tests
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+fn kind(name: str) -> monacula.colors.Kind { monacula.colors.Kind.named(name) ?? monacula.colors.NONE }
+
+/// The kind of the word at byte `at` of the first line.
+fn kind_at(c: monacula.code.Code, at: u64) -> str { let p = c.token_at(0, at); c.tokens(0)[p.k].kind().name() }
+
+fn open(text: str) -> (monacula.code.Code, monacula.colors.Engine) {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("ts") ?? monacula.colors.PLAIN, std.bytes.of_str(text))
+    let e = monacula.colors.Engine.new()
+    c.color_all(mut e)
+    (move c, move e)
+}
+
+const ALL: monacula.text.Range = monacula.text.Range { from: 0, to: 1_000_000 }
+
+test "names take the color of the other source, all else keeps that of the lexer" {
+    let (c, e) = open("if (abc(\"abc\", 12, LIMIT, this.size)) // abc")
+    let was = c.tokens(0).to_vec()
+    let names: Vec<monacula.code.Named> = []
+    for at in [0u64, 4, 9, 15, 19, 26, 31, 41] { names.push(monacula.code.Named { at, kind: kind("variable") }) }
+    names[1].kind = kind("type")
+    names[6].kind = kind("function.method")
+    assert c.name(ALL, names) && !c.name(ALL, names)
+    assert kind_at(c, 0).starts_with("keyword") && kind_at(c, 5) == "type" && kind_at(c, 10) == "string" && kind_at(c, 15) == "number" && kind_at(c, 20) == "constant" && kind_at(c, 33) == "function.method" && kind_at(c, 42) == "comment"
+    // A letter typed behind a word has the color of the word.
+    let _ = c.edit(monacula.text.Range { from: 7, to: 7 }, std.bytes.of_str("d"))
+    c.color_all(mut e)
+    assert c.name(monacula.text.Range { from: 0, to: 1 }, names[1..2]) && kind_at(c, 7) == "type"
+    let _ = c.edit(monacula.text.Range { from: 7, to: 8 }, [])
+    c.unname(0)
+    c.color_all(mut e)
+    assert c.tokens(0) == was.view_of()
+}
+
+test "any names at any place keep the pages sound, and go without a trace" {
+    for first in 1..40u64 {
+        let seed = first
+        let text = ""
+        for _ in 0..300u64 { text.push(["let", " ", "\n", "foo", "(", "\"s\"", "// c\n", "\u{e9}t\u{e9}", ".", "1", "Foo", "`a$${", "\r\n"][next(mut seed, 13)]) }
+        let (c, e) = open(text)
+        let (plain, _) = open(text)
+        for _ in 0..6u64 {
+            let names: Vec<monacula.code.Named> = []
+            let at = next(mut seed, 20)
+            while at < text.len() { names.push(monacula.code.Named { at, kind: monacula.colors.Kind.at(next(mut seed, 78)) }); at += 1 + next(mut seed, 20) }
+            let from = next(mut seed, 100)
+            let _ = c.name(monacula.text.Range { from, to: from + next(mut seed, 100) }, names)
+            assert c.audit()
+        }
+        for line in 0..c.text().lines() { let n: u64 = 0; for t in c.tokens(line) { n += t.len() }; assert n == c.text().line(line).to - c.text().line(line).from }
+        for line in 0..c.text().lines() + 1 { c.unname(line) }
+        c.color_all(mut e)
+        for line in 0..c.text().lines() { assert c.tokens(line) == plain.tokens(line) }
+    }
+}

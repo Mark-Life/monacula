@@ -1,0 +1,148 @@
+/// Names against a slow simple model under random edits, and the talk with a server about them.
+namespace monacula.lsp.client_tests
+
+@derive(Copy, Eq)
+struct Slow { from: u64, to: u64, role: u64, gone: bool }
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+/// As `Names.moved` promises it, each name for itself.
+fn Slow.moved(mut s: Slow, x: monacula.text.Change) {
+    let by = x.new_to.wrapping_sub(x.old_to)
+    let from = if s.from >= x.old_to { s.from.wrapping_add(by) } else if s.from >= x.from { x.new_to } else { s.from }
+    if s.from >= x.from && s.to <= x.old_to && x.from < x.old_to { s.gone = true }
+    s.to = if s.to <= x.from { s.to } else if s.to >= x.old_to { s.to.wrapping_add(by) } else { x.from }
+    s.from = from
+}
+
+fn some(mut seed: u64, r: monacula.text.Range) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = r.from + next(mut seed, 9)
+    while at + 7 <= r.to { let len = 1 + next(mut seed, 7); out.push((at, monacula.lsp.tag_of(len, (1 + next(mut seed, 3)).to_u8()))); at += len + next(mut seed, 9) }
+    out
+}
+
+fn slow_of(list: [(u64, u64)]) -> Vec<Slow> { let out: Vec<Slow> = []; for x in list { out.push(Slow { from: x.0, to: x.0 + x.1 / 16, role: x.1 % 16, gone: false }) }; out }
+
+test "names move as each alone would, and a new list says where old ones are gone" {
+    for first in 1..60u64 {
+        let seed = first
+        let t = monacula.text.Text.of(Vec.filled(200 + first * 10, 'a'))
+        let n = monacula.lsp.Names {}
+        let slow: Vec<Slow> = []
+        for round in 0..60u64 {
+            if round % 9 == 0 {
+                let from = next(mut seed, t.len())
+                let r = if round % 2 == 0 { monacula.text.Range { from: 0, to: t.len() + 1 } } else { monacula.text.Range { from, to: std.num.min(from + 90, t.len()) } }
+                // Parts are whole lines, so they cut no name.
+                for s in slow { if s.from < r.from && s.to > r.from { r.from = s.to }; if s.from < r.to && s.to > r.to { r.to = s.to } }
+                let list = some(mut seed, r)
+                let want: Vec<u64> = []
+                for s in slow { if s.from >= r.from && s.from < r.to && !std.slice.any(list.view_of(), { x => x.0 == s.from && x.1 % 16 == s.role }) { want.push(s.from) } }
+                let gone = n.put(r, list)
+                slow.retain() { s => s.from < r.from || s.from >= r.to }
+                for s in slow_of(list) { slow.push(s) }
+                slow.sort_by_key() { s => s.from }
+                assert (gone ?? []) == want && n.put(r, list) is .None
+            }
+            let from = next(mut seed, t.len() + 1)
+            let to = std.num.min(from + (if next(mut seed, 3) == 0 { next(mut seed, 30) } else { next(mut seed, 2) }), t.len())
+            let x = t.edit(monacula.text.Range { from, to }, std.bytes.of_str("hello"[0..next(mut seed, 6)])).change
+            n.moved(x)
+            for s in mut slow { s.moved(x) }
+            slow.retain() { s => !s.gone }
+            let got: Vec<Slow> = []
+            n.each(monacula.text.Range { from: 0, to: std.u64.MAX }) { at, tag => got.push(Slow { from: at, to: at + tag / 16, role: tag % 16, gone: false }); true }
+            assert got == slow && n.tree.audit()
+        }
+    }
+}
+
+const NAMES: str = "{\"jsonrpc\":\"2.0\",\"id\":16,\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"semanticTokensProvider\":{\"range\":true,\"full\":{\"delta\":DELTA},\"legend\":{\"tokenTypes\":[\"keyword\",\"class\",\"parameter\"]}}}}}"
+
+fn named(text: str, delta: str) -> Fake {
+    let c = monacula.lsp.Client.new(monacula.lsp.Options { names: true }, 0)
+    assert c.sent()[0].contains("\"semanticTokens\":{\"requests\"") && c.sent().is_empty()
+    let doc = c.open("file:///a", "x")
+    c.show_names(doc, monacula.text.Range { from: 0, to: text.len() })
+    c.hears(NAMES.replace("DELTA", delta))
+    let f = Fake { c: move c, t: monacula.text.Text.of(std.bytes.of_str(text)), doc, now: 1_000_000_000 }
+    f.sync()
+    f
+}
+
+fn Fake.seen(f: Fake) -> str {
+    let out = ""
+    f.c.names(f.doc, monacula.text.Range { from: 0, to: f.t.len() }) { n => out.push("${n.at.from}-${n.at.to}${n.role.name()} "); true }
+    out
+}
+
+fn Fake.ticket(f: Fake, k: monacula.lsp.Kind) -> u64 { for a in f.c.asked { if monacula.lsp.Kind.of(a.id) == k { return a.id } }; 0 }
+
+test "the part on screen comes first, then all, and only what has changed when the server can tell it" {
+    for delta in ["true", "false"] {
+        let f = named("a \u{1f600}bc\ndef g\n", delta)
+        let sent = f.c.sent()
+        assert sent.len() == 4 && sent[2].contains("semanticTokens/range") && sent[3].contains("semanticTokens/full\"")
+        f.c.hears("{\"id\":${f.ticket(.Part)},\"result\":{\"data\":[0,0,1,1,0]}}")
+        f.sync()
+        assert f.seen() == "0-1type " && f.c.take_news() == [.Ready, .Names { doc: f.doc, gone: [] }]
+        // A sign of four bytes counts as two units. Names the client does not know are left out.
+        f.c.hears("{\"id\":${f.ticket(.Names)},\"result\":{\"resultId\":\"1\",\"data\":[0,0,1,1,0,0,4,2,2,0,1,0,3,0,0,0,4,1,1,0]}}")
+        f.sync()
+        assert f.seen() == "0-1type 6-8variable.parameter 13-14type " && !f.c.is_busy()
+        // Typed into a name: it grows, and the server is asked again after a rest.
+        f.type(7, "x")
+        f.sync()
+        assert f.seen() == "0-1type 6-9variable.parameter 14-15type " && f.c.sent().is_empty()
+        f.now += 100_000_000
+        f.sync()
+        let more = f.c.sent()
+        assert more[0].contains("didChange") && more[1].contains(if delta == "true" { "full/delta\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\"},\"previousResultId\":\"1\"" } else { "semanticTokens/range" })
+        let _ = f.c.take_news()
+        if delta == "true" {
+            f.c.hears("{\"id\":${f.ticket(.Names)},\"result\":{\"resultId\":\"2\",\"edits\":[{\"start\":18,\"deleteCount\":1,\"data\":[2]},{\"start\":5,\"deleteCount\":5,\"data\":[]}]}}")
+            f.sync()
+            assert f.seen() == "0-1type 14-15variable.parameter " && f.c.take_news() == [.Names { doc: f.doc, gone: [6, 14] }]
+        }
+    }
+}
+
+test "names wait for a text that stands still, and survive a server that fails" {
+    let f = named("abc def", "true")
+    let one = f.ticket(.Names)
+    f.type(0, "x")
+    // For the old text: kept, as the next changes build on it, but not shown.
+    f.c.hears("{\"id\":$one,\"result\":{\"resultId\":\"1\",\"data\":[0,0,3,1,0]}}")
+    f.now += 100_000_000
+    f.sync()
+    assert f.seen() == "" && f.ticket(.Names) != 0
+    // Changes that do not fit: then all is asked for.
+    let _ = f.c.sent()
+    f.c.hears("{\"id\":${f.ticket(.Names)},\"result\":{\"edits\":[{\"start\":99,\"deleteCount\":1}]}}")
+    f.sync()
+    assert f.c.sent()[0].contains("semanticTokens/full\"")
+    f.c.hears("{\"id\":${f.ticket(.Names)},\"result\":{\"resultId\":\"3\",\"data\":[0,1,3,1,0]}}")
+    f.sync()
+    assert f.seen() == "1-4type "
+    // The server ends and a new one comes: nothing flickers.
+    f.c.ended()
+    f.c.restart(f.now)
+    f.sync()
+    assert f.seen() == "1-4type "
+    f.c.drop_names()
+    assert f.seen() == ""
+    // One that refuses is asked three more times, one that says nothing not again.
+    let g = named("abc", "false")
+    for _ in 0..9u64 { let id = g.ticket(.Names); if id > 0 { g.c.hears("{\"id\":$id,\"error\":{\"code\":-32801,\"message\":\"no\"}}") }; g.sync() }
+    assert g.c.sent().filter() { s => s.contains("semanticTokens/full\"") }.len() == 4 && g.c.take_news() == [.Ready]
+    g.type(0, "y")
+    g.now += 100_000_000
+    g.sync()
+    g.now += 11_000_000_000
+    let _ = g.c.tick(g.now)
+    g.type(0, "y")
+    g.now += 100_000_000
+    g.sync()
+    assert g.ticket(.Names) == 0 && g.ticket(.Part) != 0
+}

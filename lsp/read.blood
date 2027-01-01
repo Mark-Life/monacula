@@ -98,6 +98,8 @@ priv fn rest(n: std.json.DocNode) -> str {
 priv fn question(method: str, p: Option<std.json.DocNode>) -> Question {
     if method == "workspace/configuration" { return .Settings(match p { .Some(x) => match x.get("items") { .Some(i) => i.len(), .None => 0 }, .None => 0 }) }
     if method == "workspace/applyEdit" { return .Apply(match p { .Some(x) => match x.get("edit") { .Some(e) => files(e), .None => [] }, .None => [] }) }
+    if method == "workspace/semanticTokens/refresh" { return .Names }
+    if method == "workspace/diagnostic/refresh" { return .Pull }
     if method is "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" { return .Nothing }
     .Unknown
 }
@@ -118,6 +120,8 @@ priv fn answer(k: Kind, r: std.json.DocNode) -> Answer {
         .Rename => .Edits(files(r))
         .Format => .Edits([FileEdit { uri: "", swaps: swaps(r) }])
         .Actions => .Actions(some(.Some(r), action))
+        .Names | .Part => if r.is_null() { .Done } else { names(r) }
+        .Pull => if r.get("items") is .Some(list) { .Problems(some(.Some(list), problem)) } else { .Done }
         _ => .Done
     }
 }
@@ -223,6 +227,23 @@ priv fn action(n: std.json.DocNode) -> Option<Action> {
     .Some(Action { title: move title, kind: text(n, "kind"), best: flag(n, "isPreferred"), edits: match n.get("edit") { .Some(e) => files(e), .None => [] }, command: move own, raw: raw(n) })
 }
 
+priv fn names(r: std.json.DocNode) -> Answer {
+    let id = text(r, "resultId")
+    if r.get("edits") is .Some(_) {
+        // All of them: without one the others are wrong.
+        let list: Vec<Patch> = []
+        each_in(r, "edits") { e => list.push(Patch { from: number(e, "start") ?? std.u64.MAX, gone: number(e, "deleteCount") ?? 0, data: numbers(e.get("data")) }) }
+        return .Patches { list: move list, id }
+    }
+    .Names { data: numbers(r.get("data")), id }
+}
+
+priv fn numbers(n: Option<std.json.DocNode>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if n is .Some(list) { each(list) { x => out.push(std.num.min(x.as_u64() ?? 0, 0xffff_ffff).to_u32()) } }
+    out
+}
+
 priv fn has(n: std.json.DocNode, key: str) -> bool { match n.get(key) { .Some(x) => x.as_bool() ?? x.is_object(), .None => false } }
 
 priv fn can(r: std.json.DocNode) -> Can {
@@ -239,6 +260,13 @@ priv fn can(r: std.json.DocNode) -> Can {
     c.rename = has(all, "renameProvider")
     c.format = has(all, "documentFormattingProvider")
     c.actions = has(all, "codeActionProvider")
+    c.pulls = has(all, "diagnosticProvider")
+    if all.get("semanticTokensProvider") is .Some(x) {
+        c.names = has(x, "full")
+        c.patches = match x.get("full") { .Some(f) => flag(f, "delta"), .None => false }
+        c.part = has(x, "range")
+        if x.get("legend") is .Some(l) { each_in(l, "tokenTypes") { w => c.roles.push(role_of(w.as_str() ?? "")) } }
+    }
     if all.get("completionProvider") is .Some(x) { c.complete = true; c.rest = flag(x, "resolveProvider"); c.complete_signs = signs(x) }
     if all.get("signatureHelpProvider") is .Some(x) { c.signature = true; c.signature_signs = signs(x) }
     c
