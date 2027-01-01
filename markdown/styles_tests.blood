@@ -60,9 +60,45 @@ test "Command and B, I: the word or the selection, on and off" {
         assert pressed("x `co|de` y", 'b') == "x **`co|de`** y"
         assert pressed("a |b [c| d](e)", 'b') == "a **|b [c| d](e)**"
         assert pressed("[a |b| c](d)", 'b') == "[a **|b|** c](d)"
+        assert pressed("- [| ] a| b", 'b') == "- [| ] **a|** b"
+        assert pressed("- [| ] a", 'b') == "- [| ] a" && pressed("- [ ]| a", 'i') == "- [ ]| a" && pressed("- [ ] | a", 'i') == "- [ ] *|* a"
         assert pressed("~~~\na |b|\n~~~", 'b') == "~~~\na |b|\n~~~"
         assert pressed("> a |b\n> c| d", 'b') == "> a **|b\n> c|** d"
         assert pressed("- |a\n- b|", 'b') == "- **|a**\n- **b|**"
+    }
+}
+
+/// The same key so many times.
+fn again(s: str, ch: u32, times: u64) -> str needs { Letters } { let d = marked(s); for _ in 0..times { d.press(ch) }; d.show() }
+
+test "the same key a second time takes away what it made" {
+    provide { Letters.Fake } {
+        for s in ["a | b", "|", "a wo|rd b", "a |b c| d", "|x\n\n- y|", "a |b [c| d](e)", "x(|a|)y", "a `b|` c", "|", "a\n|\nb"] {
+            for ch in [98u32, 105] { assert again(s, ch, 2) == s || s.contains("[") || s.contains("`"); assert again(s, ch, 3) == again(s, ch, 1) }
+        }
+        for s in ["a | b", "|"] { assert again(s, 'k', 2) == s }
+        // In a cell of a table, but not over two.
+        for (from, to, want) in [(2u64, 3u64, "| **a** | b |\n| - | - |"), (2, 7, "| a | b |\n| - | - |")] {
+            let d = desk("| a | b |\n| - | - |")
+            d.pane.go(from, to)
+            d.press('b')
+            assert d.text() == want
+            if to == 3 { d.press('b') }
+            assert d.text() == "| a | b |\n| - | - |"
+        }
+        for s in ["<div>\n|b|", "[a]: |b|"] { assert again(s, 'b', 1) == marked(s).show() }
+        // Both are on, and each goes by itself.
+        let d = marked("a | b")
+        for (ch, want) in [(98u32, "a **|** b"), (105, "a ***|*** b"), (98, "a *|* b"), (98, "a ***|*** b"), (105, "a **|** b"), (98, "a | b")] { d.press(ch); assert d.show() == want }
+    }
+}
+
+test "what Markdown could not read as a style is not made" {
+    provide { Letters.Fake } {
+        for s in ["x|(a)|y", "don|'|t", "a\\|word| b", "|end /*|"] { for ch in [98u32, 105] { assert pressed(s, ch) == s } }
+        // The other places get it, and the key takes it from them again.
+        assert pressed("x|(a)|y b¦c", 'b') == "x|(a)|y **b|c**"
+        assert again("x|(a)|y b¦c", 'b', 2) == "x|(a)|y b|c"
     }
 }
 
@@ -79,6 +115,8 @@ test "Command and K: a link, its address, and off again" {
 test "many carets get a style in one step" {
     provide { Letters.Fake } {
         assert pressed("a|a b¦b cc", 'b') == "**a|a** **b|b** cc"
+        assert pressed("a|a  ¦  cc", 'b') == "**a|a**  **|**  cc"
+        assert pressed("**|** a¦a", 'b') == "**|** **a|a**"
         assert pressed("**a|a** b¦b cc", 'b') == "**a|a** **b|b** cc"
         assert pressed("**a|a** **b¦b** cc", 'b') == "a|a b|b cc"
     }

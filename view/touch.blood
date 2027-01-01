@@ -5,7 +5,7 @@ namespace monacula.view
 @derive(Copy, Eq)
 pub struct Edge { pub line: u64, pub at: u64 }
 
-/// All of them, by line.
+/// All of them, in order.
 pub fn Pane.edges(p: Pane, t: monacula.text.Text) -> Vec<Edge> {
     let out: Vec<Edge> = Vec.with_capacity(2 * p.count_carets() + 2)
     p.edge(t, p.chosen(t), mut out)
@@ -13,7 +13,7 @@ pub fn Pane.edges(p: Pane, t: monacula.text.Text) -> Vec<Edge> {
     if p.composed(t) is .Some(d) {
         for at in [d.from, d.caret, d.to] { out.push(Edge { line: d.line, at }) }
     }
-    out.sort_by_key() { x => x.line }
+    out.sort_by() { a, b => if a.line != b.line { a.line.cmp(b.line) } else { a.at.cmp(b.at) } }
     out
 }
 
@@ -42,9 +42,18 @@ pub fn Pane.letter_at(p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32
 /// Where the pointer is, as the last `Event.Hover` said.
 pub fn Pane.pointer(p: Pane) -> Option<(f32, f32)> { p.over }
 
+/// The letter under a click, and its point.
+@derive(Copy)
+struct Hit { byte: u64, x: f32, y: f32 }
+
+/// A second click is at most so many points away from the first.
+priv const NEAR: f32 = 8.0
+
+fn Hit.is_at(h: Hit, x: f32, y: f32) -> bool { std.num.max(h.x - x, x - h.x) <= NEAR && std.num.max(h.y - y, y - h.y) <= NEAR }
+
 /// Remembers the letter for the second click.
 fn Pane.touch(mut p: Pane, c: monacula.code.Code, look: Look, x: f32, y: f32, clicks: u32) {
     if !p.rows.page.on || clicks > 1u32 { return }
     let (at, left) = p.row_under(c, look, x, y)
-    p.hit = .Some(p.letter(c.text(), look, at, left).0)
+    p.hit = .Some(Hit { byte: p.letter(c.text(), look, at, left).0, x, y })
 }

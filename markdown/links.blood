@@ -174,6 +174,7 @@ priv fn toggle(mut e: monacula.editor.Editor, mut c: monacula.code.Code, mut pan
 }
 
 /// The ends of a selection that the mouse made stand beside hidden signs, where the eye sees one place: it takes the signs at both ends of a part, or none.
+/// Words that the mouse selects are never those with one sign, also if it is seen. With an end in the middle of a part there is no such choice: then its signs are seen.
 priv fn Page.even(p: Page, mut pane: monacula.view.Pane, t: monacula.text.Text) {
     let r = pane.select
     if !pane.is_dragged() || r.from >= r.to || pane.count_carets() > 1 { return }
@@ -181,11 +182,13 @@ priv fn Page.even(p: Page, mut pane: monacula.view.Pane, t: monacula.text.Text) 
     for end in [true, false] {
         let n = t.line_of(if end { to } else { from })
         let (.Some(s), l) = (p.sheet(n), t.line(n)) else { continue }
-        // From the inside out.
-        for i in 0..s.shape.pieces.len() {
-            let x = s.shape.pieces[if end { i } else { s.shape.pieces.len() - 1 - i }]
-            if x.style == 0 || !(std.slice.any(s.gaps.view_of()) { g => g.to == x.to }) { continue }
-            if end { if l.from + x.to == to && from > l.from + x.from { to = l.from + x.text_to } } else if l.from + x.text_from == from && to >= l.from + x.to { from = l.from + x.from }
+        let count = s.shape.pieces.len()
+        // First from the outside in, to leave signs out. Then from the inside out, to take them along.
+        for k in 0..2 * count {
+            let x = s.shape.pieces[if k < count { k } else { 2 * count - 1 - k }]
+            if x.style == 0 || !pane.drags_words() && !(std.slice.any(s.gaps.view_of()) { g => g.to == x.to }) { continue }
+            let (a, a_text, z_text, z) = (l.from + x.from, l.from + x.text_from, l.from + x.text_to, l.from + x.to)
+            if end { if k < count { if to == z && from > a { to = z_text } } else if to == z_text && from <= a { to = z } } else if from == a_text && to >= z { from = a }
         }
     }
     if from != r.from || to != r.to { if back { pane.go(to, from) } else { pane.go(from, to) } }

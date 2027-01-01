@@ -29,6 +29,8 @@ struct Page {
     hold: Option<Anchor> = .None
     /// The caret was on screen when `hold` came. While lines get their heights it can come and go.
     seen: bool = false
+    /// `hold` is the row of the caret, which so stays in view.
+    still: bool = false
     /// The caret has to be shown then. True: with a third of the screen above it.
     later: Option<bool> = .None
 }
@@ -56,7 +58,16 @@ fn Pane.pin(mut p: Pane, c: monacula.code.Code, look: Look) {
     p.keep(c, look, a)
 }
 
-fn Pane.keep(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) { p.rows.page.seen = p.sees_caret(c, look); p.rows.page.hold = .Some(a) }
+/// The row of the caret stays where it is on screen while lines get other rows, not the one at the top edge. At the start of the text there is nothing to scroll away.
+pub fn Pane.pin_caret(mut p: Pane, c: monacula.code.Code, look: Look) {
+    if !p.rows.page.on || p.rows.page.hold.is_some() || p.draft.is_some() || !p.sees_caret(c, look) { return }
+    let (t, at) = (c.text(), p.here(c.text()))
+    let row = p.spot(t, look, at).row
+    p.keep(c, look, Anchor { at, off: 0.0 - p.y_of(look, row), top: p.top })
+    p.rows.page.still = true
+}
+
+fn Pane.keep(mut p: Pane, c: monacula.code.Code, look: Look, a: Anchor) { p.rows.page.seen = p.sees_caret(c, look); p.rows.page.still = false; p.rows.page.hold = .Some(a) }
 
 priv fn Pane.sees_caret(p: Pane, c: monacula.code.Code, look: Look) -> bool {
     if p.rows.page.hold.is_some() { return p.rows.page.seen }
@@ -173,7 +184,7 @@ pub fn Pane.asks(mut p: Pane, c: monacula.code.Code, look: Look) -> Vec<Ask> {
             let k: u64 = 0
             p.rows.page.lines.retain() { x => while k < near.len() && near[k] < x.line { k += 1 }; k < near.len() && near[k] == x.line }
         }
-        if std.mem.take(mut p.rows.page.hold) is .Some(_) { continue }
+        if std.mem.take(mut p.rows.page.hold) is .Some(_) { p.rows.page.still = false; continue }
         let .Some(third) = std.mem.take(mut p.rows.page.later) else { return [] }
         if third { let r = p.select; p.show_range(c, look, r) } else { p.reveal(c, look) }
     }
@@ -182,7 +193,7 @@ pub fn Pane.asks(mut p: Pane, c: monacula.code.Code, look: Look) -> Vec<Ask> {
 /// Forgets how lines are laid out, where a change of others has changed them: as all lines below the start of a block of code.
 /// A caret on screen stays there.
 pub fn Pane.lay_again(mut p: Pane, c: monacula.code.Code, look: Look, lines: monacula.text.Range) {
-    if p.sees_caret(c, look) { p.rows.page.later = .Some(p.rows.page.later ?? false) }
+    if !(p.rows.page.still && p.rows.page.hold.is_some()) && p.sees_caret(c, look) { p.rows.page.later = .Some(p.rows.page.later ?? false) }
     p.rows.page.lines.retain() { x => x.line < lines.from || x.line >= lines.to }
 }
 
@@ -191,6 +202,9 @@ pub fn Pane.area(p: Pane) -> ui.Size { p.size }
 
 /// The mouse is held that went down in the pane.
 pub fn Pane.is_dragged(p: Pane) -> bool { p.drag.on }
+
+/// It selects by words or lines, after more than one click.
+pub fn Pane.drags_words(p: Pane) -> bool { p.drag.clicks > 1u32 }
 
 /// The width for the rows of a page. As much is free right of them as left, so a wide window can have a narrow page: `Look.pad_x`.
 pub fn Pane.room(p: Pane, c: monacula.code.Code, look: Look) -> f32 { p.size.w - 2.0 * p.gutter(c, look) }

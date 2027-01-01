@@ -132,20 +132,100 @@ fn Leaf.tab(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown
 
 priv fn Leaf.near(s: Leaf, n: u64, i: u64) -> str { let out = ""; for k in n.saturating_sub(3)..i + 1 { let x = s.line_text(k); out.push("\n$k: ${x[0..std.text.floor_char_boundary(x, std.num.min(x.len(), 40))]}") }; out }
 
-/// Command and B or I: then the letters have the style, and once more, then they have not. The words are the same all the time.
+/// Have all letters between two places of a line the style, by a reader for the whole text? None: there is no letter.
+priv fn Leaf.worn(s: Leaf, r: monacula.text.Range, style: u8) -> Option<bool> needs { monacula.markdown.Letters } {
+    let (t, x, m) = (s.c.text(), monacula.markdown.Shape {}, Model.of(s))
+    let n = t.line_of(r.from)
+    let (b, l) = (std.bytes.of_str(s.line_text(n)), t.line(n))
+    m.book.shape(t, n, b, false, mut x)
+    if x.line.kind.in_cells() { return .None }
+    let (at, some) = (0u64, false)
+    for z in x.spans {
+        for i in std.num.max(at, r.from - l.from)..std.num.min(z.to, r.to - l.from) { if !(b[i] is ' ' | '\t') && z.style & monacula.markdown.MARK == 0 { some = true; if z.style & style == 0 { return .Some(false) } } }
+        at = z.to
+    }
+    if some { .Some(true) } else { .None }
+}
+
+/// The line of the selection, with a `|` at both ends of that.
+fn Leaf.chosen_line(s: Leaf) -> str {
+    let (t, r) = (s.c.text(), s.pane.select)
+    let l = t.line(t.line_of(r.from))
+    let (text, out) = (std.bytes.of_str(s.line_text(t.line_of(r.from))), Vec.new<u8>())
+    for i in 0..text.len() + 1 { if l.from + i == r.from { out.push('|') }; if l.from + i == r.to { out.push('|') }; if i < text.len() { out.push(text[i]) } }
+    std.text.from_utf8_lossy(out)
+}
+
+/// All bytes but those signs: a character can be broken.
+priv fn Leaf.but_signs(s: Leaf) -> Vec<u8> {
+    let b: Vec<u8> = []
+    s.c.text().read(monacula.text.Range { from: 0, to: s.c.text().len() }, mut b)
+    b.filter { x => x != '*' && x != '_' }
+}
+
+/// Command and B or I: then the letters have the style, and once more, then they have not. But for `*` and `_` the text is the same all the time. K makes a link, or takes it away.
 fn Leaf.style(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
     s.pane.drop_draft(s.c, s.look)
     let (ch, text) = ([98u32, 105, 107][next(mut seed, 3)], monacula.view.whole_text(s.c))
     if one_in(mut seed, 2) { let at = next(mut seed, text.len() + 1); s.pane.go(at, std.num.min(at + next(mut seed, 30), text.len())); if s.fill() is .Some(w) { return .Some(w) } }
     let was = s.pane.carets()
-    s.does(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+    let (one, style) = (was.list.len() == 1 && ch != 107, if ch == 98 { monacula.markdown.BOLD } else { monacula.markdown.ITALIC })
+    let (len, steps, on) = (text.len(), 0u64, false)
+    for _ in 0..3u64 {
+        let (r, t) = (s.pane.select, s.c.text())
+        let plain = one && r.from < r.to && t.line_of(r.from) == t.line_of(r.to) && r.to <= t.line(t.line_of(r.to)).to
+        let (before, words, face) = (monacula.view.whole_text(s.c), s.but_signs(), s.chosen_line())
+        let had: Option<bool> = if plain { s.worn(r, style) } else { .None }
+        s.does(.Key { key: .Char { ch }, mods: ui.Mods { cmd: true } })
+        if s.fill() is .Some(w) { return .Some(w) }
+        if s.signs_are_wrong() is .Some(w) { return .Some(w) }
+        let now = monacula.view.whole_text(s.c)
+        if now == before { if on { return .Some("the key that made a style does nothing the second time: $face") }; break }
+        steps += 1
+        if ch != 107 && s.but_signs() != words { return .Some("a style changed more than stars: $face") }
+        on = false
+        if had is .Some(x) { let y = s.worn(s.pane.select, style); on = y == .Some(true); if y is .Some(y) && x == y { return .Some("style $style of ${r.from} to ${r.to} was $x and is $y: $face\n${s.chosen_line()}") } }
+        if ch == 107 { break }
+    }
+    if steps == 0 { return .None }
+    for _ in 0..steps { s.does(.Do { act: .Undo, extend: false }) }
     if s.fill() is .Some(w) { return .Some(w) }
-    if s.signs_are_wrong() is .Some(w) { return .Some(w) }
-    if s.c.text().len() == text.len() { return .None }
-    s.does(.Do { act: .Undo, extend: false })
-    if s.fill() is .Some(w) { return .Some(w) }
-    if monacula.view.whole_text(s.c) != text { return .Some("Undo after a style gives another text") }
+    if monacula.view.whole_text(s.c) != text { return .Some("Undo after a style gives another text, ${s.c.text().len()} bytes, not $len") }
     let now = s.pane.carets()
     if now.list.len() != was.list.len() || now.list[0].at != was.list[0].at { return .Some("Undo after a style gives other carets") }
     .None
+}
+
+/// A key that deletes a word or to the end of a line: of each part whose signs are hidden it takes both or none.
+fn Leaf.rubs(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown.Letters } {
+    if !s.pane.rows.folds.is_empty() || s.page.kind().signs { return .None }
+    s.pane.drop_draft(s.c, s.look)
+    let at = next(mut seed, s.c.text().len() + 1)
+    s.pane.go(at, at)
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (t, text, act) = (s.c.text(), monacula.view.whole_text(s.c), [monacula.view.Act.DeleteWordLeft, .DeleteWordRight, .DeleteToLineStart, .DeleteToLineEnd, .Kill][next(mut seed, 5)])
+    let (l, n, face) = (t.line(t.line_of(at)), t.line_of(at), s.chosen_line())
+    let parts: Vec<monacula.markdown.Piece> = []
+    if s.page.sheet(n) is .Some(p) { for x in p.shape.pieces { if (std.slice.any(p.gaps.view_of()) { g => g.from == x.from || g.to == x.to }) { parts.push(x) } } }
+    // A step of undo of its own.
+    s.now += 2_000_000_000
+    s.does(.Do { act, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    let (gone, from) = (text.len() - s.c.text().len(), s.pane.caret())
+    if gone == 0 { return if at > l.from && at < l.to { .Some("$act at $at did nothing in line $n: $face") } else { .None } }
+    if s.c.text().len() == 0 || s.c.text().line_of(from) != n || from + gone > l.to { s.does(.Do { act: .Undo, extend: false }); return s.fill() }
+    let to = from + gone
+    for x in parts {
+        let (a, z) = (ends_in(x, from - l.from, to - l.from), x.text_to < x.to)
+        if x.from < x.text_from && a.0 != a.1 || z && a.2 != a.3 || x.from < x.text_from && z && a.0 != a.2 { return .Some("$act at $at took one sign of ${x.from} to ${x.to} in line $n: $face") }
+    }
+    s.does(.Do { act: .Undo, extend: false })
+    if s.fill() is .Some(w) { return .Some(w) }
+    if monacula.view.whole_text(s.c) != text || s.pane.caret() != at { return .Some("Undo after $act at $at, now ${s.pane.caret()}, gives another text or caret: $face") }
+    .None
+}
+
+/// Which ends of the signs of a part are in these bytes: both of the first sign, both of the last one.
+priv fn ends_in(x: monacula.markdown.Piece, from: u64, to: u64) -> (bool, bool, bool, bool) {
+    (x.from >= from && x.from < to, x.text_from > from && x.text_from <= to, x.text_to >= from && x.text_to < to, x.to > from && x.to <= to)
 }

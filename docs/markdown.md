@@ -10,7 +10,7 @@
 
 | On the page | Keys |
 |---|---|
-| Headings in six sizes, bold, italic, struck out, code, links | Command and B, I: bold and italic, on and off, for the selection or the word |
+| Headings in six sizes, bold, italic, struck out, code, links | Command and B, I: bold and italic, on and off, for the selection or the word. Off is for the whole part: `**one two**` with the caret in `two` loses both stars |
 | Lists with dots and numbers, checkboxes to click | Command and K: makes a link, or takes it away. The caret waits where the address goes |
 | Quotes with a bar, rules | Command and Enter: opens the link at the caret, else checks the boxes of the lines with a caret |
 | Blocks of code with the colors of their language | Enter in a list: the next item, with its number or an empty checkbox. In an empty item: the list ends |
@@ -29,11 +29,12 @@ On Linux and Windows it is Ctrl in place of Command.
 | At a checkbox | `[ ]` in place of the box |
 | Elsewhere | None |
 
-- **The page stays calm.** A line with signs keeps its rows, as long as the words have room at the right. Else it wraps anew, and only what is below moves.
+- **The page stays calm.** A line with signs keeps its rows, as long as the words have room at the right. Else it wraps anew, as with a long address. The row of the caret stays where it is then, and the text around it moves. Only near the top of the text, where nothing is left to scroll away, the row you clicked can go up.
 - **While the mouse is held nothing changes.** The signs come when you let go.
 - **No hidden byte is ever skipped.** Signs come before the caret is beside them, so Left and Right go through each, and each step is seen.
-- **Delete takes the letter that you see,** as in the source. Hidden signs are never deleted one by one: once the caret is there, they are seen. Command and B takes both ends away.
-- **A selection by mouse** takes the signs at both ends of a part, or none. What you copy is the source.
+- **Delete takes the letter that you see,** as in the source: once the caret is beside a sign, the sign is seen. Command and B takes both ends away.
+- **Delete by word** (Option, or Ctrl on Linux and Windows) takes a word with its signs: `**so**`. Before a longer part, such as `**so it is**`, it stops, and the signs are seen. Deleting to the start or the end of a line stops there too, if it would take only one of the signs.
+- **A selection by mouse** from one side of a part to the other takes the signs at both ends, or none. One that ends in the middle of a part has one of them: you see it then. What you copy is the source.
 - **Find** shows the signs around what it found.
 - `Type { signs: true }` keeps all of them on the page, in a quiet ink.
 
@@ -107,6 +108,8 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 
 - Tables are not drawn yet, images neither: both are seen as they are written.
 - Styles in a table or in HTML keep their signs.
+- Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
+- Where Markdown cannot read a style, such as `(a)` in the middle of `x(a)y`, Command and B does nothing.
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
 - With a selection or many carets Enter and Tab do in a list what they do in code.

@@ -171,6 +171,9 @@ priv fn note(mut list: Vec<Option<u64>>, line: [u8], boxes: [Box]) {
 /// A line of the text as it will be: one of `lines`, which start with number `first`, or the old one.
 priv fn line_now(t: monacula.text.Text, lines: [Vec<u8>], first: u64, m: u64) -> Vec<u8> { if m >= first && m - first < lines.len { lines[m - first].clone() } else if m < t.lines() { bytes_of(t, m) } else { [] } }
 
+/// Is one of these quotes not open yet? Then the lists in it are others than those above.
+priv fn starts_quote(s: State, boxes: [Box]) -> bool { for k in 0..boxes.len { if boxes[k].quote && s.box(k) != QUOTE { return true } }; false }
+
 /// Counts on from line `from` to the end of the list. An item that had the next number has it again; others keep theirs. `lines`: what the lines from there on will be.
 priv fn Book.count_on(b: Book, t: monacula.text.Text, from: u64, move w: Walk, lines: [Vec<u8>], mut out: Change) {
     let (m, boxes, was): (u64, Vec<Box>, Vec<Box>) = (from, [], [])
@@ -183,7 +186,7 @@ priv fn Book.count_on(b: Book, t: monacula.text.Text, from: u64, move w: Walk, l
         if line.kind == .Blank && first_sign(was) == was.len() { if old != new { out.line(t.line(m).from, old, new) }; m += 1; continue }
         let (i, j) = (first_sign(was), first_sign(boxes))
         if !(std.slice.any(boxes.view_of()) { q => !q.quote }) { break }
-        let follows = i < was.len() && i < w.old.len() && number_of(old.view_of()[was[i].mark.from..was[i].mark.to]) is .Some(v) && w.old[i] is .Some(u) && v == u + 1
+        let follows = !starts_quote(b.state(m), was.view_of()[0..i]) && i < was.len() && i < w.old.len() && number_of(old.view_of()[was[i].mark.from..was[i].mark.to]) is .Some(v) && w.old[i] is .Some(u) && v == u + 1
         note(mut w.old, old, was)
         let least: i64 = 0
         if follows && j == boxes.len() && new == old {
@@ -276,7 +279,15 @@ priv fn shifted(line: Vec<u8>, boxes: [Box], first: u64, k: u64, was: u64, is: u
     let (all, at) = Cursor { at: from, col: columns_to(line, from) }.blanks(line)
     if all < was { return line.clone() }
     for _ in 0..if plain { is } else { all.saturating_sub(was) + is } { out.push(' ') }
-    out.push_bytes(line.view_of()[if plain { to } else { at }..line.len()])
+    let start = if plain { to } else { at }
+    let last = boxes[boxes.len - 1]
+    // A tab behind an inner sign would have another width now.
+    if is % 4 != was % 4 && boxes.len > k + 1 && last.mark.from < last.mark.to {
+        let (letter, col) = (Cursor { at: last.to, col: columns_to(line, last.to) }.blanks(line).1, columns_to(line, start))
+        for i in start..letter { let wide = if line[i] == '\t' { 4 - col % 4 } else { 1 }; if line[i] == '\t' { for _ in 0..wide { out.push(' ') } } else { out.push(line[i]) }; col += wide }
+        start = std.num.max(letter, start)
+    }
+    out.push_bytes(line.view_of()[start..line.len()])
     out
 }
 
