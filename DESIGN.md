@@ -1,6 +1,6 @@
 # Monacula: design
 
-One text tree, Pierre's lexers (most translated, 23 languages by hand) and a custom-drawn view.
+One text tree, Pierre's lexers (most translated, 35 languages by hand) and a custom-drawn view.
 The text is stored once. Whole, streamed and edited text get equal colors.
 How fast it is, and how that was measured: [docs/speed.md](docs/speed.md).
 
@@ -181,11 +181,15 @@ with add-on:  languages.Engine ───> lexers of the core ── not there �
 - A language that is not there is plain, also inside another: a Haskell fence in Markdown, for example. The text around it keeps its colors. `languages/contract_tests.blood` runs all languages through both engines.
 - An engine must stay with its texts. If you change from one to the other, open the texts anew.
 
-Generated lines: 33,387 in the core, 58,778 in the add-on. An app with both is twice as large and takes twice the work to build: [docs/speed.md](docs/speed.md#program-size).
+Astro has a lexer by hand in the core, as it is HTML with scripts. Its translated one, for a fence behind `>` and the tests, is in the add-on.
+
+Generated lines: 33,412 in the core, 58,919 in the add-on. An app with both is twice as large and takes twice the work to build: [docs/speed.md](docs/speed.md#program-size).
+
+**Translated lexers that a program does not hold.** `TWINS` in `core.ts` names 21 languages of the core whose lexer by hand does all the work. `Engine` leaves their translated lexers out. Two types still name them, so only programs with one of these hold them: the engine of the add-on, as some lexers there have code of the core inside, and `Translated`, the reference of the tests.
 
 ## Lexers written by hand
 
-JSON (with JSONC), JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, C, C++, Java, C#, YAML, SQL, HTML, Blood and the text of Markdown. `Hand.of` picks them; all other languages use the translated ones.
+JSON (with JSONC), JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, shell, CSS, SCSS, Less, Rust, Go, C, C++, Java, C#, YAML, SQL, HTML, Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML, Lua, Dockerfile, XML, patches, Blood and the text of Markdown. `Hand.of` picks them; all other languages use the translated ones.
 
 ```
 Engine ──> hand.blood ──> json.blood     JSON family
@@ -202,25 +206,33 @@ Engine ──> hand.blood ──> json.blood     JSON family
                     ├───> c.blood (also C++), java.blood, csharp.blood    with c_text: strings, comments, numbers
                     │                    and csharp_text: strings with code in them
                     ├───> yaml.blood, sql.blood
+                    ├───> kotlin.blood, swift.blood, ruby.blood, php.blood    each with its file of strings; heredoc: `<<A`
+                    ├───> toml.blood, lua.blood, docker.blood, xml.blood, diff.blood
                     ├───> html.blood     text, tags, attributes; `guest` lexes the scripts and styles
+                    │       ├ frame      what Vue, Svelte and Astro add: `{{ }}`, `{ }`, the front part of Astro
+                    │       └ php_page   PHP: a page of HTML with code in it
                     ├───> blood.blood    with blood_words: keyword or name; blood_text: strings
                     └───> markdown.blood with markdown_text: emphasis, code, links
 ```
 
-- They give the same tokens as the translated ones on every text tested. Blood is left out: see below.
+- They give the same tokens as the translated ones on every text tested. Blood is left out, see below, and one case of Ruby: fed line by line, Pierre forgets the word of `<<A` when a string that goes on in the next line opens behind it in the same line. Fed the whole text it does not, and neither do we. The checks ask Pierre for the whole text there.
 - **What differs** (the gain of each part was not measured alone): 16-byte scans for names, blanks, strings and comments; one hash for all words; tokens go straight to `out`, with no record list between; a state has 16 bytes and its open brackets, 60 or more inside a template, markup or a list of parameters. The translated ones have 312 bytes or more; they are saved without their zeros (`image.blood`).
 - **State.** One image a line, as before. It starts with a number that no translated image can start with, and a translated image holds the number of its language. So an image of another lexer gives a fresh state, never a trap. Equal states stay equal: the new ones are never finer than the old ones, so an edit lexes no line more than before.
 - **HTML and CSS in a template** (`` html`...` ``, `` css`...` ``, Angular `template:`): the translated lexers run over that part of the same line. Such a part cannot pause.
 - **Scripts, styles and fences** are guests: `guest.blood`. A `<script>` or `<style>` in HTML, Vue or Svelte, and a fence in Markdown or MDX, is a text of its own for Pierre too: its state starts clean and is dropped at the end. So from the line after the opening one a lexer by hand takes the whole lines. The state of the host waits in the image beside that of the guest.
 - **HTML by hand hands over a body at once,** also in the line of its tag (`Engine.fill_body`), and a guest may stand in a guest: a script in HTML in a fence of Markdown. The guest runs up to the closing tag as if the line ended there. Sass and Stylus are guests too, with their translated lexers (`Hand.Foreign`). A body in the line of its tag is the start of a text: `#!` is a comment there, but not in the next line.
 - **Broken letters at the end of a guest.** A guest sees zeros behind its body, but Pierre's lexers read on into `</script>` when the last letter lacks bytes. So `leave` keeps as many bytes there as that letter needs (`cut_letter`).
-- **Not guests,** so lexed as before: in Vue and Svelte a body that starts in the line of its tag, a fence behind `>`, and scripts in other hosts (TSRX, Astro and others).
+- **An expression is a guest too:** `{{ a }}` and `:b="c"` in Vue, `{a}` in Svelte and Astro. The lexer of TypeScript ends at the brace that closes it (`Js.closes`), which may be lines further down.
+- **PHP is a page.** `php_page.blood` runs the lexer of HTML up to the next `<?php`, also in an attribute, a script or a comment, then that of PHP up to `?>`. What was open in the HTML waits in the state. A file without `<?php` at its start is code if its first line looks like that.
+- **Behind `>`, and in Markdown in Markdown,** the translated lexer of Markdown leads, and each line has marks in front. It hands the rest of the line to the lexer by hand (`body.blood`), whose state stands at the end of its own. Not for TypeScript, HTML and PHP, which need the engine in the middle of a line, and not for C, C++, YAML and shell: there Pierre looks back, sees the `>`, and takes `#include` behind it for no directive.
+- **Not guests,** so lexed as before: scripts in other hosts (TSRX, Marko and others).
 - **A guest can make the states of a host finer** in rare cases: 101 states in 3,262,739 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
-- **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed. MDX itself is translated.
+- **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed.
+- **MDX and patterns (`regexp`) stay translated.** MDX hands parts of one line to Markdown, TSX and back, more than its use is worth; its fences are guests. A lexer by hand for patterns was made, 1.6 times as fast, and left out again: it made the program larger for a language that is rarely shown.
 - **A fence in a language that is translated** is lexed as one text with Markdown, as before.
 - **States of Markdown are empty** while nothing is open: only fences have an image. It is the one that `capture` would give, so both lexers can go on from it.
 - **Where Pierre is plainly wrong, these stay equal to it.** In C the second line of a `#define` with a `\` is colored as code, in C++ as a directive. In C# only the first line of a list of attributes has their color. In SQL a comment in a comment closes both, but not so in PostgreSQL. In HTML `<?php a > b` ends at the `>` if the line has no `?>`. In C++ a letter in quotes has the color of a number.
-- `Engine.new().translated()` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
+- `Translated` uses the translated lexer everywhere. `check twin` runs both over random mixes of real code and tokens: equal tokens, each line alone from its state, paused, and states not finer.
 
 - **The call around each line counts too.** A line of code is about 50 bytes long, so 5 ns more a line is 4% of the time for TypeScript. So `put` copies short pieces itself (`copy_piece`), the state is compared 16 bytes at a time (`same_bytes`), and only the lexer in use is set back. Before this, PR 9 had made TypeScript 5% and JSON 10% slower: more lexers in the program, and the compiler no longer put the copy and the compare into the loop.
 - **Helpers of a hot loop stand at most two calls below it.** Blood 0.0.28 cuts a program into parts and hands LLVM only bodies that are a few calls away. A helper further down stays a call, also with `@inline(always)`, unless both land in the same part by luck. So each new lexer could slow down the others: Python and shell lost 2 to 4%, until `Pen.flush` built its token itself and `is_called` moved up. What is rare is `@inline(never)`, so that `close` and `keep_state` stay small. After a change compare all lexers with the build before, in turns: `check time FILE LANGUAGE`.
@@ -252,7 +264,7 @@ The lexer began as Pierre's and now follows the compiler of Blood 0.0.28. 34 wor
 
 For the 34 words the official Tree-sitter grammar of Blood is a second judge, by a program that is not in this repo: of 1,004,448 of them 3 differ, all `defer std.sys.close_quiet(...)`, where the grammar is wrong.
 
-The translated lexer does not judge Blood any more, but it is still in use: a Blood fence behind `>` in Markdown is no guest and gets Pierre's colors. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
+The translated lexer does not judge Blood any more. `check twin` still cuts it, pauses it and starts each line from its state, also in a fence in Markdown.
 
 ## Long lines
 
@@ -277,7 +289,7 @@ Tests break each of the rules 2 to 4 on purpose: then `code/rest_tests.blood` fa
 
 **What still costs the length of the line:**
 
-- **All other languages,** also C, Java, YAML and HTML, and scripts, styles and fences inside another. The translated lexers read as far as they like, so there is no safe place to go on. An edit lexes the line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile. The same is true for a line with an `html` or `css` template with holes.
+- **All other languages,** also C, Java, YAML, HTML and Kotlin, and scripts, styles and fences inside another. The translated lexers read as far as they like, so there is no safe place to go on. An edit lexes the line again, in slices. The old tokens, moved by the edit, stay on screen meanwhile. The same is true for a line with an `html` or `css` template with holes.
 - The first look at a line: one walk for the ruler.
 - Many flags or accents in a row with no plain letter between them: the caret walks to the nearest letter.
 - Enter in the middle: the two halves get new pages.
@@ -288,10 +300,10 @@ Other rules:
 
 - Colors up to 16 MB in one line. Above that the line is plain. `run` pauses between two tokens, so one slice stays small.
 - A line over 4 KB is worked on alone. Its tokens move from step to step and into the page. Nothing copies them.
-- A script or style in the line of its tag in Vue and Svelte, one that also ends in that line in HTML, and a fence of a translated language cannot pause. One 1 MB script line took 5 to 9 ms, in HTML on the EPYC 7 to 12: up to one lost frame.
+- A script or style that also ends in the line of its tag, and a fence of a translated language cannot pause. One 1 MB script line took 5 to 9 ms, in HTML on the EPYC 7 to 12: up to one lost frame.
 - `fortran-fixed-form` gives other colors when paused at each token. It runs a line in one go. The colors builder tests all languages for this.
 - A character of more than 128 bytes, a letter under a heap of accents, is cut there.
-- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Less with many `;` in parentheses, Stylus after `{`, Hack with many `${`, Vue, Svelte and others with many open `<?php`, and Markdown with many `*` and backticks where each backtick may pair anew. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 8 ms. `check slope` looks for more: in 21,400 random parts none is left, 7 were given up, the slowest 128 KB take 11 ms. In the languages of `check dense` one that opens a string or a tag may stand in front. It also puts 1 MB of letters behind the part: the slowest takes 36 ms. And no part takes a lexer written by hand over 3 times as long as the translated one. `check hard` asks the same for 20 parts that were once slow, up to 1 MB of each: there the gate fails. So a scan for a run of equal bytes must step over all of it, and `Html.unclosed` lives on behind a script. Timings on a busy machine give false alarms: run it alone.
+- **Some lexers look ahead to the end of the line from many places,** so their time grows with the square of the length. Known: SCSS and Sass after an open `#{`, Less with many `;` in parentheses, Stylus after `{`, Hack with many `${`, Vue, Svelte and others with many open `<?php`, Svelte and Astro with many `<style` in one line, and Markdown with many `*` and backticks where each backtick may pair anew. Only unnatural texts do this. Rule 10 stops them, and the line is plain: 160 KB of `_\#{|` in SCSS took 4.4 s and now takes 8 ms. `check slope` looks for more: in 44,700 random parts none is left, 8 were given up, the slowest 128 KB take 10 ms. In the languages of `check dense` one that opens a string or a tag may stand in front. It also puts 1 MB of letters behind the part: the slowest takes 37 ms. And no part takes a lexer written by hand over 3 times as long as the translated one. `check hard` asks the same for 27 parts that were once slow, up to 1 MB of each: there the gate fails. So a scan for a run of equal bytes must step over all of it, and `Html.unclosed` lives on behind a script. Timings on a busy machine give false alarms: run it alone.
 
 Times for 1 MB and 16 MB, also with tabs, accents and emoji: [docs/speed.md](docs/speed.md#very-long-lines).
 
@@ -1036,7 +1048,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | 60 themes of the package @shikijs/themes 3.4.2, 22 kinds each, against a small matcher with the rules of VS Code, by a program that is not in this repo | 1,224 of 1,320 colors the same. In 27 a kind has the plain color of the text, but not in VS Code; in 69 it has another color |
-| `check twin`, lexers by hand against translated | The gate runs 280,000 random texts, 3,262,739 lines, half of them other ones for each commit, also in HTML, Vue, Svelte and Markdown, each after a text of another language in the same engine: all equal |
+| `check twin`, lexers by hand against translated | The gate runs 390,000 random texts, about 4,700,000 lines, half of them other ones for each commit, also in HTML, Vue, Svelte, Astro and Markdown, each after a text of another language in the same engine: all equal |
 | Whole, streamed, edited and undone text, 193 languages, with a larger case set that is not in this repo | 3,672 real, 11,580 broken and 5,790 random texts: all equal |
 | 8 places in the code for input methods, readers, keys, blink and text from right to left broken on purpose, by hand | 5 failed a test, tests were added for the other three. 7 more after the review: each fails a test |
 | 22 places in `code`, `colors` and `view` broken on purpose, by a script that is not in this repo | each fails a test |
@@ -1052,10 +1064,10 @@ More runs by hand, after `tools/gate.sh`:
 bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers: over 3 minutes on 5 to 6 cores
 ```
 
-`check real` takes the same two lexers over 21 real files (`colors/tools/real.sh` fetches them), whole and with parts lost, doubled or put in. `check dense` takes them over short texts of nothing but tokens of one language: HTML, C, C++, Java, C#, YAML and SQL, one in eight in a fence of Markdown. It finds what needs two rare neighbors: the gate runs 160,000 for each commit.
+`check real` takes the same two lexers over 53 real files (`colors/tools/real.sh` fetches them), whole and with parts lost, doubled or put in. `check dense` takes them over short texts of nothing but tokens of one language, for each language with a lexer by hand, one in eight in a fence of Markdown, also behind `>`. It finds what needs two rare neighbors: the gate runs 720,000 for each commit. `check one FILE LANGUAGE` does the same for one text.
 
 ## Open questions
 
 1. A trap in a lexer stops the app; none is known (see "What cannot stop the app"). An isolated thread could catch it, at the cost of a copy. Wanted?
 2. Mapped files over 64 MB: later, as a second way to open a `Text`.
-3. Vue and Svelte by hand: next? Their text is HTML, but they need a stop at the end of a `{{ }}` in the lexer of TypeScript. Is the list of the core right?
+3. Is the list of the core right? MDX is the last language of wide use there that is translated, and it keeps those of Markdown and TSX in each program.
