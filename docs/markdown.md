@@ -73,6 +73,21 @@ let byte = page.heading(code.text(), "fonts")      // where `#fonts` goes
 
 The text decides what an address is, so let only few through. [The app](../app/README.md#markdown) gives `http`, `https` and `mailto` to the system, opens paths beside the file as tabs, and refuses all else. It never runs anything.
 
+## Text to read, also while it arrives
+
+For a text that nobody edits, such as an answer of a model, there is `Flow`: all signs hidden, lines of a paragraph joined, tables as a grid. Nothing it has shown changes when more comes. [monacula.chat](../examples/chat/README.md) is made of it. By itself:
+
+```blood
+let press = monacula.markdown.Press.of(monacula.markdown.Type {}, host)            // fonts, for all flows of a window
+let flow = monacula.markdown.Flow.new()
+flow.measure(mut press, text, width)                                               // at the start, and for another width
+flow.grow(mut press, text, false)                                                  // after each piece; true: nothing more comes
+flow.show(mut press, text, 0.0, 900.0)                                             // the points that can be seen, before a frame
+flow.draw(mut v, press, monacula.markdown.Inks.of(theme), selected, 0.0)
+```
+
+`flow.high()` is its height, `flow.at` the letter at a point, `flow.source` and `flow.html` what is copied. What waits while it arrives, and what it reads in another way: [DESIGN.md](../DESIGN.md#text-while-it-arrives).
+
 ## Fonts
 
 | System | Font |

@@ -7,6 +7,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or new
 ```sh
 sh tools/test.sh   # unit tests of all packages
 sh tools/gate.sh   # colors and code against Pierre, Blood against its compiler, patches against git
+sh tools/colors.sh 1 3000 1500 10000   # the lexers written by hand against the translated ones, short, with seed 1; also in the gate, longer, with other texts for each commit
 sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
 sh tools/examples.sh  # builds the examples and uses each one in a window: Linux with Xvfb, elsewhere only `print`
 sh tools/outside.sh main    # fresh projects outside of the repo that take the packages from GitHub
@@ -16,7 +17,7 @@ sh tools/random.sh .deps/random && .deps/random 60    # random work in all langu
 blood test app -k 'random work' --seeds 1000:100    # random work on texts and files, with quit and kill, 100 sessions from seed 1000: Linux
 ```
 
-[This job](../.github/workflows/linux.yml) runs `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
+[This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
 
 ![Four of the examples in windows under Linux](examples.png)
 
@@ -50,7 +51,7 @@ One part alone:
 ```sh
 sh bench/texts.sh     # fetches the texts
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, answers, people, editor, key, notes, all
+.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, answers, people, editor, crowd, key, notes, all
 .deps/times .deps/texts file python FILE     # a file of your own
 .deps/times .deps/texts reviews              # edits, wrap and find in diffs
 .deps/times .deps/texts changes              # diffs; patches of your own may follow

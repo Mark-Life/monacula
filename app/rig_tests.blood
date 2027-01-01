@@ -6,7 +6,18 @@ const TEXT: str = "const a = 1\nconst b = 2\n"
 layer MayWrite: Rights {
     fn may_write(_path: str) -> bool { true }
     fn leave_within(_ms: u64) -> () { () }
+    fn free_memory() -> u64 { std.u64.MAX }
 }
+
+/// A slow disk: while `FILE.wait` is there, a save of FILE does not end. Provide it over `Host`.
+layer Slow: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn rename(from: str, to: str) fails { std.sys.IoError } { while waits_for(to) { nap() }; std.sys.Fs.rename(from, to)? }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { while waits_for(to.to_str() ?? "") { nap() }; std.sys.Fs.link_os(from, to)? }
+    ..
+}
+
+priv fn waits_for(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$path.wait") catch { _ => false } }
+priv fn nap() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: 200_000 }) }
 
 fn text_of(d: Doc) -> str { d.bytes().to_str() ?? "" }
 

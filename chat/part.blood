@@ -16,6 +16,9 @@ pub struct Part {
     /// For a diff the lines as they came, without colors.
     code: monacula.code.Code
     pane: monacula.view.Pane = monacula.view.Pane.new()
+    /// A text as it is shown, and if it has read all of `code`.
+    flow: monacula.markdown.Flow = monacula.markdown.Flow.new()
+    read: bool = false
     /// None or one.
     diff: Vec<monacula.diff_view.Review> = []
     /// Bytes that wait for the rest of their letter or word.
@@ -65,7 +68,7 @@ fn Part.of(block: bool, move lead: str, move fence: str) -> Part {
 /// What it holds.
 pub fn Part.kind(p: Part) -> Kind { p.kind }
 
-/// Its text and colors. For a diff the lines as they came, without colors. Bytes that end in the middle of a letter, or of a word that may still move to the next row, are not in it yet.
+/// Its text and colors, for text and diffs as they came, without colors. Bytes that end in the middle of a letter, or in code of a word that may still move to the next row, are not in it yet.
 pub fn Part.code(p: Part) -> view monacula.code.Code from { p } { p.code }
 
 /// What stands behind the fence, such as `ts title="a.ts"`.
@@ -79,7 +82,7 @@ pub fn Part.high(p: Part) -> f64 { p.high }
 
 /// Bytes of text, colors and view.
 pub fn Part.memory(p: Part) -> u64 {
-    let n = std.mem.size_of<Part>() + p.code.memory() + p.late.cap()
+    let n = std.mem.size_of<Part>() + p.code.memory() + p.late.cap() + p.flow.memory()
     for r in p.diff { n += std.mem.size_of<monacula.diff_view.Review>() + r.memory() }
     n
 }
@@ -109,7 +112,7 @@ fn settled(d: [u8], words: bool) -> u64 {
 fn Part.add(mut p: Part, bytes: [u8], look: monacula.view.Look) {
     p.late.push_bytes(bytes)
     if p.kind is .Diff && p.diff.is_empty() && p.open && p.late.len() < 5 && std.bytes.count_byte(p.late, '\n') == 0 { return }
-    let n = if p.open { settled(p.late, look.wrap) } else { p.late.len() }
+    let n = if p.open { settled(p.late, look.wrap && !(p.kind is .Text)) } else { p.late.len() }
     if n == 0 { return }
     let now = std.mem.take(mut p.late)
     p.late.push_bytes(now.view_of()[n..])
@@ -118,6 +121,7 @@ fn Part.add(mut p: Part, bytes: [u8], look: monacula.view.Look) {
 
 priv fn Part.show(mut p: Part, d: [u8], look: monacula.view.Look) {
     let x = p.code.push(d)
+    if p.kind is .Text { p.read = false; return }
     if !(p.kind is .Diff) { p.pane.moved(p.code, look, x); return }
     if p.diff.is_empty() {
         let named = std.slice.any(["diff ", "--- ", "Index"]) { w => std.bytes.starts_with(d, w) }
@@ -136,6 +140,7 @@ fn Part.end(mut p: Part, move close: str, look: monacula.view.Look) {
     p.close = move close
     p.add([], look)
     p.code.finish()
+    p.read = false
     for r in mut p.diff { r.finish() }
 }
 
@@ -152,7 +157,12 @@ fn Part.cut(p: Part, full: f64, look: monacula.view.Look, limit: u64) -> (f64, b
 priv fn bare(look: monacula.view.Look) -> monacula.view.Look { monacula.view.Look { numbers: false, pad_y: 0.0, ..look } }
 
 /// The points of the whole text.
-priv fn Part.full(mut p: Part, look: monacula.view.Look, width: f32) -> f64 {
+priv fn Part.full(mut p: Part, mut press: monacula.markdown.Press, look: monacula.view.Look, width: f32) -> f64 needs { Prose } {
+    if p.kind is .Text {
+        if p.wide != width { Prose.measure(mut p.flow, mut press, p.code.text(), width) }
+        if !p.read { Prose.grow(mut p.flow, mut press, p.code.text(), !p.open); p.read = true }
+        return p.flow.high()
+    }
     if !(p.kind is .Diff) { return p.pane.height_for(p.code, look, width) }
     if p.diff.is_empty() { return look.row().to_f64() + 2.0 * look.above() }
     if p.wide == 0.0 { p.diff[0].restyle(bare(look)) }
@@ -161,12 +171,12 @@ priv fn Part.full(mut p: Part, look: monacula.view.Look, width: f32) -> f64 {
 }
 
 /// The row at the top edge, in points from the first one.
-fn Part.top(p: Part) -> f64 { for d in p.diff { return d.top() }; p.pane.top }
+fn Part.top(p: Part) -> f64 { if p.kind is .Text { return p.flow.top() }; for d in p.diff { return d.top() }; p.pane.top }
 
 /// Gives by how much the height has changed.
-fn Part.measure(mut p: Part, look: monacula.view.Look, width: f32, limit: u64) -> f64 {
+fn Part.measure(mut p: Part, mut press: monacula.markdown.Press, look: monacula.view.Look, width: f32, limit: u64) -> f64 needs { Prose } {
     let was = p.high
-    let (shown, bar) = p.cut(p.full(look, width), look, limit)
+    let (shown, bar) = p.cut(p.full(mut press, look, width), look, limit)
     p.high = shown + if bar { BAR } else { 0.0 }
     p.wide = width
     p.high - was
@@ -183,6 +193,7 @@ fn Part.seat(mut p: Part, look: monacula.view.Look, from: f64, to: f64) {
 
 /// True when all that is on screen has its colors.
 fn Part.work<E: monacula.colors.Lexer>(mut p: Part, mut e: E, look: monacula.view.Look, bytes: u64) -> bool {
+    if p.kind is .Text { return true }
     if p.kind is .Diff { return p.diff.is_empty() || p.diff[0].work(mut e, bytes) }
     p.pane.work(mut p.code, look, mut e, bytes)
 }
@@ -191,6 +202,7 @@ fn Part.work<E: monacula.colors.Lexer>(mut p: Part, mut e: E, look: monacula.vie
 priv const SMALL: u64 = 32_768
 
 fn Part.drop_colors(mut p: Part) {
+    if p.kind is .Text { p.flow.rest(); return }
     if p.code.text().len() > SMALL || p.open { return }
     if p.kind is .Diff { for r in mut p.diff { r.drop_colors() } } else { p.code.relang(p.code.lang()) }
 }

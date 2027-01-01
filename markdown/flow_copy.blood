@@ -1,0 +1,216 @@
+/// What of a flow is copied: its source, or HTML with the same look.
+namespace monacula.markdown
+
+/// Selected bytes as Markdown that stands for itself. Inside of one style they are only the letters. Else each style that is cut is closed, and a link keeps its address.
+/// An end beside hidden signs goes to the next letter that is seen, so no sign is left alone.
+/// A selection over more than one block, or with `more` over other parts too, has the signs of the first one too, if it starts at its first letter.
+pub fn Flow.source(mut f: Flow, mut p: Press, t: monacula.text.Text, r: monacula.text.Range, more: bool) -> str needs { Letters } {
+    if r.from >= r.to || f.blocks.is_empty() { return "" }
+    let (from, to) = (f.from_letter(mut p, t, r.from), f.to_letter(mut p, t, r.to))
+    if from >= to { return "" }
+    let (k, n) = (f.block_of(from), f.block_of(to))
+    let (a, z, wide) = (f.blocks[k], f.blocks[n], more || k < n)
+    let i = f.leaf(mut p, t, k)
+    let (x, first, end) = (from.saturating_sub(a.from), f.leaves[i].1.first(), f.leaves[i].1.last())
+    i = f.leaf(mut p, t, n)
+    let (y, last) = (to.saturating_sub(z.from), f.leaves[i].1.last())
+    let head = x == 0 || (wide && x <= first)
+    // What of an open block is not shown yet is not copied.
+    let tail = n < f.done && (if wide { y >= last } else { head && to >= z.to })
+    let (start, stop) = (std.num.min(a.from, from), std.num.max(z.to, to))
+    if k == n {
+        if head && tail { return bytes(t, start, stop) }
+        let some = f.cut(mut p, t, k, if head { 0 } else { x }, std.num.min(y, last), !wide)
+        return if tail { "$some${bytes(t, z.to, stop)}" } else { some }
+    }
+    let begin = if head { bytes(t, start, a.to) } else { f.cut(mut p, t, k, x, end, false) }
+    let rest = if tail { bytes(t, z.from, stop) } else { f.cut(mut p, t, n, 0, std.num.min(y, last), !wide) }
+    "$begin${bytes(t, a.to, z.from)}$rest"
+}
+
+priv fn bytes(t: monacula.text.Text, from: u64, to: u64) -> str { let out: Vec<u8> = []; t.read(monacula.text.Range { from, to }, mut out); std.text.from_utf8_lossy(out) }
+
+/// The bytes `x..y` of a block, both beside letters that are seen. From 0 on it has the signs of the block, else its lines come without them. `alone`: nothing else is selected.
+priv fn Flow.cut(mut f: Flow, mut p: Press, t: monacula.text.Text, k: u64, x: u64, y: u64, alone: bool) -> str needs { Letters } {
+    let i = f.leaf(mut p, t, k)
+    let l = f.leaves[i].1
+    let (a, z) = (x, y)
+    while a < z && is_space(l.src[a]) { a += 1 }
+    while z > a && is_space(l.src[z - 1]) { z -= 1 }
+    if a == z { return l.letters(x, y) }
+    let (before, behind, lost): (str, str, Vec<u64>) = ("", "", [])
+    for q in l.pieces {
+        let (opens, shuts) = (a >= q.text_from && a < q.text_to, z > q.text_from && z <= q.text_to)
+        if !q.hides || !(opens || shuts) || (opens && shuts && alone) { continue }
+        // Half an address in `<>` is none.
+        if l.src[q.from] == '<' && ((opens && a > q.text_from) || (shuts && z < q.text_to)) { lost.push(if opens { q.text_to } else { q.from }); continue }
+        // A back quote beside those around the code would count as one of them.
+        if opens { before.push(l.letters(q.from, q.text_from)); if q.style == MONO && l.src[a] == '`' { before.push(" ") } }
+        if shuts { behind = "${if q.style == MONO && l.src[z - 1] == '`' { " " } else { "" }}${l.letters(q.text_to, q.to)}$behind" }
+    }
+    let lines: Vec<(u64, u64)> = []
+    if x > 0 && f.blocks[k].form == .Words {
+        p.join(l.src, f.blocks[k].state)
+        for n in 0..p.cutter.lines.len() {
+            let (at, from) = p.cutter.lines[n]
+            lines.push((from, from + (if n + 1 < p.cutter.lines.len() { p.cutter.lines[n + 1].0 } else { p.cutter.text.len() }) - at))
+        }
+    } else { lines.push((0, l.src.len())) }
+    let out = l.letters(x, a)
+    out.push(before)
+    for (from, to) in lines {
+        let (from, to) = (std.num.max(from, a), std.num.min(to, z))
+        for n in lost { if n >= from && n < to { out.push(l.letters(from, n)); from = n + 1 } }
+        if from < to { out.push(l.letters(from, to)) }
+    }
+    "$out$behind${l.letters(z, y)}"
+}
+
+/// The hidden signs around a byte.
+priv fn Leaf.signs_at(l: Leaf, i: u64) -> Option<(u64, u64)> {
+    for q in l.pieces {
+        if !q.hides { continue }
+        if i >= q.from && i < q.text_from { return .Some((q.from, q.text_from)) }
+        if i >= q.text_to && i < q.to { return .Some((q.text_to, q.to)) }
+    }
+    .None
+}
+
+/// Where a selection from `at` on begins: at a letter that is seen, or at the blank before it.
+priv fn Flow.from_letter(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64) -> u64 needs { Letters } {
+    let k = f.block_of(at)
+    let b = f.blocks[k]
+    if at <= b.from { return at }
+    let i = f.leaf(mut p, t, k)
+    let l = f.leaves[i].1
+    let here = at - b.from
+    let n = std.slice.partition_point(l.bits.view_of()) { x => x.to <= here }
+    if n == l.bits.len() { return if k + 1 < f.blocks.len() { f.blocks[k + 1].from } else { std.u64.MAX } }
+    let x = l.bits[n].from
+    if here >= x { return at }
+    let e = if n > 0 && l.bits[n - 1].blank { x } else { here }
+    while e > here {
+        if l.signs_at(e - 1) is .Some(s) { e = s.0; continue }
+        return b.from + if is_space(l.src[e - 1]) { e - 1 } else { x }
+    }
+    b.from + x
+}
+
+/// Where a selection up to `at` ends: behind a letter that is seen, or behind the blank there.
+priv fn Flow.to_letter(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64) -> u64 needs { Letters } {
+    let k = f.block_of(at)
+    let b = f.blocks[k]
+    if at >= b.to { return at }
+    let i = f.leaf(mut p, t, k)
+    let l = f.leaves[i].1
+    let here = at.saturating_sub(b.from)
+    let n = std.slice.partition_point(l.bits.view_of()) { x => x.from < here }
+    if n == 0 { return if k > 0 { f.blocks[k - 1].to } else { 0 } }
+    let x = l.bits[n - 1]
+    if here <= x.to { return at }
+    let e = if x.blank { x.to } else { here }
+    while e < here {
+        if l.signs_at(e) is .Some(s) { e = s.1; continue }
+        return b.from + if is_space(l.src[e]) { e + 1 } else { x.to }
+    }
+    b.from + x.to
+}
+
+fn Leaf.first(l: Leaf) -> u64 { if l.bits.is_empty() { 0 } else { l.bits[0].from } }
+fn Leaf.last(l: Leaf) -> u64 { if l.bits.is_empty() { l.src.len() } else { l.bits[l.bits.len() - 1].to } }
+
+/// For a screen reader: the words of each block that `show` has laid out, with the flow scrolled up by `off`.
+pub fn Flow.said(f: Flow, off: f64) -> Vec<monacula.view.Said> {
+    let out: Vec<monacula.view.Said> = []
+    for i in 0..f.leaves.len() { let k = f.leaves[i].0; out.push(monacula.view.Said { key: "$k", y: (f.blocks[k].top - off).to_f32(), words: f.words(k) }) }
+    out
+}
+
+/// The words of a block as they are seen.
+fn Flow.words(f: Flow, k: u64) -> str {
+    let out = ""
+    for z in f.leaves {
+        if z.0 != k { continue }
+        for b in z.1.signs { out.push(z.1.letters(b.from, b.to)); out.push(" ") }
+        if z.1.task is .Some(done) { out.push(if done { "done: " } else { "to do: " }) }
+        for s in z.1.rows {
+            // The next cell of a table.
+            if s.left > z.1.rows[0].left { out.push(" ") }
+            for b in z.1.bits.view_of()[s.from..s.to] { out.push(z.1.letters(b.from, b.to)); if b.blank { out.push(" ") } }
+        }
+    }
+    out
+}
+
+/// Selected bytes as HTML: headings, lists, tables, bold text and links, without colors.
+pub fn Flow.html(mut f: Flow, mut p: Press, t: monacula.text.Text, r: monacula.text.Range) -> str needs { Letters } {
+    let (out, table, list) = ("", false, "")
+    if r.from >= r.to || f.blocks.is_empty() { return out }
+    for k in f.block_of(r.from)..f.block_of(r.to) + 1 {
+        let (b, i) = (f.blocks[k], f.leaf(mut p, t, k))
+        if table && (b.form != .Row || b.first) { out.push("</table>"); table = false }
+        if b.form == .Row && !table { out.push("<table>"); table = true }
+        let one = f.leaves[i].1.html(b, r.from.saturating_sub(b.from), r.to.saturating_sub(b.from))
+        // The next item goes into the same list.
+        let now = if one.starts_with("<ul>") { "ul" } else if one.starts_with("<ol") { "ol" } else { "" }
+        if !list.is_empty() && list != now { out.push("</$list>") }
+        out.push(if now.is_empty() { one } else { one[if list == now { std.bytes.find_byte(one, 0, one.len(), '>') + 1 } else { 0 }..one.len() - 5].clone() })
+        list = now
+    }
+    if !list.is_empty() { out.push("</$list>") }
+    if table { "$out</table>" } else { out }
+}
+
+priv fn Leaf.html(l: Leaf, b: Block, from: u64, to: u64) -> str {
+    let (out, deep) = ("", l.signs.len() + l.dots.len() + (if l.task.is_some() { 1 } else { 0 }))
+    match b.form {
+        .Rule => "<hr>"
+        .Row => {
+            let cell = if b.first { "th" } else { "td" }
+            let left: f32 = -1.0
+            for s in l.rows {
+                if s.left != left { if left >= 0.0 { out.push("</$cell>") }; out.push("<$cell>") } else { out.push(" ") }
+                left = s.left
+                l.runs(s.from, s.to, from, to, mut out)
+            }
+            "<tr>$out</$cell></tr>"
+        }
+        _ => {
+            l.runs(0, l.bits.len(), from, to, mut out)
+            if out.is_empty() { return "" }
+            if b.form is .Code | .Html { return "<pre>$out</pre>" }
+            if l.level > 0 { return "<h${l.level}>$out</h${l.level}>" }
+            if l.task is .Some(done) { out = "${if done { "\u{2611}" } else { "\u{2610}" }} $out" }
+            let number = if l.signs.is_empty() { "" } else { let x = l.signs[l.signs.len() - 1]; l.letters(x.from, x.to - 1) }
+            if deep == 0 { "<p>$out</p>" } else if number.is_empty() { "<ul><li>$out</li></ul>" } else { "<ol start=\"$number\"><li>$out</li></ol>" }
+        }
+    }
+}
+
+/// Words of one style and one link go between one pair of tags.
+priv fn Leaf.runs(l: Leaf, first: u64, last: u64, from: u64, to: u64, mut out: str) {
+    let (open, style, goal): (str, u8, str) = ("", 0, "")
+    let (blank, k) = (false, 0u64)
+    for b in l.bits.view_of()[first..last] {
+        while k < l.pieces.len() && !(l.pieces[k].style is LINK | IMAGE && l.pieces[k].to > b.from) { k += 1 }
+        let (a, z) = (std.num.max(b.from, from), std.num.min(b.to, to))
+        if a >= z { continue }
+        let (now, link) = (b.style & (BOLD | ITALIC | STRIKE | MONO), if b.style & LINK != 0 { l.goal(b.from, k) ?? "" } else { "" })
+        // Who pastes it has not seen the address: only the usual kinds go along.
+        if !(link.starts_with("https://") || link.starts_with("http://") || link.starts_with("mailto:")) { link = "" }
+        if (now != style || link != goal) {
+            out.push(open)
+            if blank { out.push(" ") }
+            open = ""
+            for (bit, tag) in [(BOLD, "b"), (ITALIC, "i"), (STRIKE, "s"), (MONO, "code")] { if now & bit != 0 { out.push("<$tag>"); open = "</$tag>$open" } }
+            if !link.is_empty() { out.push("<a href=\"${escaped(link)}\">"); open = "</a>$open" }
+            style = now
+            goal = link
+        } else if blank { out.push(" ") }
+        out.push(escaped(l.letters(a, z)))
+        blank = b.blank
+    }
+    out.push(open)
+}
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }

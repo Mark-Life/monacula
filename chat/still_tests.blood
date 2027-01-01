@@ -3,10 +3,11 @@
 namespace monacula.chat.still_tests
 
 const T: str = "```"
-const LINES: [str; 22] = [
+const LINES: [str; 34] = [
     "Some words that go on for a while and then a bit longer, so that they wrap", "- an item with **bold** words and `code`", "# A head", "", "1. first", "中文字符和更多的文字，一直写到行尾为止。", "a https://example.com/a/long/path/that/goes/on",
     "let a = `text $${b} more` // note", "export function queue<T>(limit: number): Promise<T[]> {", "  return new Map([[\"a\", 1]])", "}", "/* a comment", "   that ends */ const x = /re[x]/g", "  if (a < b && c > d) { é() }",
     "-const old = 1", "+const fresh = 2", "+  let more = old + 1", " same line", "@@ -1,2 +3,4 @@ f", "def f(self):  # note", "    return f\"{self.x}\" + '''a", "| a | b |",
+    "|---|--:|", "| one **two** | `3` and more words |", "see [a link](https://a.b/c_d \"t\") and *more*", "- [x] done **now**", "  - inner", "> a quote with words that go on for some time", "---", "a **b that is not closed", "~5 minutes and a <b", "## Two `code` words", "1. ${T}ts", "    let b = 1",
 ]
 
 /// A letter on screen, seen from the top of its part, in half points.
@@ -22,13 +23,13 @@ fn number(k: monacula.chat.Key) -> u64 { (k.answer << 24) | k.part }
 
 fn draw(c: monacula.chat.Chat, mut v: ui.View<monacula.chat.Event>) { c.draw(mut v, "chat", { move e => move e }) }
 
-/// The top of the last line that may still change, seen from the top of the part.
+/// The top of the last line that may still change, seen from the top of the part. In a text nothing does.
 fn open_from(c: monacula.chat.Chat, s: monacula.chat.Seat) -> f64 {
     let p = c.part(s.key)
-    if !p.open { return 1.0e9 }
+    if !p.open || p.kind is .Text { return 1.0e9 }
     if p.kind is .Diff { return p.high - 10.0 - 18.0 - (if c.bar_of(s.key).is_some() { 26.0 } else { 0.0f64 }) }
     let y = 1.0e9
-    for x in p.pane.shown(p.code, c.look_of(p.kind)) { if x.line + 1 == p.code.text().lines() && x.y.to_f64() + s.from < y { y = x.y.to_f64() + s.from } }
+    for x in p.pane.shown(p.code, c.look_of()) { if x.line + 1 == p.code.text().lines() && x.y.to_f64() + s.from < y { y = x.y.to_f64() + s.from } }
     y
 }
 
@@ -77,9 +78,13 @@ fn changed(was: Picture, now: Picture, c: monacula.chat.Chat) -> str {
     let plain = [text.r, text.g, text.b]
     for spot in was.inks.keys_view() {
         let .Some(a) = was.inks.lookup(spot) else { continue }
-        if !seen_in(c, spot.key, spot.y) { continue }
+        // A letter behind the right edge is cut off: whether it is sent does not matter.
+        if spot.x / 2 >= (c.size.w - c.side).to_i64() || !seen_in(c, spot.key, spot.y) { continue }
         let b = now.inks.lookup(spot) ?? Ink { letter: 0u32, color: [0u8, 0u8, 0u8], done: false }
         if a.letter != b.letter { return "letter ${a.letter} at ${spot.x / 2}, ${spot.y / 2} of part ${spot.key} is ${b.letter}" }
+        // In the source of Markdown a later sign gives words before it another color: `](`.
+        let p = c.answers[spot.key >> 24].parts[spot.key & 0xFF_FFFF]
+        if p.kind is .Code && p.code.lang().name() == "markdown" { continue }
         if (a.done || (a.color != plain && is_letter(a.letter))) && a.color != b.color { return "letter ${a.letter} at ${spot.x / 2}, ${spot.y / 2} of part ${spot.key} has another color, done ${a.done}" }
     }
     ""
@@ -105,70 +110,74 @@ fn answer(mut r: std.rand.Rng) -> str {
     for _ in 0..1 + r.below(5) {
         let block = r.below(2) == 0
         if block { s.push(["${T}ts\n", "${T}python\n", "${T}diff\n", "${T}\n", "${T}diff ts\n", "${T}markdown\n"][r.below(6)]) }
-        for _ in 0..r.below(12) { s.push(LINES[r.below(22)]); s.push("\n") }
+        for _ in 0..r.below(12) { s.push(LINES[r.below(34)]); s.push("\n") }
         if block { s.push("${T}\n") }
     }
     s
 }
 
 test "letters that are there stay as they are and where they are" (seed: u64) {
-    let (r, e) = (std.rand.seeded(seed), monacula.colors.Engine.new())
-    let c = monacula.chat.Chat.new(monacula.colors.Theme.dark())
-    c.look.cell = 8.0
-    c.wrap = r.below(3) == 0
-    c.limit = [0u64, 0, 5][r.below(3)]
-    c.keeps = r.below(4)
-    c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 250.0 + 50.0 * r.below(9).to_f32(), h: 120.0 + 60.0 * r.below(8).to_f32() })
-    let texts: Vec<Vec<u8>> = [std.bytes.of_str(answer(mut r)) for _ in 0..1 + r.below(3)]
-    let sent: Vec<u64> = [0u64 for _ in texts]
-    for _ in texts { let _ = c.begin() }
-    while !c.settle(mut e) {}
-    let was = picture(c)
-    let left = texts.len()
-    while left > 0 {
-        let a = r.below(texts.len())
-        if sent[a] > texts[a].len() { continue }
-        let follows = c.follows()
-        if sent[a] == texts[a].len() { c.finish(mut e, a); sent[a] += 1; left -= 1 } else {
-            let to = std.num.min(sent[a] + 1 + r.below(if r.below(6) == 0 { 200 } else { 9 }), texts[a].len())
-            c.push(mut e, a, texts[a].view_of()[sent[a]..to])
-            sent[a] = to
-        }
-        // First what the next frame shows, then that with nothing left to do.
-        for last in [false, true] {
-            if last { while !c.settle(mut e) {} }
-            let now = picture(c)
-            let told = changed(was, now, c)
-            // With more than one at once the end moves what stands above.
-            if told.is_empty() && !(follows && texts.len() > 1) { told = moved(was, now, c, a, follows) }
-            assert told == ""
-            if last { was = move now }
-        }
-        if r.below(12) > 0 { continue }
-        match r.below(4) {
-            0 => c.scroll(0.0 - r.below(300).to_f64())
-            1 => c.scroll(r.below(400).to_f64())
-            2 => c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 250.0 + 50.0 * r.below(9).to_f32(), h: c.size.h })
-            _ => if c.answers[a].parts.len() > 0 { c.on(mut e, .All(monacula.chat.Key { answer: a, part: r.below(c.answers[a].parts.len()) })) }
-        }
+    provide { monacula.markdown.Letters.Fake, monacula.chat.Prose.Page } {
+        let (r, e) = (std.rand.seeded(seed), monacula.colors.Engine.new())
+        let c = monacula.chat.Chat.new(monacula.colors.Theme.dark())
+        c.look.cell = 8.0
+        c.set_fonts(0)
+        c.wrap = r.below(3) == 0
+        c.limit = [0u64, 0, 5][r.below(3)]
+        c.keeps = r.below(4)
+        c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 250.0 + 50.0 * r.below(9).to_f32(), h: 120.0 + 60.0 * r.below(8).to_f32() })
+        let texts: Vec<Vec<u8>> = [std.bytes.of_str(answer(mut r)) for _ in 0..1 + r.below(3)]
+        let sent: Vec<u64> = [0u64 for _ in texts]
+        for _ in texts { let _ = c.begin() }
         while !c.settle(mut e) {}
-        was = picture(c)
+        let was = picture(c)
+        let left = texts.len()
+        while left > 0 {
+            let a = r.below(texts.len())
+            if sent[a] > texts[a].len() { continue }
+            let follows = c.follows()
+            if sent[a] == texts[a].len() { c.finish(mut e, a); sent[a] += 1; left -= 1 } else {
+                let to = std.num.min(sent[a] + 1 + r.below(if r.below(6) == 0 { 200 } else { 9 }), texts[a].len())
+                c.push(mut e, a, texts[a].view_of()[sent[a]..to])
+                sent[a] = to
+            }
+            // First what the next frame shows, then that with nothing left to do.
+            for last in [false, true] {
+                if last { while !c.settle(mut e) {} }
+                let now = picture(c)
+                let told = changed(was, now, c)
+                // With more than one at once the end moves what stands above.
+                if told.is_empty() && !(follows && texts.len() > 1) { told = moved(was, now, c, a, follows) }
+                if !told.is_empty() { assert "$told\n${std.text.from_utf8_lossy(texts[a].view_of()[0..std.num.min(sent[a], texts[a].len())])}" == "" }
+                if last { was = move now }
+            }
+            if r.below(12) > 0 { continue }
+            match r.below(4) {
+                0 => c.scroll(0.0 - r.below(300).to_f64())
+                1 => c.scroll(r.below(400).to_f64())
+                2 => c.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: 250.0 + 50.0 * r.below(9).to_f32(), h: c.size.h })
+                _ => if c.answers[a].parts.len() > 0 { c.on(mut e, .All(monacula.chat.Key { answer: a, part: r.below(c.answers[a].parts.len()) })) }
+            }
+            while !c.settle(mut e) {}
+            was = picture(c)
+        }
+        // The same answers all at once.
+        let all = monacula.chat.Chat { wrap: c.wrap, limit: c.limit, look: c.look, ..monacula.chat.Chat.new(monacula.colors.Theme.dark()) }
+        all.set_fonts(0)
+        all.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: c.size.w, h: c.size.h })
+        for a in 0..texts.len() {
+            let _ = all.begin()
+            all.push(mut e, a, texts[a])
+            all.finish(mut e, a)
+            for i in 0..all.parts(a).len { all.answers[a].parts[i].all = c.answers[a].parts[i].all; all.measure(monacula.chat.Key { answer: a, part: i }); c.measure(monacula.chat.Key { answer: a, part: i }) }
+            assert c.parts(a).len == all.parts(a).len && c.answers[a].high == all.answers[a].high
+            for i in 0..c.parts(a).len { assert monacula.view.whole_text(c.parts(a)[i].code()) == monacula.view.whole_text(all.parts(a)[i].code()) && c.parts(a)[i].high() == all.parts(a)[i].high() }
+        }
+        c.to_end()
+        all.to_end()
+        while !c.settle(mut e) {}
+        while !all.settle(mut e) {}
+        let (a, b) = (picture(c), picture(all))
+        assert a.inks.len() == b.inks.len() && changed(a, b, c).is_empty()
     }
-    // The same answers all at once.
-    let all = monacula.chat.Chat { wrap: c.wrap, limit: c.limit, look: c.look, ..monacula.chat.Chat.new(monacula.colors.Theme.dark()) }
-    all.put(mut e, ui.Rect { x: 0.0, y: 0.0, w: c.size.w, h: c.size.h })
-    for a in 0..texts.len() {
-        let _ = all.begin()
-        all.push(mut e, a, texts[a])
-        all.finish(mut e, a)
-        for i in 0..all.parts(a).len { all.answers[a].parts[i].all = c.answers[a].parts[i].all; all.measure(monacula.chat.Key { answer: a, part: i }); c.measure(monacula.chat.Key { answer: a, part: i }) }
-        assert c.parts(a).len == all.parts(a).len && c.answers[a].high == all.answers[a].high
-        for i in 0..c.parts(a).len { assert monacula.view.whole_text(c.parts(a)[i].code()) == monacula.view.whole_text(all.parts(a)[i].code()) && c.parts(a)[i].high() == all.parts(a)[i].high() }
-    }
-    c.to_end()
-    all.to_end()
-    while !c.settle(mut e) {}
-    while !all.settle(mut e) {}
-    let (a, b) = (picture(c), picture(all))
-    assert a.inks.len() == b.inks.len() && changed(a, b, c).is_empty()
 }

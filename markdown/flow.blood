@@ -1,0 +1,298 @@
+/// Markdown to read while it arrives, in a column of any width: all signs hidden, lines of a paragraph joined, tables as a grid.
+/// What is shown is never taken back: see `arrive.blood` for the letters, and `Flow.grow` for the lines.
+namespace monacula.markdown
+
+/// What the reader sees: a paragraph, a heading, a rule, a line of code or of HTML, a row of a table.
+@derive(Copy, Eq)
+enum Form { Words, Head, Rule, Code, Html, Row }
+
+/// A part of the text with rows of its own: the lines `from..to` of it, and the state before them. `top`: of its rows, from the start of the flow.
+/// `above`: free points over it. `grid`: that of its table, `first`: the head of one.
+@derive(Copy)
+struct Block { from: u64, to: u64, state: State, form: Form, above: f64 = 0.0, top: f64 = 0.0, high: f64 = 0.0, grid: u64 = 0, first: bool = false }
+
+/// A place in the text, and how far it stands below the top edge of what is shown.
+@derive(Copy)
+priv struct Pin { at: u64 = 0, off: f64 = 0.0, edge: f64 = 0.0 }
+
+/// A text that only grows, as blocks with their heights. Words have places only near the screen.
+pub struct Flow {
+    blocks: Vec<Block> = []
+    grids: Vec<Grid> = []
+    /// So many blocks are complete. What comes behind them is read again with each piece, from byte `at` on.
+    priv done: u64 = 0
+    priv at: u64 = 0
+    priv state: State = State {}
+    /// Before its first line.
+    priv start: State = State {}
+    /// A blank line stands before it.
+    priv blank: bool = false
+    /// Laid out blocks with their numbers, in order.
+    leaves: Vec<(u64, Leaf)> = []
+    width: f32 = 0.0
+    priv pin: Pin = Pin {}
+    /// The heights that `show` has laid out.
+    priv seen_from: f64 = 0.0
+    priv seen_to: f64 = 0.0
+    /// The selected bytes, and where they are on screen.
+    chosen: monacula.text.Range = monacula.text.Range {}
+    marks: Vec<ui.Rect> = []
+}
+
+/// What all flows of a window share: fonts, widths of words, and memory to work in.
+pub struct Press { t: Type = Type {}, w: Words = Words {}, reader: Reader = Reader.for_answers(), cutter: Cutter = Cutter {} }
+
+/// `host`: of the window whose fonts it has, `host_handle()`.
+pub fn Press.of(t: Type, host: u64) -> Press needs { Letters } { Press { t, w: Words.new(t, host) } }
+
+/// The fonts and sizes it has.
+pub fn Press.kind(p: Press) -> Type { p.t }
+
+/// Without fonts nothing can be laid out.
+pub fn Press.is_ready(p: Press) -> bool { !p.w.fonts.is_empty() }
+
+/// Bytes of the widths of words that it has measured.
+pub fn Press.memory(p: Press) -> u64 { p.w.memory() }
+
+/// Nothing can be laid out with it.
+pub fn Press.none(t: Type) -> Press { Press { t } }
+
+/// Nothing in it yet.
+pub fn Flow.new() -> Flow { Flow {} }
+
+/// A flow goes on with the lists that the text before it has left open, as behind a block of code in an item.
+pub fn Flow.behind(before: Flow, t: monacula.text.Text) -> Flow {
+    let (b, s, boxes, at): (Vec<u8>, State, Vec<Box>, u64) = ([], before.start, [], 0)
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut b)
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        s = read(s, b.view_of()[at..end], [], mut boxes).1
+        at = end + 1
+    }
+    let left = s.cut(s.depth())
+    Flow { start: left, state: left }
+}
+
+/// The points of all of it.
+pub fn Flow.high(f: Flow) -> f64 { let n = f.blocks.len(); if n == 0 { 0.0 } else { f.blocks[n - 1].top + f.blocks[n - 1].high } }
+
+/// Nothing of it can be seen yet.
+pub fn Flow.is_empty(f: Flow) -> bool { f.blocks.is_empty() }
+
+/// Bytes of the heights of its blocks, and of those that are laid out.
+pub fn Flow.memory(f: Flow) -> u64 {
+    let n = f.blocks.cap() * std.mem.size_of<Block>()
+    for g in f.grids { n += std.mem.size_of<Grid>() + g.columns.cap() * std.mem.size_of<Column>() }
+    for x in f.leaves { n += x.1.memory() }
+    n
+}
+
+/// Reads on in `t`, which has only grown. `over`: nothing more comes.
+pub fn Flow.grow(mut f: Flow, mut p: Press, t: monacula.text.Text, over: bool) needs { Letters } {
+    f.blocks.truncate(f.done)
+    f.leaves.retain() { x => x.0 < f.done }
+    let (b, boxes): (Vec<u8>, Vec<Box>) = ([], [])
+    t.read(monacula.text.Range { from: f.at, to: t.len() }, mut b)
+    let open: Option<Block> = .None
+    let (base, at, s, blank, blank_before) = (f.at, 0u64, f.state, f.blank, f.blank)
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        let whole = end < b.len() || over
+        let after = std.num.min(end + 1, b.len())
+        if s.leaf() != TABLE && starts_with_bar(s, b.view_of()[at..end], mut boxes) {
+            if !whole { break }
+            let .Some(next) = line_below(b, after, over) else { break }
+            if read(s, b.view_of()[at..end], next, mut boxes).0.kind == .Table {
+                let .Some(to) = third_line(b, after, over) else { break }
+                f.close(mut p, t, std.mem.take(mut open))
+                let head = Block { from: base + at, to: base + end, state: s, form: .Row, above: f.gap(p.t, .Row, 1, blank), grid: f.grids.len(), first: true }
+                let state = read(s, b.view_of()[at..end], next, mut boxes).1
+                f.grids.push(p.grid_of(f.blocks.len(), s, b.view_of()[at..end], b.view_of()[after..to], f.width))
+                f.close(mut p, t, .Some(head))
+                s = read(state, next, [], mut boxes).1
+                at = std.num.min(after + next.len + 1, b.len())
+                blank = false
+                continue
+            }
+        }
+        let here = b.view_of()[at..end]
+        let (line, state) = read(s, here, [], mut boxes)
+        if !whole && !is_known(here, line, boxes) { break }
+        let form = form_of(line.kind)
+        if line.goes_on && form == .Some(.Words) && open is .Some(x) && x.form == .Words { open = .Some(Block { to: base + end, ..x }) } else {
+            f.close(mut p, t, std.mem.take(mut open))
+            if form is .Some(form) {
+                open = .Some(Block { from: base + at, to: base + end, state: s, form, above: f.gap(p.t, form, line.level, blank), grid: f.grids.len().saturating_sub(1) })
+                blank_before = blank
+            }
+            // Rows of a table and lines of code come as a whole.
+            if open is .Some(x) && !(x.form is .Words | .Head) { f.close(mut p, t, std.mem.take(mut open)) }
+            blank = form is .None && line.kind == .Blank
+        }
+        s = state
+        at = after
+    }
+    f.done = f.blocks.len()
+    // What is complete is mostly read long before it is seen.
+    if over { f.close(mut p, t, std.mem.take(mut open)); f.done = f.blocks.len(); f.rest() }
+    match open {
+        .Some(x) => { f.at = x.from; f.state = x.state; f.blank = blank_before; f.put(mut p, t, Block { to: std.num.max(x.to, std.num.min(x.to + 1, base + at)), ..x }, false) }
+        .None => { f.at = base + at; f.state = s; f.blank = blank }
+    }
+}
+
+priv fn form_of(k: Kind) -> Option<Form> {
+    match k {
+        .Text | .Define => .Some(.Words)
+        .Head => .Some(.Head)
+        // A line of signs below a text is a rule: the text above it is shown already, and models mean it so.
+        .Rule | .Under => .Some(.Rule)
+        .Code | .Indented => .Some(.Code)
+        .Html => .Some(.Html)
+        .Table => .Some(.Row)
+        .Blank | .Fence => .None
+    }
+}
+
+/// The head of a table has to start with its sign: of another line the first words are shown before that could be known.
+priv fn starts_with_bar(s: State, here: [u8], mut boxes: Vec<Box>) -> bool {
+    if std.bytes.find_byte(here, 0, here.len, '|') == here.len { return false }
+    let line = read(s, here, [], mut boxes).0
+    line.kind is .Text | .Define && line.at < here.len && here[line.at] == '|'
+}
+
+/// The line that starts at `at`. None: it can still be the one below the head of a table.
+priv fn line_below(b: [u8], at: u64, over: bool) -> Option<[u8]> from { b } {
+    let end = std.bytes.find_byte(b, at, b.len, '\n')
+    if end < b.len || over { return .Some(b[at..end]) }
+    for c in b[at..end] { if !(is_blank(c) || c is '-' | ':' | '|' | '>') { return .Some(b[at..end]) } }
+    .None
+}
+
+/// The end of the second line from `at`, which says how wide the columns are.
+priv fn third_line(b: [u8], at: u64, over: bool) -> Option<u64> {
+    let from = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+    let end = std.bytes.find_byte(b, from, b.len, '\n')
+    if end < b.len || over { .Some(end) } else { .None }
+}
+
+/// A line that has only begun: does it stay what it is, whatever comes?
+priv fn is_known(b: [u8], line: Line, boxes: [Box]) -> bool {
+    let at = std.num.max(line.at, line.task.to)
+    while at < b.len && is_blank(b[at]) { at += 1 }
+    if at >= b.len || !(line.kind is .Text | .Define | .Head) { return false }
+    if line.kind == .Head { return true }
+    let (c, rest) = (b[at], b[at..])
+    match c {
+        '|' => false
+        '<' => rest.len > 1 && !(std.text.is_ascii_alpha(rest[1]) || rest[1] is '/' | '!' | '?') || (address(rest, 0) > 0 && address(rest, 0) < rest.len)
+        '`' | '~' => { let n = run_of(rest, 0); n < 3 && n < rest.len }
+        '-' | '*' | '_' | '=' | '+' => { for x in rest { if x != c && !is_blank(x) { return true } }; false }
+        '#' => run_of(rest, 0) < rest.len
+        '[' => !(boxes.len > 0 && rest.len < 4)
+        _ => {
+            let k: u64 = 0
+            while k < rest.len && std.text.is_ascii_digit(rest[k]) { k += 1 }
+            k == 0 || (k < rest.len && (!(rest[k] is '.' | ')') || (k + 1 < rest.len && past_blanks(rest, k + 1) < rest.len)))
+        }
+    }
+}
+
+/// Free points above a block, by the one before it. `level`: of a heading, or 1 for the head of a table.
+priv fn Flow.gap(f: Flow, t: Type, form: Form, level: u64, blank: bool) -> f64 {
+    if f.blocks.is_empty() { return 0.0 }
+    let was = f.blocks[f.blocks.len() - 1].form
+    if was == form && !blank && level == 0 && form is .Code | .Html | .Row { return 0.0 }
+    let points: f32 = if form == .Head { if was == .Head { 10.0 } else if level <= 2 { 24.0 } else { 20.0 } } else if form == .Rule || was == .Rule { 16.0 } else if was == .Head { 8.0 } else if was == .Row || form == .Row { 14.0 } else if blank { 12.0 } else { 5.0 }
+    t.part(points).to_f64()
+}
+
+/// A block that is complete.
+priv fn Flow.close(mut f: Flow, mut p: Press, t: monacula.text.Text, x: Option<Block>) needs { Letters } { if x is .Some(x) { f.put(mut p, t, x, true) } }
+
+priv fn Flow.put(mut f: Flow, mut p: Press, t: monacula.text.Text, x: Block, over: bool) needs { Letters } {
+    let leaf = f.leaf_of(mut p, t, x, over)
+    if leaf.rows.is_empty() { return }
+    let y = x
+    y.top = f.high() + if f.blocks.is_empty() { 0.0 } else { x.above }
+    y.high = leaf.high.to_f64()
+    f.blocks.push(y)
+    f.leaves.push((f.blocks.len() - 1, move leaf))
+    // Nobody may look at it while it grows.
+    if f.leaves.len() <= LAID { return }
+    let (n, first, last) = (f.blocks.len(), f.block_at(f.seen_from), f.block_at(f.seen_to))
+    f.leaves.retain() { z => z.0 + LAID / 2 >= n || (z.0 >= first && z.0 <= last) }
+}
+
+/// So many blocks may be laid out that are not on screen.
+priv const LAID: u64 = 64
+
+fn Flow.sees(f: Flow, top: f64, high: f32) -> bool { top < f.seen_to && top + high.to_f64() > f.seen_from }
+
+priv fn Flow.leaf_of(f: Flow, mut p: Press, t: monacula.text.Text, x: Block, over: bool) -> Leaf needs { Letters } {
+    let src: Vec<u8> = []
+    t.read(monacula.text.Range { from: x.from, to: x.to }, mut src)
+    if x.form == .Row { p.lay_row(src, x, f.grids[x.grid], f.width) } else { p.lay(move src, x, over, f.width) }
+}
+
+/// The heights for another width or other fonts. What `show` has shown at the top edge is then at `top`.
+pub fn Flow.measure(mut f: Flow, mut p: Press, t: monacula.text.Text, width: f32) needs { Letters } {
+    f.width = width
+    f.leaves.clear()
+    let old = std.mem.take(mut f.blocks)
+    for i in 0..f.grids.len() {
+        let k = f.grids[i].head
+        let (head, below, from): (Vec<u8>, Vec<u8>, u64) = ([], [], old[k].to + 1)
+        let to = if k + 1 < old.len() && old[k + 1].form == .Row && old[k + 1].grid == i { old[k + 1].to } else { t.line(t.line_of(from)).to }
+        t.read(monacula.text.Range { from: old[k].from, to: old[k].to }, mut head)
+        t.read(monacula.text.Range { from, to }, mut below)
+        f.grids[i] = p.grid_of(k, old[k].state, head, below, width)
+    }
+    for k in 0..old.len() { f.put(mut p, t, old[k], k < f.done) }
+    f.rest()
+    f.pin.edge = if f.pin.at == 0 { 0.0 } else { f.row_top(mut p, t, f.pin.at) }
+}
+
+/// The y of the row that was at the top edge, as of the last `show` or `measure`.
+pub fn Flow.top(f: Flow) -> f64 { f.pin.edge }
+
+/// The block at a height, or the one above it.
+fn Flow.block_at(f: Flow, y: f64) -> u64 { std.slice.partition_point(f.blocks.view_of()) { x => x.top <= y }.saturating_sub(1) }
+
+/// The block with this byte, or the next one.
+fn Flow.block_of(f: Flow, at: u64) -> u64 { std.num.min(std.slice.partition_point(f.blocks.view_of()) { x => x.to < at }, f.blocks.len().saturating_sub(1)) }
+
+/// The place in `leaves` of a block, which is laid out if it is not.
+fn Flow.leaf(mut f: Flow, mut p: Press, t: monacula.text.Text, k: u64) -> u64 needs { Letters } {
+    let i = std.slice.partition_point(f.leaves.view_of()) { x => x.0 < k }
+    if i < f.leaves.len() && f.leaves[i].0 == k { return i }
+    let leaf = f.leaf_of(mut p, t, f.blocks[k], k < f.done)
+    f.leaves.insert(i, (k, move leaf)) catch { _ => () }
+    i
+}
+
+/// Lays out what stands between two heights, and lets go of the rest.
+pub fn Flow.show(mut f: Flow, mut p: Press, t: monacula.text.Text, from: f64, to: f64) needs { Letters } {
+    f.seen_from = from
+    f.seen_to = to
+    if f.blocks.is_empty() { return }
+    let (first, last) = (f.block_at(from), f.block_at(to))
+    f.leaves.retain() { x => x.0 >= first && x.0 <= last }
+    for k in first..last + 1 { let _ = f.leaf(mut p, t, k) }
+    // After another width the same letter stays at the top, not the row that it came into.
+    if from - f.pin.edge == f.pin.off { return }
+    let (k, i) = (f.blocks[first], f.leaf(mut p, t, first))
+    let row = f.leaves[i].1.row_at((from - k.top).to_f32())
+    let edge = k.top + row.y.to_f64()
+    f.pin = Pin { at: k.from + row.at, off: from - edge, edge }
+}
+
+/// Nothing of it is on screen: the places of its words go.
+pub fn Flow.rest(mut f: Flow) { f.leaves = [] }
+
+priv fn Flow.row_top(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64) -> f64 needs { Letters } {
+    if f.blocks.is_empty() { return 0.0 }
+    let k = f.block_of(at)
+    let i = f.leaf(mut p, t, k)
+    f.blocks[k].top + f.leaves[i].1.row_of(at.saturating_sub(f.blocks[k].from)).y.to_f64()
+}

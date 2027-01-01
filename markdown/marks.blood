@@ -47,6 +47,8 @@ struct Reader {
     priv ticks: Vec<u64> = []
     /// Of the text that was read last, in the order in which they start.
     pieces: Vec<Piece> = []
+    /// One `~` strikes out as two do. Models write `~5 minutes`.
+    single: bool = true
 }
 
 priv const NOWHERE: u64 = std.u64.MAX
@@ -160,7 +162,7 @@ priv fn Reader.spans(mut r: Reader, len: u64, mut out: Vec<Span>) {
 @inline
 priv fn tick(n: u64, at: u64) -> u64 { (n << 40) | at }
 
-priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
+fn Reader.find_ticks(mut r: Reader, b: [u8]) {
     let i: u64 = 0
     loop {
         i = std.bytes.find_byte(b, i, b.len, '`')
@@ -173,7 +175,7 @@ priv fn Reader.find_ticks(mut r: Reader, b: [u8]) {
 }
 
 /// Where a row of `n` comes again behind the one at `i`.
-priv fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
+fn Reader.next_ticks(r: Reader, i: u64, n: u64) -> u64 {
     let k = std.slice.partition_point(r.ticks.view_of()) { x => x < tick(n, i + n) }
     if k < r.ticks.len() && r.ticks[k] < tick(n + 1, 0) { r.ticks[k] - tick(n, 0) } else { NOWHERE }
 }
@@ -206,7 +208,7 @@ priv fn Reader.row(mut r: Reader, b: [u8], at: u64) -> u64 {
     let ((left_blank, left_sign), (right_blank, right_sign)) = (sort_of(b, at, true), sort_of(b, end, false))
     let opens = !right_blank && (!right_sign || left_blank || left_sign)
     let closes = !left_blank && (!left_sign || right_blank || right_sign)
-    if c == '~' && n > 2 { return end }
+    if c == '~' && (n > 2 || (n == 1 && !r.single)) { return end }
     let prev = if r.rows.is_empty() { NOWHERE } else { r.rows.len() - 1 }
     r.rows.push(if c == '_' { Row { at, n, all: n, sign: c, opens: opens && (!closes || left_sign), closes: closes && (!opens || right_sign), prev } } else { Row { at, n, all: n, sign: c, opens, closes, prev } })
     end

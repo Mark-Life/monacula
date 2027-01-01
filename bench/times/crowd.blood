@@ -1,0 +1,41 @@
+/// Keys with 30,000 cursors in long wrapped lines: each cursor asks for the rows of its line.
+namespace monacula.bench.times
+
+priv const CROWD: u64 = 30_000
+
+/// 20 MB in lines of `size` bytes.
+priv fn long_wrapped(b: [u8], size: u64, between: str) -> Vec<u8> {
+    let one = joined(b, size)
+    if !between.is_empty() { let s: Vec<u8> = []; for i in 0..one.len() { if i % (if between.len() > 10 { 8u64 } else { 50 }) == 0 { s.push_bytes(std.bytes.of_str(between)) }; if i < one.len() && s.len() < size - 40 { s.push(one[i]) } }; one = move s }
+    one.push('\n')
+    times(one, 20_000_000 / one.len())
+}
+
+fn crowded(small: Vec<u8>, large: Vec<u8>) needs { std.sys.Stdio, ui.WindowHost } {
+    let look = monacula.view.Look { wrap: true, ..LOOK }
+    let keys: [(str, monacula.view.Event); 11] = [
+        ("Down", .Do { act: .Down, extend: false }), ("Up", .Do { act: .Up, extend: false }), ("End", .Do { act: .LineEnd, extend: false }), ("Home", .Do { act: .LineStart, extend: false })
+        ("Page down", .Do { act: .PageDown, extend: false }), ("Left", .Do { act: .Left, extend: false }), ("a word", .Do { act: .WordRight, extend: false })
+        ("a letter", .Type("x")), ("Backspace", .Do { act: .DeleteLeft, extend: false }), ("Delete to the end", .Do { act: .DeleteToLineEnd, extend: false }), ("Enter", .Do { act: .Enter, extend: false })
+    ]
+    for (name, b) in [("lines of 12 KB", long_wrapped(small, 12_000, "")), ("lines of 31 KB", long_wrapped(small, 31_000, "")), ("lines of 31 KB, Japanese in them", long_wrapped(small, 31_000, "日本é")), ("lines of 31 KB, emoji in them", long_wrapped(small, 31_000, "👩‍👩‍👧🇩🇪")), ("short lines", repeated(large, 300_000))] {
+        let c = monacula.code.Code.of(monacula.colors.PLAIN, b.clone())
+        let d = Seat { r: Reader { c: move c, p: monacula.view.Pane.new(), look } }
+        d.r.p.apply(d.r.c, look, .Size(ui.Size { w: 800.0, h: 480.0 }))
+        let e = monacula.colors.Engine.new()
+        while !d.r.work(mut e).1 {}
+        for (key, x) in keys {
+            let took: Vec<u64> = []
+            for _ in 0..3u64 {
+                let list: Vec<monacula.view.Caret> = []
+                let step = d.r.c.text().len() / CROWD
+                for i in 0..CROWD { let at = d.r.c.text().line_of(i * step + 5); let l = d.r.c.text().line(at); let to = monacula.view.left_of(d.r.c.text(), std.num.min(i * step + 7, l.to)); list.push(monacula.view.Caret.of(to, to)) }
+                d.r.p.set_carets(monacula.view.Carets { list: move list, main: 20 })
+                took.push(d.on(x.clone()))
+                if x is .Type(_) { let _ = d.act(.Undo) }
+            }
+            while d.e.can_undo() { let _ = d.act(.Undo) }
+            say("$name, ${d.r.p.count_carets()} cursors: $key", mut took)
+        }
+    }
+}

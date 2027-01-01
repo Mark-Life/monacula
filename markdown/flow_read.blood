@@ -1,0 +1,161 @@
+/// A flow under the mouse and the keys: which letter stands where, what is selected, and what of it is copied.
+namespace monacula.markdown
+
+/// The letter at a point, as a byte of the text. Above or below all rows it is the nearest one.
+pub fn Flow.at(mut f: Flow, mut p: Press, t: monacula.text.Text, x: f32, y: f64) -> u64 needs { Letters } {
+    if f.blocks.is_empty() { return 0 }
+    let k = f.block_at(y)
+    let (i, b) = (f.leaf(mut p, t, k), f.blocks[k])
+    b.from + f.leaves[i].1.at(mut p, x, (y - b.top).to_f32())
+}
+
+priv fn Leaf.at(l: Leaf, mut p: Press, x: f32, y: f32) -> u64 needs { Letters } {
+    let (row, near) = (l.rows[0], 1.0e9f32)
+    for r in l.rows {
+        let down = if y < r.y { r.y - y } else { std.num.max(y - r.y - r.high, 0.0) }
+        let aside = if x < r.left { r.left - x } else { std.num.max(x - r.right, 0.0) }
+        // A cell beside comes before one below.
+        let far = down * 1000.0 + aside
+        if far < near { near = far; row = r }
+    }
+    if row.from == row.to { return row.at }
+    let b = l.bits[row.from]
+    for z in l.bits.view_of()[row.from..row.to] { if z.x <= x { b = z } }
+    if x <= b.x { return b.from }
+    let (last, left) = (b.from, b.x)
+    for e in p.w.letters(l.src.view_of()[b.from..b.to], b.font) {
+        if x < (left + b.x + e.x) / 2.0 { return last }
+        last = b.from + e.at
+        left = b.x + e.x
+    }
+    last
+}
+
+/// Where a byte stands: points from the left edge, its row.
+priv fn Leaf.place(l: Leaf, mut p: Press, at: u64) -> (f32, Strip) needs { Letters } {
+    let row = l.row_of(at)
+    let x = row.left
+    for b in l.bits.view_of()[row.from..row.to] {
+        if b.from > at { break }
+        x = b.x
+        for e in p.w.letters(l.src.view_of()[b.from..b.to], b.font) { if b.from + e.at <= at { x = b.x + e.x } }
+    }
+    (x, row)
+}
+
+/// A click: the letter, its word or its block.
+pub fn Flow.pressed(mut f: Flow, mut p: Press, t: monacula.text.Text, x: f32, y: f64, clicks: u32) -> monacula.text.Range needs { Letters } {
+    let at = f.at(mut p, t, x, y)
+    f.around(t, at, clicks)
+}
+
+/// The word around a letter for two clicks, the block for three.
+pub fn Flow.around(f: Flow, t: monacula.text.Text, at: u64, clicks: u32) -> monacula.text.Range {
+    if f.blocks.is_empty() || clicks <= 1u32 { return monacula.text.Range { from: at, to: at } }
+    if clicks == 2u32 { return monacula.view.word_at(t, at) }
+    let b = f.blocks[f.block_of(at)]
+    monacula.text.Range { from: b.from, to: b.to }
+}
+
+/// Says what is selected, and finds its places in what `show` has laid out.
+pub fn Flow.select(mut f: Flow, mut p: Press, r: monacula.text.Range) needs { Letters } {
+    f.chosen = r
+    f.marks.clear()
+    if r.from >= r.to { return }
+    for z in f.leaves {
+        let b = f.blocks[z.0]
+        if b.to <= r.from || b.from >= r.to { continue }
+        let (from, to) = (r.from.saturating_sub(b.from), r.to - b.from)
+        for s in z.1.rows {
+            if s.end <= from || s.at >= to || !f.sees(b.top + s.y.to_f64(), s.high) { continue }
+            let (left, _) = if s.at >= from { (if s.from < s.to { z.1.bits[s.from].x } else { s.left }, s) } else { z.1.place(mut p, from) }
+            let last = if s.from < s.to { z.1.bits[s.to - 1] } else { Bit { from: 0, to: 0, x: s.left, w: 0.0, font: 0, style: 0 } }
+            let right = if s.end <= to { last.x + last.w + if b.from + s.end < r.to { 5.0 } else { 0.0 } } else { z.1.place(mut p, to).0 }
+            f.marks.push(ui.Rect { x: left, y: (b.top).to_f32() + s.y, w: std.num.max(right - left, 0.0), h: s.high })
+        }
+    }
+}
+
+/// Where a caret goes by a key.
+@derive(Copy)
+pub enum Step { Left, Right, WordLeft, WordRight, Up, Down, Start, End }
+
+/// The byte one step further, for a selection by keys.
+pub fn Flow.step(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64, by: Step) -> u64 needs { Letters } {
+    if f.blocks.is_empty() { return at }
+    let k = f.block_of(at)
+    let (i, b) = (f.leaf(mut p, t, k), f.blocks[k])
+    let here = std.num.max(at, b.from) - b.from
+    let (x, row) = f.leaves[i].1.place(mut p, here)
+    match by {
+        .Left => f.beside(mut p, t, at, false)
+        .Right => f.beside(mut p, t, at, true)
+        .WordLeft => f.seen(mut p, t, monacula.view.word_left(t, at), false)
+        .WordRight => f.seen(mut p, t, monacula.view.word_right(t, at), true)
+        .Start => b.from + row.at
+        .End => b.from + row.end
+        .Up => f.at(mut p, t, x, b.top + row.y.to_f64() - (if row.y > 0.0 { 0.0 } else { b.above }) - 2.0)
+        .Down => { let y = b.top + (row.y + row.high).to_f64() + 2.0; if y > f.high() { b.to } else { f.at(mut p, t, x, if y > b.top + b.high { y + (if k + 1 < f.blocks.len() { f.blocks[k + 1].above } else { 0.0 }) } else { y }) } }
+    }
+}
+
+/// The next place between two letters that are seen.
+priv fn Flow.beside(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64, right: bool) -> u64 needs { Letters } {
+    f.seen(mut p, t, if right { monacula.view.right_of(t, at) } else { monacula.view.left_of(t, at) }, right)
+}
+
+/// `at`, or the next place that is beside a letter.
+priv fn Flow.seen(mut f: Flow, mut p: Press, t: monacula.text.Text, at: u64, right: bool) -> u64 needs { Letters } {
+    let k = f.block_of(at)
+    let (i, b) = (f.leaf(mut p, t, k), f.blocks[k])
+    let l = f.leaves[i].1
+    let (here, before) = (at.saturating_sub(b.from), Option<u64>.None)
+    for x in l.bits {
+        if here >= x.from && here <= x.to && at >= b.from { return at }
+        if x.from > here || at < b.from { if right { return b.from + x.from }; break }
+        before = .Some(x.to)
+    }
+    if before is .Some(n) { if !right { return b.from + n } }
+    if right { if k + 1 < f.blocks.len() && at > b.from { f.seen(mut p, t, f.blocks[k + 1].from, true) } else { b.to } } else if k > 0 { f.seen(mut p, t, f.blocks[k - 1].to, false) } else { 0 }
+}
+
+/// The address of the link or the image at a point, as it is written. Nobody has looked at it: the app says what may be opened.
+pub fn Flow.link(f: Flow, x: f32, y: f64) -> Option<str> {
+    for z in f.leaves {
+        let b = f.blocks[z.0]
+        let down = (y - b.top).to_f32()
+        for s in z.1.rows {
+            if down < s.y || down >= s.y + s.high { continue }
+            for w in z.1.bits.view_of()[s.from..s.to] { if w.style & (LINK | IMAGE) != 0 && x >= w.x && x < w.x + w.w + (if w.blank { 4.0 } else { 0.0 }) { return z.1.goal(w.from, 0) } }
+        }
+    }
+    .None
+}
+
+/// Where the link at a byte goes, looked for from piece `k` on. Of an image in a link the link counts.
+fn Leaf.goal(l: Leaf, at: u64, k: u64) -> Option<str> {
+    let best: Option<Piece> = .None
+    for q in l.pieces.view_of()[k..] {
+        if !(q.style is LINK | IMAGE) { continue }
+        if q.from > at || (best is .Some(x) && x.style == LINK) { break }
+        if at >= q.text_from && at < q.text_to { best = .Some(q) }
+    }
+    let .Some(q) = best else { return .None }
+    let all = l.letters(q.text_from, q.text_to)
+    if l.src[q.from] == '<' { return .Some(if all.contains(":") { all } else { "mailto:$all" }) }
+    if !(l.src[q.from] is '[' | '!') { return .Some(if has(l.src, q.from, b"www.") { "https://$all" } else { all }) }
+    address_in(l.src.view_of()[0..q.to - 1], q.text_to + 2)
+}
+
+/// The address that starts at `at` or behind the blanks there, without the signs around it.
+fn address_in(b: [u8], at: u64) -> Option<str> {
+    let i = at
+    while i < b.len && is_space(b[i]) { i += 1 }
+    if i >= b.len { return .None }
+    let end = place(b, i)
+    if end == 0 { return .None }
+    let (from, to) = if b[i] == '<' { (i + 1, end - 1) } else { (i, end) }
+    let (out, k) = (Vec.new<u8>(), from)
+    while k < to { if b[k] == '\\' && k + 1 < to && is_sign(b[k + 1]) { k += 1 }; out.push(b[k]); k += 1 }
+    .Some(std.text.from_utf8_lossy(out))
+}

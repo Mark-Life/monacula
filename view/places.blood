@@ -80,6 +80,26 @@ fn within(t: monacula.text.Text, l: monacula.text.Line, row: Piece, at: u64, pas
     if past { l.from + row.to } else { last_cell(t, l.from + row.to) }
 }
 
+/// The rows of a line that many carets ask for.
+struct Known { line: u64, rev: monacula.text.Rev, cuts: Cuts }
+
+/// Call before work on a caret in this line. One caret alone finds its rows fast enough: with thousands each would cut the same line anew.
+fn Pane.know(mut p: Pane, t: monacula.text.Text, look: Look, line: u64) {
+    if p.others.is_empty() || p.rows.is_one(t, look, line) || p.known_at(t, line) is .Some(_) { return }
+    let l = t.line(line)
+    p.rule(t, line, look)
+    let cuts = Cuts.of(t, line, l, p.rulers, look, p.rows.wrap)
+    if cuts.long && l.to - l.from < p.others.len() * PART { cuts.fill(t, l, look.stop()) }
+    // A move has two lines: that of the caret, and where it goes.
+    if p.known.len() == 2 { let _ = try p.known.remove(0) }
+    p.known.push(Known { line, rev: t.rev(), cuts: move cuts })
+}
+
+priv fn Pane.known_at(p: Pane, t: monacula.text.Text, line: u64) -> Option<view Cuts> {
+    for i in 0..p.known.len() { if p.known[i].line == line && p.known[i].rev == t.rev() && p.known[i].cuts.wrap == p.rows.wrap { return .Some(p.known[i].cuts) } }
+    .None
+}
+
 fn Pane.cuts(p: Pane, t: monacula.text.Text, line: u64, look: Look) -> Cuts {
     if p.rows.is_one(t, look, line) { return Cuts { wrap: p.rows.wrap } }
     Cuts.of(t, line, t.line(line), p.rulers, look, p.rows.wrap)
@@ -88,6 +108,7 @@ fn Pane.cuts(p: Pane, t: monacula.text.Text, line: u64, look: Look) -> Cuts {
 fn Pane.piece(p: Pane, t: monacula.text.Text, at: RowAt, look: Look) -> Piece {
     let rows = p.rows.laid(at.line)
     if rows.len > 0 { return piece_of(rows, at.k) }
+    if p.known_at(t, at.line) is .Some(c) { return c.piece(t, at.line, t.line(at.line), p.rulers, look, at.k) }
     p.cuts(t, at.line, look).piece(t, at.line, t.line(at.line), p.rulers, look, at.k)
 }
 
@@ -99,13 +120,13 @@ fn Pane.spot_in(p: Pane, t: monacula.text.Text, look: Look, line: u64, at: u64, 
     let l = t.line(line)
     let byte = std.num.min(at, l.to) - l.from
     if p.rows.laid(line).len > 0 { return p.on_page(t, look, line, p.on_screen(t, line, byte)) }
-    let (k, x) = stand(t, line, l, p.rulers, p.cuts(t, line, look), look, byte, caret)
+    let (k, x) = if p.known_at(t, line) is .Some(c) { stand(t, line, l, p.rulers, c, look, byte, caret) } else { stand(t, line, l, p.rulers, p.cuts(t, line, look), look, byte, caret) }
     At { row: p.rows.row(t, look, line, k), x }
 }
 
 /// The number of the row that shows byte `at` of a line, and where the byte stands there.
 priv fn stand(t: monacula.text.Text, line: u64, l: monacula.text.Line, rulers: Vec<Ruler>, cuts: Cuts, look: Look, at: u64, caret: bool) -> (u64, f64) {
-    let s = seek_in(rulers, t, line, l, look, at, std.u64.MAX)
+    let s = cuts.seek(t, line, l, rulers, look, at)
     let k = cuts.holds(s)
     let (base, hang) = cuts.edge(k)
     let column = if caret { let row = cuts.piece(t, line, l, rulers, look, k); on_screen(turns_in(t, l, look, row.from, row.to), s.column) } else { s.column }
@@ -136,7 +157,9 @@ fn Pane.cross(p: Pane, t: monacula.text.Text, look: Look, at: RowAt, goal: f64) 
     let rows = p.rows.laid(at.line)
     if rows.len > 0 { let x = goal * look.left_of(1); let s = rows[at.k].stops.view_of(); return (p.nearest_on_page(t, at, x, false), s[s.len - 1].x.to_f64() + look.left_of(1) / 2.0 >= x) }
     let (row, l, column) = (p.piece(t, at, look), t.line(at.line), whole(goal + 0.5))
-    let s = p.seek(t, at.line, l, look, std.u64.MAX, (column + row.base).saturating_sub(row.hang))
+    let goal = (column + row.base).saturating_sub(row.hang)
+    // The start of the row is at hand, and nearer than the last mark of a ruler.
+    let s = if row.k > 0 { seek_from(t, l, look.stop(), row.from, std.u64.MAX, goal) } else { p.seek(t, at.line, l, look, std.u64.MAX, goal) }
     let ends = l.from + s.at >= l.to || s.at >= row.to
     (within(t, l, row, l.from + s.at, false), !ends || (s.column + row.hang).saturating_sub(row.base) >= column)
 }
