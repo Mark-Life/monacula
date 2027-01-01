@@ -120,6 +120,8 @@ priv fn Block.streamed(mut b: Block, look: monacula.view.Look, x: monacula.text.
 
 priv fn Block.paste(mut b: Block, look: monacula.view.Look, text: str) { let r = b.editor.paste(mut b.code, mut b.pane, look, text); let _ = b.told(r) }
 
+priv fn Block.cut(mut b: Block, look: monacula.view.Look) { let r = b.editor.cut(mut b.code, mut b.pane, look); let _ = b.told(r) }
+
 /// Where a pane is in the window.
 priv fn State.place(s: State, i: u64) -> ui.Rect {
     let w = std.f32.floor((s.size.w - 2.0 * GAP) / 3.0)
@@ -215,9 +217,15 @@ pub fn State.event(mut s: State, i: u64, e: monacula.view.Event) {
 }
 
 /// Right after an event of pane `i`: its work with the clipboard. An open search takes the text.
-fn State.settle(mut s: State, i: u64, board: |Need| -> Option<str>) {
+fn State.settle(mut s: State, i: u64, board: |Need| -> monacula.editor.Got) {
     let look = s.look
-    for x in std.mem.take(mut s.needs) { if board(x) is .Some(text) && !s.blocks[i].searches(look, .Type(ui.field_single_line(text))) { s.pasted(text) } }
+    for x in std.mem.take(mut s.needs) {
+        match board(x) {
+            .Text(text) => if !s.blocks[i].searches(look, .Type(ui.field_single_line(text))) { s.pasted(text) }
+            .Cut => s.blocks[i].cut(look)
+            _ => ()
+        }
+    }
 }
 
 pub fn State.pasted(mut s: State, text: str) { s.blocks[EDITOR].paste(s.look, text) }
@@ -232,8 +240,8 @@ pub fn State.receive(mut s: State) -> bool {
     to < s.source.len()
 }
 
-/// `board` does the work with the clipboard, and gives the text of a paste.
-pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> Option<str>) {
+/// `board` does the work with the clipboard.
+pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |Need| -> monacula.editor.Got) {
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let sizing = m is .Window(_)
     match move m {

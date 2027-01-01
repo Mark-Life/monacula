@@ -315,7 +315,7 @@ Where the time goes, small file, first run:
 
 The app waits for the system itself now, where `ui.app.Runner` looks for events each 16 ms. In the first minute after a key the caret blinks: 120 ms with one window, 180 to 190 ms with two, before 110 to 120 and 450 to 570 ms.
 
-**With the menu bar, settings, icon and terminal command** a start through `open` takes about 13 ms longer, all else the same. Main before it and the branch in turns, blocks of 6 starts, median and range of the blocks in ms, 31 Dec 2026:
+**With the menu bar, settings, icon and terminal command** a start through `open` takes about 13 ms longer, all else the same. Main before it and the branch in turns, blocks of 6 starts, 10 blocks before and 13 after, for the second file 7 and 10, median and range of the blocks in ms, 31 Dec 2026:
 
 | Until it is on the screen | Before | After |
 |---|---:|---:|
@@ -324,7 +324,7 @@ The app waits for the system itself now, where `ui.app.Runner` looks for events 
 | A second file, from the call | 105 (93 to 123) | 107 (80 to 120) |
 | The same, from the moment when macOS asks the app | 48 (42 to 52) | 54 (48 to 66) |
 
-9 of the 13 ms go by before the first line of our program. The new icon and the kind "any file" of the bundle are the likely cause, not proven. Blocks: 10 before and 13 after, for the second file 7 and 10. CPU at rest is the same: 20 ms in 15 s with one window, 20 to 30 with two.
+**The 13 ms did not come again.** On 1 Jan 2027, the same M4, on power, bundles in turns, blocks of 5 starts through `open`, median and range of the blocks: 234 ms (218 to 245, 5 blocks) for main before that branch, 230 (219 to 238, 5 blocks) now. Now without the icon 224 (224 to 229, 3 blocks), without the kind "any file" 227 (216 to 232, 3 blocks). So neither costs anything that can be seen beside the noise, and both stay. CPU at rest is the same: 20 ms in 15 s with one window, 20 to 30 with two.
 
 **Quick open** on the EPYC 9645, all files already in memory: the recent files stand there after 0.3 ms, 31,852 files are read in 53 and 55 ms, and each letter is answered in 0.15 to 1.8 ms, on its own thread.
 

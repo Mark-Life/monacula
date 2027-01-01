@@ -27,8 +27,9 @@ pub struct Doc {
     pub strip: Vec<Box> = []
     /// None or one: the first of `State.notices`.
     notice: Vec<Box> = []
-    /// Where the keys should go.
+    /// Where the keys should go, and the fields for that: those of find, of replace, and of the box.
     pub aimed: Aim = .Text
+    pub fields: Vec<Field> = [Field.of("Find", ""), Field.of("Replace with", ""), Field.of("", "")]
     /// None or one: the text beside that of the file.
     pub compare: Vec<monacula.diff_view.Review> = []
     /// Its file is still being read.
@@ -150,7 +151,22 @@ fn Doc.sit_for(mut d: Doc, old: Doc) {
     for v in old.visits { d.visits.push(v) }
 }
 
-fn Doc.aim(mut d: Doc, a: Aim) { d.aimed = a; d.keyed = false }
+fn Doc.aim(mut d: Doc, a: Aim) {
+    d.aimed = a
+    d.keyed = false
+    let .Some(k) = d.field_at(a) else { return }
+    let words = match a { .Find => d.search.query().text, .With => d.search.with.clone(), _ => d.box[0].words.clone() }
+    if a == .Box || d.fields[k].words() != words { d.fields[k] = Field.of(if a == .Box { d.box[0].label.clone() } else { d.fields[k].pane.label.clone() }, words) }
+}
+
+/// The place in `fields`. None: the text, or a box without a field.
+fn Doc.field_at(d: Doc, a: Aim) -> Option<u64> { match a { .Find => .Some(0), .With => .Some(1), .Box if !d.box.is_empty() && !d.box[0].label.is_empty() => .Some(2), _ => .None } }
+
+/// The words of a field have changed, or not.
+fn Doc.filled(mut d: Doc, k: u64) {
+    let words = d.fields[k].words()
+    if k == 0 { let q = d.search.query(); if q.text != words { q.text = move words; d.look_for(move q) } } else if k == 1 { d.search.with = move words } else if d.box[0].words != words { d.box[0].type_on(move words) }
+}
 
 fn Doc.indent(d: Doc) -> monacula.editor.Indent { d.editor.options.indent ?? monacula.editor.Indent.of(d.code.text()) ?? .Spaces(4) }
 
@@ -184,7 +200,8 @@ fn Doc.has_own(d: Doc) -> bool {
 
 fn Doc.recheck(mut d: Doc) { d.changed = d.theirs is .Gone || d.has_own() }
 
-fn Doc.header(d: Doc) -> monacula.files.Header { monacula.files.Header { path: if d.path.is_empty() { .None } else { .Some(d.path.clone()) }, form: d.form, was: d.was.clone() } }
+/// Of a file that is gone it says nothing: this text may be the only one left, so it is never the same as in the file.
+fn Doc.header(d: Doc) -> monacula.files.Header { monacula.files.Header { path: if d.path.is_empty() { .None } else { .Some(d.path.clone()) }, form: d.form, was: if d.theirs is .Gone { .None } else { d.was.clone() } } }
 
 /// After something other than the text has changed that a draft has to know.
 fn Doc.retell(mut d: Doc, now: u64) {
@@ -196,7 +213,7 @@ fn Doc.retell(mut d: Doc, now: u64) {
 /// What has changed in the text, for all that follow it. Gives work for the clipboard.
 fn Doc.told(mut d: Doc, r: monacula.editor.Reply, now: u64) -> monacula.editor.Need {
     d.heard(r.changes, now)
-    match r.need { .Nothing => .Nothing, .Copy(s) => .Copy(s.clone()), .Paste => .Paste }
+    r.need.clone()
 }
 
 fn Doc.heard(mut d: Doc, xs: [monacula.text.Change], now: u64) {

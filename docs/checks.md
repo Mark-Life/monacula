@@ -13,9 +13,10 @@ sh tools/outside.sh main    # fresh projects outside of the repo that take the p
 bun tools/surface.ts  # the public names of each package, and those without a line that explains them
 bun tools/release.ts  # is each package complete for others, and does each link lead somewhere?
 sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
+blood test app -k 'random work' --seeds 1000:100    # random work on texts and files, with quit and kill, 100 sessions from seed 1000: Linux
 ```
 
-[This job](../.github/workflows/linux.yml) runs the four before the last one on a fresh Ubuntu 24.04. The examples there:
+[This job](../.github/workflows/linux.yml) runs `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
 
 ![Four of the examples in windows under Linux](examples.png)
 

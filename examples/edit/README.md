@@ -29,7 +29,12 @@ A blocking call in one of them stops the window. Do long work in a thread.
 ```blood
 let e = monacula.editor.Editor.new()                                // one for each pane
 let r = e.on(mut code, mut pane, look, event, now)                  // each event; now: a clock in nanoseconds
-match r.need { .Copy(s) => ..., .Paste => ..., .Nothing => () }     // the clipboard is yours; then e.paste(mut code, mut pane, look, text)
+match r.need {                                                      // the clipboard is yours
+    .Copy(s) => { let _ = put(s) }
+    .Cut(s) => if put(s) { let _ = e.cut(mut code, mut pane, look) } // it deletes only what the clipboard has taken
+    .Paste => { let _ = e.paste(mut code, mut pane, look, text) }   // both give a Reply with the changes
+    .Nothing => ()
+}
 f.moved_all(code.text(), r.changes)                                 // whatever else follows the text, such as a search
 
 e.run(mut code, mut pane, look, .Comment, now)                      // a command from a menu, a list or a test: monacula.view.ACTS

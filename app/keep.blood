@@ -86,10 +86,10 @@ fn why_unkept(t: monacula.files.Trouble) -> str {
 }
 
 priv fn look(mut d: Doc, now: u64) -> Option<Ask> {
-    if d.looking || d.loading || d.saving is .Some(_) || now < d.looked + LOOK_EACH { return .None }
-    let was = if d.theirs is .Changed(o) { o.was.clone() } else { d.was.clone()? }
+    if d.looking || d.loading || d.saving is .Some(_) || d.path.is_empty() || now < d.looked + LOOK_EACH { return .None }
+    let was: Option<monacula.files.Was> = if d.theirs is .Changed(o) { .Some(o.was.clone()) } else { d.was.clone() }
     d.looking = true
-    .Some(.Look { id: d.id, turn: d.turn, was, form: d.form })
+    .Some(.Look { id: d.id, turn: d.turn, path: d.path.clone(), was, form: d.form })
 }
 
 /// The save goes to its thread, with the text of now.
@@ -224,12 +224,20 @@ pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
     true
 }
 
-priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: monacula.files.Was, move seen: Result<Seen, monacula.files.Trouble>, now: u64) -> bool {
+priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula.files.Was>, move seen: Result<Seen, monacula.files.Trouble>, now: u64) -> bool {
     match move seen {
         .Ok(.Same) => {
-            if d.theirs is .Changed(_) { return false }
+            if d.theirs is .Changed(_) {
+                if d.has_own() { return false }
+                // The user took the own text back by undo.
+                let .Changed(o) = move std.mem.replace(mut d.theirs, .Same) else { return false }
+                d.compare = []
+                d.load(look, move o, now)
+                d.retell(now)
+                return true
+            }
             let back = std.mem.replace(mut d.theirs, .Same) is .Gone
-            d.was = .Some(move was)
+            d.was = move was
             if back { d.retell(now) }
             back
         }
@@ -241,6 +249,8 @@ priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: monacula.files.
             true
         }
         .Ok(.Changed(o)) => {
+            // The user was told that this text stays.
+            if d.theirs is .Gone { d.clean = .None; d.was = .None }
             if o.form == d.form && o.text == d.bytes() { d.now_is(o.form, o.was.clone()); d.retell(now) } else if !d.has_own() { d.load(look, move o, now); d.retell(now) } else {
                 d.theirs = .Changed(move o)
                 d.compare = []

@@ -1,0 +1,73 @@
+/// One line to type into: the editor of this repo in a small pane. So it has the same keys, clipboard and input methods as a text, and its letters count before it is drawn.
+namespace monacula.app
+
+pub struct Field { code: monacula.code.Code, pane: monacula.view.Pane = monacula.view.Pane.new(), editor: monacula.editor.Editor = monacula.editor.Editor.new() }
+
+const FIELD: f32 = 24.0
+
+/// `label`: for a screen reader. The caret stands behind the words.
+fn Field.of(label: str, words: str) -> Field {
+    let f = Field { code: monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(ui.field_single_line(words))) }
+    f.editor.options = monacula.editor.Options { close_brackets: false, close_quotes: false, wrap: false }
+    f.pane.label = label.clone()
+    f.pane.tab_moves = true
+    let end = f.code.text().len()
+    f.pane.go(end, end)
+    f
+}
+
+fn Field.words(f: Field) -> str { monacula.view.whole_text(f.code) }
+
+fn Field.select_all(mut f: Field) { f.pane.go(0, f.code.text().len()) }
+
+/// What a field looks like in a window whose texts look so.
+fn look_of_fields(all: monacula.view.Look) -> monacula.view.Look {
+    let size: f32 = 13.0
+    monacula.view.Look { size_pt: size, cell: all.cell / all.size_pt * size, pad_y: 1.0, numbers: false, folds: false, guides: 0, wrap: false, ..all }
+}
+
+fn Field.fit(mut f: Field, look: monacula.view.Look, w: f32) { f.pane.apply(f.code, look, .Size(ui.Size { w, h: FIELD })) }
+
+/// What makes no sense in one line does nothing.
+fn fits_line(a: monacula.view.Act) -> bool {
+    a is .Left | .Right | .WordLeft | .WordRight | .LineStart | .LineEnd | .ParagraphStart | .ParagraphEnd | .ParagraphUp | .ParagraphDown | .Up | .Down | .PageUp | .PageDown | .Top | .Bottom | .SelectAll | .Copy | .Cut | .Paste | .Undo | .Redo | .Space | .DeleteLeft | .DeleteRight | .DeleteWordLeft | .DeleteWordRight | .DeleteToLineStart | .DeleteToLineEnd | .Kill | .Yank | .Transpose
+}
+
+fn Field.on(mut f: Field, look: monacula.view.Look, e: monacula.view.Event, now: u64) -> monacula.editor.Need {
+    let e: monacula.view.Event = match e {
+        .Key { key, mods } => { let (act, extend) = f.pane.act(key, mods); if !fits_line(act) { return .Nothing }; .Do { act, extend } }
+        .Do { act, .. } if !fits_line(act) => return .Nothing
+        .Type(s) => .Type(ui.field_single_line(s))
+        .Add { x, y, clicks } => .Down { x, y, clicks, extend: false }
+        .Column { x, y } => .Down { x, y, clicks: 1u32, extend: false }
+        _ => e.clone()
+    }
+    f.editor.on(mut f.code, mut f.pane, look, e, now).need.clone()
+}
+
+/// Text of an input method goes in before a command.
+fn Field.settle(mut f: Field, look: monacula.view.Look, e: monacula.view.Event, now: u64) { let _ = f.editor.settle(mut f.code, mut f.pane, look, e, now) }
+
+fn Field.tell_host(mut f: Field, look: monacula.view.Look, place: ui.Rect, mut w: ui.Window) needs { ui.WindowHost } { f.pane.tell_host(f.code, look, place, mut w) }
+
+fn Field.pull(mut f: Field, look: monacula.view.Look, seconds: f32) { f.pane.pull(f.code, look, seconds) }
+
+/// What came from the clipboard, or went there.
+fn Field.got(mut f: Field, look: monacula.view.Look, g: monacula.editor.Got) {
+    let _ = match g {
+        .Text(s) => f.editor.paste(mut f.code, mut f.pane, look, ui.field_single_line(s))
+        .Cut => f.editor.cut(mut f.code, mut f.pane, look)
+        _ => return
+    }
+}
+
+fn Field.draw(f: Field, mut v: ui.View<Msg>, key: str, p: Paint, look: monacula.view.Look, theme: monacula.colors.Theme, send: |move monacula.view.Event| -> Msg) {
+    let quiet = theme.clone()
+    quiet.line = theme.ground
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, style: p.field }) { mut v =>
+        monacula.view.edit(mut v, PANE, f.code, f.pane, look, quiet, send)
+        if f.code.text().len() > 0 { return }
+        v.stack("hint", ui.Box { w: .Fixed(FIND_WIDTH), h: .Fixed(FIELD) }) { mut v => monacula.view.put(mut v, f.pane.label, f.pane.gutter(f.code, look), look.pad_y, FIND_WIDTH, look, ui.FACE_REGULAR, ui.Color.mix_srgb(p.ground, p.text, 0.45)) }
+        v.decorative()
+    }
+}
