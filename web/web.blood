@@ -1,32 +1,46 @@
-/// The demo for a page: the page sends what the user does and draws what `ui.web` gives back. See `page.ts`.
+/// A part of the demo for a page: the page sends what the user does and draws what `ui.web` gives back. See `page.ts`.
+/// `web/build.sh` makes one program of each file in `sites`: they all have a `Site` with the same functions.
 namespace monacula.web
 
-struct App {
-    demo: monacula.demo.State
-    surface: ui.web.Surface<monacula.demo.Msg>
+/// What the page knows of its fonts, in points.
+pub extern service Paper {
+    fn width(text: [u8], size_pt: f32, face: u32) -> f32 = "web_width";
+    fn ascent(size_pt: f32, face: u32) -> f32 = "web_ascent";
+    fn descent(size_pt: f32, face: u32) -> f32 = "web_descent";
+}
+
+pub layer Letters.Measured: monacula.markdown.Letters needs { Paper } {
+    fn width(_host: u64, s: [u8], size_pt: f32, face: u8) -> f32 { Paper.width(s, size_pt, face.to_u32()) }
+    fn foot(_host: u64, size_pt: f32, face: u8) -> (f32, f32) { let up = Paper.ascent(size_pt, face.to_u32()); (up, up + Paper.descent(size_pt, face.to_u32())) }
 }
 
 /// The page asks for letters of this width at this size.
-priv fn faces(was: monacula.view.Look, cell: f32) -> monacula.view.Look {
+fn faces(was: monacula.view.Look, cell: f32) -> monacula.view.Look {
     monacula.view.Look { cell, face: ui.FACE_USER, bold: ui.FACE_USER + 1, italic: ui.FACE_USER + 2, bold_italic: ui.FACE_USER + 3, ..was }
 }
 
-/// The page itself does the work with the clipboard: see `web_text` and `web_selected`.
-fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
-    monacula.demo.on(mut s, move m, mut cmds) { x => if x is .Plain(.Cut(_)) { .Cut } else { .Nothing } }
-    // The first message comes with the size of the page.
-    if s.sent == 0 { monacula.demo.on(mut s, .Chunk, mut cmds) { _ => .Nothing } }
-    move cmds
+/// The page tells no screen reader from none, so it always gets the words.
+fn wants() -> monacula.host.Wants { monacula.host.Wants { read_aloud: true } }
+
+/// The texts of the page: a name and its bytes in turns, each ends with a zero.
+fn files_of(all: [u8]) -> Vec<(str, Vec<u8>)> {
+    let (out, name, from): (Vec<(str, Vec<u8>)>, Option<str>, u64) = ([], .None, 0)
+    for i in 0..all.len {
+        if all[i] != 0u8 { continue }
+        if name.take() is .Some(n) { out.push((n, all[from..i].to_vec())) } else { name = .Some(std.text.from_utf8_lossy(all[from..i])) }
+        from = i + 1
+    }
+    out
 }
 
-priv fn with(handle: u64, f: |mut App| -> u32) -> u32 {
-    let .Some(a) = std.hot.try_box_take<App>(handle) else { return 0 }
-    defer { std.hot.box_put<App>(handle, move a) }
-    f(mut a)
-}
+/// The field while a search is open. It takes letters at its end only, so the field holds none of them: a selected blank, which a letter replaces.
+const FIND: (str, (str, u32, u32)) = ("Find", (" ", 0, 1))
 
-/// The demo is not as before, and `ui` saw no event: color and search what is new, and draw again.
-priv fn changed(mut a: App) { ui.dispatch_with(mut a.surface.win, mut a.demo, monacula.demo.Msg.Work, monacula.demo.draw, act) }
+priv fn with(handle: u64, f: |mut Site| -> u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Site>(handle) else { return 0 }
+    defer { std.hot.box_put<Site>(handle, move s) }
+    f(mut s)
+}
 
 /// Copies when there is room, and says how much there is.
 priv fn give(b: [u8], mut out: [u8]) -> u32 {
@@ -35,68 +49,114 @@ priv fn give(b: [u8], mut out: [u8]) -> u32 {
 }
 
 @export("web_open")
-pub fn web_open(w: f32, h: f32, cell: f32, file: [u8], stream: [u8]) -> u64 {
-    let demo = monacula.demo.State.new("queue.ts", file.to_vec(), "answer.md", stream.to_vec())
-    demo.size = ui.Size { w, h }
-    demo.set_look(faces(demo.look, cell))
-    demo.lay_out()
-    for i in 0..demo.blocks.len() { let _ = demo.color(i) }
-    std.hot.box_new<App>(App { demo: move demo, surface: ui.web.Surface.open_with_capacity<monacula.demo.Msg>(1024, w, h, true) })
-}
+pub fn web_open(w: f32, h: f32, cell: f32, files: [u8]) -> u64 needs { Paper } { std.hot.box_new<Site>(Site.open(ui.Size { w, h }, cell, files_of(files))) }
 
 /// One event in the form of `ui.engine.HostEvent`, then a frame.
 @export("web_step")
-pub fn web_step(handle: u64, now: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
-    with(handle) { mut s => ui.web.write_header(s.surface.step_with(mut s.demo, now, kind, mods, a, b, monacula.demo.draw, act), mut header) }
+pub fn web_step(handle: u64, now: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 needs { Paper } {
+    with(handle) { mut s => ui.web.write_header(s.step(now, kind, mods, a, b), mut header) }
 }
 
 /// The page has another size. A `web_step` with that size follows.
 @export("web_size")
-pub fn web_size(handle: u64, w: f32, h: f32) -> u32 {
-    with(handle) { mut s => s.demo.size = ui.Size { w, h }; s.demo.lay_out(); changed(mut s); 1 }
-}
+pub fn web_size(handle: u64, w: f32, h: f32) -> u32 needs { Paper } { with(handle) { mut s => s.resize(ui.Size { w, h }); s.changed(); 1 } }
 
 /// The size of the letters, times 64: the page measures them after each change.
 @export("web_letters")
-pub fn web_letters(handle: u64) -> u32 { with(handle) { mut s => (s.demo.look.size_pt * 64.0).to_u32() } }
+pub fn web_letters(handle: u64) -> u32 { with(handle) { mut s => (s.look().size_pt * 64.0).to_u32() } }
 
 @export("web_cell")
-pub fn web_cell(handle: u64, cell: f32) -> u32 { with(handle) { mut s => s.demo.set_look(faces(s.demo.look, cell)); changed(mut s); 1 } }
+pub fn web_cell(handle: u64, cell: f32) -> u32 needs { Paper } { with(handle) { mut s => let now = faces(s.look(), cell); s.restyle(now); s.changed(); 1 } }
 
-/// Text from keys, the clipboard or an input method, for the pane with the focus: its search, or the editor. 0 when it takes none.
+/// Text from keys, the clipboard or an input method, for what has the focus. 0 when it takes none.
 @export("web_text")
-pub fn web_text(handle: u64, text: [u8], typed: u32) -> u32 {
+pub fn web_text(handle: u64, text: [u8], typed: u32) -> u32 needs { Paper } {
     with(handle) { mut s =>
         let words = std.text.from_utf8_slice(text) catch { std.Malformed => "" }
-        for i in 0..s.demo.blocks.len() {
-            if !s.demo.blocks[i].pane.focused { continue }
-            if s.demo.blocks[i].search.open { s.demo.event(i, .Type(ui.field_single_line(words))); changed(mut s); return 1 }
-            if i == monacula.demo.EDITOR { if typed == 1 { s.demo.event(i, .Type(words)) } else { s.demo.pasted(words) }; changed(mut s); return 1 }
-        }
-        0
+        if !s.write(words, typed == 1) { return 0 }
+        s.changed()
+        1
     }
 }
 
-/// What a copy takes: the selection of the pane in use.
+/// Selects in the text that is written. Both ends are in UTF-16 units from the start of the selection. 0 when there is none.
+@export("web_select")
+pub fn web_select(handle: u64, anchor: i32, caret: i32) -> u32 needs { Paper } { with(handle) { mut s => if !s.select(anchor, caret) { return 0 }; s.changed(); 1 } }
+
+/// What a copy takes: the selection of what is in use.
 @export("web_selected")
-pub fn web_selected(handle: u64, mut out: [u8]) -> u32 {
-    with(handle) { mut s =>
-        for b in s.demo.blocks { if b.pane.focused { let text = b.pane.selected(b.code); return give(text, mut out) } }
-        0
-    }
-}
+pub fn web_selected(handle: u64, mut out: [u8]) -> u32 needs { Paper } { with(handle) { mut s => give(std.bytes.of_str(s.selected()), mut out) } }
 
 /// The same with its colors, as HTML.
 @export("web_html")
-pub fn web_html(handle: u64, mut out: [u8]) -> u32 {
+pub fn web_html(handle: u64, mut out: [u8]) -> u32 needs { Paper } { with(handle) { mut s => give(std.bytes.of_str(s.rich().html), mut out) } }
+
+/// The themes, each in a line: `dark` or `light`, a tab, its name. Then an empty line and the styles for Blood.
+@export("web_themes")
+pub fn web_themes(mut out: [u8]) -> u32 {
+    let all = ""
+    for i in 0..monacula.themes.IDS.len + 2 { let t = monacula.demo.theme_at(i); all = "$all${if t.dark { "dark" } else { "light" }}\t${t.name}\n" }
+    for s in monacula.colors.Style.for_blood() { all = "$all\n${s.name}" }
+    give(std.bytes.of_str(all), mut out)
+}
+
+/// The theme and the style with these numbers.
+@export("web_wear")
+pub fn web_wear(handle: u64, theme: u32, style: u32) -> u32 needs { Paper } {
     with(handle) { mut s =>
-        for i in 0..s.demo.blocks.len() { if s.demo.blocks[i].pane.focused { return give(std.bytes.of_str(s.demo.rich(i).html), mut out) } }
-        0
+        let styles = monacula.colors.Style.for_blood()
+        s.wear(theme.to_u64(), monacula.demo.theme_for(wants(), theme.to_u64(), styles[style.to_u64() % styles.len()]))
+        s.changed()
+        1
+    }
+}
+
+/// What it wears: the numbers of the theme and of the style, the ground and the ink as `0xrrggbb`, and 1 if it is dark.
+@export("web_worn")
+pub fn web_worn(handle: u64, mut out: [u32]) -> u32 {
+    with(handle) { mut s =>
+        let (n, t) = s.worn()
+        let styles = monacula.colors.Style.for_blood()
+        let worn = t.style(monacula.colors.BLOOD).name
+        out[0] = (n % (monacula.themes.IDS.len + 2)).to_u32()
+        out[1] = 0
+        for i in 0..styles.len() { if styles[i].name == worn { out[1] = i.to_u32() } }
+        out[2] = number(t.ground)
+        out[3] = number(t.text())
+        out[4] = if t.dark { 1 } else { 0 }
+        5
+    }
+}
+
+priv fn number(c: monacula.colors.Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+
+/// Once after a step, empty if there is nothing: `c` and a text to copy, `l` and the address of a link, `s` and words for a screen reader.
+@export("web_wish")
+pub fn web_wish(handle: u64, mut out: [u8]) -> u32 needs { Paper } { with(handle) { mut s => give(std.bytes.of_str(s.wish()), mut out) } }
+
+/// The field with the focus: both ends of its selection in UTF-16 units, a line with its name, and the text around the caret. Empty when nothing can be written.
+@export("web_field")
+pub fn web_field(handle: u64, mut out: [u8]) -> u32 { with(handle) { mut s => if s.field() is .Some(x) { give(std.bytes.of_str("${x.1.1} ${x.1.2} ${x.0}\n${x.1.0}"), mut out) } else { 0 } } }
+
+/// All that a screen reader can find on the screen, a line for each: `b` for a button or `t` for text, its number, and its words.
+@export("web_tree")
+pub fn web_tree(handle: u64, mut out: [u8]) -> u32 {
+    with(handle) { mut s =>
+        let (nodes, gone, bytes): (Vec<ui.engine.A11yNode>, Vec<u64>, Vec<u8>) = ([], [], [])
+        let _ = s.surface.win.a11y.pack_full(mut nodes, mut gone, mut bytes)
+        let all: Vec<u8> = []
+        for n in nodes {
+            if n.label_len == 0 || n.role == ui.engine.Role.TextField.raw() { continue }
+            all.append_cloned(std.bytes.of_str(if n.role == ui.engine.Role.Button.raw() { "b${n.id} " } else { "t${n.id} " }))
+            for c in bytes[n.label_at.to_u64()..(n.label_at + n.label_len).to_u64()] { all.push(if c == '\n' { ' ' } else { c }) }
+            all.push('\n')
+        }
+        give(all, mut out)
     }
 }
 
 @export("web_id")
-pub fn web_id() -> u64 { monacula.view.focus_id(ui.key("root").index(monacula.demo.EDITOR).child("pane")).bits }
+pub fn web_id() -> u64 { Site.id().bits }
 
 @export("web_quads")
 pub fn web_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 { with(handle) { mut s => s.surface.copy_quads(mut out) } }

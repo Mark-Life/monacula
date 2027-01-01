@@ -1,0 +1,53 @@
+/// Changes of files: write in them, accept and reject.
+namespace monacula.web
+
+struct Site { demo: monacula.demo.Changes, surface: ui.web.Surface<monacula.demo.DiffMsg> }
+
+/// The page itself does the work with the clipboard.
+priv fn act(mut s: monacula.demo.Changes, move m: monacula.demo.DiffMsg, move cmds: ui.Cmds<monacula.demo.DiffMsg>) -> ui.Cmds<monacula.demo.DiffMsg> {
+    monacula.demo.on_diff(mut s, move m, mut cmds) { x => if x is .Plain(.Cut(_)) { .Cut } else { .Nothing } }
+    // A page has one thread, so it compares a large change right here.
+    if s.review.take_job() is .Some(j) { j.run(); s.review.took_job(j) }
+    move cmds
+}
+
+/// The files belong together two by two: old, new.
+fn Site.open(size: ui.Size, cell: f32, files: Vec<(str, Vec<u8>)>) -> Site {
+    let layout = if size.w < 800.0 { monacula.diff.Layout.One } else { monacula.diff.Layout.Two }
+    let demo = monacula.demo.Changes.new(monacula.colors.Theme.dark(), layout)
+    demo.wants = wants()
+    demo.review.read_aloud = true
+    for i in 0..files.len() / 2 {
+        let name = std.bytes.of_str(files[2 * i + 1].0)
+        demo.review.add(monacula.diff_view.Sheet.of(monacula.diff.Head { old_path: name.clone(), new_path: name }, files[2 * i].1.clone(), files[2 * i + 1].1.clone(), monacula.diff.Options { layout }))
+    }
+    let s = Site { demo: move demo, surface: ui.web.Surface.open_with_capacity<monacula.demo.DiffMsg>(1024, size.w, size.h, true) }
+    s.restyle(faces(s.look(), cell))
+    s.resize(size)
+    let _ = s.demo.work()
+    s
+}
+
+fn Site.id() -> ui.Id { monacula.view.focus_id(ui.key("changes").child("review")) }
+fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader { s.surface.step_with(mut s.demo, now, kind, mods, a, b, monacula.demo.draw_diff, act) }
+fn Site.changed(mut s: Site) { ui.dispatch_with(mut s.surface.win, mut s.demo, monacula.demo.DiffMsg.Work, monacula.demo.draw_diff, act) }
+fn Site.resize(mut s: Site, size: ui.Size) { s.demo.resize(size) }
+fn Site.look(s: Site) -> monacula.view.Look { s.demo.look }
+fn Site.restyle(mut s: Site, look: monacula.view.Look) { s.demo.look = look; s.demo.review.restyle(look) }
+fn Site.wear(mut s: Site, n: u64, move theme: monacula.colors.Theme) { s.demo.chosen = n; s.demo.theme = move theme }
+fn Site.worn(s: Site) -> (u64, monacula.colors.Theme) { (s.demo.chosen, s.demo.theme.clone()) }
+
+/// Into the search, or into the new text.
+fn Site.write(mut s: Site, words: str, typed: bool) -> bool {
+    if s.demo.finds(.Type(ui.field_single_line(words))) { return true }
+    if s.demo.review.writes_in() is .None { return false }
+    if typed { s.demo.event(.Type(words.clone())) } else { s.demo.pasted(words) }
+    true
+}
+
+fn Site.select(mut s: Site, anchor: i32, caret: i32) -> bool { s.demo.find is .None && s.demo.review.select_near(anchor, caret) }
+
+fn Site.selected(mut s: Site) -> str { if s.demo.review.command(.Copy, 0).need is .Copy(text) { text } else { "" } }
+fn Site.rich(mut s: Site) -> monacula.rich.Rich { s.demo.rich() }
+fn Site.wish(mut s: Site) -> str { let words = s.demo.review.take_words(); if words.is_empty() { "" } else { "s$words" } }
+fn Site.field(s: Site) -> Option<(str, (str, u32, u32))> { if s.demo.find is .Some(_) { .Some(FIND) } else if s.demo.review.field_text() is .Some(x) { .Some(("The new text", x)) } else { .None } }

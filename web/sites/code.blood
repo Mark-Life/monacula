@@ -1,0 +1,60 @@
+/// A file, a stream and an editor.
+namespace monacula.web
+
+struct Site { demo: monacula.demo.State, surface: ui.web.Surface<monacula.demo.Msg> }
+
+/// The page itself does the work with the clipboard.
+priv fn act(mut s: monacula.demo.State, move m: monacula.demo.Msg, move cmds: ui.Cmds<monacula.demo.Msg>) -> ui.Cmds<monacula.demo.Msg> {
+    monacula.demo.on(mut s, move m, mut cmds) { x => if x is .Plain(.Cut(_)) { .Cut } else { .Nothing } }
+    // The first message comes with the size of the page.
+    if s.sent == 0 { monacula.demo.on(mut s, .Chunk, mut cmds) { _ => .Nothing } }
+    move cmds
+}
+
+fn Site.open(size: ui.Size, cell: f32, files: Vec<(str, Vec<u8>)>) -> Site {
+    let demo = monacula.demo.State.new(files[0].0, files[0].1.clone(), files[1].0, files[1].1.clone())
+    demo.size = size
+    demo.set_look(faces(demo.look, cell))
+    let _ = demo.heed(wants())
+    demo.lay_out()
+    for i in 0..demo.blocks.len() { let _ = demo.color(i) }
+    Site { demo: move demo, surface: ui.web.Surface.open_with_capacity<monacula.demo.Msg>(1024, size.w, size.h, true) }
+}
+
+fn Site.id() -> ui.Id { monacula.view.focus_id(ui.key("root").index(monacula.demo.EDITOR).child("pane")) }
+fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader { s.surface.step_with(mut s.demo, now, kind, mods, a, b, monacula.demo.draw, act) }
+
+/// The demo is not as before, and `ui` saw no event: color and search what is new, and draw again.
+fn Site.changed(mut s: Site) { ui.dispatch_with(mut s.surface.win, mut s.demo, monacula.demo.Msg.Work, monacula.demo.draw, act) }
+
+fn Site.resize(mut s: Site, size: ui.Size) { s.demo.size = size; s.demo.lay_out() }
+fn Site.look(s: Site) -> monacula.view.Look { s.demo.look }
+fn Site.restyle(mut s: Site, look: monacula.view.Look) { s.demo.set_look(look) }
+fn Site.wear(mut s: Site, n: u64, move theme: monacula.colors.Theme) { s.demo.chosen = n; s.demo.theme = move theme }
+fn Site.worn(s: Site) -> (u64, monacula.colors.Theme) { (s.demo.chosen, s.demo.theme.clone()) }
+
+/// The pane with the focus.
+priv fn Site.here(s: Site) -> Option<u64> { for i in 0..s.demo.blocks.len() { if s.demo.blocks[i].pane.focused { return .Some(i) } }; .None }
+
+/// Into its search, or into the editor.
+fn Site.write(mut s: Site, words: str, typed: bool) -> bool {
+    let .Some(i) = s.here() else { return false }
+    if s.demo.blocks[i].search.open { s.demo.event(i, .Type(ui.field_single_line(words))) } else if i != monacula.demo.EDITOR { return false } else if typed { s.demo.event(i, .Type(words.clone())) } else { s.demo.pasted(words) }
+    true
+}
+
+fn Site.select(mut s: Site, anchor: i32, caret: i32) -> bool {
+    if s.here() != .Some(monacula.demo.EDITOR) { return false }
+    let look = s.demo.look
+    s.demo.blocks[monacula.demo.EDITOR].select(look, anchor, caret)
+}
+
+fn Site.selected(s: Site) -> str { if s.here() is .Some(i) { s.demo.blocks[i].pane.selected(s.demo.blocks[i].code) } else { "" } }
+fn Site.rich(mut s: Site) -> monacula.rich.Rich { if s.here() is .Some(i) { s.demo.rich(i) } else { monacula.rich.Rich {} } }
+fn Site.wish(mut _s: Site) -> str { "" }
+fn Site.field(s: Site) -> Option<(str, (str, u32, u32))> {
+    let .Some(i) = s.here() else { return .None }
+    if s.demo.blocks[i].search.open { return .Some(FIND) }
+    if i != monacula.demo.EDITOR { return .None }
+    .Some(("Editor", s.demo.blocks[monacula.demo.EDITOR].pane.field_text(s.demo.blocks[monacula.demo.EDITOR].code.text())))
+}

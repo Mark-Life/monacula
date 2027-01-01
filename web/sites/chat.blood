@@ -1,0 +1,67 @@
+/// An answer that arrives: text as a page, code and a diff.
+namespace monacula.web
+
+/// `link`: an address that was clicked. `waking`: a message `Wake` is on its way.
+struct Hold { talk: monacula.demo.Talk, size: ui.Size, link: str = "", waking: bool = false }
+enum Msg { Is(monacula.chat.Event), Piece, Wake }
+struct Site { demo: Hold, surface: ui.web.Surface<Msg> }
+
+/// The text stands in the middle of the page, in rows that are not too long to read.
+priv const ROOM: f32 = 780.0
+/// Bytes of the answer for each refresh.
+priv const PIECE: u64 = 12
+
+priv fn act(mut h: Hold, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { monacula.chat.Prose } {
+    let piece = m is .Piece || h.talk.sent == 0
+    match move m {
+        .Is(e) => if h.talk.hear(e) is .Some(address) { h.link = address }
+        .Wake => h.waking = false
+        .Piece => ()
+    }
+    if piece && h.talk.receive(PIECE) { cmds.after(std.time.millis(16), .Piece) }
+    let pulls = h.talk.chat.pulls()
+    if pulls { h.talk.chat.pull(0.016) }
+    let done = h.talk.chat.settle(mut h.talk.engine)
+    if (pulls || !done) && !h.waking { h.waking = true; cmds.after(std.time.millis(if pulls { 16 } else { 1 }), .Wake) }
+    move cmds
+}
+
+priv fn draw(h: Hold, mut v: ui.View<Msg>) { v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v => h.talk.chat.draw(mut v, "answer") { move e => Msg.Is(move e) } } }
+
+fn Site.open(size: ui.Size, cell: f32, files: Vec<(str, Vec<u8>)>) -> Site needs { Paper } {
+    let talk = monacula.demo.Talk.of(files[0].1.clone(), monacula.colors.Theme.dark())
+    talk.chat.read_aloud = true
+    let s = Site { demo: Hold { talk: move talk, size }, surface: ui.web.Surface.open_with_capacity<Msg>(1024, size.w, size.h, true) }
+    s.restyle(faces(s.look(), cell))
+    s.resize(size)
+    s
+}
+
+fn Site.id() -> ui.Id { monacula.window.id_of("answer") }
+fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader needs { Paper } {
+    provide { Letters.Measured, monacula.chat.Prose.Page } { s.surface.step_with(mut s.demo, now, kind, mods, a, b, draw, act) }
+}
+fn Site.changed(mut s: Site) needs { Paper } { provide { Letters.Measured, monacula.chat.Prose.Page } { ui.dispatch_with(mut s.surface.win, mut s.demo, Msg.Wake, draw, act) } }
+fn Site.resize(mut s: Site, size: ui.Size) needs { Paper } {
+    s.demo.size = size
+    s.demo.talk.chat.side = std.num.max((size.w - ROOM) / 2.0, 20.0)
+    provide { Letters.Measured, monacula.chat.Prose.Page } { s.demo.talk.chat.put(mut s.demo.talk.engine, ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }) }
+}
+fn Site.look(s: Site) -> monacula.view.Look { s.demo.talk.chat.look }
+fn Site.restyle(mut s: Site, look: monacula.view.Look) needs { Paper } {
+    s.demo.talk.chat.look = look
+    provide { Letters.Measured, monacula.chat.Prose.Page } { s.demo.talk.chat.set_fonts(0) }
+}
+fn Site.wear(mut s: Site, n: u64, move theme: monacula.colors.Theme) { s.demo.talk.chosen = n; s.demo.talk.chat.set_theme(move theme) }
+fn Site.worn(s: Site) -> (u64, monacula.colors.Theme) { (s.demo.talk.chosen, s.demo.talk.chat.theme().to_owned()) }
+fn Site.write(mut _s: Site, _words: str, _typed: bool) -> bool { false }
+fn Site.select(mut _s: Site, _anchor: i32, _caret: i32) -> bool { false }
+fn Site.selected(mut s: Site) -> str needs { Paper } { s.rich().text }
+fn Site.rich(mut s: Site) -> monacula.rich.Rich needs { Paper } {
+    provide { Letters.Measured, monacula.chat.Prose.Page } { s.demo.talk.chat.rich(mut s.demo.talk.engine) ?? monacula.rich.Rich {} }
+}
+fn Site.wish(mut s: Site) -> str needs { Paper } {
+    if !s.demo.link.is_empty() { return "l${std.mem.take(mut s.demo.link)}" }
+    provide { Letters.Measured, monacula.chat.Prose.Page } { if s.demo.talk.chat.take_copy() is .Some(text) { "c$text" } else { "" } }
+}
+fn Site.field(_s: Site) -> Option<(str, (str, u32, u32))> { .None }
