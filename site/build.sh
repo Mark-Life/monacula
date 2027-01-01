@@ -1,6 +1,6 @@
 #!/bin/sh
 # site/build.sh OUT: the public site as a folder of files. Needs what web/build.sh needs, and the network on its first run.
-# DEMO=FOLDER takes a demo that web/build.sh has written before.
+# DEMO=FOLDER takes a demo that web/build.sh has written before. VERSION=0.1.0 writes the pages as they will be with that release.
 set -eu
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
@@ -26,4 +26,4 @@ export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | ck
 [ -z "${TEST:-}" ] || blood test site
 blood build site.main -o "$work/site"
 blood build web.docs.search.bw_call -o "$work/search.wasm" --emit cdylib --target wasm32-unknown-unknown --opt z --lto full
-"$work/site" "$root" "$work/public" "$work/search.wasm" "$out"
+"$work/site" "$root" "$work/public" "$work/search.wasm" "$out" ${VERSION:+"$VERSION"}

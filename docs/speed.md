@@ -1,17 +1,17 @@
 # How fast it is
 
-**A new picture takes 2 to 5 ms of work on a MacBook Air M4, also in a file of a million lines. A refresh of the screen has 16.7 ms.** Where we are slow: [Limits](#limits). Run it yourself:
+**To draw a frame takes 2 to 5 ms of work on a MacBook Air M4, even in a file of a million lines. A 60 Hz screen leaves 16.7 ms for each frame.** Where it is slow: [Limits](#limits). To measure it yourself:
 
 ```sh
 sh bench/all.sh my-numbers.md
 ```
 
-It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds one program, runs it three times and prints the first two tables of this page. No window opens. On both machines here it took about 2 minutes or less, plus the first build: 40 s on the EPYC.
+You need Blood 0.0.28, Clang, git and curl. The script downloads the test texts, builds one program, runs it three times and prints the first two tables of this page. No window opens. On both machines below it took 2 minutes or less, plus the first build: 40 s on the EPYC.
 
-| Name here | Machine |
+| Name on this page | Machine |
 |---|---|
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
-| EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
+| EPYC | AMD EPYC 9645, Linux, one core. It is a shared server with other work on it, so a single row can differ by a factor of 3 between runs |
 
 All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
 

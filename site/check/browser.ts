@@ -2,12 +2,15 @@
 import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 import { weakTexts } from './contrast.ts'
 import { framed } from './framed.ts'
+import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
 
 const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
 const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
 /** What came over the line: path and bytes. */
 const fetched = (h: Hands) => h.run<[string, number][]>(`[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map(x => [new URL(x.name).pathname, x.transferSize])`)
+
+const themeOf = (h: Hands) => h.page.frameLocator('#demo-frame').locator('#theme').evaluate(x => (x as HTMLSelectElement).selectedOptions[0]!.text)
 
 export async function checkBrowser(folder: string, kind: Kind, pictures?: string) {
   const server = serve(folder), url = `http://127.0.0.1:${server.port}`
@@ -23,7 +26,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await wait(500)
     const came = await fetched(h)
     want('the first page brings no demo', '', came.map(([p]) => p).filter(p => /^\/demo|wasm/.test(p)).join())
-    want('and the picture of one theme only', true, came.some(([p]) => p.includes('app-dark')) && !came.some(([p]) => p.includes('app-light')))
+    want('and the pictures of one theme only', true, came.some(([p]) => p.includes('app-dark')) && !came.some(([p]) => p.includes('-light')))
     console.log(`note  first page: ${came.length} requests, ${came.reduce((sum, [, n]) => sum + n, 0)} bytes with their headers`)
 
     await h.page.keyboard.press('Tab')
@@ -33,6 +36,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.keyboard.press('Enter')
     const frame = h.page.frameLocator('#demo-frame')
     await frame.locator('#theme option').first().waitFor({ state: 'attached' })
+    want('it starts in the theme of the page', 'Monacula Dark', await themeOf(h))
     await frame.locator('canvas').click({ position: { x: 900, y: 120 } })
     await h.page.keyboard.press('ControlOrMeta+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('on the first page'); await wait(100)
     want('the demo runs on the first page', 'on the first page', await h.page.frames()[1]!.evaluate(() => document.querySelector('textarea')!.value))
@@ -40,6 +44,9 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
 
     await h.page.getByRole('button', { name: 'Light' }).click()
     want('the other theme', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
+    await h.page.goto(`${url}/demo/`)
+    await h.page.frameLocator('#demo-frame').locator('#theme option').first().waitFor({ state: 'attached' })
+    want('the demo runs on its page without a press, in the theme that was picked', 'Monacula Light', await themeOf(h))
     await h.page.goto(`${url}/docs/find/`)
     want('the key of the search has the name of this system', process.platform === 'darwin' ? '⌘K' : 'Ctrl K', await h.run(`[...document.querySelectorAll('.find kbd')].filter(x => x.checkVisibility()).map(x => x.textContent).join('') || getComputedStyle(document.querySelector('.find'), '::after').content.replaceAll('"', '')`))
     want('it stays on the next page', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
@@ -71,7 +78,9 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
       want('and no button lies on code', 0, await p.run(`[...document.querySelectorAll('.copy')].filter(b => b.getBoundingClientRect().bottom > b.parentElement.querySelector('code').getBoundingClientRect().top).length`))
       await p.close()
     }
+    for (const width of [1440, 1024, 390]) await wide(open, width)
     await framed(open, kind)
+    await release(open)
 
     const menu = await open('/docs/find/', small)
     await menu.page.getByRole('button', { name: 'Toggle navigation' }).click()

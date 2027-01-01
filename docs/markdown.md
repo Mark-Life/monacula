@@ -1,42 +1,43 @@
 # Markdown as a page
 
-`monacula.markdown` shows a Markdown text as a page that you write on. The signs (`#`, `**`) hide, and come back where a caret is. The text stays the file, byte for byte. Carets, undo, search, clipboard and input methods are those of `monacula.editor` and `monacula.view`.
+`monacula.markdown` shows Markdown as a formatted page that you can write on. Marks such as `#` and `**` are hidden, except where a caret is. The file stays plain Markdown, byte for byte. Carets, undo, search, clipboard and input methods work as in code: they come from `monacula.editor` and `monacula.view`.
 
 ![The app on macOS with the same file, dark and light](page.png)
 
 ```sh
-.deps/demo --page docs/sample/page.md    # Command and E: the source, and back. So in the app, too
+# Command and E switches to the source and back, as in the app
+.deps/demo --page docs/sample/page.md
 ```
 
 | On the page | Keys |
 |---|---|
-| Headings in six sizes, bold, italic, struck out, code, links | Command and B, I: bold and italic, on and off, for the selection or the word. Off is for the whole part: `**one two**` with the caret in `two` loses both stars |
-| Lists with dots and numbers, checkboxes to click | Command and K: makes a link, or takes it away. The caret waits where the address goes |
-| Quotes with a bar, rules | Command and Enter: opens the link at the caret, else checks the boxes of the lines with a caret |
-| Blocks of code with the colors of their language | Enter in a list: the next item, with its number or an empty checkbox. In an empty item: the list ends |
-| Tables: [more below](#tables). HTML as it is written | Tab: the item goes into the one above with all that is in it. Shift and Tab: out again. The numbers below are counted again |
-| Properties at the top of a file, between two lines of `---`, as code | Each of them is one step of undo |
+| Headings in six sizes, bold, italic, struck out, code, links | Command and B, or I: turns bold or italic on and off, for the selection or the word. Off works on the whole part: with the caret in `two`, `**one two**` loses the stars at both ends |
+| Lists with bullets and numbers, checkboxes you can click | Command and K: makes a link, or removes it. The caret goes to where the address belongs |
+| Quotes with a bar, horizontal lines | Command and Enter: opens the link at the caret. If there is none, it checks the box in each line with a caret |
+| Blocks of code with the colors of their language | Enter in a list: starts the next item, with its number or an empty checkbox. In an empty item it ends the list |
+| Tables: [more below](#tables). HTML stays as it is written | Tab: moves the item, with everything in it, into the one above. Shift and Tab moves it out again. The numbers below are updated |
+| Properties at the top of a file, between two lines of `---`, as code | Each of these is one undo step |
 
-On Linux and Windows it is Ctrl in place of Command.
+On Linux and Windows, use Ctrl instead of Command.
 
-## Which signs are seen
+## Which marks you see
 
-| Where a caret or an end of a selection is | What is seen |
+| Where a caret or an end of a selection is | What you see |
 |---|---|
-| In bold text, a link, code in a line, or right beside it | The signs of this part, and of those around it |
-| In a heading | Its `#`, left of the page, so the words stay |
-| In an item or a quote | Its `-` in place of the dot, its `>` beside the bar |
-| At a checkbox | `[ ]` in place of the box |
-| In a row of a table | The `\|` of this row, in the free room between its columns |
-| Elsewhere | None |
+| In or right beside bold text, a link, or code in a line | The marks of this part, and of the parts around it |
+| In a heading | Its `#`, to the left of the page, so the words do not move |
+| In an item or a quote | Its `-` instead of the bullet, its `>` beside the bar |
+| At a checkbox | `[ ]` instead of the box |
+| In a row of a table | The `\|` of this row, in the space between its columns |
+| Anywhere else | No marks |
 
-- **The page stays calm.** A line with signs keeps its rows, as long as the words have room at the right. Else it wraps anew, as with a long address. The row of the caret stays where it is then, and the text around it moves. Only near the top of the text, where nothing is left to scroll away, the row you clicked can go up.
-- **While the mouse is held nothing changes.** The signs come when you let go.
+- **The page stays calm.** A line with marks keeps its rows, as long as there is room at the right. If there is not, for example with a long address, it wraps again. The row with the caret stays where it is, and the text around it moves. Only near the top of the text, where there is nothing left to scroll, can the row you clicked move up.
+- **While the mouse is held nothing changes.** The marks appear when you let go.
 - **No hidden byte is ever skipped.** Signs come before the caret is beside them, so Left and Right go through each, and each step is seen.
-- **Delete takes the letter that you see,** as in the source: once the caret is beside a sign, the sign is seen. Command and B takes both ends away.
-- **Delete by word** (Option, or Ctrl on Linux and Windows) takes a word with its signs: `**so**`. Before a longer part, such as `**so it is**`, it stops, and the signs are seen. Deleting to the start or the end of a line stops there too, if it would take only one of the signs.
-- **A selection by mouse** from one side of a part to the other takes the signs at both ends, or none. One that ends in the middle of a part has one of them: you see it then. What you copy is the source.
-- **Find** shows the signs around what it found.
+- **Delete takes the letter that you see,** as in the source: once the caret is beside a mark, the mark is seen. Command and B takes both ends away.
+- **Delete by word** (Option, or Ctrl on Linux and Windows) takes a word with its marks: `**so**`. Before a longer part, such as `**so it is**`, it stops, and the marks are seen. Deleting to the start or the end of a line stops there too, if it would take only one of the marks.
+- **A selection by mouse** from one side of a part to the other takes the marks at both ends, or none. One that ends in the middle of a part has one of them: you see it then. What you copy is the source.
+- **Find** shows the marks around what it found.
 - `Type { signs: true }` keeps all of them on the page, in a quiet ink.
 
 ## Tables
@@ -60,10 +61,10 @@ On Linux and Windows it is Ctrl in place of Command.
 
 | Comes into a cell | In the file |
 |---|---|
-| `\|`, typed or pasted | `\\|`, which is a letter. Behind a row that has no `\|` at its end yet, a typed one is the sign, so a table can be written by hand |
+| `\|`, typed or pasted | `\\|`, which is a letter. Behind a row that has no `\|` at its end yet, a typed one is the mark, so a table can be written by hand |
 | A line break, pasted | `<br>`. One at the very end is left out |
 | Lines that all start and end with `\|`. One line only if it has as many cells as the table, and two at least | New rows below this one. The line `\|---\|` of a whole table is left out |
-| `\\` right before a `\|` | Gets a blank behind it, so that the `\|` stays a sign. Is that blank deleted, the `\\` goes too |
+| `\\` right before a `\|` | Gets a blank behind it, so that the `\|` stays a mark. Is that blank deleted, the `\\` goes too |
 
 Each of them is one step of undo. Nothing else of a paste is ever lost. If one end of a selection is between a `\` and its `\|`, both of them go. Control and T on the Mac swaps letters only inside of the text of a cell. With many carets, or a selection over lines, Tab and Enter do what they do in code.
 
@@ -73,14 +74,28 @@ A page stands beside the `Code`, `Pane` and `Editor` that an editor of code has 
 
 ```blood
 let pane = monacula.view.Pane.page()
-let page = monacula.markdown.Page.of(code, monacula.markdown.Type {}, host)        // host: host_handle() of the window
 
-let look = page.look(width)                                                        // in the middle, at most about 70 letters wide
-let reply = page.on(mut editor, mut code, mut pane, look, event, now)              // in place of editor.on
-page.heard(code, mut pane, look, changes)                                          // after a change or an event that did not go through page.on
-let pasted = page.paste(mut editor, mut code, mut pane, look, text)                // in place of editor.paste, then page.heard; page.cut likewise
-let done = page.work(code, mut pane, look, 65_536)                                 // in spare time, beside pane.work
-monacula.markdown.edit(mut v, "pane", code, page, pane, look, theme, monacula.markdown.Inks.of(theme)) { move e => .At(move e) }
+// `host` is host_handle() of the window.
+let page = monacula.markdown.Page.of(code, monacula.markdown.Type {}, host)
+
+// In the middle, about 70 letters wide at most.
+let look = page.look(width)
+
+// Instead of editor.on.
+let reply = page.on(mut editor, mut code, mut pane, look, event, now)
+
+// After a change or an event that did not go through page.on.
+page.heard(code, mut pane, look, changes)
+
+// Instead of editor.paste, then page.heard. The same goes for page.cut.
+let pasted = page.paste(mut editor, mut code, mut pane, look, text)
+
+// When there is time, along with pane.work.
+let done = page.work(code, mut pane, look, 65_536)
+let inks = monacula.markdown.Inks.of(theme)
+monacula.markdown.edit(
+    mut v, "pane", code, page, pane, look, theme, inks
+) { move e => .At(move e) }
 ```
 
 - Your `main` provides `monacula.markdown.Letters.Live`, which asks the window how wide words are. Tests take `Letters.Fake`.
@@ -95,24 +110,38 @@ The full example: [demo/page.blood](../demo/page.blood).
 The package opens nothing. It tells which address was clicked, as it is written in the text:
 
 ```blood
-if page.take_open() is .Some(address) { ... }      // after page.on: a click with Command, or Command and Enter
-let hint = page.pointed()                          // the address under the pointer
-let hand = page.is_over(code, pane, look)          // a link or a checkbox: another pointer
-let byte = page.heading(code.text(), "fonts")      // where `#fonts` goes
+// After page.on: Command and a click, or Command and Enter.
+if page.take_open() is .Some(address) { ... }
+
+// The address under the pointer.
+let hint = page.pointed()
+
+// Over a link or a checkbox: show another pointer.
+let hand = page.is_over(code, pane, look)
+
+// Where `#fonts` leads.
+let byte = page.heading(code.text(), "fonts")
 ```
 
 The text decides what an address is, so let only few through. [The app](../app/README.md#markdown) gives `http`, `https` and `mailto` to the system, opens paths beside the file as tabs, and refuses all else. It never runs anything.
 
 ## Text to read, also while it arrives
 
-For a text that nobody edits, such as an answer of a model, there is `Flow`: all signs hidden, lines of a paragraph joined, tables as a grid. Nothing it has shown changes when more comes. [monacula.chat](../examples/chat/README.md) is made of it. By itself:
+For a text that nobody edits, such as an answer of a model, there is `Flow`: all marks hidden, lines of a paragraph joined, tables as a grid. Nothing it has shown changes when more comes. [monacula.chat](../examples/chat/README.md) is made of it. By itself:
 
 ```blood
-let press = monacula.markdown.Press.of(monacula.markdown.Type {}, host)            // fonts, for all flows of a window
+// Fonts, for all flows in a window.
+let press = monacula.markdown.Press.of(monacula.markdown.Type {}, host)
 let flow = monacula.markdown.Flow.new()
-flow.measure(mut press, text, width)                                               // at the start, and for another width
-flow.grow(mut press, text, false)                                                  // after each piece; true: nothing more comes
-flow.show(mut press, text, 0.0, 900.0)                                             // the points that can be seen, before a frame
+
+// At the start, and when the width changes.
+flow.measure(mut press, text, width)
+
+// After each piece. True: nothing more comes.
+flow.grow(mut press, text, false)
+
+// Before a frame: the points that can be seen.
+flow.show(mut press, text, 0.0, 900.0)
 flow.draw(mut v, press, monacula.markdown.Inks.of(theme), selected, 0.0)
 ```
 
@@ -145,21 +174,21 @@ The reader follows CommonMark 0.31.2, and GitHub for tables, checkboxes, struck 
 | A paragraph of more than 255 lines | Read in parts: a style does not go from one part to the next |
 | A paragraph of more than 256 KB | No styles |
 | Names of links with `ẞ` | `ẞ` is not the same as `ss` |
-| Rare signs of Unicode beside `*` and `_` | Count as letters |
+| Rare marks of Unicode beside `*` and `_` | Count as letters |
 
 How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.md](speed.md#a-page-of-markdown).
 
 ## Limits
 
-- Images are not drawn yet: they are seen as they are written. Styles in HTML keep their signs.
+- Images are not drawn yet: they are seen as they are written. Styles in HTML keep their marks.
 - A table with more than 1,000 rows or 256 KB stands as it is written, in letters of one width. Keys do what they do in code there.
 - Text of an input method that is ended by a click or a key, not by the input method, goes into a cell as it is, also a `|`.
 - Cells do not wrap. `<br>` is seen as it is written.
-- The line `|---|` is a thin line. Its signs are seen with a caret in it: Left, Right and a click get there, Up and Down go past it.
+- The line `|---|` is a thin line. Its marks are seen with a caret in it: Left, Right and a click get there, Up and Down go past it.
 - A row without a `|` at its start can become something else, as in Markdown: `* |` is an item.
-- Bold text or a link over two lines of the file: only the signs in the line of the caret are seen.
+- Bold text or a link over two lines of the file: only the marks in the line of the caret are seen.
 - Where Markdown cannot read a style, such as `(a)` in the middle of `x(a)y`, Command and B does nothing.
-- A loose `*` right beside a sign can become a sign when the other goes, as in `**a*/ b /*<`. Then the text is still italic, and the key has to be pressed once more.
+- A loose `*` right beside a mark can become a mark when the other goes, as in `**a*/ b /*<`. Then the text is still italic, and the key has to be pressed once more.
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
 - With a selection or many carets Enter and Tab do in a list what they do in code.
