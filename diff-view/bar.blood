@@ -1,0 +1,101 @@
+/// The buttons of a narrow view: in a bar below the code, where they cover none of it and a finger hits them.
+namespace monacula.diff_view
+
+/// Below this width the buttons at the changes would cover code.
+const NARROW: f32 = 600.0
+const BAR: f32 = 44.0
+
+@derive(Copy)
+struct Knob { act: Act, at: ui.Rect }
+
+/// Name, words for a screen reader, and its part of the width.
+priv fn face_of(act: Act) -> (str, str, f32) {
+    match act {
+        .PriorChange => ("\u{2191}", "Change before", 2.0)
+        .NextChange => ("\u{2193}", "Next change", 2.0)
+        .Accept => ("Accept", "Accept", 3.0)
+        .Reject => ("Reject", "Reject", 3.0)
+        _ => ("Undo", "Undo", 3.0)
+    }
+}
+
+/// The height that the bar takes from the view.
+fn Review.bar_for(r: Review, w: f32) -> f32 { if r.buttons && r.within is .None && w < NARROW { BAR } else { 0.0 } }
+
+fn Review.knobs(r: Review) -> Vec<Knob> {
+    let out: Vec<Knob> = []
+    if r.bar == 0.0 { return out }
+    let x: f32 = 0.0
+    for act in [Act.PriorChange, .NextChange, .Reject, .Accept, .Undo] {
+        let w = r.size.w * face_of(act).2 / 13.0
+        out.push(Knob { act, at: ui.Rect { x, y: r.size.h, w, h: r.bar } })
+        x += w
+    }
+    out
+}
+
+/// What Accept and Reject act on, which the mark at the left edge shows, and if it is only the selected lines there. Always something that can be seen:
+/// a change with selected lines, else the current one or that of the caret, else the first on screen.
+fn Review.aims(r: Review) -> (Option<(u64, monacula.text.Range)>, bool) {
+    let here = r.here_rows()
+    if r.writes is .Some(f) {
+        here = .None
+        if r.sheets[f].file.diff.change_at(r.sheets[f].caret_row()) is .Some(c) { here = .Some((f, c)) }
+    }
+    let (seen, first): (bool, Option<(u64, monacula.text.Range)>) = (false, .None)
+    let picked: Option<(u64, Vec<monacula.text.Range>)> = if r.selects() { r.meant() } else { .None }
+    for x in r.lines(0.0) {
+        if !(x.row.kind is .Old | .New | .Both) || x.y + x.high <= r.head_end(x) + 1.0 { continue }
+        let .Some(c) = r.sheets[x.file].file.diff.change_at(x.n) else { continue }
+        if picked is .Some(p) { if p.0 == x.file { for rows in p.1 { if x.n >= rows.from && x.n < rows.to { return (.Some((x.file, c)), true) } } } }
+        if here is .Some(h) { if h.0 == x.file && x.n >= h.1.from && x.n < h.1.to { seen = true } }
+        if first is .None { first = .Some((x.file, c)) }
+    }
+    (if seen { here } else { first }, false)
+}
+
+fn Review.aim(r: Review) -> Option<(u64, monacula.text.Range)> { r.aims().0 }
+
+priv fn Review.selects(r: Review) -> bool {
+    let .Some(f) = r.writes else { return r.select.anchor != r.select.caret }
+    for x in r.sheets[f].pane.carets().list { if x.at.from < x.at.to { return true } }
+    false
+}
+
+priv fn chip_of(a: (u64, monacula.text.Range), act: Act) -> Chip { Chip { file: a.0, row: a.1.from, accept: act == .Accept, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } }
+
+/// Undo goes through the steps of all files, as a finger has no other way to them.
+fn Review.press_knob(mut r: Review, act: Act, now: u64, mut out: Reply) {
+    match act {
+        .Accept | .Reject => {
+            let (aim, picked) = r.aims()
+            if picked { r.decide(act == .Accept, false, mut out) } else if aim is .Some(a) { r.decide_at(chip_of(a, act), mut out) }
+        }
+        .Undo => if r.turns_next(false) is .Some(f) { r.turn(f, false, now, mut out) }
+        _ => r.obey(act, now, mut out)
+    }
+}
+
+fn Review.knob_words(r: Review, k: Knob) -> str {
+    let words = face_of(k.act).1
+    if !(k.act is .Accept | .Reject) { return words }
+    let (aim, picked) = r.aims()
+    if picked { "$words selected lines" } else if aim is .Some(a) { r.chip_words(chip_of(a, k.act)) } else { words }
+}
+
+fn foot<Msg>(mut v: ui.View<Msg>, r: Review, p: Paints) {
+    if r.bar == 0.0 { return }
+    monacula.view.rect(mut v, 0.0, r.size.h, r.size.w, r.bar, p.head, 0.0)
+    let (aims, back) = (r.aim() is .Some(_), r.turns_next(false) is .Some(_))
+    for k in r.knobs() {
+        let words = face_of(k.act).0
+        // Large letters get smaller, so that the words fit.
+        let part = std.num.min(k.at.w / ((words.len() + 2).to_f32() * r.look.wide()), 1.0)
+        let look = monacula.view.Look { size_pt: r.look.size_pt * part, cell: r.look.cell * part, ..r.look }
+        let on = match k.act { .Accept | .Reject => aims, .Undo => back, _ => true }
+        let ink = if !on { p.dim } else if k.act == .Accept { p.plus } else if k.act == .Reject { p.minus } else { p.text }
+        monacula.view.rect(mut v, k.at.x + 3.0, k.at.y + 5.0, k.at.w - 6.0, k.at.h - 10.0, if on { p.edge } else { p.fold }, 6.0)
+        let wide = monacula.view.width(words).to_f32() * look.wide()
+        monacula.view.put(mut v, words, k.at.x + (k.at.w - wide) / 2.0, k.at.y + (k.at.h - look.row()) / 2.0, wide + look.wide(), look, look.face, ink)
+    }
+}

@@ -2,11 +2,12 @@
 import { EV, FLAG_ANIMATING, FLAG_HAS_DEADLINE } from './ui/abi.js'
 import { fieldOf } from './field.ts'
 import { keyOf, mac } from './keys.ts'
-import { paint } from './paint.ts'
+import { paint, traceOf } from './paint.ts'
 import { program, type Name, type Program } from './program.ts'
 import { showWords } from './speech.ts'
 import { touch } from './touch.ts'
 import { menu } from './menu.ts'
+import { handOf } from './hand.ts'
 
 const get = <T extends Element>(what: string) => document.querySelector<T>(what)!
 const canvas = get<HTMLCanvasElement>('canvas'), typed = get<HTMLTextAreaElement>('textarea'), draft = get<HTMLElement>('#draft')
@@ -26,7 +27,11 @@ else run(ink)
 function run(ink: CanvasRenderingContext2D) {
   const SIZE = 12, FOCUS = 2, PRESS = 1
   let width = canvas.clientWidth, height = canvas.clientHeight, scale = devicePixelRatio
-  let asked = false, again = false, due = 0, telling = 0
+  let asked = 0, again = false, due = 0, telling = 0
+  /** A finger was the last to press. */
+  let byFinger = false
+  /** The last picture of a text that runs out: with the same one again it stands at its end. */
+  let trace = 0
   let wheel: [number, number] = [0, 0], moved: [number, number] | undefined
   /** The part on screen, and the size its letters were measured at. */
   let now: Program | undefined
@@ -61,40 +66,50 @@ function run(ink: CanvasRenderingContext2D) {
 
   /** Moves and turns of the wheel wait for the next picture. */
   function waiting() {
+    const scrolled = !!(wheel[0] || wheel[1])
     if (moved) { const [x, y] = moved; moved = undefined; step(EV.move, 0, x, y) }
     if (wheel[0] || wheel[1]) { const [x, y] = wheel; wheel = [0, 0]; step(EV.scroll, 0, x, y) }
+    return scrolled
   }
   /** Any other event comes after what waits. */
   const act: typeof step = (...event) => { waiting(); step(...event) }
 
-  function draw() {
-    if (asked) return
-    asked = true
-    requestAnimationFrame(() => {
-      if (devicePixelRatio !== scale) resize()
-      waiting()
-      asked = false
-      if (!now) return
-      const from = performance.now()
-      const planes = now.planes()
-      const caret = paint(ink, now.memory(), planes, width, height, scale)
-      if (caret) typed.style.transform = draft.style.transform = `translate(${caret[0]}px,${caret[1]}px)`
-      const at = performance.now()
-      log.first ||= at
-      log.frames.push({ at, step: log.work, paint: at - from, tell: 0 })
-      if (log.frames.length > 5000) log.frames.splice(0, 1000)
-      log.work = 0
-      if (!telling) telling = window.setTimeout(tell)
-      if (again) step()
-    })
+  const draw = () => { asked ||= requestAnimationFrame(() => picture()) }
+
+  /** `rest`: what is not part of the picture waits so long. */
+  function picture(rest = 0) {
+    cancelAnimationFrame(asked)
+    if (devicePixelRatio !== scale) resize()
+    const scrolled = waiting()
+    asked = 0
+    if (!now) return
+    const from = performance.now()
+    const planes = now.planes()
+    const caret = paint(ink, now.memory(), planes, width, height, scale)
+    if (scrolled) { const all = finger.flies() ? traceOf(now.memory(), planes) : 0; if (all && all === trace) finger.rest(); trace = all }
+    if (caret) typed.style.transform = draft.style.transform = `translate(${caret[0]}px,${caret[1]}px)`
+    if (scrolled) hand.scrolled()
+    hand.at(caret)
+    const at = performance.now()
+    log.first ||= at
+    log.frames.push({ at, step: log.work, paint: at - from, tell: 0 })
+    if (log.frames.length > 5000) log.frames.splice(0, 1000)
+    log.work = 0
+    if (!telling) telling = window.setTimeout(tell, rest)
+    if (again) step()
   }
 
   function resize() {
+    const was = height
     ;[width, height, scale] = [canvas.clientWidth, canvas.clientHeight, devicePixelRatio]
     canvas.width = Math.round(width * scale)
     canvas.height = Math.round(height * scale)
     now?.resize(width, height)
     step(EV.resize, 0, point(width), point(height))
+    // The keyboard of a phone has come. What is selected gets selected again, and the program scrolls there.
+    hand.scrolled()
+    const told = byFinger && height < was ? now?.field() : undefined
+    if (told && now!.select(0, told.to - told.from)) step()
   }
 
   let saying = 0
@@ -107,6 +122,7 @@ function run(ink: CanvasRenderingContext2D) {
     field.follow()
     field.put(now.field())
     choice.look()
+    hand.follow()
     const last = log.frames.at(-1)
     if (last) last.tell = performance.now() - from
     clearTimeout(saying)
@@ -115,12 +131,13 @@ function run(ink: CanvasRenderingContext2D) {
   const to = (id: bigint, what: number) => act(EV.a11yAction, what, Number(BigInt.asIntN(32, id)), Number(BigInt.asIntN(32, id >> 32n)))
 
   function text(s: string, typed: boolean) {
+    hand.typing()
     waiting()
     if (now && timed(() => now!.write(s, typed))) step()
   }
   const field = fieldOf(typed, draft, {
     write: s => text(s, true),
-    erase: () => act(EV.key, 0, 127),
+    erase: () => { hand.typing(); act(EV.key, 0, 127) },
     select(from, to) { waiting(); const did = !!now?.select(from, to); if (did) step(); return did },
   })
 
@@ -160,13 +177,14 @@ function run(ink: CanvasRenderingContext2D) {
     // A copy or a cut that comes: the field needs the selection of now.
     if (!key) { if (ev.ctrlKey || ev.metaKey || ev.shiftKey && ev.key === 'Delete') tell(); return }
     ev.preventDefault()
+    hand.typing()
     act(EV.key, key.mods, key.code)
   })
   typed.addEventListener('copy', clip)
   typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
   typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
-  const press = (x: number, y: number, mods = 0) => { leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
+  const press = (x: number, y: number, mods = 0, by: 'mouse' | 'finger' = 'mouse') => { byFinger = by === 'finger'; if (!byFinger) hand.hide(); leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
   const mouse = (ev: PointerEvent) => ev.pointerType !== 'touch'
   canvas.addEventListener('pointerdown', ev => {
     if (!mouse(ev) || ev.button !== 0) return
@@ -191,7 +209,49 @@ function run(ink: CanvasRenderingContext2D) {
     const unit = ev.deltaMode === 1 ? 18 : ev.deltaMode === 2 ? height : 1
     scroll(ev.offsetX, ev.offsetY, -ev.deltaX * unit, -ev.deltaY * unit)
   }, { passive: false })
-  touch(canvas, { scroll, tap(x, y) { act(EV.move, 0, point(x), point(y)); press(x, y); act(EV.up, 0, point(x), point(y)) } })
+
+  const hand = handOf(get<HTMLElement>('main'), {
+    state: () => ({ some: !!now?.selected(), writes: !!now?.field() }),
+    copy(cut) { tell(); typed.focus({ preventScroll: true }); document.execCommand(cut ? 'cut' : 'copy') },
+    paste: s => text(s, false),
+    all: () => act(EV.key, 1, 'a'.charCodeAt(0)),
+    refused() {
+      message.textContent = 'The browser does not give the page its clipboard. The keyboard of the phone can paste too.'
+      message.hidden = false
+      setTimeout(() => { message.hidden = true }, 5000)
+    },
+    grab: (x, y) => press(x, y, 2, 'finger'),
+    drag, drop: lift,
+  })
+  /** At the lower edge there is no room for a finger to go on, so the last points count more: the text comes along. */
+  function drag(x: number, y: number) { moved = [point(x), point(y + 3 * Math.max(0, y - height + 24))]; draw() }
+  function lift(x: number, y: number) { moved = undefined; act(EV.up, 0, point(x), point(Math.min(y, height))) }
+  let last = { x: 0, y: 0, time: 0 }, lean = 0
+  const click = (x: number, y: number) => { act(EV.move, 0, point(x), point(y)); press(x, y, 0, 'finger') }
+  const finger = touch(canvas, {
+    scroll,
+    fixed: (x, y) => now?.under(x, y) === 'fixed',
+    drag: (x, y) => drag(x + lean, y),
+    tap(x, y) {
+      // A finger hits no place twice: near the last tap is the same place.
+      const near = Math.hypot(x - last.x, y - last.y) < 24, ms = performance.now() - last.time, shown = hand.shown()
+      if (near) [x, y] = [last.x, last.y]
+      last = { x, y, time: performance.now() }
+      hand.hide()
+      click(x, y)
+      lift(x, y)
+      if (near && ms < 400) hand.show(x, y); else if (near && !shown) hand.show(x, y, true)
+    },
+    hold(x, y) {
+      if (now?.under(x, y) !== 'text') return false
+      hand.hide()
+      last.time = 0
+      // Between two words: the one beside it.
+      for (lean of [0, -7, 7]) if (now.under(x + lean, y) === 'text') { click(x + lean, y); lift(x + lean, y); press(x + lean, y, 0, 'finger'); if (now.selected().trim()) break }
+      return true
+    },
+    drop(x, y) { lift(x + lean, y); hand.show(x, y, true) },
+  })
 
   // The browser may take the picture away, for example when the computer wakes up. It gives an empty one back.
   canvas.addEventListener('contextrestored', () => { draw(); if (message.textContent === LOST) message.hidden = true })
@@ -200,6 +260,16 @@ function run(ink: CanvasRenderingContext2D) {
   /** A window that goes to a screen with another scale keeps its size, so no event of a size comes. */
   const scaled = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { resize(); scaled() }, { once: true })
   scaled()
+  /** The keyboard of a phone lies over the page. Some browsers make the page smaller, the others only tell what can still be seen. */
+  const seen = visualViewport
+  const fit = () => {
+    if (!seen || framed || Math.abs(seen.scale - 1) > 0.01) return
+    const covered = innerHeight - seen.height > 1
+    document.body.style.height = covered ? `${seen.height}px` : ''
+    document.body.style.transform = covered && seen.offsetTop > 0 ? `translateY(${seen.offsetTop}px)` : ''
+  }
+  seen?.addEventListener('resize', fit)
+  seen?.addEventListener('scroll', fit)
 
   const choice = menu({
     themes: () => now?.themes() ?? '',
@@ -214,11 +284,15 @@ function run(ink: CanvasRenderingContext2D) {
       if (message.textContent !== LOST) message.hidden = true
       log.ready ||= p.ready
       if (!sizes.has(p)) sizes.set(p, SIZE)
+      hand.hide()
+      finger.rest()
       now = p
       log.part = name
       resize()
       to(p.id, FOCUS)
       typed.focus()
+      // A frame would show the bar alone first: in WebKit that costs 20 ms.
+      picture(30)
     },
   })
   choice.start()

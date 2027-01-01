@@ -5,7 +5,7 @@ type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: nu
 
 const ABOUT: Record<Name, string> = {
   code: 'A file, a text that streams in, and an editor: type on the right.',
-  changes: 'Click into the new text and write. Accept or reject a change with the buttons beside it.',
+  changes: 'Click into the new text and write. Accept or reject a change with its buttons.',
   chat: 'An answer while it arrives. Copy a block with its button.',
   page: 'Markdown, still the same text while you write. Alt and E (Mac: Control and E) shows the source.',
 }

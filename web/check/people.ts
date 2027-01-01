@@ -5,7 +5,8 @@ import { to } from './parts.ts'
 const FIELD = `document.querySelector('main textarea')`
 /** As a phone does it: no key, only a place and new words in the field. Without words something goes away. */
 export const edit = async (h: Hands, from: number, to: number, words?: string) => {
-  await wait(50)
+  // On a slow machine the field still has the words of before.
+  await wait(50); await h.calm()
   await h.run(`(() => { ${FIELD}.setSelectionRange(${from}, ${to}); document.execCommand(${words === undefined ? `'delete'` : `'insertText', false, ${JSON.stringify(words)}`}) })()`)
   await wait(50)
 }

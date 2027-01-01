@@ -118,6 +118,8 @@ export async function program(name: Name, width: number, height: number, size: n
       const [, from, to, label, value] = /^(\d+) (\d+) (.*)\n([^]*)$/.exec(string(of(e.web_field))) ?? []
       return value === undefined ? undefined : { label, value, from: Number(from), to: Number(to) }
     },
+    /** What a finger would press there. */
+    under: (x: number, y: number) => (['text', 'button', 'fixed'] as const)[e.web_under(handle, x, y)]!,
     tree: () => string(of(e.web_tree)),
     themes: () => string(e.web_themes),
     wear: (theme: number, style: number) => e.web_wear(handle, theme, style),
