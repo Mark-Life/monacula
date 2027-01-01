@@ -51,8 +51,10 @@ const isSealed = (list: string, key: KeyObject) => {
   return verify(null, Buffer.from(PURPOSE + release), createPublicKey(key), Buffer.from(signature, 'hex'))
 }
 
-export const notesOf = (version: string, news = read(NEWS)) =>
-  news.split(/^## /m).find((part) => part.startsWith(`${version}\n`))?.slice(version.length).trim() || fail(`app/NEWS.md has no words under "## ${version}"`)
+export const notesOf = (version: string, news = read(NEWS)) => {
+  const notes = news.split(/^## /m).find((part) => part.startsWith(`${version}\n`))?.slice(version.length).trim() ?? ''
+  return /\p{L}/u.test(notes) ? notes : fail(`app/NEWS.md has no words under "## ${version}"`)
+}
 
 const makeKey = () => {
   const old = word('UPDATE_KEY')

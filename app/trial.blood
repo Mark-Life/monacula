@@ -27,7 +27,7 @@ fn Home.is_tried(h: Home, version: str) -> bool needs { std.sys.Fs } { h.trial()
 
 priv fn Home.begun(h: Home) -> Option<u64> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(h.file(BEGUN)) catch { _ => return .None }
-    try std.num.parse_u64(text)
+    try std.num.parse_u64(text.trim())
 }
 
 priv fn lives(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)) is .Ok(_) }
@@ -78,9 +78,12 @@ fn watch(h: Home, pid: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, 
     let from = std.perf.now_ns()
     while lives(pid) && std.perf.now_ns() < from + TO_END { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
     let child: Vec<std.sys.IoChild> = []
-    if (move h.start(true)) is .Some(c) { child.push(move c) }
+    // A command in a terminal may have been faster.
+    let here = h.begun() is .Some(p) && lives(p)
+    if !here && (move h.start(true)) is .Some(c) { child.push(move c) }
     from = std.perf.now_ns()
-    while !h.is_decided(mut child, from) { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
+    // Twice: the one app may take over from another start just now.
+    while !(h.is_decided(mut child, from) && { std.sys.Clock.sleep(std.time.nanos(LOOK)); h.is_decided(mut child, from) }) { std.sys.Clock.sleep(std.time.nanos(LOOK)) }
     if h.trial() is .Some(_) {
         if h.begun() is .Some(p) { let _ = try std.sys.Process.kill(p, 9) }
         if h.put_back() && (move h.start(false)) is .Some(c) { let_go(move c) }
@@ -114,16 +117,23 @@ priv fn Home.put_back(h: Home) -> bool needs { std.sys.Fs, Slots } {
 
 /// At each start, before all else: is this a new version whose last start came to nothing? Then the one of before takes over, with these words of the command line, and this one ends.
 fn Home.begins(h: Home, version: str, args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, Slots } {
-    let .Some(t) = h.trial() else { return true }
-    if t.to != version { return true }
-    let me = std.sys.Process.pid()
-    if h.begun() is .Some(p) {
-        if p != me.to_u64() && lives(p) { return true }
-        if h.put_back() { start_alone(program_in(h.os, h.app), args); return false }
+    if !h.is_tried(version) { return true }
+    let me = std.sys.Process.pid().to_u64()
+    let other: Option<u64> = .None
+    // Two starts at once: the watcher and a command in a terminal.
+    let _ = try std.sys.Fs.with_lock(h.file("lock"), .Exclusive) {
+        other = h.begun()
+        if other is .None { let _ = try std.sys.Fs.write_atomic(h.file(BEGUN), std.bytes.of_str("$me")) }
     }
-    let _ = try std.sys.Fs.write_atomic(h.file(BEGUN), std.bytes.of_str("$me"))
+    let .Some(p) = other else { return true }
+    // On Linux and Windows the door says which of the two stays. On macOS only the system could, and the watcher has gone past it.
+    if p != me && lives(p) { return h.os != 1 }
+    if p != me && h.put_back() { start_alone(program_in(h.os, h.app), args); return false }
     true
 }
+
+/// It is the one app of this user: the watcher looks at this process from now on.
+fn Home.stays(h: Home) needs { std.sys.Fs, std.sys.Process } { let _ = try std.sys.Fs.with_lock(h.file("lock"), .Exclusive) { let _ = try std.sys.Fs.write_atomic(h.file(BEGUN), std.bytes.of_str("${std.sys.Process.pid()}")) } }
 
 /// It has its first picture and all texts of before.
 fn Home.runs_well(h: Home, version: str) needs { std.sys.Fs, Slots } {

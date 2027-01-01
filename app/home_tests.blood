@@ -1,4 +1,5 @@
 /// The swap, the trial of a new version and the way back, with folders and small scripts in the place of the app.
+/// The scripts need a shell. What Windows does instead is tested with the real app: update.sh.
 namespace monacula.app
 
 /// `old` and `fresh` are what the two programs do.
@@ -26,6 +27,8 @@ test "where the app is, and where it cannot replace itself" {
     provide { std.sys.Host, MayWrite } {
         assert Home.of(0, "/opt/a b/lib/monacula", "") is .Some(h) && h.app == "/opt/a b" && h.room == "/opt/.a b-update" && h.fresh() == "/opt/.a b-update/new/monacula-linux-x64"
         assert Home.of(0, "/work/.deps/build/app", "") is .None
+        let old = "/opt/.a b-update/new/a b/lib/monacula"
+        assert Home.of(0, old, "") is .Some(h) && h.app == "/opt/a b" && h.is_aside(old) && !h.is_aside("/opt/a b/lib/monacula")
         assert Home.of(1, "", "/Applications/Monacula.app") is .Some(h) && h.room == "/Applications/.Monacula.app-update"
         assert Home.of(1, "/work/.deps/build/app", "/work/.deps/build") is .None
         for folder in ["current", "a", "b"] { assert Home.of(2, "C:\\U\\Programs\\Monacula\\$folder\\Monacula.exe", "") is .Some(h) && h.app == "C:\\U\\Programs\\Monacula\\current" && h.room == "C:\\U\\Programs\\Monacula\\update" }
@@ -37,6 +40,7 @@ test "where the app is, and where it cannot replace itself" {
 }
 
 test "a file of the user in the folder of the app is never put away with it" {
+    if std.os.windows() { return }
     provide { std.sys.Host, MayWrite } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?
@@ -50,6 +54,7 @@ test "a file of the user in the folder of the app is never put away with it" {
 }
 
 test "a new version that runs well stays, and the old one goes" {
+    if std.os.windows() { return }
     provide { std.sys.Host, Slots } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?
@@ -63,6 +68,7 @@ test "a new version that runs well stays, and the old one goes" {
 }
 
 test "one that ends at once, or is killed before it runs well: the old one is back and starts" {
+    if std.os.windows() { return }
     for bad in ["exit 3", "echo $$$$ >\"$$room/begun\"; kill -9 $$$$"] {
         provide { std.sys.Host, Slots } {
             let t = std.r#test.TempDir.with_prefix("monacula-home")?
@@ -76,7 +82,28 @@ test "one that ends at once, or is killed before it runs well: the old one is ba
     }
 }
 
+test "two starts at once: the one that stays counts, not the one that the watcher has started" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, Slots } {
+        let t = std.r#test.TempDir.with_prefix("monacula-home")?
+        defer t.close()?
+        let h = bench(t.join("x")?, "echo old", "(sleep 0.3; rm \"$$room/trial\"; sleep 1) & echo $$! >\"$$room/begun\"")?
+        assert h.take_place("0.1.0", "0.2.0") == ""
+        watch(h, 0)
+        assert h.trial() is .None && file_of("${h.app}/lib/monacula").contains("sleep 0.3")
+        // The other one was faster than the watcher.
+        let u = bench(t.join("y")?, "echo old", "touch \"$$room/../twice\"")?
+        assert u.take_place("0.1.0", "0.2.0") == ""
+        let child = std.sys.spawn_io(std.sys.Command { args: ["-c", "sleep 0.3; rm \"$$1/trial\"; sleep 1", "sh", u.room.clone()], ..std.sys.command("sh") }, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        put_file("${u.room}/begun", "${child.pid()}")
+        watch(u, 0)
+        assert u.trial() is .None && !is_there("${u.app}/../twice") && u.begins("0.2.0", [])
+        std.sys.IoChild.abort(move child)
+    }
+}
+
 test "without a watcher the second start of a bad one puts the old one back" {
+    if std.os.windows() { return }
     provide { std.sys.Host, Slots } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?
@@ -91,6 +118,7 @@ test "without a watcher the second start of a bad one puts the old one back" {
 }
 
 test "a second start beside a new version that runs changes nothing" {
+    if std.os.windows() { return }
     provide { std.sys.Host, Slots } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?
@@ -105,6 +133,7 @@ test "a second start beside a new version that runs changes nothing" {
 }
 
 test "killed between the files and the swap: the old one runs on and clears away" {
+    if std.os.windows() { return }
     provide { std.sys.Host, Slots } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?
@@ -119,6 +148,7 @@ test "killed between the files and the swap: the old one runs on and clears away
 }
 
 test "no swap: nothing has changed, and it says why" {
+    if std.os.windows() { return }
     provide { std.sys.Host, Slots } {
         let t = std.r#test.TempDir.with_prefix("monacula-home")?
         defer t.close()?

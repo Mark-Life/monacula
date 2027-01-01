@@ -78,6 +78,7 @@ On macOS and Linux the new folder lies beside the app in a hidden one, and both 
 | The disk is full, or you may not write there | "Not updated", the app goes on |
 | The app or the computer stops before the swap | the old one starts, and deletes the rest |
 | It stops after the swap | the new one starts. If it has died before its first picture, the next start puts the old one back |
+| You open a file from the terminal while it changes | it opens in the new one, beside all your tabs |
 | The new one does not start | the old one is back within seconds, says so, and does not offer that version again |
 
 "Hangs" means: not in its own code 20 s after its start, or without its first picture after 60 s.
