@@ -1092,7 +1092,7 @@ Theme: kind -> ink ──┴─ at each frame ──> color, font, line below
   - **Without focus** 160 of 255 parts of its ground are left over that of the theme, and the ink goes to white or black until it has 4.5.
 - **`themes/data.blood` is made by a program** that reads the files with `zed-theme`, so there is one way to turn a Zed theme into ours. A theme is 95 numbers. A program holds only those it names.
 - **`zed-theme`** allows comments and trailing commas, as Zed does. Only text that is no JSON at all gives an error. A part that is missing, of the wrong type or cannot be seen on the ground is mixed instead. The same holds for a kind in the color of the ground. A file gives 256 themes at most. Kinds without a color take the one of a parent, then of a related kind (`namespace` from `type`), then of the text.
-- **`vscode-theme`** gives each kind up to three scopes that VS Code has for such text (`scopes.blood`), as long as they are there: many themes have rules such as `markup.inserted.diff`. The rule with the longest scope counts, of equal ones the last, for color and font apart. `editor.selectionForeground` is the ink of a selection, also in the color of the ground, as themes with much contrast have it; themes of Zed have no such color. Rules for text inside other text (`source.js string`, `a - b`) are left out: a kind does not know what it is in. The color of the text is that of a rule for `source`, then `editor.foreground`; one from a rule without a scope only if both are missing. Colors of semantic tokens go on top if the theme turns them on, for names only. A theme that takes colors from another file is refused, and the error names that file.
+- **`vscode-theme`** gives each kind up to three scopes that VS Code has for such text (`scopes.blood`), as long as they are there: many themes have rules such as `markup.inserted.diff`. The rule with the longest scope counts, of equal ones the last, for color and font apart. `editor.selectionForeground` is the ink of a selection, also in the color of the ground, as themes with much contrast have it; themes of Zed have no such color. Rules for text inside other text (`source.js string`, `a - b`) are left out: a kind does not know what it is in. The color of the text is that of a rule for `source`, then `editor.foreground`; one from a rule without a scope only if both are missing. Colors of semantic tokens go on top if the theme turns them on, for names only. A theme made of several files, as Dark+ is, needs them from the caller: `read_with` asks a function for each `include`, by a name relative to the first file, and opens nothing itself. `files.blood` then makes one file of them: of two equal colors the including file counts, its rules come last, as in VS Code. At most 8 files, which also ends a file that includes itself. A missing one, a ninth, or a `tokenColors` with the path of a TextMate file is an error with that name.
 
 Zed's own fields that we have no place for are left out: more players, the look of the window, terminal colors.
 
@@ -1108,31 +1108,47 @@ Measured: [docs/speed.md](docs/speed.md#in-a-real-window).
 
 **The least that is possible.** The screen takes a frame at a refresh and shows it at the next one. So an event at any time is seen 1 to 2 refreshes later: 16.7 to 33.3 ms, 25 on average, if drawing took no time.
 
-**`ui` by itself** draws after each batch of input. With input faster than the screen up to three frames wait in line.
+**Where the time goes,** for a single key in the app with a window of 1440 x 840, on battery with Low Power Mode:
 
-**The loop of the demo,** in `host`. `Pace.next` does what `ui.app.Runner.next` does, from its public parts. After a frame it sleeps, and only then reads the input:
+| Whose | What | Before | Now |
+|---|---|---:|---:|
+| macOS | until the program hears of the key | 0.2 ms | 0.2 ms |
+| ours | the text, the rows, the list of what to draw | 1.5 | 1.5 |
+| `ui` | hands the list to the graphics card | 0.4 | 0.4 |
+| graphics card | draws | 8.7 | 7.5 |
+| screen | until a refresh takes the frame | 6.3 | 1.4 |
+| screen | one refresh more, until it is seen | 16.7 | 16.7 |
+| | All, the median | 34.5 | 27.8 |
+
+Each row is a median of its own, so they do not add up. Ours is 1.5 ms. The rest of the way belongs to the card, to `ui` and to the screen.
+
+**`ui` by itself** draws after each batch of input, and lets the graphics card show a frame when it is done. Two things cost time there:
+
+- The card has to be done about 40% of a refresh (6.7 ms at 60 Hz) before the refresh that takes the frame. Else the next refresh takes it.
+- Finished frames wait in line, up to three. One frame too many, and all that follow are seen one refresh later, as long as each refresh takes one and brings a new one. So a single late frame could make a whole run of scrolling 16.7 ms slower.
+
+**The loop of the demo and the app,** in `host`. `Pace.next` does what `ui.app.Runner.next` does, from its public parts, with two steps more:
 
 ```
-refresh            40%        60%                 refresh
-   |----------------|----------|---------------------|
-   sleep ...        read, draw |                     takes the frame
-                               last moment to send a frame
+refresh                                      12% before   refresh
+   |---------------------------|------------------|----------|
+   sleep ...                   read input, draw   sent       takes the newest frame
 ```
 
-- `ui` 0.0.28 has to send a frame 40% of a refresh before the one that takes it. A frame sent later than about 10 ms after a refresh missed the next one. So the next frame starts as late as fits: its CPU time (like that of the last one) and 15% more before that moment.
-- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size: `ui` hands such a frame over together with the window. When the loop waited there, about one refresh in six had no new frame.
-- The times of the refreshes come from a small Objective-C file (`host/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh. A version that did that started frames at wrong times and left out up to two refreshes in five.
-- On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. `demo --plain` does so everywhere.
+1. **The newest frame wins** (`newest`). `ui` 0.0.28 has a field for a frame that must be shown together with a native view: `pending_onscreen.sync_surfaces`. Then it hands the frame to the window in a transaction of macOS. The loop sets it for every frame. Measured: then a frame is in time if it was *sent* before the refresh, even if the card works on it for some milliseconds more, and a newer frame takes the place of one that waits. So no line builds up.
+2. **Sleep first, then read** (`rest`). After a frame the loop sleeps until the last moment at which the next one is still in time, and only then reads the input. Two events between two frames are in one frame.
 
-- **The loop shortens the delay** when input comes faster than the screen refreshes, or while text streams: about 30 ms less for fast keys and steady scroll. It changes little for single keys and key repeat.
-- **The price:** it leaves out some refreshes where `ui` leaves out none: up to 1 in 100 with usual text, and 1 in 11 for fast keys with very long lines, where frames take longer. When two events fall between two frames, one frame shows both. `ui` hides this with the frames that wait.
-- **Held keys of the menu:** macOS looks through the menus for each press with Command, which takes some milliseconds. With one press at each refresh the loop shows every second one, `ui` by itself each one.
-- **Limit: a frame that keeps the GPU busy for longer than a refresh.** Then the loop leaves out a third of the refreshes, `ui` a fifth. The loop cannot see how long the GPU takes.
-- Every shown time falls on a refresh. Tearing was not checked by eye.
+- The next frame is planned to be sent 12% of a refresh (2 ms at 60 Hz) before the one that takes it. With 4% or 8% keys are seen 1 to 4 ms sooner, but with a new theme at each refresh 14 and 7 of 113 refreshes had no new frame; with 12% none.
+- How long a frame takes is a guess from the last ones: their middle, and three times how far they stray from it, as the timers of TCP do it. The time counts from before the input is fetched: macOS looks through the menus for each key with Command, and that alone made every second refresh late when it was not counted.
+- A frame after a pause starts at once. So does one with more than 90% of a refresh of CPU time, as no frame can wait then, and those of the first three refreshes after a new window size. When the loop waited there, 34 of 179 refreshes had no new frame, without it 1 of 178.
+- The times of the refreshes come from a small Objective-C file (`host/native`), on a thread of its own. On the main thread the link told the time when that thread woke up, not that of the refresh.
+- On Linux, Windows and before macOS 14 the refreshes are not known, and the loop draws as `ui` does. The field changes nothing there. `demo --plain` does so everywhere.
+- `sync_surfaces` is public, but not made for this. When `ui` changes it, frames come as in `ui` by itself, and only the delay grows.
+- **No tearing:** a frame is taken whole at a refresh, as before, and every shown time falls on one. Nobody has looked at it with a camera.
 
-**In some runs every delay is one refresh longer,** with the loop and without it. Each way was started 10 times for a short run: 1 of 10 with the loop and 1 of 10 without, in the same round, one after the other. On another day nearly all runs were like that, old builds too. The cause is not known. We cannot rule out that the loop makes it a little more likely.
+**In some runs every delay is one refresh longer,** with each kind of loop, also for single slow keys. It is not ours: a second program, 100 lines of Metal without `ui` or Monacula, ran beside the demo in 6 runs of 5 seconds. In 3 both were at the usual delay, in the other 3 both were one refresh later. So macOS shows the frames of all programs later then. What switches it, we do not know.
 
-**What a change in `ui` could give.** A copy of `ui` in which the newest frame replaces the one that waits took 27 ms for single keys, not 33, and 28 ms for flings, not 34: it can send a frame later. It took twice the CPU time.
+**The floor.** With 60 refreshes a second a key cannot be seen in less than 25 ms on average, whatever draws it. Only a screen with more refreshes brings it down: with 120 it would be 12.5. Steady scroll is at 32.8 and a fling at 32.4, because there the input comes at a fixed place between two refreshes.
 
 Not measured: a drag of the window corner by hand (events of our own do not start it, so the program sets the size), full screen, 120 Hz screens, a move to another screen. The loop knows the refreshes of one window only. Sleep and wake of the Mac were not tried.
 
