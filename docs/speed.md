@@ -353,7 +353,7 @@ Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the
 | Refreshes without a new picture: keys, scroll and flings | 0 | **1 of 1,363** | 7 of 1,364 |
 | The same, another theme at each refresh, the demo | 0 | **47 of 2,608** | 49 of 113 |
 
-**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; of the 16 parts of the 4 runs here 2, both with keys 8 ms apart. The goals are for the usual mode. [More](#limits).
+**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; of the 16 parts of the 4 runs here 2, both with keys 8 ms apart. Some numbers of "before" may have it too: there it looks the same as pictures that wait in line. The goals are for the usual mode. [More](#limits).
 
 **Why 25 ms is the floor:** the screen takes a picture at a refresh, 60 times a second, and shows it at the next one. A key that comes between two refreshes waits 8.3 ms on average for the first and 16.7 ms more for the second. No program can be faster on this screen. Of the 2 to 4 ms above the floor our code takes 1.5, `ui` 0.4; the rest is the graphics card and a reserve. The way of each millisecond: [DESIGN.md](../DESIGN.md#in-a-real-window).
 
