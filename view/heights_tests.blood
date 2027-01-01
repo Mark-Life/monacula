@@ -5,6 +5,12 @@ fn look() -> monacula.view.Look { monacula.view.Look { cell: 8.0 } }
 
 fn code(s: str) -> monacula.code.Code { monacula.code.Code.of(monacula.colors.PLAIN, std.bytes.of_str(s)) }
 
+fn even(c: monacula.code.Code, look: monacula.view.Look, w: f32) -> monacula.view.Pane {
+    let p = monacula.view.Pane.new()
+    p.apply(c, look, .Size(ui.Size { w, h: 300.0 }))
+    p
+}
+
 /// Lines of 0 to 39 letters, so of 7 to 46 points.
 fn some(lines: u64) -> monacula.code.Code {
     let s = ""
@@ -113,9 +119,7 @@ test "another line height keeps all rows counted, and the place" {
     let was = monacula.view.Look { wrap: true, folds: true, ..look() }
     let now = monacula.view.Look { line_height: 2.0, ..was }
     for told in [true, false] {
-        let p = pane(c, was, 300.0)
-        p.rows.form = .Even
-        p.rows.restart(c.text())
+        let p = even(c, was, 300.0)
         while !p.count_more(c, was, 1_000_000) {}
         let _ = p.rows.close(c.text(), was, monacula.view.Fold { line: 20, last: 90 })
         let rows = p.height(c, was) / was.row().to_f64()
@@ -137,8 +141,7 @@ test "a change that cannot be true counts as a missed one" {
             for early in [0u64, 1] {
                 let c = code("one\ntwo\nthree\nfour\nfive\n")
                 let look = monacula.view.Look { wrap, folds: true, ..look() }
-                let p = pane(c, look, 300.0)
-                p.rows.form = .Even
+                let p = even(c, look, 300.0)
                 let _ = p.rows.close(c.text(), look, monacula.view.Fold { line: 1, last: 3 })
                 let high = 6.0 * look.row().to_f64()
                 let _ = c.edit(monacula.text.Range { from: 0, to: 1 }, std.bytes.of_str("O"))
@@ -148,5 +151,26 @@ test "a change that cannot be true counts as a missed one" {
                 if early == 0 { assert p.height(c, look) == high }
             }
         }
+    }
+}
+
+test "an edit with a row height that the pane has not heard of keeps the place and counts right" {
+    for (many, count) in [(1u64, 2u64), (40, 2), (1, 900)] {
+        let c = wrapped(2000)
+        let was = monacula.view.Look { wrap: true, ..look() }
+        let now = monacula.view.Look { size_pt: 10.0, ..was }
+        let p = even(c, was, 300.0)
+        while !p.count_more(c, was, 1_000_000) {}
+        p.apply(c, was, .Scroll { dx: 0.0, dy: 54_000.0 })
+        let first = p.shown(c, was)[0]
+        let cuts: Vec<monacula.text.Cut> = []
+        let new = std.bytes.of_str(std.text.repeat("a new line\n", count))
+        for i in 0..many { let at = c.text().line(i * 3).from; cuts.push(monacula.text.Cut { at: monacula.text.Range { from: at, to: at }, from: 0, to: new.len() }) }
+        p.moved_all(c, now, c.edit_all(cuts, new).changes)
+        let q = even(c, now, 300.0)
+        while !p.count_more(c, now, 1_000_000) {}
+        while !q.count_more(c, now, 1_000_000) {}
+        let next = p.shown(c, now)[0]
+        assert p.height(c, now) == q.height(c, now) && next.line == first.line + many * count && next.k == first.k
     }
 }

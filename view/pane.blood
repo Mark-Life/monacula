@@ -186,7 +186,8 @@ priv const FEW: u64 = 256
 /// After many changes at once call it for each, in their order. Only the last call measures lines.
 pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.text.Change) {
     let t = c.text()
-    let first = p.rows.old_at(look, p.place(look, 0.0)).0
+    // As the text was before the change.
+    let first = p.rows.runs.at(p.place(look, 0.0)).0
     let was = p.rows.runs.sum()
     let now = x.rev == t.rev()
     follow_rulers(mut p.rulers, t, x)
@@ -199,7 +200,7 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
         p.rows.change(x, new)
     }
     p.wake()
-    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { (x.new_lines.to_f64() - x.old_lines.to_f64()) * look.row().to_f64() } else { p.rows.runs.sum().to_f64() - was.to_f64() } }
+    if x.line.saturating_add(x.old_lines) <= first { p.top += if was == 0 { (x.new_lines.to_f64() - x.old_lines.to_f64()) * p.rows.runs.guess.to_f64() } else { p.rows.runs.sum().to_f64() - was.to_f64() } }
     p.select = monacula.text.Range { from: shifted(p.select.from, x), to: shifted(p.select.to, x) }
     if p.others.len() > 0 {
         for o in mut p.others { o.at = monacula.text.Range { from: shifted(o.at.from, x), to: shifted(o.at.to, x) } }
@@ -211,7 +212,7 @@ pub fn Pane.moved(mut p: Pane, c: monacula.code.Code, look: Look, x: monacula.te
     if std.mem.take(mut p.gone) is .Some(g) { if g.0.from == x.from && g.0.to == x.old_to { p.words = g.1.clone() } }
     if std.mem.take(mut p.draft) is .Some(d) { p.draft = .Some(Draft { at: monacula.text.Range { from: shifted(d.at.from, x), to: shifted(d.at.to, x) }, text: d.text, caret: d.caret }) }
     if !now { return }
-    p.settle(c, look)
+    p.settle(c, p.rows.own(look))
     p.fit(c, look)
     p.ready(c, look)
     p.measure(c, look)
@@ -233,8 +234,9 @@ fn Pane.settle(mut p: Pane, c: monacula.code.Code, look: Look) {
     let low = p.lowest(c, look)
     p.top = if p.follow { low } else { std.num.min(p.scroll(true), low) }
     p.left = if p.rows.wrap.cols > 0 { 0.0 } else { p.scroll(false) }
+    let was = p.select
     p.select = p.chosen(c.text())
-    if p.others.len() > 0 { p.keep_inside(c.text().len()) }
+    if p.others.len() > 0 { p.keep_inside(c.text().len(), p.select != was) }
 }
 
 /// Selects from `anchor` to `caret`. There is one caret then.
