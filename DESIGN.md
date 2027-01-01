@@ -1045,9 +1045,9 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 738 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 746 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
-| `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
+| `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
 | `tools/servers`: the demo without a window and eight real servers, each step compared with what a plain client of its own hears from the same server | Linux, macOS, on Windows two of them, 1 Jan 2027: all equal. See below |
 | The demo: random work against a server that keeps its own text, answers late or says no, 39 rounds of 250 steps | in each run of the tests: changes all or none, and at rest the same text, notes and names |

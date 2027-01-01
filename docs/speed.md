@@ -202,32 +202,32 @@ A piece of 20 bytes of a patch that arrives, without its frame, takes longer: 0.
 
 ### A language server
 
-`.deps/servers-check --times` (`tools/servers/times.blood`): the demo without a window, 20,000 lines of TypeScript, 5,000 problems of the server. EPYC, 5 runs, in turns with the version before names; the middle run of each:
+`.deps/servers-check --times` (`tools/servers/times.blood`): the demo without a window, 20,000 lines of TypeScript, 5,000 problems of the server. EPYC, 3 runs, in turns with the version before names; the middle run of each:
 
 | A key at a random place, with all that the client does in that turn | Median | Slowest 1% |
 |---|---:|---:|
-| Before | 8.3 µs | 40 µs |
-| Now | 8.6 µs | 43 µs |
-| Now, with 80,000 names of the server as colors | 75.1 µs | 137 µs |
+| Before | 8.4 µs | 37 µs |
+| Now | 8.2 µs | 38 µs |
+| Now, with 80,000 names of the server as colors | 72.1 µs | 136 µs |
 
-The M4, on power, 3 runs, now: 5.0 µs / 23 µs, and with the names 46.2 µs / 66 µs.
+The M4, on power, 3 runs, now: 5.0 µs / 23 µs, and with the names 43.3 µs / 62 µs.
 
-Most of the last row is laying the names over each line on screen again. The slowest turn while 80,000 names and 5,000 problems come takes 2.1 to 2.4 ms.
+Most of the last row is laying the names over each line on screen again. The slowest turn while 80,000 names and 5,000 problems come takes 2.3 to 2.5 ms.
 
-At rest, a window of the demo under X11 with typescript-language-server connected, 20 s, three runs before and three now, EPYC with a Vulkan driver without a graphics card:
+At rest, a window of the demo under X11 with typescript-language-server connected, 20 s, three runs before and four now, one of them with names on, EPYC with a Vulkan driver without a graphics card:
 
 | Wakes a second | Before | Now |
 |---|---:|---:|
-| Thread of the window | 174 to 188 | 9 to 10, one turn |
+| Thread of the window | 153 to 164 | 5 to 10, one turn |
 | Thread of the server | 51 | 1 |
-| Threads that draw, all together | 875 to 942 | 0 |
+| Threads that draw, all together | 729 to 810 | 0 |
 
 The same on the M4, on power, two runs each, 15 s. From `top`:
 
 | In 15 s | Before | Now |
 |---|---:|---:|
-| Wakes of the processor | 825, 1,058 | 16, 19 |
-| Switches between threads | 2,933, 2,978 | 100, 102 |
+| Wakes of the processor | 825, 1,058 | 17, 15 |
+| Switches between threads | 2,933, 2,978 | 101, 100 |
 | CPU time | 0.20 s | 0.01 s |
 
 ### Notes, and the list for completion
