@@ -32,7 +32,7 @@ fn Leaf.letters(x: Leaf, from: u64, to: u64) -> str { std.text.from_utf8_lossy(x
 
 /// A word, or a piece of one. `starts`: a row may start with it, `blank`: blanks stand behind it, `ends`: its row ends with it.
 @derive(Copy)
-struct Scrap { from: u64, to: u64, w: f32, x: f32 = 0.0, font: u64, style: u8, starts: bool, blank: bool = false, ends: bool = false }
+struct Scrap { from: u64, to: u64, w: f32, x: f32 = 0.0, font: u64, style: u8, starts: bool, blank: bool = false, ends: bool = false, gap: f32 = 0.0 }
 
 /// Kept from block to block for its memory.
 @derive(std.Default)
@@ -100,14 +100,14 @@ fn Cutter.cut(mut c: Cutter, b: [u8], end: u64, level: u64, bold: bool, mut w: W
         if h < c.hidden.len() { to = std.num.min(to, c.hidden[h].from) }
         let n = c.scraps.len()
         if is_space(b[i]) {
-            if n > 0 { c.scraps[n - 1].blank = true; if b[i] == '\n' && i > 1 && b[i - 1] == ' ' && b[i - 2] == ' ' { c.scraps[n - 1].ends = true } }
+            if n > 0 { c.space(w.fonts[font_of(level, if bold { style | BOLD } else { style }, false)].space); if b[i] == '\n' && i > 1 && b[i - 1] == ' ' && b[i - 2] == ' ' { c.scraps[n - 1].ends = true } }
             free = true
             i += 1
             continue
         }
         let breaks = if b[i] == '\\' && i + 1 < b.len && b[i + 1] == '\n' && style & MARK != 0 { i + 1 } else if b[i] == '<' && style & HTML_TAG != 0 && has(b, i, b"<br") { tag(b, i) } else { 0 }
         if breaks > 0 {
-            if n > 0 { c.scraps[n - 1].ends = true; c.scraps[n - 1].blank = true }
+            if n > 0 { c.scraps[n - 1].ends = true; c.space(0.0) }
             free = true
             i = breaks
             continue
@@ -125,6 +125,9 @@ fn Cutter.cut(mut c: Cutter, b: [u8], end: u64, level: u64, bold: bool, mut w: W
         glued = one && hangs(b, from, true)
     }
 }
+
+/// A blank behind the last word, as wide as in its own font: behind `code` it is one of the text.
+priv fn Cutter.space(mut c: Cutter, w: f32) { let n = c.scraps.len() - 1; if !c.scraps[n].blank { c.scraps[n].blank = true; c.scraps[n].gap = w } }
 
 /// The last word may still grow, and go over to the next row.
 fn Cutter.drop_last(mut c: Cutter) {
@@ -163,7 +166,7 @@ fn Cutter.place(mut c: Cutter, b: [u8], left: f32, right: f32, mut w: Words) nee
             x = left
         }
         u.x = x
-        x += u.w + if u.blank { w.fonts[u.font].space } else { 0.0 }
+        x += u.w + u.gap
         breaks = u.ends
         c.set.push(u)
     }

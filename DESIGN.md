@@ -38,7 +38,7 @@ demo, app ──> host ──> editor        (the loop of a window, the clipboar
 
 window ──> editor, host              (add-on: a whole window in a few lines; examples/ use it)
 diff-window ──> window, diff-view    (add-on: the same for changes)
-chat ──> window, diff-view, rich     (add-on: answers of a model as they arrive)
+chat ──> window, diff-view, rich, markdown     (add-on: answers of a model as they arrive)
 ```
 
 | Folder | Package | May use | Never |
@@ -66,7 +66,7 @@ chat ──> window, diff-view, rich     (add-on: answers of a model as they arr
 | `host` | `monacula.host` | `view`, `editor`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
 | `window` | `monacula.window` | `text`, `colors`, `code`, `view`, `editor`, `host`, `ui`, `ui.app` | own C code, `diff-view`, being used by the core |
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
-| `chat` | `monacula.chat` | `text`, `colors`, `code`, `diff`, `view`, `diff-view`, `rich`, `host`, `window`, `ui`, `ui.app` | own C code, drawing Markdown as a page, being used by the core |
+| `chat` | `monacula.chat` | `text`, `colors`, `code`, `diff`, `view`, `diff-view`, `rich`, `markdown`, `host`, `window`, `ui`, `ui.app` | own C code, opening a link, being used by the core |
 | `examples/*` | `show`, `print`, `chat`, `changes`, `edit`, `theme` | all but `demo` and `app` | more than 60 lines |
 | `demo` | `monacula.demo` | all, `ui` | being used by another package but `bench` and `web` |
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
@@ -837,8 +837,9 @@ Without wrap and blocks all rows have one height and `Heights` is empty. Else ea
 `monacula.chat` takes the bytes of Markdown answers and shows them as one list of parts.
 
 ```
-bytes ──> Split: fences ──> Part: text or code ──> Pane ──┐
-                       └──> Part: diff ──────────> Review ├──> Chat.settle: places, colors ──> draw
+bytes ──> Split: fences ──> Part: text ──> markdown.Flow ─┐
+                       ├──> Part: code ──────────> Pane ──┤
+                       ├──> Part: diff ──────────> Review ├──> Chat.settle: places, colors ──> draw
                        └──> a row of the app ─────────────┘
 ```
 
@@ -849,7 +850,7 @@ bytes ──> Split: fences ──> Part: text or code ──> Pane ──┐
 | A line that may become a fence, also behind the sign of an item, and the line breaks before it | It is a fence, or is none |
 | A line of a diff that begins with `--- ` | The next line, or the one after it, says if it is a name |
 | Bytes of half a letter | The letter is complete |
-| The last word, where lines wrap | A blank, a line break, the next Chinese or Japanese letter, or 64 bytes |
+| The last word of code, where lines wrap | A blank, a line break, the next Chinese or Japanese letter, or 64 bytes |
 | The color of a name | The name is complete: `Code.hold` |
 
 Signs such as `:` may change their color in the last line, as only the next word says what they are. Marks inside the changed lines of a diff come once, when the change is complete. All else stays as it is.
@@ -867,9 +868,50 @@ Signs such as `:` may change their color in the last line, as only the next word
 - The language is the first word behind the fence, else a name of a file there.
 - **Patches of models.** `diff.Options.loose`: a patch may begin anywhere, its counts may be wrong, a line without a sign is text that did not change. What can only be a head ends a part. `--- x` can also be a removed line: it is a name when `+++ y` follows, and if the part still wants lines by its counts, `@@` after that. So a patch with right counts reads the same with and without the option, from `git diff`, `diff -u`, `diff -r` or Subversion, in a test. On 1 Jan 2027 also 158 real patches with 1,792 files, from `git show` with five sets of options and from `diff -ru`.
 - `Review.in_block` is a review as high as its rows, in a list that scrolls. It shows no line numbers, as those of a model can be wrong.
-- `own_text` and `add_own` leave room for a page of rendered Markdown, which is not here.
 
-Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. It looks twice after each piece: at what the next frame shows, and when nothing is left to do. At the end all is as if it had come in one piece. With each of these broken on purpose it fails: half words, half letters, names colored early, colors that come a frame late, a place counted from the start, the rows of a cut diff. Places after "Show all", "Show less" and another width are in `chat_tests`. `bench/frames.ts` does the same with the pixels of a real window.
+Tests: `chat/still_tests.blood` lets random answers arrive in random pieces, up to three at once, with and without wrap and limit, and compares what is drawn with the frame before, letter by letter: letter, color, place. Between the pieces it scrolls, opens blocks and changes the width. It looks twice after each piece: at what the next frame shows, and when nothing is left to do. At the end all is as if it had come in one piece. Each text is one that has to stay from its first frame on. The source of Markdown in a block of code is looked at without its colors: a later `](` colors the words before it. With each of these broken on purpose it fails: half words, half letters, names colored early, colors that come a frame late, a place counted from the start, the rows of a cut diff. Places after "Show all", "Show less" and another width are in `chat_tests`. `bench/frames.ts` does the same with the pixels of a real window.
+
+### Text while it arrives
+
+`markdown/flow.blood` and its neighbors lay out a text that only grows. Nobody edits it, so all signs are hidden, and the lines of a paragraph are joined. A page (`Page`) is another thing: it stands on a `Pane`, one row for each line, with all letters on it.
+
+```
+Flow.grow ──> blocks: paragraph, heading, row of a table ... ──> heights, for all
+   │ reads on from the last open block
+   └──> Reader.arrive ──> what may be shown ──> Leaf: words with places, only near the screen ──> Flow.draw
+```
+
+**What is shown is a function of the bytes so far, and more bytes only add to it.** So each doubt is settled before the first letter is seen:
+
+| In the text | Shown until it is clear |
+|---|---|
+| `**`, `*`, `_`, `~~`, a back quote, `[`, `![`, `<tag`, an address | The words before it. All behind it waits for the closing sign, or for the end of the paragraph, and then stands as it is written |
+| The last word | It waits for the blank behind it, as it may belong in the next row. Chinese and Japanese: the last letter |
+| A line of signs only, `- [`, `12.`, ```` ``` ```` or `<` at the start | Nothing. An item with its first letter is an item for good |
+| A line of code, of HTML, a row of a table | Nothing until its end |
+| The head of a table | Nothing until the line `\|---\|` and the first row are there. They fix the columns; longer cells that come later wrap |
+| `\` at the end of a line | Nothing until another line follows |
+
+Where Markdown lets a later line change an earlier one, the answer reads it in another way, because the earlier one is seen already:
+
+| In the text | CommonMark, GitHub | In an answer |
+|---|---|---|
+| `---` or `===` below text | Makes the text a heading | A rule |
+| `[words][name]`, and `[name]: address` somewhere below | A link | Text as it is written |
+| A table whose head does not begin with `\|` | A table | Text |
+| `~5 minutes ~` | Struck out at GitHub | Text: models write `~` for "about" |
+| A row with more cells than the head | The others are left out | The last cell has the rest |
+
+- A paragraph that grows can only get more rows. All else changes its height once, from nothing to what it is.
+- Heights are true from the start: a block is laid out once when it comes, then only its height stays, under 80 bytes for each block. Words get their places again when they come near the screen.
+- A text behind a block of code goes on with the lists that are open, so an item stands where its first line stands.
+- **The copy is Markdown, not plain text.** So one rule holds for text, code and diffs, all of an answer gives its source back, and a link keeps its address. Inside of one style it is only the letters: a word is a word. A style that is cut is closed: `**bold**`. The signs of a block, `#` or `-`, come with it when the selection goes over more than one block and starts at its first letter.
+- The copy with colors has the same as HTML: headings, bold, lists, tables, links, without RTF. Only addresses of `https`, `http` and `mailto` go along.
+- **Links are never opened here.** A click gives the address as it is written to `take_link`, and the app says what may be opened.
+- `Prose` is a service, so an app that draws the text itself provides `Prose.Own`, and its program leaves out the code that reads and lays out a page. Of the 152 KB 23 KB stay, for what draws and selects.
+- Limits: the open paragraph is read anew with each piece, so one of 12 KB takes 0.16 ms for a piece on the EPYC, one of 48 KB 1 ms. Pictures show their text. `&amp;` stays as written.
+
+Tests: `markdown/arrive_tests` ends random paragraphs at each byte and wants all that is shown to stay with its style. `flow_tests` does that with whole texts, letter by letter with its place, and wants at the end the same as in one piece.
 
 ## Copy with colors
 
