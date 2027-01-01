@@ -15,8 +15,12 @@ export type Worn = { theme: number, style: number, ground: number, ink: number, 
 
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
+/** What `demo.html` has asked for before this script was there. Each answer can be read once. */
+const early: Record<string, Promise<Response> | undefined> = (globalThis as any).early ?? {}
 const load = async (path: string) => {
-  const r = await fetch(new URL(path, import.meta.url))
+  const asked = early[path]
+  delete early[path]
+  const r = await (asked ?? fetch(new URL(path, import.meta.url)))
   if (!r.ok) throw new Error(`${path}: ${r.status}`)
   return r
 }

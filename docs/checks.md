@@ -38,6 +38,8 @@ The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) and [Blood](
 
 To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun colors/tools/gen.ts .deps/pierre/packages/highlights`.
 
+`bun web/check.ts` uses the demo in Chromium, Firefox or WebKit: [docs/demo.md](demo.md#web). The job runs it in Chromium.
+
 ## Times without a window
 
 The main table of [docs/speed.md](speed.md) for your machine, about 2 minutes, macOS or Linux:
@@ -45,6 +47,8 @@ The main table of [docs/speed.md](speed.md) for your machine, about 2 minutes, m
 ```sh
 sh bench/all.sh my-numbers.md
 ```
+
+Beside other programs, about 7 minutes: `sh bench/compare/run.sh`. [Its rules](../bench/compare/README.md).
 
 One part alone:
 

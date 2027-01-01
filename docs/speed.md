@@ -13,7 +13,7 @@ It needs Blood 0.0.28, Clang, git and curl. It fetches the test texts, builds on
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. A shared server with other work on it: from one run to the next a single row can differ by a factor of 3 |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`. The table of diffs against others is older still.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
 
 Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
 
@@ -491,13 +491,28 @@ How to run it: [app/README](../app/README.md#how-long-the-start-takes).
 
 ## In a browser
 
-The demo as WebAssembly in Chrome without a window, 1440 x 900, about 200 frames, the second of two runs. Median / slowest 1% of the script and the calls to the canvas together. What Chrome does after that is not in it:
+The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 2027, the version before (commit `559079f`, only this part, with all languages) and this one in turns. A letter and the wheel: 3 pages with 150 events each, the script and the calls to the canvas together, median / slowest 1%. What the browser does after that is not in it. First picture: from the first byte of the page, median of 15 pages.
 
-| What | M4 | EPYC |
+| Browser | | A typed letter | Wheel, 3 lines | First picture |
+|---|---|---:|---:|---:|
+| Chromium 161 | before | 2.9 / 4.6 ms | 2.5 / 3.7 ms | 98 ms |
+| | now | 3.6 / 5.5 ms | 3.0 / 5.0 ms | 105 ms |
+| Firefox 162 | before | 6 / 11 ms | 5 / 10 ms | 123 ms |
+| | now | 6 / 12 ms | 6 / 11 ms | 107 ms |
+| WebKit 27.2 of Playwright | before | 4 / 6 ms | 3 / 6 ms | 99 ms |
+| | now | 4 / 7 ms | 4 / 6 ms | 130 ms |
+
+- Firefox and WebKit count whole milliseconds only. WebKit of Playwright is not Safari.
+- The letter costs more because more text is on screen: the stream has a block of Blood now. With the old text both versions take the same.
+- The first picture of Chromium: in another run of 21 pages it was 100 ms now and 104 ms before, so there is no difference that we can see. In WebKit it is slower, by 20 to 30 ms: the bar above the demo costs that.
+- Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium: 666 ms now, 864 ms before. The program is smaller, and the page asks for it before its script is there.
+
+| First view | Before | Now |
 |---|---:|---:|
-| A typed letter | 2.2 / 3.2 ms | 2.5 / 3.8 ms |
-| Wheel, 3 lines | 2.6 / 3.7 ms | 2.6 / 4.0 ms |
-| First picture, from the first byte of the page | 87 ms | 121 ms |
+| Program | 4,427,747 bytes, with gzip 1,619,452 | 3,399,917 bytes, with gzip 1,258,574 |
+| `page.js` | 11,998 bytes, with gzip 5,401 | 19,561 bytes, with gzip 8,823 |
+
+M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.
 
 ## Very long lines
 
@@ -518,27 +533,40 @@ M4, one line of TypeScript, caret at its end, one run, medians. The first look i
 
 ## Against others
 
-**[Pierre](https://github.com/pierrecomputer/pierre) 0.7.0,** the source of our lexers, as WebAssembly in Bun 1.5.0. M4, one run on 30 Dec 2026, another program than ours, which ran on 31 Dec. So read a gap under 10% as none:
+Run it yourself: `sh bench/compare/run.sh my-numbers.md`. Versions, licenses, rules and what is not equal: [bench/compare](../bench/compare/README.md).
 
-| | Pierre | Monacula |
-|---|---:|---:|
-| TypeScript, whole text | 370 MB/s | 510 MB/s |
-| JSON | 1,205 MB/s | 1,790 MB/s |
-| CSS | 415 MB/s | 605 MB/s |
-| HTML | **1,373 MB/s** | 1,216 MB/s |
-| 100,000 lines: open and color | 31 ms | 15.5 ms |
-| A backtick in line 3: color all below | 23 ms | 15.8 ms |
-| Edit again and again at one place | 0.61 µs | 0.66 µs |
+EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read a gap under 25% as none. For the M4 we have no run yet.
 
-**Diffs,** EPYC, milliseconds. Git 2.47.3 reads the files too, less the 2.7 ms it needs for two empty ones. imara-diff 0.2.0 is in Rust, histogram and its clean-up:
+| Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
+|---|---:|---:|---:|---:|---:|
+| Monacula, native | 1.64 ms | 0.21 ms | 0.82 ms | 0.35 ms | 0.46 ms |
+| Monacula, WebAssembly in Bun | 2.61 ms | 0.32 ms | 1.18 ms | 0.56 ms | 11.6 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.55 ms | 0.31 ms | 1.36 ms | 0.45 ms | 10.6 ms |
+| Lezer 1.5.8, of CodeMirror, in Bun | 76.6 ms | 17.2 ms | 71.8 ms | 44.2 ms | 41.7 ms |
+| Shiki 4.8.3, Oniguruma, in Bun | 954 ms | 58.1 ms | 1304 ms | 262 ms | 350 ms |
+| Shiki 4.8.3, JavaScript, in Bun | 389 ms | 53.6 ms | 544 ms | 193 ms | 835 ms |
+| highlight.js 11.13.0, in Bun | 256 ms | 106 ms | 136 ms | 129 ms | 40.3 ms |
 
-| Texts | Monacula | git | imara-diff | Blood's `diff` |
-|---|---:|---:|---:|---:|
-| 100,000 lines, 3 changed | 0.17 to 0.26 | 67 | 22 | 0.13 to 0.19 |
-| 1,000,000 lines, 1,000 changes | 16 to 17 | 907 | 428 | 129 to 143 |
-| 500,000 lines, each one changed | 75 to 85 | 437 | 119 | **36 to 42** |
+Tokens of the TypeScript: Monacula 59455, Pierre 59455, Lezer 63020, Shiki 56323.
 
-This table and that of Pierre come from programs that are not in this repo.
+| 108,000 lines of TypeScript, for an editor | Open, all colors | A key in the middle | A backtick in line 3, all colors |
+|---|---:|---:|---:|
+| Monacula, native | 30.7 ms | 1.45 µs | 28.4 ms |
+| Monacula, WebAssembly in Bun | 45.1 ms | 2.61 µs | 41.2 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 84.8 ms | 1.43 µs | 60.1 ms |
+
+| Diff of two texts, time and lines in the answer | 100,000 lines, 3 changed | 1,000,000 lines, 1,000 changes | 500,000 lines, each one changed |
+|---|---:|---:|---:|
+| Monacula, native | 0.17 ms, 5 | 16.6 ms, 3,511 | 96.1 ms, 1,000,000 |
+| Package `diff` of Blood 0.0.28 | 0.13 ms, 5 | 155 ms, 3,511 | 98.8 ms, 999,976 |
+| imara-diff 0.2.0, histogram | 9.57 ms, 5 | 358 ms, 3,511 | 128 ms, 999,976 |
+| imara-diff 0.2.0, Myers | 11.3 ms, 5 | 289 ms, 3,511 | 83.6 ms, 1,000,000 |
+| git, histogram, with reading the files | 64.0 ms, 5 | 969 ms, 3,511 | 522 ms, 999,976 |
+| git, Myers, with reading the files | 67.3 ms, 5 | 863 ms, 3,511 | 393 ms, 1,000,000 |
+
+- **Our lexers come from Pierre, and as WebAssembly they are as fast as Pierre's.** What makes the first row faster is the native program.
+- For one key Pierre is as fast as we are. A whole document opens 1.9 times as fast in the same Bun, 2.8 times native.
+- The diff of many changes in a long text is where we win most. For a text with each line changed, all but git are close.
 
 ## Files
 

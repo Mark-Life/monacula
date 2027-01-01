@@ -14,4 +14,6 @@ Not released yet. For Blood 0.0.28.
 - `monacula.markdown.Flow`: Markdown to read while it arrives, all signs hidden, tables as a grid. `window.Spec.fonts`: more fonts for the window.
 - Patches as models write them, without names or numbers: `diff.Options.loose`. A diff as one of many blocks: `diff_view.Review.in_block`.
 - `monacula.markdown`: Markdown as a page that can be edited. For it `view` has `Pane.turn_page`, `tell`, `uncounted`, `room`, `area`, `is_dragged`, `composes` and `Ask.draft`, and `editor` has `Editor.put` and `line_break`.
+- For a host of your own that talks to a screen reader: `view.Pane.field_text`, `diff_view.Review.field_text`, and `chat.Chat.read_aloud` is public.
+- The demo for a browser has changes, a chat, a Markdown page, themes, touch and words for a screen reader.
 - `monacula.window` and `monacula.diff_window`: a window with code or changes in a few lines.
