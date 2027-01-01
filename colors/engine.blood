@@ -48,16 +48,18 @@ pub fn Engine.new() -> Engine {
     monacula.colors.gen.load_data(mut m)
     Engine { m: move m }
 }
-/// For tools and tests: uses the translated lexer also where there is one written by hand.
+/// For tools and tests: uses the translated lexer also where there is one written by hand. `run` does not know those: it takes `run_as<Translated>`.
 pub fn Engine.translated(e: Engine) -> Engine {
     let r = e.fresh()
     r.only_translated = true
+    r.g.body.off = true
     r
 }
 /// A new one that lexes the same way.
 pub fn Engine.fresh(e: Engine) -> Engine {
     let r = Engine.new()
     r.only_translated = e.only_translated
+    r.g.body.off = e.only_translated
     r
 }
 
@@ -69,6 +71,16 @@ pub trait Lexer {
     /// Lends the engine of the core.
     fn lend(mut e: Self, f: (mut Engine) -> bool) -> bool;
     fn more(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) from {};
+}
+
+/// For tools and tests: an engine with the translated lexers of the core only. Programs that do not name it do not hold those that have one by hand.
+pub struct Translated { pub core: Engine }
+
+pub fn Translated.new() -> Translated { Translated { core: Engine.new().translated() } }
+
+impl Lexer for Translated {
+    fn lend(mut e: Translated, f: (mut Engine) -> bool) -> bool { f(mut e.core) }
+    fn more(mut m: [u8], mut g: monacula.colors.gen.G, lang: u32) { monacula.colors.gen.dispatch_twins(mut m, mut g, lang) }
 }
 
 impl Lexer for Engine {
@@ -134,7 +146,10 @@ priv fn Engine.enter(mut e: Engine, saved: [u8]) {
         e.own.load(e.lang, saved, before == START)
         return
     }
-    if before == START { monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g) } else { e.restore(saved) }
+    if before == START {
+        monacula.colors.gen.lvResetCaptured(mut e.m, mut e.g)
+        e.g.body.image.clear()
+    } else { e.restore(saved) }
 }
 
 /// Starts the line after the one just closed. Same as `open` with the state `close` gave, without loading it.
@@ -265,11 +280,14 @@ priv fn Engine.forget(mut e: Engine) {
 priv fn can_pause(lang: Lang) -> bool { monacula.colors.gen.LANGS[lang.id.to_u64()] != "fortran-fixed-form" }
 
 /// Length of the line without its break.
-fn Engine.ink_end(e: Engine) -> u64 {
-    let n = e.size
-    if n > 0 && e.m[TEXT + n - 1] == '\n' {
+@inline
+fn Engine.ink_end(e: Engine) -> u64 { ink_of(e.m.view_of()[TEXT..TEXT + e.size]) }
+
+fn ink_of(b: [u8]) -> u64 {
+    let n = b.len
+    if n > 0 && b[n - 1] == '\n' {
         n -= 1
-        if n > 0 && e.m[TEXT + n - 1] == '\r' { n -= 1 }
+        if n > 0 && b[n - 1] == '\r' { n -= 1 }
     }
     n
 }
