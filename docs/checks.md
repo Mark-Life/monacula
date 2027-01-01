@@ -16,7 +16,7 @@ sh tools/random.sh .deps/random && .deps/random 60    # random work in all langu
 blood test app -k 'random work' --seeds 1000:100    # random work on texts and files, with quit and kill, 100 sessions from seed 1000: Linux
 ```
 
-[This job](../.github/workflows/linux.yml) runs the four before the last one on a fresh Ubuntu 24.04. The examples there:
+[This job](../.github/workflows/linux.yml) runs `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
 
 ![Four of the examples in windows under Linux](examples.png)
 

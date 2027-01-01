@@ -992,7 +992,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 - **Settings and memory** (`settings.blood`, `own.blood`) are two files. The user writes the settings; a menu command changes one value in them and leaves the rest as it is. The app writes the memory: 50 recent files, size and place of the window. A new file is made only if there is none: one that cannot be read, or a link that leads nowhere, stays, and the user is told. Reads and changes of the settings go one after the other, so the last choice counts. They are read again after each save, as a link can lead to them under any name.
 - **The default app** changes only by a command that the user types (`defaults.blood`). It writes down the app of before first.
 - **The panels for a path** are own code (`native/panels.*`, `native/portal.c`): `ui.desktop` 0.0.28 cannot be linked on Windows. On macOS and Windows the loop stands still while one is open, so the drafts go out first. On Linux the portal of the desktop shows it, asked through `libdbus` on a thread of its own, and the loop goes on. There is one at a time: a new one takes the place of the last, and the window of that one stays open. Without `libdbus` or a portal there is a box with a field.
-- **Under X11 the clipboard belongs to a window,** and `ui` 0.0.28 gives each window its own. So before one closes, another window of the app takes the text over (`leave_clipboard`). Without a clipboard manager a cut is lost when the last window closes, as in all programs there.
+- **Under X11 the clipboard belongs to a window,** and `ui` 0.0.28 gives each window its own. So before one closes, another window of the app takes the text over (`leave_clipboard`), and so on until the last one. Without a clipboard manager a cut is lost when the last window closes, as in all programs there.
 - **Random work** (`session_tests.blood`) types, cuts, saves, closes, changes files as others do, quits and kills, and compares with a simple model of the texts and the disk. A kill is a layer over `Fs` that writes nothing more from a random moment on, with a half last write.
 - **Open With** on Windows (`native/open_with.c`) and Linux changes only by a command of the user, adds a name and never a default.
 - **`ui` draws all windows for each message**, so only the caret in front blinks.
@@ -1012,7 +1012,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 683 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 707 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start, writes nonsense, says nothing, does not read, writes without end at the side or to the app | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |

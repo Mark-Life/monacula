@@ -89,6 +89,10 @@ if [ -n "$app_program" ]; then
     burst ctrl+f ctrl+a ctrl+v Escape z; want 'app: paste into the field of find' 'a z' "$(all)"
     fresh 'a two'
     burst ctrl+f t w x BackSpace ctrl+a ctrl+x a ctrl+a ctrl+v o Escape z; want 'app: letters, cut and paste before the field of find is drawn' 'a z' "$(all)"
+    fresh 'foo foo'
+    burst ctrl+Home ctrl+d ctrl+d ctrl+f Escape z; want 'app: find with two carets, Escape, a letter' 'z z' "$(all)"
+    fresh 'a'
+    burst ctrl+f ctrl+bracketright Escape; want 'app: a command for lines while find has the keys' '    a' "$(all)"
     fresh 'a two'; silence; burst ctrl+f; from=$(date +%s%3N); wait=0 burst $many t w o Escape z
     until [ "$(xdotool getwindowname "$id")" = '• a.txt' ] || [ $(($(date +%s%3N) - from)) -gt 9000 ]; do sleep 0.02; done; sleep 0.5; silent_end
     want 'app: find, the clipboard is silent, no letter is lost' 'a z' "$(all)"
