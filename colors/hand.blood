@@ -9,7 +9,7 @@ priv const JSON5: u32 = number_of("json5")
 priv const LINES: u32 = number_of("jsonl")
 const TYPESCRIPT: u32 = number_of("typescript")
 const JAVASCRIPT: u32 = number_of("javascript")
-priv const TSX: u32 = number_of("tsx")
+const TSX: u32 = number_of("tsx")
 priv const JSX: u32 = number_of("jsx")
 priv const PYTHON: u32 = number_of("python")
 priv const SHELL: u32 = number_of("shellscript")
@@ -50,7 +50,7 @@ fn Hand.of(lang: Lang) -> Hand {
     if lang.id == SQL { return .Sql }
     if lang == BLOOD { return .Blood }
     if lang.id == MARKDOWN { return .Markdown }
-    if lang.id == IN_HTML { return .Html }
+    if lang.id == IN_HTML || lang.id == VUE || lang.id == SVELTE || lang.id == ASTRO { return .Html }
     .No
 }
 
@@ -102,7 +102,7 @@ fn Hands.load(mut s: Hands, lang: Lang, image: [u8], first: bool) {
         .Css => s.css.load(if lang.id == SCSS { .Scss } else if lang.id == LESS { .Less } else { .Css }, image)
         .Json5 => s.json.load(.Json5, image)
         .Lines => s.json.load(.Lines, image)
-        .Html => s.html.load(image)
+        .Html => s.html.load(dialect_of(lang), image)
         .Foreign => {
             s.foreign.image.clear()
             s.foreign.image.push_bytes(image)
@@ -140,7 +140,10 @@ fn Hands.rest(mut s: Hands, first: bool) {
             s.markdown.rest()
             s.markdown.first = first
         }
-        .Html => s.html.rest()
+        .Html => {
+            s.html.rest()
+            s.html.first = first
+        }
         .Foreign => s.foreign.at = 0
         .Literal => ()
         _ => s.json.rest()
@@ -243,10 +246,14 @@ fn Engine.run_hand(mut e: Engine, bytes: u64, mut out: Vec<Token>) -> Stop {
 fn Engine.run_hand_to(mut e: Engine, until: u64, mut out: Vec<Token>) -> Stop {
     while e.g.fuel > 0 {
         let stop = e.own.run(e.m.view_of()[TEXT..TEXT + e.size + AFTER], until, mut e.g.fuel, mut out)
+        if stop == .Closed {
+            e.leave_expression(e.own.js.at, mut out)
+            continue
+        }
         if stop != .Hole { return stop }
         match e.own.hand {
             .Markdown => e.fill_tag(mut out)
-            .Html => e.fill_body(mut out)
+            .Html => if e.own.html.hole != 0 { e.fill_expression(mut out) } else { e.fill_body(mut out) }
             .Foreign => e.run_foreign(mut out)
             _ => e.fill_hole(mut out)
         }

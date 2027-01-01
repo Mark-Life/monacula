@@ -1,0 +1,264 @@
+/// Vue, Svelte and Astro: HTML with expressions in it. An expression belongs to a guest, the lexer of TSX: see `Engine.fill_expression`.
+/// Same tokens as `vue.wat`, `svelte.wat`, `astro.wat` and `html.wat` of @pierre/highlights (Apache-2.0, see NOTICE) give line by line.
+namespace monacula.colors
+
+/// What `Html` reads.
+const PLAIN_HTML: u8 = 0
+const IN_VUE: u8 = 1
+const IN_SVELTE: u8 = 2
+const IN_ASTRO: u8 = 3
+
+/// What ends an expression: `}`, `}}`, a line of `---`, the end of a value without quotes, or else this byte, a quote.
+const ENDS_BRACE: u8 = 1
+const ENDS_BRACES: u8 = 2
+const ENDS_FRONT: u8 = 3
+const ENDS_VALUE_OF: u8 = 4
+
+fn dialect_of(lang: Lang) -> u8 { if lang.id == VUE { IN_VUE } else if lang.id == SVELTE { IN_SVELTE } else if lang.id == ASTRO { IN_ASTRO } else { PLAIN_HTML } }
+
+fn Html.lang(s: Html) -> Lang { Lang { id: [IN_HTML, VUE, SVELTE, ASTRO][s.dialect.to_u64()] } }
+
+/// Text up to the next tag or expression, and the start of that.
+@inline(never)
+fn Html.frame_text(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let at = find4(b, n, s.at, '<', '&', '{', '{')
+    pen.emit_some(b, monacula.colors.kind.NONE, s.at, at, mut out)
+    s.at = at
+    if at >= n { return }
+    let vue = s.dialect == IN_VUE
+    let c = b[at + 1]
+    match b[at] {
+        '&' => return s.entity(b, n, mut pen, mut out)
+        '{' => {
+            if !vue { return s.brace(b, n, mut pen, mut out) }
+            if c != '{' { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+            s.hole = ENDS_BRACES
+            return s.sign(b, 2, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+        }
+        _ => {}
+    }
+    if c == '!' { return s.bang(b, n, mut pen, mut out) }
+    if c == '?' { return s.instruction(b, n, mut pen, mut out) }
+    if c != '/' && !starts_css_name(c) && !(vue && c == '$') { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+    let name = if c == '/' { at + 2 } else { at + 1 }
+    pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, name, mut out)
+    // `</ a>` is no tag of Vue, but one of the HTML between its tags.
+    s.apart = !vue || (c == '/' && !starts_vue_name(b[name]))
+    if s.apart { s.limit = s.cut(b, n, at + 1) }
+    s.at = one_of(b, if s.apart { s.limit } else { n }, name, NAME_ENDS)
+    s.mode = IN_START_TAG
+    s.named = false
+    s.directive = false
+    s.late = false
+    let body = if c == '/' { 0 } else { body_of(b, name, s.at) }
+    s.body = if body >= BODY_TEXTAREA { 0 } else if body == BODY_SCRIPT && s.dialect == IN_ASTRO { BODY_TYPESCRIPT } else { body }
+    if s.body != 0 && !vue { s.limit = s.next_brace(b, n, s.at) }
+    pen.emit_some(b, monacula.colors.kind.TAG, name, s.at, mut out)
+}
+
+priv fn starts_vue_name(c: u8) -> bool { starts_css_name(c) || c == '$' }
+
+/// `{` in the text or in a tag.
+priv fn Html.brace(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.hole = ENDS_BRACE
+    if s.dialect == IN_ASTRO { return }
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+    match b[s.at] {
+        '#' | ':' | '/' | '@' => {
+            let to = s.at + 1
+            while is_letter(b[to]) { to += 1 }
+            if s.at < n { s.sign(b, to - s.at, monacula.colors.kind.KEYWORD_CONTROL, mut pen, mut out) }
+        }
+        _ => {}
+    }
+}
+
+/// One step inside a tag.
+@inline(never)
+fn Html.frame_tag(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if !s.apart { return s.vue_attribute(b, n, mut pen, mut out) }
+    if s.at < s.limit { return s.attribute(b, std.num.min(s.limit, n), mut pen, mut out) }
+    if b[s.at] != '{' || s.dialect == IN_VUE { return s.drop_tag() }
+    s.late = s.resumed
+    if s.dialect == IN_ASTRO && s.quote != 0 { return s.set_limit(b, n, s.at + 1) }
+    s.brace(b, n, mut pen, mut out)
+}
+
+/// Something else starts here: the tag was never closed.
+fn Html.drop_tag(mut s: Html) {
+    s.mode = IN_TEXT
+    s.body = 0
+    s.value = false
+    s.named = false
+    s.quote = 0
+    s.resumed = false
+}
+
+/// Up to where the tag at hand goes at most, looked for from `from` on.
+fn Html.set_limit(mut s: Html, b: [u8], n: u64, from: u64) {
+    if s.apart { s.limit = if s.body & ~WAITS != 0 { s.next_brace(b, n, from) } else { s.cut(b, n, from) } }
+}
+
+/// The next place that ends HTML, at or behind `from`: an expression, `<!`, `<?`, and a tag in Vue, else only one of a script or style.
+priv fn Html.cut(mut s: Html, b: [u8], n: u64, from: u64) -> u64 {
+    if s.cuts.knows(from) { return s.cuts.at }
+    let vue = s.dialect == IN_VUE
+    let at = find4(b, n, from, '<', '{', '<', '{')
+    while at < n {
+        let c = b[at + 1]
+        if b[at] == '{' {
+            if !vue || c == '{' { break }
+        } else if c == '!' || c == '?' { break } else if vue {
+            if starts_vue_name(if c == '/' { b[at + 2] } else { c }) { break }
+        } else if starts_body(b, n, at + 1) { break }
+        at = find4(b, n, at + 1, '<', '{', '<', '{')
+    }
+    s.cuts = Seen { from, at }
+    at
+}
+
+/// `script` or `style` and the end of the name.
+priv fn starts_body(b: [u8], n: u64, from: u64) -> bool {
+    if (b[from] | 32) != 's' { return false }
+    let to = one_of(b, std.num.min(n, from + 7), from, NAME_ENDS)
+    let body = body_of(b, from, to)
+    body == BODY_SCRIPT || body == BODY_STYLE
+}
+
+/// The tag of a script or style ends at its first `{`.
+priv fn Html.next_brace(mut s: Html, b: [u8], n: u64, from: u64) -> u64 {
+    if !s.braces.knows(from) { s.braces = Seen { from, at: find_byte(b, n, from, '{') } }
+    s.braces.at
+}
+
+/// One step inside a tag of Vue. The value of `v-a`, `:a`, `@a` and `#a` is an expression.
+priv fn Html.vue_attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if s.quote != 0 { return s.quoted(b, n, from, mut pen, mut out) }
+    let c = b[from]
+    if is_space(c) {
+        s.at = space_end(b, n, from)
+        pen.to = s.at
+        return
+    }
+    if c == '<' { return s.drop_tag() }
+    if c == '>' || (c == '/' && b[from + 1] == '>' && from + 1 < n) {
+        s.named = false
+        return s.end_tag(b, n, if c == '>' { 1 } else { 2 }, mut pen, mut out)
+    }
+    if s.named {
+        s.named = false
+        if c == '=' {
+            s.value = true
+            return s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER_HTML, mut pen, mut out)
+        }
+    }
+    let quote = c == '"' || c == '\''
+    if s.value {
+        if quote && !s.directive {
+            s.at += 1
+            s.quote = c
+            return s.quoted(b, n, from, mut pen, mut out)
+        }
+        s.value = false
+        if s.directive {
+            s.hole = if quote { c } else { ENDS_VALUE_OF }
+            if quote { s.sign(b, 1, monacula.colors.kind.STRING, mut pen, mut out) }
+            return
+        }
+        s.at = one_of(b, n, from, VALUE_ENDS)
+        if s.body & WAITS != 0 { s.body = body_in(s.body, b, from, s.at) }
+        return pen.emit(b, monacula.colors.kind.STRING, s.at, mut out)
+    }
+    if quote || c == '/' || c == '=' { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+    s.directive = c == ':' || c == '@' || c == '#' || (c == 'v' && b[from + 1] == '-' && from + 1 < n)
+    s.at = one_of(b, n, from, NAME_ENDS)
+    if s.body != 0 { s.body = waits_for(s.body, b, from, s.at) }
+    s.named = true
+    pen.emit(b, monacula.colors.kind.ATTRIBUTE, s.at, mut out)
+}
+
+/// Where the expression ends that `closer` ends, if a look at the bytes tells it.
+fn expression_end(b: [u8], n: u64, from: u64, closer: u8) -> Option<u64> {
+    match closer {
+        ENDS_BRACE | ENDS_BRACES => .None
+        ENDS_FRONT => front_end(b, n, from)
+        ENDS_VALUE_OF => .Some(one_of(b, n, from, VALUE_ENDS))
+        _ => {
+            let at = find_byte(b, n, from, closer)
+            if at < n { .Some(at) } else { .None }
+        }
+    }
+}
+
+/// Astro: behind the first line of a text if that is `---`, else 0.
+fn front_start(b: [u8], n: u64) -> u64 { if n >= 3 && line_end(b, n, 0) == 3 && b[0..3] == b"---" { past_line_break(b, n, 3) } else { 0 } }
+
+priv fn front_end(b: [u8], n: u64, from: u64) -> Option<u64> {
+    let at = from
+    while at < n {
+        let to = line_end(b, n, at)
+        if to == at + 3 && b[at..to] == b"---" { return .Some(at) }
+        at = past_line_break(b, n, to)
+    }
+    .None
+}
+
+/// The host waits in the state in front of the line's rest, if this is not a fence, where it does already.
+fn Engine.seat_element(mut e: Engine, lang: Lang, closer: u8) {
+    if !e.guest.is_on() {
+        e.guest.fence = 0
+        e.guest.len = 0
+        e.guest.indent = 0
+        e.guest.first = false
+        e.fence_image(0, 0, 0)
+        std.mem.swap(mut e.guest.host, mut e.image)
+    }
+    e.guest.on = true
+    e.guest.element = true
+    e.guest.closer = closer
+    e.guest.lang = lang
+    e.own.hand = e.guest.hand()
+    e.own.load(lang, [], true)
+    e.own.js.newline_before = false
+}
+
+/// HTML has come to an expression. The guest takes it, and the next lines too if it does not end in this one.
+@inline(never)
+fn Engine.fill_expression(mut e: Engine, mut out: Vec<Token>) {
+    let (from, closer, pen) = (e.own.html.at, e.own.html.hole, e.own.pen)
+    e.own.html.hole = 0
+    e.seat_element(Lang { id: TSX }, closer)
+    e.own.js.closer = if closer <= ENDS_BRACES { closer } else { 0 }
+    e.own.js.open = if e.own.html.dialect == IN_ASTRO && closer == ENDS_BRACE { -1 } else { 0 }
+    e.own.js.at = from
+    e.own.pen = pen
+    if expression_end(e.m.view_of()[TEXT..TEXT + e.size + AFTER], e.size, from, closer) is .Some(at) {
+        if at > from && e.run_part(at, mut out) { return }
+        e.leave_expression(at, mut out)
+    }
+}
+
+/// HTML goes on behind what ends the expression at `at`.
+@inline(never)
+fn Engine.leave_expression(mut e: Engine, at: u64, mut out: Vec<Token>) {
+    let b = e.m.view_of()[TEXT..TEXT + e.size + AFTER]
+    let special = monacula.colors.kind.PUNCTUATION_SPECIAL
+    let (to, kind) = match e.guest.closer {
+        ENDS_BRACE => (at + 1, if e.own.html.dialect == IN_ASTRO { monacula.colors.kind.PUNCTUATION_BRACKET } else { special })
+        ENDS_BRACES => (at + 2, special)
+        ENDS_FRONT => (past_line_break(b, e.size, at + 3), special)
+        ENDS_VALUE_OF => (at, monacula.colors.kind.NONE)
+        _ => (at + 1, monacula.colors.kind.STRING)
+    }
+    e.guest.element = false
+    e.guest.closer = 0
+    e.guest.on = e.guest.fence != 0
+    e.guest.lang = e.own.html.lang()
+    e.own.hand = .Html
+    e.own.html.begun = true
+    e.own.html.value = false
+    e.own.html.at = to
+    if e.own.html.mode == IN_START_TAG { e.own.html.set_limit(b, e.size, to) }
+    if to > at { e.own.pen.emit(b, kind, to, mut out) }
+}

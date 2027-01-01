@@ -5,8 +5,8 @@ namespace monacula.colors
 priv const HTML_IMAGE: u32 = 0xf100_000a
 
 /// What a line leaves open.
-priv const IN_TEXT: u8 = 0
-priv const IN_START_TAG: u8 = 1
+const IN_TEXT: u8 = 0
+const IN_START_TAG: u8 = 1
 priv const IN_REMARK: u8 = 2
 priv const IN_CDATA: u8 = 3
 priv const IN_DECLARATION: u8 = 4
@@ -23,17 +23,24 @@ const BODY_TYPESCRIPT: u8 = 17
 /// A script of a `type` that is no script we know.
 priv const BODY_PLAIN: u8 = 18
 const BODY_STYLUS: u8 = 42
-priv const BODY_TEXTAREA: u8 = 60
+const BODY_TEXTAREA: u8 = 60
 priv const BODY_TITLE: u8 = 61
 /// The value of a `lang` or `type` comes next.
-priv const WAITS: u8 = 64
+const WAITS: u8 = 64
 
 /// For `one_of`: bits of the high halves of a set of bytes, and for each low half the bits of the high halves it goes with.
 priv const HIGH: [u8; 16] = [1, 0, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 /// Blanks, quotes and `/<=>`.
-priv const NAME_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 5, 4, 2]
+const NAME_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 5, 4, 2]
 /// Blanks, quotes and `<>`.
-priv const VALUE_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 1, 4, 0]
+const VALUE_ENDS: [u8; 16] = [2, 0, 2, 0, 0, 0, 0, 2, 0, 1, 1, 1, 5, 1, 4, 0]
+
+/// A search from `from` on in the line at hand ended at `at`. Many tags ask for the same place.
+@derive(Copy)
+struct Seen { from: u64 = 0, at: u64 = 0 }
+
+@inline(always)
+fn Seen.knows(s: Seen, from: u64) -> bool { s.from <= from && from <= s.at && s.at > 0 }
 
 struct Html {
     // The place in the line.
@@ -43,43 +50,68 @@ struct Html {
     resumed: bool = false
     /// No `?>` stands between here and the end of the line at hand.
     unclosed: u64 = 0
+    first: bool = false
+    /// Not in plain HTML. An expression starts here: what ends it.
+    hole: u8 = 0
+    /// The tag goes no further than this.
+    limit: u64 = 0
+    /// The last answers of `Html.cut` and of a look for the next `{`.
+    cuts: Seen = Seen {}
+    braces: Seen = Seen {}
+    /// The tag began in a line before and an expression stood in it. A style that ends in this line then starts in the middle of a selector, as in Pierre's lexer.
+    late: bool = false
     // From here on: the state between two lines.
     mode: u8 = 0
     body: u8 = 0
     /// Behind the `=` of an attribute.
     value: bool = false
     quote: u8 = 0
+    dialect: u8 = 0
+    /// Vue: behind the name of an attribute, whose value would be an expression.
+    named: bool = false
+    directive: bool = false
+    /// The tag ends at the next expression, comment or body.
+    apart: bool = false
 }
 
 fn Html.rest(mut s: Html) {
     s.at = 0
     s.begun = false
     s.unclosed = 0
+    s.cuts = Seen {}
+    s.braces = Seen {}
 }
 
 /// Text that goes on at `at` in the line at hand.
-fn Html.go_on(mut s: Html, at: u64, unclosed: u64) {
-    s = Html { at, unclosed }
-    s.begun = true
-}
+fn Html.go_on(mut s: Html, at: u64) { s = Html { at, begun: true, unclosed: s.unclosed, cuts: s.cuts, braces: s.braces, dialect: s.dialect } }
 
 fn Html.is_blank(s: Html) -> bool { s.mode == IN_TEXT }
 
-fn Html.save(s: Html, mut image: std.bytes.Bytes) {
-    image.push_u64_le(pair(HTML_IMAGE, s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | (bit(s.value, 0).to_u32() << 24)))
+fn Html.save(s: Html, mut image: std.bytes.Bytes) { image.push_u64_le(pair(HTML_IMAGE, s.bits())) }
+
+/// The state between two lines in one word.
+fn Html.bits(s: Html) -> u32 {
+    let flags = if s.mode == IN_START_TAG { bit(s.value, 0) | bit(s.named, 1) | bit(s.directive, 2) | bit(s.apart, 3) } else { 0 }
+    s.mode.to_u32() | (s.body.to_u32() << 8) | (s.quote.to_u32() << 16) | ((flags | s.dialect << 4).to_u32() << 24)
 }
 
 /// An image of another lexer gives the state of a new text.
-fn Html.load(mut s: Html, image: [u8]) {
-    s = Html {}
+fn Html.load(mut s: Html, dialect: u8, image: [u8]) {
+    s = Html { dialect }
     if image.len != 8 || std.bytes.load_u32_le(image, 0) != HTML_IMAGE { return }
-    s.mode = image[4]
-    s.body = image[5]
-    s.quote = image[6]
-    s.value = image[7] != 0
+    s.set_bits(std.bytes.load_u32_le(image, 4))
 }
 
-/// Lexes to the first token at or after `until`. `Hole`: the body of a script or style starts at `s.at`.
+@overflow(wrap)
+fn Html.set_bits(mut s: Html, bits: u32) {
+    let flags = (bits >> 24).to_u8()
+    s = Html {
+        mode: (bits & 255).to_u8(), body: (bits >> 8 & 255).to_u8(), quote: (bits >> 16 & 255).to_u8(), dialect: flags >> 4 & 3
+        value: flags & 1 != 0, named: flags & 2 != 0, directive: flags & 4 != 0, apart: flags & 8 != 0
+    }
+}
+
+/// Lexes to the first token at or after `until`. `Hole`: at `s.at` starts the body of a script or style, or the expression that `s.hole` ends.
 @inline(never)
 fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> Stop {
     let n = b.len - AFTER
@@ -87,17 +119,22 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
         s.begun = true
         s.resumed = s.mode != IN_TEXT
         if !s.resumed { s.settle(b, n, mut pen) }
+        if s.dialect != PLAIN_HTML { s.open_frame(b, n, mut pen, mut out) }
     }
     let stop = Stop.End
-    while s.at < n {
+    while s.at < n || s.hole != 0 {
+        if s.hole != 0 {
+            stop = .Hole
+            break
+        }
         if fuel == 0 || s.at >= until {
             stop = .Pause
             break
         }
         fuel -= 1
         match s.mode {
-            IN_TEXT => s.text(b, n, mut pen, mut out)
-            IN_START_TAG => s.attribute(b, n, mut pen, mut out)
+            IN_TEXT => if s.dialect == PLAIN_HTML { s.text(b, n, mut pen, mut out) } else { s.frame_text(b, n, mut pen, mut out) }
+            IN_START_TAG => if s.dialect == PLAIN_HTML { s.attribute(b, n, mut pen, mut out) } else { s.frame_tag(b, n, mut pen, mut out) }
             IN_BODY => {
                 if s.body < BODY_TEXTAREA && s.body != BODY_PLAIN {
                     stop = .Hole
@@ -114,6 +151,15 @@ fn Html.run(mut s: Html, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut o
     stop
 }
 
+/// The start of a line that is not plain HTML: the front matter of Astro, or a tag that goes on.
+priv fn Html.open_frame(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    if s.resumed { return s.set_limit(b, n, 0) }
+    let to = if s.dialect == IN_ASTRO && s.first { front_start(b, n) } else { 0 }
+    if to == 0 { return }
+    s.hole = ENDS_FRONT
+    s.sign(b, to, monacula.colors.kind.PUNCTUATION_SPECIAL, mut pen, mut out)
+}
+
 /// Text starts here: bytes of a letter that began before it belong to what was there.
 priv fn Html.settle(mut s: Html, b: [u8], n: u64, mut pen: Pen) {
     s.resumed = false
@@ -122,7 +168,7 @@ priv fn Html.settle(mut s: Html, b: [u8], n: u64, mut pen: Pen) {
 }
 
 @inline(always)
-priv fn Html.sign(mut s: Html, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.sign(mut s: Html, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
     s.at += len
     pen.emit(b, kind, s.at, mut out)
 }
@@ -152,7 +198,7 @@ priv fn Html.text(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token
 
 /// The body that an element with this name has, or 0.
 @inline(always)
-priv fn body_of(b: [u8], from: u64, to: u64) -> u8 {
+fn body_of(b: [u8], from: u64, to: u64) -> u8 {
     let len = to - from
     if len < 5 || len > 8 { return 0 }
     match (std.bytes.load_u64_le(b, from) | 0x2020_2020_2020_2020) << (64 - 8 * len) {
@@ -166,7 +212,7 @@ priv fn body_of(b: [u8], from: u64, to: u64) -> u8 {
 
 /// One step inside a tag.
 @inline(always)
-priv fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
     let from = s.at
     if s.quote != 0 { return s.quoted(b, n, from, mut pen, mut out) }
     let c = b[from]
@@ -208,7 +254,7 @@ priv fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<
 }
 
 @inline(always)
-priv fn Html.end_tag(mut s: Html, b: [u8], n: u64, len: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.end_tag(mut s: Html, b: [u8], n: u64, len: u64, mut pen: Pen, mut out: Vec<Token>) {
     s.sign(b, len, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, mut pen, mut out)
     s.value = false
     s.body &= ~WAITS
@@ -219,7 +265,7 @@ priv fn Html.end_tag(mut s: Html, b: [u8], n: u64, len: u64, mut pen: Pen, mut o
 
 /// A value from `s.at` on; its token starts at `from`.
 @inline(always)
-priv fn Html.quoted(mut s: Html, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.quoted(mut s: Html, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
     let (at, quote) = (s.at, s.quote)
     let to = find4(b, n, at, quote, quote, quote, quote)
     let named = s.value
@@ -231,7 +277,7 @@ priv fn Html.quoted(mut s: Html, b: [u8], n: u64, from: u64, mut pen: Pen, mut o
 }
 
 /// The name of an attribute: a `lang`, or the `type` of a script, tells what the body is.
-priv fn waits_for(body: u8, b: [u8], from: u64, to: u64) -> u8 {
+fn waits_for(body: u8, b: [u8], from: u64, to: u64) -> u8 {
     if body >= BODY_TEXTAREA && body < WAITS { return body }
     let kind = body & ~WAITS
     if to - from != 4 { return kind }
@@ -242,7 +288,7 @@ priv fn waits_for(body: u8, b: [u8], from: u64, to: u64) -> u8 {
 }
 
 /// The body behind `lang` or `type` with this value.
-priv fn body_in(body: u8, b: [u8], from: u64, to: u64) -> u8 {
+fn body_in(body: u8, b: [u8], from: u64, to: u64) -> u8 {
     let kind = body & ~WAITS
     let value = b[from..to]
     if kind != BODY_SCRIPT && kind != BODY_TYPESCRIPT {
@@ -295,7 +341,7 @@ priv fn Html.leave_body(mut s: Html) {
 }
 
 /// `&name;` or `&#12;`, else a plain `&`.
-priv fn Html.entity(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.entity(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
     let from = s.at + 1
     let number = b[from] == '#' && from < n
     let start = if number { from + 1 } else { from }
@@ -312,7 +358,7 @@ priv fn Html.entity(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Tok
 }
 
 /// `<!--`, `<![CDATA[` or another declaration.
-priv fn Html.bang(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.bang(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
     let from = s.at
     if std.bytes.load_u32_le(b, from) == 0x2d2d_213c && from + 4 <= n {
         s.mode = IN_REMARK
@@ -357,7 +403,7 @@ priv fn Html.close(mut s: Html, b: [u8], n: u64, to: u64, kind: u8, mut pen: Pen
 }
 
 /// `<?php ... ?>`: to the first `?>` of the line, else to its first `>`, else to its end.
-priv fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
     let to = find4(b, n, s.at + 2, '>', '\n', '\r', '>')
     if s.unclosed <= s.at {
         let at = to
@@ -370,7 +416,7 @@ priv fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Ve
 
 /// The next byte of the set, or `n`.
 @inline(always)
-priv fn one_of(b: [u8], n: u64, from: u64, set: [u8; 16]) -> u64 {
+fn one_of(b: [u8], n: u64, from: u64, set: [u8; 16]) -> u64 {
     let high = std.simd.u8x16.from_array(HIGH)
     let low = std.simd.u8x16.from_array(set)
     let at = from
