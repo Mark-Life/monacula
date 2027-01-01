@@ -1,0 +1,235 @@
+/// Lua, written by hand.
+/// Same tokens as `lua.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const LUA_IMAGE: u32 = 0xf100_001a
+
+/// What a line leaves open: `--[[`, `[[`, a string behind a `\`, or one that skips blanks behind `\z`.
+priv const LUA_COMMENT: u8 = 1
+priv const LUA_LONG: u8 = 2
+priv const LUA_STRING: u8 = 3
+priv const LUA_BLANKS: u8 = 4
+
+priv const LUA_FUNCTION: u8 = 1
+priv const LUA_WORDS: [(str, u8, u8); 7] = [
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("nil", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("and not in or", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("do if end for else then break until while repeat elseif", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("local", monacula.colors.kind.KEYWORD_DECLARATION, 0)
+    ("function", monacula.colors.kind.KEYWORD_DECLARATION, LUA_FUNCTION)
+    ("goto return", monacula.colors.kind.KEYWORD, 0)
+]
+priv const LUA_MIX: u64 = 0x2fef_107a_2752_9ad1
+priv const LUA_KEYS: [u64; 256] = group_keys(LUA_WORDS, LUA_MIX)
+priv const LUA_ROWS: [Word; 256] = group_rows(LUA_WORDS, LUA_MIX)
+
+struct Lua {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    quote: u8 = 0
+    /// Behind `function`.
+    names: bool = false
+    /// Behind `.` or `:`.
+    member: bool = false
+    /// The `=` in the open `[==[`.
+    level: u32 = 0
+}
+
+fn Lua.rest(mut s: Lua) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Lua.save(s: Lua, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(LUA_IMAGE, s.mode.to_u32() | (s.quote.to_u32() << 8) | ((bit(s.names, 0) | bit(s.member, 1)).to_u32() << 16)))
+    if s.level > 0 { image.push_u32_le(s.level) }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Lua.load(mut s: Lua, image: [u8]) {
+    s = Lua {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != LUA_IMAGE { return }
+    s.mode = image[4]
+    s.quote = image[5]
+    s.names = image[6] & 1 != 0
+    s.member = image[6] & 2 != 0
+    if image.len >= 12 { s.level = std.bytes.load_u32_le(image, 8) }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Lua.run(mut s: Lua, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+        if s.mode == LUA_COMMENT || s.mode == LUA_LONG { s.long(b, n, s.at, mut pen, mut out) } else if s.mode != 0 && s.at < n { s.string(b, n, s.at, s.mode == LUA_BLANKS, mut pen, mut out) }
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Lua.token(mut s: Lua, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = space_end(b, n, s.at)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if starts_name(c) { return s.name(b, n, mut pen, mut out) }
+    let c2 = b[from + 1]
+    match c {
+        '-' => if c2 == '-' { return s.comment(b, n, mut pen, mut out) } else { s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out) }
+        '#' => {
+            if c2 == '!' { return s.sign(b, line_end(b, n, from) - from, monacula.colors.kind.COMMENT, mut pen, mut out) }
+            s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        }
+        '"' | '\'' => {
+            s.quote = c
+            s.string(b, n, from + 1, false, mut pen, mut out)
+        }
+        '(' | ')' | '{' | '}' | ']' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        '[' => if s.opens_long(b, from) {
+            s.mode = LUA_LONG
+            s.long(b, n, from + 2 + s.level.to_u64(), mut pen, mut out)
+        } else { s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out) }
+        ',' | ';' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => s.number(b, n, mut pen, mut out)
+        '.' | ':' => if c == '.' && is_digit(c2) { s.number(b, n, mut pen, mut out) } else {
+            let twice = c2 == c
+            s.sign(b, if !twice { 1 } else if c == '.' && b[from + 2] == '.' { 3 } else { 2 }, if twice && c == '.' { monacula.colors.kind.OPERATOR } else { monacula.colors.kind.PUNCTUATION_DELIMITER }, mut pen, mut out)
+            s.member = !twice
+            s.names = false
+            return
+        }
+        _ => s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+    }
+    s.names = false
+    s.member = false
+}
+
+@inline(always)
+priv fn Lua.sign(mut s: Lua, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Lua.number(mut s: Lua, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    s.at = past_exponent(b, n, from, c_number_end(b, n, from, false))
+    pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+}
+
+@inline(always)
+priv fn Lua.name(mut s: Lua, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, LUA_KEYS, LUA_ROWS, LUA_MIX)
+    let called = b[blanks_end(b, n, to)] == '('
+    let kind = word.token
+    if s.names {
+        kind = monacula.colors.kind.FUNCTION_DEFINITION
+        s.names = false
+    } else if s.member {
+        kind = if called { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.PROPERTY }
+        s.member = false
+    } else if word.len == 0 {
+        kind = if called { monacula.colors.kind.FUNCTION } else if shouts(b, from, to) { monacula.colors.kind.CONSTANT } else { monacula.colors.kind.VARIABLE }
+    } else { s.names = word.word == LUA_FUNCTION }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+}
+
+priv fn Lua.comment(mut s: Lua, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if b[from + 2] == '[' && s.opens_long(b, from + 2) {
+        s.mode = LUA_COMMENT
+        return s.long(b, n, from + 4 + s.level.to_u64(), mut pen, mut out)
+    }
+    s.sign(b, line_end(b, n, from + 2) - from, if b[from + 2] == '-' { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, mut pen, mut out)
+}
+
+/// `[[` or `[==[` at `from`.
+priv fn Lua.opens_long(mut s: Lua, b: [u8], from: u64) -> bool {
+    let at = from + 1
+    while b[at] == '=' { at += 1 }
+    if b[at] != '[' { return false }
+    s.level = (at - from - 1).to_u32()
+    true
+}
+
+/// To the `]==]` of the open `[==[`, looked for from `from` on.
+@inline(never)
+priv fn Lua.long(mut s: Lua, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at, level) = (s.at, from, s.level.to_u64())
+    let kind = if s.mode == LUA_COMMENT { monacula.colors.kind.COMMENT } else { monacula.colors.kind.STRING }
+    while s.mode != 0 {
+        at = find_byte(b, n, at, ']')
+        if at >= n { break }
+        let to = at + 1
+        while to < n && to - at <= level && b[to] == '=' { to += 1 }
+        if to - at - 1 == level && to < n && b[to] == ']' {
+            s.mode = 0
+            s.level = 0
+            at = to
+        }
+        at += 1
+    }
+    s.at = at
+    pen.emit_some(b, kind, start, at, mut out)
+}
+
+/// The rest of a string from `from` on; its token starts at `s.at`. `blanks`: behind `\z`.
+@inline(never)
+priv fn Lua.string(mut s: Lua, b: [u8], n: u64, from: u64, blanks: bool, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at, skips) = (s.at, from, blanks)
+    while true {
+        if skips {
+            at = space_end(b, n, at)
+            pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+            start = at
+            if at >= n {
+                s.at = n
+                s.mode = LUA_BLANKS
+                return
+            }
+        }
+        let (to, end) = c_string(b, n, start, at, s.quote, monacula.colors.kind.STRING, mut pen, mut out, true)
+        s.at = to
+        s.mode = if end == .Open { LUA_STRING } else { 0 }
+        if end != .Cut || to >= n || !skips_blanks(b, start, to) {
+            if s.mode == 0 { s.quote = 0 }
+            return
+        }
+        skips = true
+        at = to
+        start = to
+    }
+}
+
+/// `\z` and blanks in front of `to`.
+priv fn skips_blanks(b: [u8], from: u64, to: u64) -> bool {
+    let at = to
+    while at > from && is_space(b[at - 1]) { at -= 1 }
+    if at < from + 2 || b[at - 1] != 'z' || b[at - 2] != '\\' { return false }
+    at -= 2
+    let even = true
+    while at > from && b[at - 1] == '\\' {
+        even = !even
+        at -= 1
+    }
+    even
+}

@@ -1,0 +1,347 @@
+/// TOML, written by hand.
+/// Same tokens as `toml.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const TOML_IMAGE: u32 = 0xf100_0019
+
+/// What a line leaves open: `"""`, one that skips blanks behind a `\`, or `'''`.
+priv const TOML_BASIC: u8 = 1
+priv const TOML_TRIM: u8 = 2
+priv const TOML_PLAIN: u8 = 3
+
+/// Deeper brackets are not remembered.
+priv const TOML_DEEP: u32 = 1_024
+
+struct Toml {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    // From here on: the state between two lines.
+    mode: u8 = 0
+    /// A key may come here.
+    key: bool = true
+    /// Between `[` and `]` of a table.
+    header: bool = false
+    depth: u32 = 0
+    /// For each open bracket: 1 in a table `{`, 0 in a list.
+    tables: Vec<u8> = []
+}
+
+fn Toml.rest(mut s: Toml) {
+    s.at = 0
+    s.begun = false
+}
+
+fn Toml.save(s: Toml, mut image: std.bytes.Bytes) {
+    image.push_u64_le(pair(TOML_IMAGE, s.mode.to_u32() | (bit(s.key, 0) | bit(s.header, 1)).to_u32() << 8))
+    if s.depth == 0 { return }
+    image.push_u32_le(s.depth)
+    image.push_bytes(s.tables.view_of())
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Toml.load(mut s: Toml, image: [u8]) {
+    s = Toml {}
+    if image.len < 8 || std.bytes.load_u32_le(image, 0) != TOML_IMAGE { return }
+    s.mode = image[4]
+    s.key = image[5] & 1 != 0
+    s.header = image[5] & 2 != 0
+    if image.len < 12 { return }
+    s.depth = std.bytes.load_u32_le(image, 8)
+    s.tables.push_bytes(image[12..image.len])
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Toml.run(mut s: Toml, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.mode == TOML_PLAIN { s.plain(b, n, 0, mut pen, mut out) } else if s.mode != 0 { s.basic(b, n, 0, true, monacula.colors.kind.STRING, mut pen, mut out) }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        s.token(b, n, mut pen, mut out)
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Toml.token(mut s: Toml, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = blanks_end(b, n, s.at)
+    while from < n && (b[from] == '\n' || b[from] == '\r') {
+        if b[from] == '\n' {
+            s.header = false
+            s.key = s.key || s.depth == 0
+        }
+        from = blanks_end(b, n, from + 1)
+    }
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    let named = s.key || s.header
+    if named && is_bare_key(c) {
+        let to = from + 1
+        while to < n && is_bare_key(b[to]) { to += 1 }
+        return s.sign(b, to - from, monacula.colors.kind.PROPERTY, mut pen, mut out)
+    }
+    match c {
+        '#' => s.sign(b, line_end(b, n, from + 1) - from, monacula.colors.kind.COMMENT, mut pen, mut out)
+        '"' | '\'' => s.text(b, n, c, named, mut pen, mut out)
+        '=' => {
+            s.key = false
+            s.sign(b, 1, monacula.colors.kind.OPERATOR, mut pen, mut out)
+        }
+        '[' => {
+            if s.key && s.depth == 0 { s.header = true } else {
+                s.enter(0)
+                s.key = false
+            }
+            s.sign(b, if s.header && b[from + 1] == '[' { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ']' => {
+            s.sign(b, if s.header && b[from + 1] == ']' { 2 } else { 1 }, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+            if s.header {
+                s.header = false
+                s.key = false
+            } else { s.leave() }
+        }
+        '{' => {
+            s.enter(1)
+            s.key = true
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        '}' => {
+            s.leave()
+            s.key = false
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+        }
+        ',' => {
+            s.key = s.depth > 0 && s.depth <= TOML_DEEP && s.tables[s.depth.to_u64() - 1] == 1
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        _ => {
+            let (to, kind) = toml_value(b, n, from)
+            s.sign(b, to - from, kind, mut pen, mut out)
+        }
+    }
+}
+
+priv fn Toml.enter(mut s: Toml, kind: u8) {
+    if s.depth < TOML_DEEP { s.tables.push(kind) }
+    s.depth += 1
+}
+
+priv fn Toml.leave(mut s: Toml) {
+    s.depth = s.depth.saturating_sub(1)
+    s.tables.truncate(s.depth.to_u64())
+}
+
+@inline(always)
+priv fn Toml.sign(mut s: Toml, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn is_bare_key(c: u8) -> bool { is_letter(c) || is_digit(c) || c == '_' || c == '-' }
+
+/// A string starts at `s.at`; that of a key is a property and ends with the line.
+priv fn Toml.text(mut s: Toml, b: [u8], n: u64, quote: u8, named: bool, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    let kind = if named { monacula.colors.kind.PROPERTY } else { monacula.colors.kind.STRING }
+    let triple = !named && from + 3 <= n && b[from + 1] == quote && b[from + 2] == quote
+    if quote == '"' { return s.basic(b, n, if triple { from + 3 } else { from + 1 }, triple, kind, mut pen, mut out) }
+    if triple { return s.plain(b, n, from + 3, mut pen, mut out) }
+    let to = find4(b, n, from + 1, '\'', '\n', '\r', '\'')
+    s.sign(b, (if to < n && b[to] == '\'' { to + 1 } else { to }) - from, kind, mut pen, mut out)
+}
+
+/// Up to five quotes: two may stand in front of the three that close.
+@inline(always)
+priv fn quotes_end(b: [u8], n: u64, from: u64, quote: u8) -> u64 {
+    let (at, stop) = (from, std.num.min(from + 5, n))
+    while at < stop && b[at] == quote { at += 1 }
+    at
+}
+
+/// The rest of a `'''` from `from` on.
+priv fn Toml.plain(mut s: Toml, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    s.mode = TOML_PLAIN
+    while s.mode != 0 {
+        at = find_byte(b, n, at, '\'')
+        if at >= n { break }
+        let to = quotes_end(b, n, at, '\'')
+        if to - at >= 3 { s.mode = 0 }
+        at = to
+    }
+    s.at = at
+    pen.emit_some(b, monacula.colors.kind.STRING, start, at, mut out)
+}
+
+/// The rest of a string in `"` from `from` on, which ends with the line if it has only one.
+@inline(never)
+priv fn Toml.basic(mut s: Toml, b: [u8], n: u64, from: u64, triple: bool, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    let (start, at) = (s.at, from)
+    let trims = s.mode == TOML_TRIM
+    if trims {
+        at = trimmed_end(b, n, 0)
+        start = at
+        pen.emit_some(b, monacula.colors.kind.STRING_ESCAPE, 0, at, mut out)
+    }
+    s.mode = if triple { TOML_BASIC } else { 0 }
+    while at < n {
+        trims = false
+        at = find4(b, n, at, '"', '\\', if triple { '"' } else { '\n' }, if triple { '"' } else { '\r' })
+        if at >= n { break }
+        if b[at] == '"' {
+            let to = if triple { quotes_end(b, n, at, '"') } else { at + 1 }
+            let closed = !triple || to - at >= 3
+            at = to
+            if !closed { continue }
+            s.mode = 0
+            break
+        }
+        if b[at] != '\\' { break }
+        pen.emit_some(b, kind, start, at, mut out)
+        let to = toml_escape_end(b, n, at)
+        if triple {
+            let line = blanks_end(b, n, at + 1)
+            if line < n && (b[line] == '\n' || (b[line] == '\r' && b[line + 1] == '\n' && line + 1 < n)) {
+                to = trimmed_end(b, n, line)
+                trims = to == n
+            }
+        }
+        pen.emit(b, if to > at + 1 { monacula.colors.kind.STRING_ESCAPE } else { kind }, std.num.max(to, at + 1), mut out)
+        at = std.num.max(to, at + 1)
+        start = at
+    }
+    s.at = at
+    pen.emit_some(b, kind, start, at, mut out)
+    if trims && s.mode != 0 { s.mode = TOML_TRIM }
+}
+
+/// Past an escape of TOML at `from`, or `from`.
+priv fn toml_escape_end(b: [u8], n: u64, from: u64) -> u64 {
+    if from + 1 >= n { return from }
+    let digits = match b[from + 1] {
+        '"' | '\\' | 'b' | 'e' | 'f' | 'n' | 'r' | 't' => 0u64
+        'x' => 2
+        'u' => 4
+        'U' => 8
+        _ => return from
+    }
+    let to = hex_end(b, n, from + 2, digits)
+    if to == from + 2 + digits { to } else { from }
+}
+
+/// Past blanks and line breaks, but not past a lone `\r`.
+priv fn trimmed_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && (b[at] == ' ' || b[at] == '\t' || b[at] == '\n' || (b[at] == '\r' && b[at + 1] == '\n' && at + 1 < n)) { at += 1 }
+    at
+}
+
+/// `true`, a number, a date, or a word that is no value.
+@inline(never)
+priv fn toml_value(b: [u8], n: u64, from: u64) -> (u64, u8) {
+    // Only a short word can be a value, and a long one may be made of many numbers.
+    let word = toml_atom_end(b, std.num.min(n, from + 6), from)
+    let text = b[from..word]
+    let signed = if b[from] == '+' || b[from] == '-' { from + 1 } else { from }
+    if ends_toml_value(b, n, word) {
+        if text == b"true" || text == b"false" { return (word, monacula.colors.kind.CONSTANT) }
+        if b[signed..word] == b"inf" || b[signed..word] == b"nan" { return (word, monacula.colors.kind.NUMBER) }
+    }
+    let to = toml_date_end(b, n, from)
+    if to > from { return (to, monacula.colors.kind.STRING_SPECIAL) }
+    to = toml_number_end(b, n, from, signed)
+    if to > from { return (to, monacula.colors.kind.NUMBER) }
+    (std.num.max(toml_atom_end(b, n, from), from + 1), monacula.colors.kind.NONE)
+}
+
+priv fn toml_atom_end(b: [u8], n: u64, from: u64) -> u64 {
+    let at = from
+    while at < n && !ends_toml_value(b, n, at) {
+        match b[at] { '"' | '\'' | '.' | '=' | '[' | '{' => break, _ => at += 1 }
+    }
+    at
+}
+
+@inline(always)
+priv fn ends_toml_value(b: [u8], n: u64, at: u64) -> bool {
+    at >= n || match b[at] { '\t' | '\n' | '\r' | ' ' | '#' | ',' | ']' | '}' => true, _ => false }
+}
+
+/// Past digits with a single `_` between two of them, or `from`.
+priv fn digits_end(b: [u8], n: u64, from: u64, base: u8) -> u64 {
+    let at = from
+    while at < n {
+        let c = b[at]
+        if if base == 16 { is_hex(c) } else { c >= '0' && c < '0' + base } { at += 1 } else if c == '_' && at > from && b[at - 1] != '_' { at += 1 } else { break }
+    }
+    if at > from && b[at - 1] == '_' { at - 1 } else { at }
+}
+
+priv fn toml_number_end(b: [u8], n: u64, from: u64, signed: u64) -> u64 {
+    let base: u8 = if b[from] != '0' || from + 1 >= n { 0 } else { match b[from + 1] { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 } }
+    if base != 0 {
+        let to = digits_end(b, n, from + 2, base)
+        if to > from + 2 { return to }
+    }
+    if signed >= n || !is_digit(b[signed]) { return from }
+    let at = if b[signed] == '0' { signed + 1 } else { digits_end(b, n, signed, 10) }
+    if at + 1 < n && b[at] == '.' && is_digit(b[at + 1]) { at = digits_end(b, n, at + 1, 10) }
+    if at >= n || (b[at] | 32) != 'e' { return at }
+    let power = if at + 1 < n && (b[at + 1] == '+' || b[at + 1] == '-') { at + 2 } else { at + 1 }
+    let to = digits_end(b, n, power, 10)
+    if to > power { to } else { at }
+}
+
+/// The number of two digits at `at`, or 255.
+priv fn two_digits(b: [u8], n: u64, at: u64) -> u8 { if at + 2 <= n && is_digit(b[at]) && is_digit(b[at + 1]) { (b[at] - '0') * 10 + b[at + 1] - '0' } else { 255 } }
+
+priv fn is_hour(b: [u8], n: u64, at: u64) -> bool { at + 2 < n && b[at + 2] == ':' && two_digits(b, n, at) < 24 && two_digits(b, n, at + 3) < 60 }
+
+/// Past a date, a time or both, or `from`.
+priv fn toml_date_end(b: [u8], n: u64, from: u64) -> u64 {
+    if !is_digit(b[from]) { return from }
+    let at = from
+    if from + 10 <= n && b[from + 4] == '-' && b[from + 7] == '-' && is_day(b, n, from) {
+        at = from + 10
+        let c = if at < n { b[at] } else { 0 }
+        if (c | 32) == 't' || (c == ' ' && is_hour(b, n, at + 1)) { at += 1 } else { return if ends_toml_value(b, n, at) { at } else { from } }
+    }
+    if !is_hour(b, n, at) { return from }
+    let dated = at > from
+    at += 5
+    if at < n && b[at] == ':' && two_digits(b, n, at + 1) <= 60 {
+        at += 3
+        if at + 1 < n && b[at] == '.' && is_digit(b[at + 1]) {
+            at += 1
+            while at < n && is_digit(b[at]) { at += 1 }
+        }
+    }
+    if dated && at < n {
+        if (b[at] | 32) == 'z' { at += 1 } else if (b[at] == '+' || b[at] == '-') && is_hour(b, n, at + 1) { at += 6 }
+    }
+    if ends_toml_value(b, n, at) { at } else { from }
+}
+
+/// `2024-02-29`, with the days that the month has.
+priv fn is_day(b: [u8], n: u64, from: u64) -> bool {
+    let (century, year, month, day) = (two_digits(b, n, from), two_digits(b, n, from + 2), two_digits(b, n, from + 5), two_digits(b, n, from + 8))
+    if century == 255 || year == 255 || month == 0 || month > 12 || day == 0 { return false }
+    let leap = (if year == 0 { century } else { year }) & 3 == 0
+    day <= if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}

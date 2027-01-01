@@ -1,0 +1,295 @@
+/// Swift, written by hand. Its strings and patterns are in `swift_text.blood`.
+/// Same tokens as `swift.wat` of @pierre/highlights (Apache-2.0, see NOTICE) gives line by line.
+namespace monacula.colors
+
+priv const SWIFT_IMAGE: u32 = 0xf100_0016
+
+/// What a word does to the names behind it.
+const SWIFT_FUNC: u8 = 1
+const SWIFT_TYPE: u8 = 2
+/// `let`, `var`: waits for nothing.
+priv const SWIFT_VALUE: u8 = 3
+priv const SWIFT_SUBSCRIPT: u8 = 4
+/// Its condition goes on to the next `{`, which opens no closure.
+priv const SWIFT_CONDITION: u8 = 5
+/// A plain name too, if no word follows it.
+priv const SWIFT_SOFT: u8 = 6
+
+priv const SWIFT_WORDS: [(str, u8, u8); 14] = [
+    ("do try case else defer break throw async await repeat return default continue fallthrough", monacula.colors.kind.KEYWORD_CONTROL, 0)
+    ("if for guard while catch switch", monacula.colors.kind.KEYWORD_CONTROL, SWIFT_CONDITION)
+    ("func", monacula.colors.kind.KEYWORD_DECLARATION, SWIFT_FUNC)
+    ("enum class actor struct protocol typealias extension associatedtype", monacula.colors.kind.KEYWORD_DECLARATION, SWIFT_TYPE)
+    ("let var deinit", monacula.colors.kind.KEYWORD_DECLARATION, SWIFT_VALUE)
+    ("subscript", monacula.colors.kind.KEYWORD_DECLARATION, SWIFT_SUBSCRIPT)
+    ("import", monacula.colors.kind.KEYWORD_IMPORT, 0)
+    ("in is as", monacula.colors.kind.KEYWORD_OPERATOR, 0)
+    ("Int Bool Void Float Double String", monacula.colors.kind.TYPE_BUILTIN, 0)
+    ("true false", monacula.colors.kind.BOOLEAN, 0)
+    ("nil", monacula.colors.kind.CONSTANT_BUILTIN, 0)
+    ("self super", monacula.colors.kind.VARIABLE_SPECIAL, 0)
+    ("where final inout static public throws private unowned internal mutating override rethrows fileprivate", monacula.colors.kind.KEYWORD, 0)
+    ("any some lazy weak open indirect required convenience nonisolated", monacula.colors.kind.KEYWORD, SWIFT_SOFT)
+]
+priv const SWIFT_MIX: u64 = 0x2949_9cc5_1b41_4d35
+const SWIFT_KEYS: [u64; 256] = group_keys(SWIFT_WORDS, SWIFT_MIX)
+const SWIFT_ROWS: [Word; 256] = group_rows(SWIFT_WORDS, SWIFT_MIX)
+
+struct Swift {
+    // The place in the line.
+    at: u64 = 0
+    begun: bool = false
+    /// No pattern starts before this byte of the line: one was looked for.
+    no_pattern: u64 = 0
+    // From here on: the state between two lines.
+    expects: u8 = 0
+    /// Behind `.`.
+    member: bool = false
+    /// In a string with one quote.
+    string: bool = false
+    /// The open comments are for documents.
+    doc: bool = false
+    comments: u32 = 0
+    /// An open string with hashes or three quotes, see `Swift.open_raw`, or an open pattern.
+    raw: u32 = 0
+    /// Open parentheses behind `\(`, 0 outside one.
+    parens: u32 = 0
+    /// For each `\(` a byte: the parentheses around it, and above 4 bits the string that it is in.
+    around: u32 = 0
+    /// Open `(` and `[`.
+    depth: u32 = 0
+    /// Bit n: a condition is open at depth n.
+    conditions: u32 = 0
+    params: Params = Params {}
+}
+
+fn Swift.rest(mut s: Swift) {
+    s.at = 0
+    s.begun = false
+    s.no_pattern = 0
+}
+
+fn Swift.save(s: Swift, mut image: std.bytes.Bytes) {
+    let p = s.params
+    let bits = bit(s.member, 0) | bit(s.string, 1) | bit(s.doc, 2) | bit(p.waits, 3) | bit(p.pattern, 4)
+    image.push_u64_le(pair(SWIFT_IMAGE, s.expects.to_u32() | (bits.to_u32() << 8)))
+    for (a, b) in [(s.comments, s.raw), (s.parens, s.around), (s.depth, s.conditions), (p.parens, p.mask), (p.inside, p.head_angles)] { image.push_u64_le(pair(a, b)) }
+}
+
+/// An image of another lexer gives the state of a new text.
+fn Swift.load(mut s: Swift, image: [u8]) {
+    s = Swift {}
+    if image.len != 48 || std.bytes.load_u32_le(image, 0) != SWIFT_IMAGE { return }
+    let bits = image[5]
+    s.expects = image[4]
+    s.member = bits & 1 != 0
+    s.string = bits & 2 != 0
+    s.doc = bits & 4 != 0
+    s.comments = std.bytes.load_u32_le(image, 8)
+    s.raw = std.bytes.load_u32_le(image, 12)
+    s.parens = std.bytes.load_u32_le(image, 16)
+    s.around = std.bytes.load_u32_le(image, 20)
+    s.depth = std.bytes.load_u32_le(image, 24)
+    s.conditions = std.bytes.load_u32_le(image, 28)
+    s.params = Params {
+        waits: bits & 8 != 0, pattern: bits & 16 != 0, parens: std.bytes.load_u32_le(image, 32), mask: std.bytes.load_u32_le(image, 36)
+        inside: std.bytes.load_u32_le(image, 40), head_angles: std.bytes.load_u32_le(image, 44)
+    }
+}
+
+/// Lexes to the first token at or after `until`. True at the end of the line.
+@inline(never)
+fn Swift.run(mut s: Swift, b: [u8], until: u64, mut fuel: u32, mut pen: Pen, mut out: Vec<Token>) -> bool {
+    let n = b.len - AFTER
+    if !s.begun {
+        s.begun = true
+        if s.comments > 0 { s.comment(b, n, 0, mut pen, mut out) }
+        s.at = past_tail(b, s.at, n)
+        pen.to = s.at
+    }
+    while s.at < n {
+        if fuel == 0 || s.at >= until {
+            pen.flush(b, mut out)
+            return false
+        }
+        fuel -= 1
+        if s.raw != 0 { s.raw_text(b, n, mut pen, mut out) } else if s.string { s.text(b, n, s.at, mut pen, mut out) } else { s.token(b, n, mut pen, mut out) }
+    }
+    pen.flush(b, mut out)
+    true
+}
+
+@inline(always)
+priv fn Swift.token(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = space_end(b, n, s.at)
+    pen.to = from
+    s.at = from
+    if from >= n { return }
+    let c = b[from]
+    if starts_name(c) { return s.name(b, n, mut pen, mut out) }
+    let c2 = b[from + 1]
+    match c {
+        '(' | ')' | '[' | ']' | '{' | '}' => s.bracket(b, c, mut pen, mut out)
+        ',' | ';' | ':' => {
+            s.params.pattern = c == ','
+            if c == ';' {
+                s.end_condition()
+                if s.params.active() && s.params.inside == 0 { s.params.unmark() }
+            }
+            s.sign(b, 1, monacula.colors.kind.PUNCTUATION_DELIMITER, mut pen, mut out)
+        }
+        '.' => {
+            s.params.pattern = false
+            s.sign(b, if c2 != '.' { 1 } else if b[from + 2] != '.' { 2 } else { 3 }, if c2 == '.' { monacula.colors.kind.OPERATOR } else { monacula.colors.kind.PUNCTUATION_DELIMITER }, mut pen, mut out)
+            s.member = c2 != '.'
+            return
+        }
+        '"' => if c2 == '"' && b[from + 2] == '"' { s.open_raw(b, from, mut pen, mut out) } else { s.text(b, n, from + 1, mut pen, mut out) }
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+            // `a.0.1` are two places in a tuple.
+            if s.member { while is_digit(b[s.at]) { s.at += 1 } } else { s.at = c_number_end(b, n, from, true) }
+            pen.emit(b, monacula.colors.kind.NUMBER, s.at, mut out)
+        }
+        '/' => if c2 == '/' {
+            let doc = b[from + 2] == '/'
+            s.at = line_end(b, n, from + 2)
+            return pen.emit(b, if doc { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+        } else if c2 == '*' {
+            s.doc = b[from + 2] == '*'
+            s.comments = 1
+            return s.comment(b, n, from + 2, mut pen, mut out)
+        } else if !(starts_pattern(b, from, c2) && s.pattern(b, from, 0, mut pen, mut out)) { s.signs(b, n, mut pen, mut out) }
+        '!' | '%' | '&' | '*' | '+' | '-' | '<' | '=' | '>' | '?' | '^' | '|' | '~' => s.signs(b, n, mut pen, mut out)
+        '@' => {
+            s.at = name_end(b, n, from + 1, true)
+            return pen.emit(b, monacula.colors.kind.ATTRIBUTE, s.at, mut out)
+        }
+        '#' => if starts_name(c2) {
+            s.at = name_end(b, n, from + 2, true)
+            return pen.emit(b, monacula.colors.kind.PREPROC, s.at, mut out)
+        } else { s.hashes(b, n, mut pen, mut out) }
+        '`' => s.quoted_name(b, n, mut pen, mut out)
+        _ => s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
+    }
+    s.member = false
+}
+
+@inline(always)
+fn Swift.sign(mut s: Swift, b: [u8], len: u64, kind: u8, mut pen: Pen, mut out: Vec<Token>) {
+    s.at += len
+    pen.emit(b, kind, s.at, mut out)
+}
+
+@inline(always)
+priv fn Swift.end_condition(mut s: Swift) { if s.depth < 32 { s.conditions &= ~(1u32 << s.depth) } }
+
+@inline(always)
+priv fn Swift.bracket(mut s: Swift, b: [u8], c: u8, mut pen: Pen, mut out: Vec<Token>) {
+    if s.parens > 0 {
+        if c == ')' && s.parens == 1 { return s.leave(b, mut pen, mut out) }
+        if c == '(' { s.parens += 1 }
+        if c == ')' { s.parens -= 1 }
+    }
+    if c != '(' && c != '[' { s.end_condition() }
+    if c == '(' || c == '[' { s.depth += 1 }
+    if c == ')' || c == ']' { s.depth = s.depth.saturating_sub(1) }
+    s.params.turn(c)
+    s.sign(b, 1, monacula.colors.kind.PUNCTUATION_BRACKET, mut pen, mut out)
+}
+
+/// Signs up to a comment.
+@inline(always)
+priv fn Swift.signs(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let (from, at) = (s.at, s.at + 1)
+    while at < n && is_swift_sign(b[at]) && !(b[at] == '/' && (b[at + 1] == '/' || b[at + 1] == '*')) { at += 1 }
+    s.at = at
+    pen.emit(b, monacula.colors.kind.OPERATOR, at, mut out)
+    s.params.pattern = false
+    // `static func == (`, `init?(`
+    if s.expects == SWIFT_FUNC { s.await_list() } else if s.params.waits && !(at - from == 1 && (b[from] == '?' || b[from] == '!') && b[at] == '(') { s.params.head_signs(b[from..at]) }
+}
+
+@inline(always)
+priv fn is_swift_sign(c: u8) -> bool {
+    match c { '!' | '%' | '&' | '*' | '+' | '-' | '/' | '<' | '=' | '>' | '?' | '^' | '|' | '~' => true, _ => false }
+}
+
+/// The next `(` opens a list of parameters.
+@inline(always)
+priv fn Swift.await_list(mut s: Swift) {
+    s.expects = 0
+    s.params.waits = true
+    s.params.head_angles = 0
+}
+
+@inline(always)
+priv fn Swift.name(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let from = s.at
+    if s.params.head_angles == 0 { s.params.waits = false }
+    let to = name_end(b, n, from + 1, true)
+    let word = word_in(b, from, to, SWIFT_KEYS, SWIFT_ROWS, SWIFT_MIX)
+    let next = blanks_end(b, n, to)
+    let kind = word.token
+    if word.len > 0 && (word.word != SWIFT_SOFT || starts_name(b[next])) {
+        match word.word {
+            0 | SWIFT_SOFT => ()
+            SWIFT_VALUE => s.expects = 0
+            SWIFT_SUBSCRIPT => s.await_list()
+            SWIFT_CONDITION => if s.depth < 32 { s.conditions |= 1u32 << s.depth }
+            _ => s.expects = word.word
+        }
+    } else { kind = s.name_kind(b, from, to, next) }
+    s.at = to
+    pen.emit(b, kind, to, mut out)
+    s.member = false
+}
+
+@inline(always)
+priv fn Swift.name_kind(mut s: Swift, b: [u8], from: u64, to: u64, next: u64) -> u8 {
+    if s.expects != 0 {
+        if s.expects == SWIFT_FUNC {
+            s.await_list()
+            return monacula.colors.kind.FUNCTION_DEFINITION
+        }
+        s.expects = 0
+        return monacula.colors.kind.TYPE
+    }
+    let c = b[next]
+    let init = to - from == 4 && std.bytes.load_u32_le(b, from) == INIT
+    if c == '(' || ((c == '?' || c == '!') && init && !s.member && b[next + 1] == '(') || (c == '{' && s.takes_closure(b, from, to)) {
+        if init && !s.member { s.await_list() }
+        return if s.member { monacula.colors.kind.FUNCTION_METHOD } else { monacula.colors.kind.FUNCTION }
+    }
+    if s.member { return monacula.colors.kind.PROPERTY }
+    if s.params.pattern && s.params.active() && s.params.inside == 0 && !(to - from == 1 && b[from] == '_') { return monacula.colors.kind.VARIABLE_PARAMETER }
+    if shouts(b, from, to) { return monacula.colors.kind.CONSTANT }
+    if is_upper(b[from]) { monacula.colors.kind.TYPE } else { monacula.colors.kind.VARIABLE }
+}
+
+priv const INIT: u32 = 0x7469_6e69
+
+/// `items.forEach {` and `launch {`, but not `if a {`, `View {` and `didSet {`.
+@inline(always)
+priv fn Swift.takes_closure(s: Swift, b: [u8], from: u64, to: u64) -> bool {
+    if s.depth < 32 && (s.conditions >> s.depth) & 1 != 0 { return false }
+    if s.member { return true }
+    let name = b[from..to]
+    !is_upper(b[from]) && !(name == b"get" || name == b"set" || name == b"didSet" || name == b"willSet")
+}
+
+/// A name between backticks.
+priv fn Swift.quoted_name(mut s: Swift, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token>) {
+    let to = name_end(b, n, s.at + 1, true)
+    if b[to] != '`' { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
+    let kind = if s.expects == SWIFT_FUNC { monacula.colors.kind.FUNCTION_DEFINITION } else if s.expects != 0 { monacula.colors.kind.TYPE } else if s.member { monacula.colors.kind.PROPERTY } else { monacula.colors.kind.VARIABLE }
+    if s.expects == SWIFT_FUNC { s.await_list() }
+    s.expects = 0
+    s.at = to + 1
+    pen.emit(b, kind, s.at, mut out)
+}
+
+priv fn Swift.comment(mut s: Swift, b: [u8], n: u64, from: u64, mut pen: Pen, mut out: Vec<Token>) {
+    s.at = nested_end(b, n, from, mut s.comments)
+    pen.emit(b, if s.doc { monacula.colors.kind.COMMENT_DOC } else { monacula.colors.kind.COMMENT }, s.at, mut out)
+    if s.comments == 0 { s.doc = false }
+}
