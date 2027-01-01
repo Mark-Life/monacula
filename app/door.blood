@@ -1,0 +1,65 @@
+/// One app for each user: a second start, and the command in a terminal, hand their files to the first one. See native/line.h.
+namespace monacula.app
+
+/// The end of an app for the command that finds no place for a door, as LINE_NO_DOOR in native/line.h.
+const NO_DOOR: u8 = 3
+
+pub extern service Door {
+    /// 1: this is the app from now on. 0: another one has the door. 2: there can be none.
+    fn open(folder: [u8]) -> u64 = "door_open";
+    fn ask(request: [u8]) -> u64 = "door_ask";
+    fn next(mut into: [u8], mut visit: [u64]) -> u64 = "door_next";
+    fn took() = "door_took";
+    fn leave(visit: u64, good: u64) = "door_leave";
+    fn close() = "door_close";
+}
+
+/// What a terminal or a later start wants. `visit`: 0 when nobody waits for the end.
+enum Request { Front, File { path: str, visit: u64 }, Text { bytes: Vec<u8>, visit: u64 } }
+
+/// All that is there now. After it `Door.took`, as soon as the windows are there.
+fn requests() -> Vec<Request> needs { Door } {
+    let (b, visit, out): (Vec<u8>, [u64; 1], Vec<Request>) = ([], [0], [])
+    loop {
+        let n = Door.next(mut b.items.slice_mut(0, b.len()), mut visit)
+        if n == 0 { return out }
+        if n > b.len() { b = Vec.filled<u8>(n, 0); continue }
+        let rest = b.view_of()[1..n]
+        out.push(match b[0] { 'f' => .File { path: std.text.from_utf8_lossy(rest), visit: visit[0] }, 't' => .Text { bytes: rest.to_vec(), visit: visit[0] }, _ => .Front })
+    }
+}
+
+/// This command line for another app. Its files are looked for from another folder.
+fn request_of(files: Vec<str>, piped: Option<Vec<u8>>, waits: bool, here: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if waits { out.push_str("w\0") }
+    let flavor = std.path.host_flavor()
+    for f in files { out.push_str("f"); out.push_str(std.path.anchor_in(flavor, here, f)); out.push_byte(0) }
+    if piped is .Some(b) { out.push_byte('t'); out.push_bytes(b) } else if files.is_empty() { out.push_str("n\0") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Such an app takes this command line: how that ended. None: this one goes on by itself.
+fn hand_over(folder: str, request: Vec<u8>) -> Option<u8> needs { Door, std.sys.Clock } {
+    if folder.is_empty() { return .None }
+    // The other one may be ending just now.
+    for _ in 0..200u64 {
+        match Door.open(std.bytes.of_str("$folder\0")) { 0 => (), 1 => return .None, _ => return if request.is_empty() { .Some(NO_DOOR) } else { .None } }
+        // The command that has started this one hands its files to the other one itself.
+        if request.is_empty() { return .Some(0) }
+        let end = Door.ask(request)
+        if end < 2 { return .Some(if end == 0 { 0 } else { 1 }) }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .None
+}
+
+/// Started by the command, which hands the files over as soon as the door is open.
+fn first_requests() -> Vec<Request> needs { Door, std.sys.Clock } {
+    for _ in 0..10_000u64 {
+        let all = requests()
+        if !all.is_empty() { return all }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    []
+}

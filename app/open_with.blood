@@ -1,0 +1,45 @@
+/// "Open With" on Linux and Windows, for this user, only when the user asks for it. No default changes: that stays with the settings of the system.
+namespace monacula.app
+
+pub extern service OpenWithC { fn set(on: u32) -> u32 = "open_with_set"; }
+
+/// The program that others start: on Linux the one that hands files over. Empty: this app is not in its folder.
+fn starter() -> str needs { Dress, std.sys.Fs } {
+    let b = Vec.filled<u8>(PATH_ROOM, 0)
+    let n = Dress.program(mut b.items.slice_mut(0, PATH_ROOM))
+    let own = std.text.from_utf8_lossy(b.view_of()[0..n])
+    if std.os.windows() { return own }
+    if !own.ends_with("/lib/$COMMAND") { return "" }
+    let start = "${own[0..own.len() - COMMAND.len() - 4]}$COMMAND"
+    if std.sys.Fs.exists(start) catch { _ => false } { start } else { "" }
+}
+
+/// Gives if it worked, and words for the user. `data`: where Linux keeps the apps of this user.
+fn open_with(on: bool, program: str, data: str) -> (bool, str) needs { OpenWithC, std.sys.Fs } {
+    let list = "\"Open With\""
+    if std.os.target_os() == 1 { return (false, "On a Mac the app in Applications is in $list by itself.") }
+    if program.is_empty() { return (false, "Only the app in its folder can do this.") }
+    let done = if std.os.windows() { OpenWithC.set(if on { 1 } else { 0 }) == 1 } else { !data.is_empty() && put_entry(on, program, "$data/applications") }
+    if !done { return (false, "Not changed: there is no right to do so.") }
+    (true, if on { "$NAME is in $list of this user now. No default is changed. Do this again after you have moved the folder." } else { "$NAME is not in $list any more." })
+}
+
+/// It names no kinds of files. With them, a desktop could take this app for a kind that has no other.
+fn entry_of(program: str) -> str {
+    let quoted = program.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`").replace("\\", "\\\\").replace("%", "%%")
+    let icon = program.replace("\\", "\\\\")
+    "[Desktop Entry]\nType=Application\nName=$NAME\nGenericName=Text Editor\nComment=Edit text and code\nExec=\"$quoted\" %F\nIcon=$icon.png\nTerminal=false\nCategories=Utility;TextEditor;\nStartupWMClass=$NAME\n"
+}
+
+priv fn put_entry(on: bool, program: str, folder: str) -> bool needs { std.sys.Fs } {
+    let path = "$folder/$ID.desktop"
+    if on { return (try { put_text(path, entry_of(program))? }) is .Ok(_) }
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { return true }
+    (try { std.sys.Fs.remove(path)? }) is .Ok(_)
+}
+
+/// Where Linux looks for the apps of this user.
+fn data_folder() -> str needs { std.sys.Env } {
+    let (own, home) = (std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    if own.starts_with("/") { own } else if home.is_empty() { "" } else { "$home/.local/share" }
+}

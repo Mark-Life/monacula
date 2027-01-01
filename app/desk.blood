@@ -1,4 +1,4 @@
-/// What only macOS has: the menu bar, windows with the icon of their file and their old place, and the door for the terminal. Elsewhere all of it does nothing.
+/// What only macOS has: the menu bar, windows with the icon of their file and their old place. On Windows a window takes files that are dropped on it.
 namespace monacula.app
 
 pub extern service Menus {
@@ -15,13 +15,10 @@ pub extern service Dress {
     fn frame(host: u64, mut into: [f64]) -> u64 = "dress_frame";
     fn place(mut frame: [f64], beside: u64) -> u64 = "dress_place";
     fn bundle(mut into: [u8]) -> u64 = "dress_bundle";
-}
-
-pub extern service Door {
-    fn open(path: [u8]) = "door_open";
-    fn next(mut into: [u8], mut visit: [u64]) -> u64 = "door_next";
-    fn leave(visit: u64, good: u64) = "door_leave";
-    fn close() = "door_close";
+    /// Only on Linux and Windows.
+    fn program(mut into: [u8]) -> u64 = "dress_program";
+    fn front(host: u64, title: [u8]) = "dress_front";
+    fn tell(words: [u8]) = "dress_tell";
 }
 
 const SITE: str = "https://github.com/Mark-Life/monacula"
@@ -35,7 +32,8 @@ fn Desk.show_menu(mut k: Desk) needs { Menus } {
     k.menu = true
     for i in 0..COMMANDS.len {
         let c = COMMANDS[i]
-        if c.act == .Quit { continue }
+        // Of macOS itself.
+        if c.act is .Quit | .About | .OpenWith | .NotOpenWith { continue }
         let (key, mods) = match c.act.key(.Mac) { .Some(x) => (code_of(x.0), bits_of(x.1)), .None => (0u64, 0u64) }
         Menus.add(match c.menu { .App => 0, .File => 1, .Recent => 2, .Edit => 3, .Find => 4, .View => 5, .Theme => 6, .Help => 8 }, std.bytes.of_str(c.label), key, mods, if c.gap { 1 } else { 0 }, i + 1)
     }
@@ -49,8 +47,8 @@ fn code_of(k: ui.KeyIn) -> u64 {
 
 fn bits_of(m: ui.Mods) -> u64 { (if m.cmd { 1 } else { 0 }) + (if m.shift { 2 } else { 0 }) + (if m.opt { 4 } else { 0 }) + (if m.ctrl { 8 } else { 0 }) }
 
-/// Once a turn: tells the menus and the terminals what has changed. `front`: the window of the text in front.
-fn Desk.tell(mut k: Desk, mut s: State, front: u64) needs { Menus, Door } {
+/// Once a turn: tells the menus what has changed. `front`: the window of the text in front.
+fn Desk.tell(mut k: Desk, s: State, front: u64) needs { Menus } {
     let (can, alone, marks) = (0u64, 0u64, 0u64)
     for i in 0..COMMANDS.len {
         let (a, bit) = (COMMANDS[i].act, 1u64 << i)
@@ -65,7 +63,6 @@ fn Desk.tell(mut k: Desk, mut s: State, front: u64) needs { Menus, Door } {
         for f in k.recent { all = "$all$f\0" }
         Menus.recent(std.bytes.of_str(all))
     }
-    std.mem.take(mut s.left).drain_with() { move x => Door.leave(x.0, if x.1 { 1 } else { 0 }) }
 }
 
 /// The icon and the dot of each window.
@@ -115,8 +112,8 @@ fn State.place_new(mut s: State, first: Frame, open: bool) needs { Dress } {
     }
 }
 
-/// What the user picked in the menu bar, and what came from a terminal.
-fn State.take_picks(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut board: monacula.host.Board) needs { ui.WindowHost, Menus, Door } {
+/// What the user picked in the menu bar.
+fn State.take_picks(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut board: monacula.host.Board) needs { ui.WindowHost, Menus } {
     loop {
         let n = Menus.next()
         if n == 0 { break }
@@ -124,22 +121,19 @@ fn State.take_picks(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut board: mon
         let (id, a) = (s.front, COMMANDS[n - 1].act)
         if r.is_open(id) { r.send(mut s, id, .Act(id, a), { mut s, move m, mut c => on(mut s, move m, mut c) { x => board.ask(x) } }); r.invalidate_all() } else { let _ = s.anywhere(id, a) }
     }
-    let (b, visit): (Vec<u8>, [u64; 1]) = ([], [0])
-    loop {
-        let n = Door.next(mut b.items.slice_mut(0, b.len()), mut visit)
-        if n == 0 { return }
-        if n > b.len() { b = Vec.filled<u8>(n, 0); continue }
-        let rest = b.view_of()[1..n]
-        if b[0] == 'f' {
-            let path = std.text.from_utf8_lossy(rest)
-            if visit[0] > 0 { s.visits.push((path.clone(), visit[0])) }
-            s.ask_open(path)
-        } else {
-            let d = Doc.of_pipe(s.look, rest.to_vec())
-            if visit[0] > 0 { d.visits.push(visit[0]) }
-            let _ = s.put(move d)
-        }
-    }
+}
+
+/// What came from terminals and from later starts.
+fn State.take_requests(mut s: State) needs { Door } {
+    std.mem.take(mut s.left).drain_with() { move x => Door.leave(x.0, if x.1 { 1 } else { 0 }) }
+    // Who asks an app that is about to end gets a new one.
+    if s.quitting is .Some(_) { return }
+    requests().drain_with() { move q => match move q {
+        .Front => if s.docs.is_empty() { let _ = s.put(Doc.blank()) } else { s.todo.push(.Front(s.front)) }
+        .File { path, visit } => { if visit > 0 { s.visits.push((path.clone(), visit)) }; s.ask_open(path) }
+        .Text { bytes, visit } => { let d = Doc.of_pipe(s.look, move bytes); if visit > 0 { d.visits.push(visit) }; let _ = s.put(move d) }
+    } }
+    Door.took()
 }
 
 /// The app ends: what is in its file is done. A text that is only in a draft leaves its command waiting, and that ends with an error.
