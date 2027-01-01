@@ -234,6 +234,7 @@ Engine ──> hand.blood ──> json.blood     JSON family
 - **PHP is a page.** `php_page.blood` runs the lexer of HTML up to the next `<?php`, also in an attribute, a script or a comment, then that of PHP up to `?>`. What was open in the HTML waits in the state. A file without `<?php` at its start is code if its first line looks like that.
 - **Behind `>`, and in Markdown in Markdown,** the translated lexer of Markdown leads, and each line has marks in front. It hands the rest of the line to the lexer by hand (`body.blood`), whose state stands at the end of its own. Not for TypeScript, HTML and PHP, which need the engine in the middle of a line, and not for C, C++, YAML and shell: there Pierre looks back, sees the `>`, and takes `#include` behind it for no directive.
 - **Not guests,** so lexed as before: scripts in other hosts (TSRX, Marko and others).
+- **One color more or less in a mix without sense.** `check dense 234083684 30000` finds a line of Svelte with pieces of tags, types and regular expressions where the lexer written by hand sees a property and the translated one a tag: 1 in 4,320,000 such texts.
 - **A guest can make the states of a host finer** in rare cases: 101 states in 3,262,739 random lines. An edit there may lex a few lines more. The colors are the same. `check twin` allows 1 in 2,000.
 - **Markdown: only its text is by hand.** In a line, tags go to the translated lexer of HTML as a part of that line. What stays open at the end of a line (a tag, a comment, a fence in a quote, front matter) goes to the translated lexer until it is closed.
 - **MDX and patterns (`regexp`) stay translated.** MDX hands parts of one line to Markdown, TSX and back, more than its use is worth; its fences are guests. A lexer by hand for patterns was made, 1.6 times as fast, and left out again: it made the program larger for a language that is rarely shown.
@@ -344,22 +345,29 @@ A trap ends the whole app, so nothing that comes from outside may cause one. "An
 | A line over 16 MB, a token over 16 MB | Plain; split |
 | A lexer that stands still | Rule 10 |
 | A state id of another `States`, or of a text in another language | Some state or that of a new text |
-| A file where each line opens a bracket | A text that needs over 64 MB of states gets no colors: it is plain. See below |
+| A file where each line opens a bracket | Colors as far down as their states fit in 48 MB, plain below. See below |
 | A window or look with sizes that are zero, below it, huge or no number | The nearest size that can be drawn |
 | A pane that missed a change, or has a change of another text | Selection and scroll place are cut to the text |
 
-**When the states do not fit.** The colors are right or there are none, never wrong ones.
+**When the states do not fit.** The colors are right or there are none, never wrong ones, and never all gone.
 
 1. The store reaches 64 MB: `Code` stops and drops the states that no line uses.
-2. Over 48 MB are still in use: the text starts over, without the states of what stood there before.
-3. The same again: the text is lexed as plain text, and all its states are dropped.
-4. An eighth of the text is taken out: it is tried in colors again.
+2. Over 56 MB are still in use: the text starts over from the top down, without what is on screen first.
+3. At 48 MB it stops. That line is the edge: all above it keeps its colors, all from it on is plain. The edge moves with edits above it, and the 16 MB that are free are for these.
+4. An eighth of the text is taken out: the whole text is tried again.
 
-So size and order of the steps do not change the colors. Only between 48 and 64 MB can they decide whether a text is plain. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep. Dropping states at that size may take longer than a frame: not measured.
+An edit above the place that step 3 has reached: when the 48 MB are full, the old states below the line in work go, and the search goes on from that line.
+
+Size and order of the steps do not move the edge, and neither does typing during step 3. An edit after it moves the edge only by the lines that come or go above it. Only with 48 to 64 MB can they decide whether there is one. A TypeScript state has at most about 1.2 KB in deep brackets, so this takes some 50,000 lines that stay over 1,000 brackets deep.
+
+**How likely.** No real file came near. 10,523 files over 100 KB from working folders and packages of npm, 4.4 GB and 81 million lines, minified and generated ones too: the states of the worst one, 146,000 lines made by a compiler, take 0.8 MB, a bundle of 39 MB 0.7 MB. 99 of 100 need under 80 KB. Dropping states at 64 MB may take longer than a frame: not measured.
 
 What is left:
 
-- **Out of memory** ends the app: Blood gives no way to catch it. A text needs its own size, colors about as much again, a 16 MB line 150 MB of engine memory while it is lexed.
+- **Out of memory** ends the app: Blood gives no way to catch it. What is done, and what is not:
+  - A file over 16 MB is read only if three times its size is free: `Wish.free`. The app asks the system for the number. 296 MB of TypeScript take 2.8 times their size in memory with their colors and the copy for a save, 71 MB of minified JavaScript the same.
+  - Undo and states stop at 64 MB each for a text, and a line over 16 MB has no colors. A line of 16 MB takes 150 MB more while it is lexed.
+  - Not counted: many files opened at the same moment, each asks alone; a limit that a container sets; text that is pasted or typed; a file of very short lines. 60 MB of line breaks alone take 666 MB.
 - **A mistake in a translated lexer** that reads outside its memory. None is known: see "Tests". There is no proof.
 - **Calls from package to package,** such as `Rest.run`, trust their caller. An app does not need them.
 
@@ -544,6 +552,7 @@ A command is a value, `view.Act`. A key, a menu and a test send the same one, `E
 - **One change.** All carets change the text in one go. Up to 256 places go one by one, so their old colors move along. Above that one pass goes over the text, the pages of tokens and the rows.
 - **Copy** joins the selections with line breaks, and the editor remembers where each ends. **Paste** of that text gives each of as many carets its piece. Other text gives each its line if there are as many lines as carets, else each gets all.
 - **Input methods:** the letters on their way show at the main caret only. All carets get the text when it is taken.
+- **Long wrapped lines.** To cut a line into rows costs its length. So with more than one caret the pane keeps the rows of the last two lines (`Pane.know`), and carets in order cost a row each, not a line. Down with 30,000 carets in wrapped lines of 31 KB, EPYC 9645: 0.1 s for code, 0.5 s for joined emoji. Before: 0.3 and 5.4 s.
 - **Columns:** a drag stands for one selection in each row. Rows that end before the columns are left out, unless all do. A drag measures only the lines that can get a caret, at most `MOST_CARETS`.
 
 ### Undo
@@ -814,7 +823,7 @@ event ──> Review.on ──> Editor + Pane of the file ──> changes ──
 - **Rows without a new line** are passed over: the caret goes from new line to new line. Up and Down jump over a fold. A key, a hit or a caret in a fold shows that one line; the rest stays folded.
 - **Accept** puts the new lines into the old text, **reject** the old ones into the new text: one change, the selected lines, or a file. Each is one step of undo of the file, together with what was typed. `Reply.decisions` tells the app. In a patch the texts stay as they are, `applied` is false, and the app only hears of it.
 - **A deleted file** is read only, but reject puts it back: its text is there again, with colors, and can be edited. An undo deletes it again.
-- **The end of a text** has no line break. Lines that come behind it bring one, those that go take it along, CR and LF.
+- **The end of a text** has no line break. Lines that come behind it bring one, those that go take it along, CR and LF. All changes that reach the end in one step are one edit: each line keeps its bytes, also with mixed line breaks.
 - **Too large for a frame:** the rows are right at once, but show the lines as removed and added. `work` copies the texts in steps, `take_job` gives the comparison to the app, which runs it where it wants, and `took_job` puts the result in. The demo has one thread for it. A result for older texts is thrown away.
 - **Another writer,** such as an agent, uses `Review.change`: the steps of undo of the user stay, and so does the view.
 - **A draft** of an input method that a click in another file ends goes into its own file first: `Reply.settled` has that file and its changes. The click means what was on screen before.
@@ -1147,6 +1156,7 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 ```sh
 sh tools/test.sh    # blood test, all packages
 sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
+sh tools/colors.sh 1 3000 1500 10000    # a part of it: lexers by hand against translated, also in CI
 sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts    # real language servers, into .deps only
 sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
 ```
@@ -1155,14 +1165,14 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 
 | Check | Result |
 |---|---|
-| `tools/test.sh` | 843 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
+| `tools/test.sh` | 849 pass on Linux, 1 Jan 2027; on the Mac 592, before `window` and `diff-window` came |
 | `chat/still_tests.blood`: answers in random pieces, each frame against the one before, letter by letter | 10,000 chats on the EPYC, 500 on the M4, 1 Jan 2027: nothing moves, nothing changes its color. On the way it found a word that jumped to the next row, one Chinese letter that did so when a comma came behind it, and rows of a cut diff that moved by 10 points. 7 places broken on purpose: all fail. It does not see colors that are missing all the time, as nothing changes then: `chat_tests` and `bench/frames.ts` look at colors |
 | `bench/frames.ts`: the pixels of a real window under Xvfb, 60 pictures a second, while answers arrive | 2,400 pictures, 1 Jan 2027. The reader has scrolled up, 1 and 8 answers at 500 tokens a second: no pixel differs. At the end of the list: only the marks inside of changed lines come later, once for each diff. Colors or a last line taken away on purpose: it tells. It does not see the 90 points at the right and the 44 at the top there, nor 8 answers at the end |
 | `markdown/tools/judge.sh`: our reader against `pkg/md` of Blood, on the 652 examples of CommonMark 0.31.2. Their license asks for more than a notice, so a script fetches them | 8 differ, all on purpose: [the list](docs/markdown.md#what-it-reads-in-another-way). `pkg/md` is the judge, so what both read wrong is not found. Examples with `&amp;` and the like are left out |
 | The same on 100,000 made-up documents, 50 s | 26 differ. In 21 an item has the address of a link and then `[ ]` in its second line: `pkg/md` makes a checkbox of it. 3 have an address over two lines, one has properties, one has a table with a `\|` in its head. An item without text gets a word first, as we read those in our own way |
 | `judge long`: 12,000 made-up texts of 200 KB that say the same again and again, to find signs that take longer the more there are of them | The slowest took 81 ms on the EPYC, and 16 ms for a quarter as much of the same |
 | `tools/random pages`: the real page with made-up widths of letters, against a fresh page and a slow model of the pane | 63,516 sessions, 4,408,606 steps in four runs of 480 s on the EPYC, 1 Jan 2027: nothing wrong. Before that a review found three seeds that failed: an edit above the screen could pull it down to the caret, and End stopped before the last place of a row. And with carets at any byte and line breaks of Windows it found a height that stayed after a draft. All fixed |
-| The app's random work with tabs, 120 steps each: type, open, go from tab to tab, move, close, save, files changed by others, quit, kill | 1,500 sessions on Linux, 1 Jan 2027: nothing wrong. Before that it found three mistakes, now fixed: a file opened while Ctrl and Tab went on was missing in the order of last used, a draft forgot the place of its tab, and a closed tab that came back with another text had its caret inside of a letter. The user also leaves the question of a window and comes back later: when the answer counts for all texts of the window, and not only for those it named, the 11th session fails |
+| The app's random work with tabs, 120 steps each: type, open, go from tab to tab, move, close, save, files changed by others, quit, kill | 1,500 sessions on Linux, 1 Jan 2027: nothing wrong. Before that it found three mistakes, now fixed: a file opened while Ctrl and Tab went on was missing in the order of last used, a draft forgot the place of its tab, and a closed tab that came back with another text had its caret inside of a letter. The user also leaves the question of a window and comes back later: when the answer counts for all texts of the window, and not only for those it named, the 11th session fails. Since then a save can hang while the user types, takes it back and closes: 900 more sessions, nothing wrong. Without the rule "a text that differs from the one on its way to the disk is unsaved" one of the first six fails |
 | `notes`: random edits, one by one and many at once, against a list where each note moves alone | in each run of the tests |
 | `lsp-run`: a server written in shell that answers, refuses, ends at the start or right behind its last message, writes nonsense, says nothing, does not read, writes without end at the side or to the app. Two of these with an app that sleeps until it is due or the bell rings | in each run of the tests, not on Windows |
 | `lsp`: any JSON in any answer, for each kind of question | 8 rounds of 400 in each run of the tests: no trap, all places in the text |
@@ -1198,7 +1208,7 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | 14 places in `places.blood`, `page.blood`, `screen.blood` and `line.blood` broken on purpose, by a script that is not in this repo | 10 fail a test, three of these added for it, and 3 are found by `tools/random`, one only after more than 12 s. The last one changes nothing that can be seen |
 | 14 places in `find` and the folds broken on purpose, by hand | `find`: unit tests see 6 of 7, the last one only searches more than it has to. Folds: `tools/random` sees 4 of 7, tests were added for the other three |
 | 8 places in `diff-view` broken on purpose, by hand | 3 failed a test. Tests were added for four; the last one was code without use, now gone. 8 more after the review: 7 failed a test, one got a test. After the next review 14, by a script that is not in this repo: 13 fail a test, one was code without use, now gone |
-| The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none |
+| The same with 3 KB and 40 KB as the limit of the states, not 64 MB | 60,196 sessions: each text had the right colors or none. With the edge, 1 Jan 2027: 5,619 sessions, 393,771 steps in two runs of 60 s: each line has the right colors or none |
 | 7 places in `code` and `view` broken on purpose, 60 s of `tools/random` each | all 7 found with one first seed, 5 with another. The other two, the rule "Ahead" and the borders of the ruler, were found within 240 s, and a unit test fails for each |
 | 60 themes of the package @shikijs/themes 3.4.2, 22 kinds each, against a small matcher with the rules of VS Code, by a program that is not in this repo | 1,224 of 1,320 colors the same. In 27 a kind has the plain color of the text, but not in VS Code; in 69 it has another color |
 | `check twin`, lexers by hand against translated | The gate runs 390,000 random texts, about 4,700,000 lines, half of them other ones for each commit, also in HTML, Vue, Svelte, Astro and Markdown, each after a text of another language in the same engine: all equal |

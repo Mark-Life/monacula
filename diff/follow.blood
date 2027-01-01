@@ -122,31 +122,51 @@ pub fn Diff.even_out(mut d: Diff, like_old: bool) {
     d.rough = false
 }
 
-/// The edit of `to` that puts `n` lines of `from` in the place of `m` of its own: the bytes that go, and those that come.
+/// The edits that put the lines of these blocks over to the other side, all at once: `accept` changes the old text, else the new one.
 /// All lines are copied as they are, with the CR of their break. The last line of a text has no break, so it gets one or loses it, CR and LF.
-/// A CR at the end of `from` is a letter there, and stays one.
-pub fn swap_lines(from: monacula.text.Text, at: u64, n: u64, to: monacula.text.Text, place: u64, m: u64) -> (monacula.text.Range, Vec<u8>) {
-    let b: Vec<u8> = []
-    let all = to.lines()
-    if n == 0 {
-        if m == 0 { return (monacula.text.Range {}, move b) }
-        let r = lines_range(to, place, m)
-        if place + m < all { return (monacula.text.Range { from: r.from, to: r.to + 1 }, move b) }
-        if place == 0 { return (monacula.text.Range { from: 0, to: r.to }, move b) }
+/// A CR at the end of a text is a letter there, and stays one.
+pub fn swap_lines(old: monacula.text.Text, new: monacula.text.Text, list: [Block], accept: bool) -> (Vec<monacula.text.Cut>, Vec<u8>) { if accept { swap(new, old, list, accept) } else { swap(old, new, list, accept) } }
+
+priv fn swap(from: monacula.text.Text, to: monacula.text.Text, list: [Block], accept: bool) -> (Vec<monacula.text.Cut>, Vec<u8>) {
+    let (cuts, b): (Vec<monacula.text.Cut>, Vec<u8>) = (Vec.with_capacity(list.len), [])
+    // From this block on no line of `to` stays: they are one edit, for only its first and last line meet the end.
+    let (tail, place) = (list.len, to.lines())
+    while tail > 0 && goes(list[tail - 1], accept).0 + goes(list[tail - 1], accept).1 == place { tail -= 1; place = goes(list[tail], accept).0 }
+    for x in list[0..tail] {
+        let ((start, m), (at, n), was) = (goes(x, accept), comes(x, accept), b.len())
+        if n > 0 { from.read(lines_range(from, at, n), mut b) }
+        let r = if m > 0 { lines_range(to, start, m) } else { monacula.text.Range { from: to.line(start).from, to: to.line(start).from } }
+        if m == 0 && n > 0 { b.push('\n') }
+        if m > 0 && n == 0 { r.to += 1 }
+        cuts.push(monacula.text.Cut { at: r, from: was, to: b.len() })
+    }
+    if tail == list.len { return (move cuts, move b) }
+    let (first, last, was) = (comes(list[tail], accept).0, list[list.len - 1], b.len())
+    let (none, appends) = (list[tail..list.len].all({ x => comes(x, accept).1 == 0 }), place == to.lines())
+    if none && appends { return (move cuts, move b) }
+    let start = if place == 0 { 0u64 } else if appends { to.len() } else if none {
         let l = to.line(place - 1)
-        return (monacula.text.Range { from: if at >= from.lines() && ends_with_cr(from) { l.next - 1 } else { l.to }, to: r.to }, move b)
+        if first >= from.lines() && ends_with_cr(from) { l.next - 1 } else { l.to }
+    } else { to.line(place).from }
+    if appends { if first > 0 && breaks_with_cr(from, first - 1) && !ends_with_cr(to) { b.push('\r') }; b.push('\n') }
+    let more = false
+    for x in list[tail..list.len] {
+        let (at, n) = comes(x, accept)
+        if n == 0 { continue }
+        if more { b.push('\n') }
+        from.read(lines_range(from, at, n), mut b)
+        more = true
     }
-    if m == 0 && place >= all {
-        if at > 0 && breaks_with_cr(from, at - 1) && !ends_with_cr(to) { b.push('\r') }
-        b.push('\n')
-    }
-    from.read(lines_range(from, at, n), mut b)
-    if m > 0 { return (lines_range(to, place, m), move b) }
-    if place >= all { return (monacula.text.Range { from: to.len(), to: to.len() }, move b) }
-    b.push('\n')
-    let start = to.line(place).from
-    (monacula.text.Range { from: start, to: start }, move b)
+    // An empty line brings no bytes: the last ones are those of another edit then.
+    if b.len() > was && !reaches_end(from, last, accept) && b[b.len() - 1] == '\r' { b.truncate(b.len() - 1) }
+    cuts.push(monacula.text.Cut { at: monacula.text.Range { from: start, to: to.len() }, from: was, to: b.len() })
+    (move cuts, move b)
 }
+
+/// The lines of a block that go, and those that come: the first one and how many.
+priv fn goes(x: Block, accept: bool) -> (u64, u64) { if accept { (x.old, x.old_len) } else { (x.new, x.new_len) } }
+priv fn comes(x: Block, accept: bool) -> (u64, u64) { goes(x, !accept) }
+priv fn reaches_end(from: monacula.text.Text, x: Block, accept: bool) -> bool { let (at, n) = comes(x, accept); at + n >= from.lines() }
 
 priv fn breaks_with_cr(t: monacula.text.Text, line: u64) -> bool { let l = t.line(line); l.next - l.to == 2 }
 priv fn ends_with_cr(t: monacula.text.Text) -> bool { let is = false; t.parts(monacula.text.Range { from: t.len().saturating_sub(1), to: t.len() }) { b => is = b[0] == '\r'; false }; is }

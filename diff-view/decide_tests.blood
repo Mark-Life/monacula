@@ -135,9 +135,44 @@ test "the last lines of a file with CR LF go with the break before them, and com
         let _ = r.command(.AcceptFile, 1)
         assert old_text(r) == "a\r\nc"
     } }
-    let cut = monacula.diff.swap_lines(monacula.text.Text.of(std.bytes.of_str("a\r\nb")), 1, 1, monacula.text.Text.of(std.bytes.of_str("a")), 1, 0)
-    assert cut.1 == std.bytes.of_str("\r\nb")
-    // The other text ends with a CR that is a letter.
-    let end = monacula.diff.swap_lines(monacula.text.Text.of(std.bytes.of_str("a\r")), 1, 0, monacula.text.Text.of(std.bytes.of_str("a\r\nb")), 1, 1)
-    assert end.0.from == 2 && end.0.to == 4 && end.1.is_empty()
+}
+
+test "selected lines at the end of a file come with their own breaks, also when the last one is empty" {
+    for x in [("x\nfoo", "x\n\nbar", 2u64, 3u64, "x\n"), ("a", "\nb", 0, 1, ""), ("k\nold words", "k\n\nnew text here\nand more", 2, 3, "k\n"), ("k\r\nm\r\ny\nfoo", "K\r\nm\r\ny\n\nbar", 0, 9, "K\r\nm\r\ny\n")] {
+        let r = monacula.diff_view.Review.new(monacula.diff_view.tests.look(), monacula.diff.Options { layout: .Two })
+        r.edits = true
+        r.add(monacula.diff_view.tests.sheet(x.0, x.1, .Two))
+        r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
+        r.select = monacula.diff_view.Select { file: 0, side: .New, anchor: x.2, caret: x.3 }
+        let _ = r.command(.Accept, 1)
+        assert old_text(r) == x.4 && new_text(r) == x.1
+        let _ = r.command(.Undo, 1)
+        assert old_text(r) == x.0
+    }
+}
+
+/// The text of the changed side after these blocks went over.
+fn swapped(old: str, new: str, list: [monacula.diff.Block], accept: bool) -> str {
+    let (a, b) = (monacula.text.Text.of(std.bytes.of_str(old)), monacula.text.Text.of(std.bytes.of_str(new)))
+    let (cuts, bytes) = monacula.diff.swap_lines(a, b, list, accept)
+    let t = if accept { a.edit_all(cuts, bytes); a } else { b.edit_all(cuts, bytes); b }
+    let out: Vec<u8> = []
+    t.read(monacula.text.Range { from: 0, to: t.len() }, mut out)
+    out.to_str() ?? ""
+}
+
+priv fn block(old: u64, old_len: u64, new: u64, new_len: u64) -> monacula.diff.Block { monacula.diff.Block { old, old_len, new, new_len } }
+
+test "at the end of a text each line keeps its bytes, and the last one has no break" {
+    assert swapped("a", "a\r\nb", [block(1, 0, 1, 1)], true) == "a\r\nb"
+    // The CR at the end of the new text is a letter.
+    assert swapped("a\r\nb", "a\r", [block(1, 1, 1, 0)], true) == "a\r"
+    assert swapped("a\r\nb", "a", [block(1, 1, 1, 0)], true) == "a"
+    // Two places that both go to the end: the break between them is that of their lines.
+    assert swapped("a", "a\nb\n-\r\nc\n", [block(1, 0, 1, 1), block(1, 0, 3, 1)], true) == "a\nb\nc"
+    assert swapped("a", "a\r\nb\r\n-\nc\n", [block(1, 0, 1, 1), block(1, 0, 3, 1)], true) == "a\r\nb\r\nc"
+    // One comes and the other goes at the same place.
+    assert swapped("a\r\nx\ny", "a\r\nb\r\nc", [block(1, 0, 1, 1), block(1, 2, 2, 0)], true) == "a\r\nb"
+    assert swapped("a\r\nb\r\nc", "a\r\nx\ny", [block(1, 1, 1, 0), block(2, 1, 1, 2)], false) == "a\r\nb\r\nc"
+    assert swapped("x\ny", "", [block(0, 2, 0, 0)], true) == ""
 }

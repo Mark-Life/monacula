@@ -298,3 +298,26 @@ test "below the last rows of a line with many rows the next lines are cut at onc
     assert x[0].line == 0 && x[9].line > 1
     for r in x { if r.line > 0 && r.k == 0 { assert !r.ends } }
 }
+
+test "many carets in long wrapped lines go where each would go alone" {
+    for size in [6_000u64, 20_000] {
+        let part = "one \u{65e5}\u{672c} two\tthree \u{1f469}\u{200d}\u{1f467} e\u{301}four(five) \u{5d0}\u{5d1} "
+        let line = std.text.repeat(part, size / part.len() + 1)
+        let c = code("$line\nshort\n$line\n\n$line")
+        let t = c.text()
+        for act in [monacula.view.Act.Down, .Up, .LineStart, .LineEnd, .PageDown, .PageUp] {
+            let (all, one) = (pane(c, 37, 300.0), pane(c, 37, 300.0))
+            let list: Vec<monacula.view.Caret> = []
+            for i in 0..60u64 { let at = monacula.view.left_of(t, 1 + i * (t.len() - 1) / 59); list.push(monacula.view.Caret.of(at, at)) }
+            all.set_carets(monacula.view.Carets { list: list.clone(), main: 7 })
+            all.apply(c, look(), .Do { act, extend: true })
+            let want: Vec<monacula.view.Caret> = []
+            for x in list { one.go(x.at.from, x.at.from); one.apply(c, look(), .Do { act, extend: true }); want.push(monacula.view.Caret.of(one.anchor(), one.caret())) }
+            let sole = pane(c, 37, 300.0)
+            sole.set_carets(monacula.view.Carets { list: move want, main: 7 })
+            let (a, b) = (all.carets().list, sole.carets().list)
+            assert a.len() == b.len()
+            for i in 0..a.len() { assert a[i].at == b[i].at && a[i].back == b[i].back }
+        }
+    }
+}

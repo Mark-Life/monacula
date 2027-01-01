@@ -6,6 +6,8 @@ pub shareable service Rights {
     fn may_write(path: str) -> bool
     /// The program ends after so long, whatever still waits for a disk.
     fn leave_within(ms: u64) -> ()
+    /// Bytes that new texts can take before the system stops a program for it, or swaps without end.
+    fn free_memory() -> u64
 }
 
 pub enum Ask {
@@ -81,7 +83,7 @@ fn Ask.answer(move q: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights }
     }
 }
 
-priv fn seen(path: str, mut was: Option<monacula.files.Was>, form: monacula.files.Form) -> Result<Seen, monacula.files.Trouble> from {} needs { std.sys.Fs, std.sys.Clock } {
+priv fn seen(path: str, mut was: Option<monacula.files.Was>, form: monacula.files.Form) -> Result<Seen, monacula.files.Trouble> from {} needs { std.sys.Fs, std.sys.Clock, Rights } {
     if was is .Some(w) {
         let known = w.clone()
         let now = monacula.files.look(mut known)
@@ -93,14 +95,14 @@ priv fn seen(path: str, mut was: Option<monacula.files.Was>, form: monacula.file
     }
     // An encoding that nobody can guess was picked for it.
     let picked: Option<monacula.files.Encoding> = if form.encoding is .Latin1 | .Windows1252 { .Some(form.encoding) } else { .None }
-    match move monacula.files.open(path, monacula.files.Wish { encoding: picked }) {
+    match move monacula.files.open(path, monacula.files.Wish { encoding: picked, free: Rights.free_memory() }) {
         .Ok(o) => .Ok(.Changed(move o))
         .Err(t) => if t == .Missing { .Ok(.Gone) } else { .Err(move t) }
     }
 }
 
 fn open(asked: str, encoding: Option<monacula.files.Encoding>) -> Answer needs { std.sys.Fs, std.sys.Clock, Rights } {
-    let wish = monacula.files.Wish { encoding }
+    let wish = monacula.files.Wish { encoding, free: Rights.free_memory() }
     let (path, spot, file) = (asked.clone(), Option<Spot>.None, monacula.files.open(asked, wish))
     // A file may be called `a:12`, but not on Windows: the longest name that is there counts.
     let ways: Vec<(str, Spot)> = []

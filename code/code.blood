@@ -22,16 +22,16 @@ pub struct Code {
     long: Vec<Long> = []
     /// Lines that do not go on from the line before, in order.
     heads: Vec<u64> = []
-    fit: Fit = .Enough
+    /// The states of all lines did not fit: colors are made from the top down, until they fill their part of the memory.
+    priv tight: bool = false
+    /// There: this line and all below it are plain.
+    priv edge: u64 = NO_EDGE
     priv notes: monacula.notes.Notes = monacula.notes.Notes.new()
     /// Bytes taken out of the text since unused states were dropped.
     gone: u64 = 0
 }
 
-/// Do the states of the text fit in a `States`? `Tried`: they did not, and it was lexed anew. `Plain`: they did not again.
-@derive(Copy, Eq)
-enum Fit { Enough, Tried, Plain }
-
+const NO_EDGE: u64 = std.u64.MAX
 const CROWD: u64 = 1024
 
 priv fn start(move text: monacula.text.Text, lang: monacula.colors.Lang, open: bool) -> Code {
@@ -101,10 +101,10 @@ fn Code.move_gaps(mut c: Code, x: monacula.text.Change) {
     for h in mut c.heads { if h > x.line { h = h + x.new_lines - x.old_lines } }
 }
 
-/// True when the state after `line` is of no use: the text ends there or has a gap.
+/// True when the state after `line` is of no use: the text or its colors end there, or it has a gap.
 @inline
 fn Code.ends_at(c: Code, line: u64) -> bool {
-    if line + 1 == c.text.lines() { return true }
+    if line + 1 == c.text.lines() || line + 1 == c.edge { return true }
     if c.heads.is_empty() { return false }
     let k = std.slice.partition_point(c.heads.view_of()) { h => h <= line }
     k < c.heads.len() && c.heads[k] == line + 1
@@ -134,7 +134,7 @@ pub fn Code.undo(mut c: Code, move u: monacula.text.Undo) -> monacula.text.Edite
 /// Colors all lines again from the start, in another language.
 pub fn Code.relang(mut c: Code, lang: monacula.colors.Lang) {
     c.lang = lang
-    c.fit = .Enough
+    c.tight = false
     c.start_over()
 }
 
@@ -144,6 +144,7 @@ fn Code.start_over(mut c: Code) {
     c.states = monacula.colors.States.new()
     c.crowd = CROWD
     c.todo = Todo.all(lines)
+    c.edge = NO_EDGE
     c.round += 1
     c.paused = .None
     c.long = []
@@ -153,6 +154,7 @@ fn Code.start_over(mut c: Code) {
 fn Code.mark(mut c: Code, x: monacula.text.Change) {
     c.gone += x.old_to - x.from
     c.todo.change(x.line, x.old_lines, x.new_lines)
+    if c.edge != NO_EDGE && c.edge > x.line { c.edge = std.num.max(c.edge, x.line + x.old_lines) + x.new_lines - x.old_lines }
     if c.paused_line >= x.line + x.old_lines { c.paused_line = c.paused_line + x.new_lines - x.old_lines } else if c.paused_line >= x.line { c.paused = .None }
 }
 

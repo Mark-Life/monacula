@@ -46,6 +46,24 @@ test "what cannot be opened" {
     }
 }
 
+test "a file that does not fit in the free memory is not read" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("files")?
+        defer t.close()?
+        let file = t.join("large")?
+        let large: Vec<u8> = Vec.filled(20_000_000, 97)
+        std.sys.Fs.write_atomic(file, large)?
+        for (free, want) in [(60_000_000u64, Option<Trouble>.None), (59_999_999, .Some(.NoMemory { size: 20_000_000, free: 59_999_999 })), (0, .Some(.NoMemory { size: 20_000_000, free: 0 }))] {
+            let got: Option<Trouble> = match open(file, Wish { free }) { .Ok(_) => .None, .Err(x) => .Some(x.clone()) }
+            assert got == want
+        }
+        assert (open(file, Wish { free: 0, most: 1000 }) is .Err(.TooBig { most: 1000, .. }))
+        large.truncate(16_000_000)
+        std.sys.Fs.write_atomic(file, large)?
+        assert open(file, Wish { free: 0 }) is .Ok(_)
+    }
+}
+
 test "a save keeps what is not text" {
     if std.os.windows() { return }
     provide { std.sys.Host, ExtrasC, Extras.Real } {

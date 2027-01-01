@@ -2,8 +2,8 @@
 /// More of it: `blood test app -k "random work" --seeds 1000:200`
 namespace monacula.app
 
-/// As soon as the file `end()` is there, this process writes nothing more, so the disk sees `kill -9`. The last write can be a half one.
-layer Mortal: std.sys.Fs needs { std.sys.Fs } {
+/// A save waits as in `Slow`. As soon as the file `end()` is there, this process writes nothing more, so the disk sees `kill -9`. The last write can be a half one.
+layer Mortal: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
         if is_there(end()) { let _ = try std.sys.Fs.write_all(fd, bytes[0..bytes.len / 2]); fail std.sys.io(.Denied, "killed") }
         std.sys.Fs.write_all(fd, bytes)?
@@ -13,8 +13,8 @@ layer Mortal: std.sys.Fs needs { std.sys.Fs } {
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } { alive()?; std.sys.Fs.sync(fd, how)? }
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { alive()?; std.sys.Fs.sync_dir_os(dir)? }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } { alive()?; std.sys.Fs.open_mode_os(path, how, mode)? }
-    fn rename(from: str, to: str) fails { std.sys.IoError } { alive()?; std.sys.Fs.rename(from, to)? }
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { alive()?; std.sys.Fs.link_os(from, to)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { alive()?; while waits_for(to) { nap() }; std.sys.Fs.rename(from, to)? }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { alive()?; while waits_for(to.to_str() ?? "") { nap() }; std.sys.Fs.link_os(from, to)? }
     fn remove(path: str) fails { std.sys.IoError } { if path != end() { alive()? }; std.sys.Fs.remove(path)? }
     fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { alive()?; std.sys.Fs.write(path, bytes)? }
     ..
@@ -36,6 +36,8 @@ priv struct Known {
     had: Vec<str>
     /// After a kill one of these must come back. Empty: nothing was typed, or none of it can be on the disk yet.
     safe: Vec<str> = []
+    /// The text that is on its way to its file.
+    sent: Option<str> = .None
 }
 
 /// A file. `may`: what it can hold now; more than one only while a save is under way, or after a kill.
@@ -76,8 +78,10 @@ priv fn World.watch(mut w: World, at: Option<u64>) {
         k.safe = if !d.changed { [] } else if kept { [text.clone()] } else if k.safe.is_empty() { [] } else { let all = k.safe.clone(); if !all.contains(text) { all.push(text.clone()) }; all }
         k.text = text
         k.changed = d.changed
+        if d.saving is .None { k.sent = .None }
         w.known.push(k)
     }
+    for o in old { if o.sent is .Some(t) && t != o.text && !goes.contains(o.id) && w.knows(o.id) is .None { w.blame("a text that is not the one on its way to the disk went away") } }
     for o in old { if o.changed && !goes.contains(o.id) && w.knows(o.id) is .None && !w.places.any({ p => p.may.contains(o.text) }) { w.blame("a text with changes went away") } }
     let asked = std.mem.take(mut w.asked)
     for d in w.s.docs {
@@ -117,6 +121,7 @@ priv fn World.turn(mut w: World, mut x: Store, skew: u64) needs { std.sys.Thread
                 // The user has said that it may go.
                 if over { w.places[p].unseen = false }
                 w.places[p].may.push(text_of(w.s.docs[i]))
+                if w.knows(id) is .Some(k) { w.known[k].sent = .Some(text_of(w.s.docs[i])) }
                 w.say("   $id: on its way to $path: ${text_of(w.s.docs[i])}")
             }
         }
@@ -176,13 +181,41 @@ priv fn World.user(mut w: World, id: u64, move m: Msg, refuses: bool) {
     w.board = move board
 }
 
-priv fn World.type_in(mut w: World, i: u64, mut r: std.rand.Rng) {
+/// A save that takes long, and what the user does meanwhile, mostly undo.
+priv fn World.slow_save(mut w: World, mut x: Store, mut r: std.rand.Rng) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, Rights } {
+    if w.s.wins.is_empty() { return }
+    let id = w.s.wins[r.below(w.s.wins.len())].id
+    let .Some(i) = w.s.seen_in(id) else { return }
+    let (doc, path) = (w.s.docs[i].id, w.s.docs[i].path.clone())
+    if path.is_empty() || !w.s.docs[i].box.is_empty() || w.s.docs[i].saving is .Some(_) { return }
+    put_file("$path.wait", "")
+    w.say("$id: slow save")
+    w.type_in(i, r.below(8), mut r)
+    does(mut w.s, .Act(id, .Save))
+    w.turn(mut x, 0)
+    for _ in 0..1 + r.below(4) {
+        let .Some(i) = w.s.place(doc) else { break }
+        if !w.s.docs[i].box.is_empty() || w.s.seen_in(id) != .Some(i) { break }
+        match r.below(6) {
+            0 => { w.say("$id: save again"); does(mut w.s, .Act(id, .Save)) }
+            1 => { w.say("$id: close"); does(mut w.s, .Act(id, .Close)) }
+            2 => w.type_in(i, r.below(8), mut r)
+            _ => w.type_in(i, 7, mut r)
+        }
+        w.watch(.None)
+        if r.below(2) == 0 { w.turn(mut x, 0) }
+    }
+    lose_file("$path.wait")
+}
+
+/// `what`: 7 is undo or redo.
+priv fn World.type_in(mut w: World, i: u64, what: u64, mut r: std.rand.Rng) {
     let (doc, before, at) = (w.s.docs[i].id, text_of(w.s.docs[i]), w.s.docs[i].pane.select)
     let id = win_of(w.s, doc)
     let free = w.s.docs[i].aimed == .Text && !w.s.docs[i].editor.read_only && w.s.docs[i].compare.is_empty()
     if !std.text.is_char_boundary(before, at.from) || !std.text.is_char_boundary(before, at.to) { w.blame("the caret of $doc is inside of a letter: ${at.from}..${at.to} in '$before'"); return }
     let (rest, cut) = ("${before[0..at.from]}${before[at.to..before.len()]}", before[at.from..at.to].clone())
-    let (want, what) = match r.below(8) {
+    let (want, what) = match what {
         0 | 1 | 2 => { let t = w.news(mut r); w.user(id, .At(id, .Type(t.clone())), false); ("${before[0..at.from]}$t${before[at.to..before.len()]}", "type $t") }
         3 if !w.board.is_empty() => { let t = w.board.clone(); w.user(id, .At(id, .Do { act: .Paste, extend: false }), false); ("${before[0..at.from]}$t${before[at.to..before.len()]}", "paste") }
         4 => { w.user(id, .At(id, .Do { act: .Cut, extend: false }), true); (before.clone(), "cut, refused") }
@@ -262,7 +295,7 @@ priv fn World.step(mut w: World, mut r: std.rand.Rng) needs { std.sys.Fs } {
         10 | 11 | 12 => w.select(i, mut r)
         13 | 14 | 15 => w.move_tabs(id, mut r)
         16 => { w.say("$id: close window"); does(mut w.s, .Act(id, .CloseWindow)) }
-        _ => w.type_in(i, mut r)
+        _ => w.type_in(i, r.below(8), mut r)
     }
 }
 
@@ -287,8 +320,10 @@ priv fn World.sorted(mut w: World, rows: Vec<Row>) {
             // Two texts can have one path: the draft counts first.
             let there = w.s.docs.filter({ d => of_draft(k, d) })
             if there.is_empty() { there = w.s.docs.filter({ d => !k.path.is_empty() && k.path == d.path }) }
-            // Two texts saved under one name are one tab after it.
-            if there.len() > 0 { if !want.contains(there[0].id) { want.push(there[0].id) } } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
+            // Two texts saved under one name are one tab after it, in the place of either.
+            let twins: u64 = 0
+            for o in rows { for t in o.tabs { if !k.path.is_empty() && t.path == k.path { twins += 1 } } }
+            if there.len() > 0 { if twins < 2 && !want.contains(there[0].id) { want.push(there[0].id) } } else if file_is(w, k.path) { w.blame("the tab ${k.path} ${k.draft} did not come back") }
         }
         if want.is_empty() { continue }
         let have = w.s.wins[w.s.home_of(want[0]) ?? 0].tabs.filter({ t => want.contains(t) })
@@ -347,6 +382,7 @@ priv fn session(seed: u64, dir: str, end: str) -> str needs { std.sys.Threads, s
         w.step(mut r)
         w.watch(.None)
         if r.below(3) == 0 { w.pass(mut x, mut r) }
+        if r.below(12) == 0 { w.slow_save(mut x, mut r) }
         if r.below(25) == 0 { w.say("rest"); w.rest(mut x) }
         if r.below(30) == 0 { x = w.again(move x, mut r, end) }
     }
