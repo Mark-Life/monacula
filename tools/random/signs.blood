@@ -132,16 +132,20 @@ fn Leaf.tab(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdown
 
 priv fn Leaf.near(s: Leaf, n: u64, i: u64) -> str { let out = ""; for k in n.saturating_sub(3)..i + 1 { let x = s.line_text(k); out.push("\n$k: ${x[0..std.text.floor_char_boundary(x, std.num.min(x.len(), 40))]}") }; out }
 
-/// Have all letters between two places of a line the style, by a reader for the whole text? None: there is no letter.
+/// Have all letters between two places of a line the style, by a reader for the whole text? None: there is no letter, or the line has broken ones.
 priv fn Leaf.worn(s: Leaf, r: monacula.text.Range, style: u8) -> Option<bool> needs { monacula.markdown.Letters } {
     let (t, x, m) = (s.c.text(), monacula.markdown.Shape {}, Model.of(s))
     let n = t.line_of(r.from)
-    let (b, l) = (std.bytes.of_str(s.line_text(n)), t.line(n))
+    let (text, l) = (s.line_text(n), t.line(n))
+    let b = std.bytes.of_str(text)
+    let raw: Vec<u8> = []
+    t.read(monacula.text.Range { from: l.from, to: l.to }, mut raw)
+    if raw != b || !text.is_char_boundary(r.from - l.from) || !text.is_char_boundary(r.to - l.from) { return .None }
     m.book.shape(t, n, b, false, mut x)
     if x.line.kind.in_cells() { return .None }
     let (at, some) = (0u64, false)
     for z in x.spans {
-        for i in std.num.max(at, r.from - l.from)..std.num.min(z.to, r.to - l.from) { if !(b[i] is ' ' | '\t') && z.style & monacula.markdown.MARK == 0 { some = true; if z.style & style == 0 { return .Some(false) } } }
+        for i in std.num.max(at, r.from - l.from)..std.num.min(z.to, r.to - l.from) { if !(b[i] is ' ' | '\t' | '\r') && z.style & monacula.markdown.MARK == 0 { some = true; if z.style & style == 0 { return .Some(false) } } }
         at = z.to
     }
     if some { .Some(true) } else { .None }
@@ -206,7 +210,8 @@ fn Leaf.rubs(mut s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
     let (t, text, act) = (s.c.text(), monacula.view.whole_text(s.c), [monacula.view.Act.DeleteWordLeft, .DeleteWordRight, .DeleteToLineStart, .DeleteToLineEnd, .Kill][next(mut seed, 5)])
     let (l, n, face) = (t.line(t.line_of(at)), t.line_of(at), s.chosen_line())
     let parts: Vec<monacula.markdown.Piece> = []
-    if s.page.sheet(n) is .Some(p) { for x in p.shape.pieces { if (std.slice.any(p.gaps.view_of()) { g => g.from == x.from || g.to == x.to }) { parts.push(x) } } }
+    if s.page.sheet(n) is .Some(p) { // The line of a heading has the caret, so its own signs are seen.
+        for x in p.shape.pieces { if p.shape.line.kind == .Head && x.from == p.shape.pieces[0].from { continue }; if (std.slice.any(p.gaps.view_of()) { g => g.from == x.from || g.to == x.to }) { parts.push(x) } } }
     // A step of undo of its own.
     s.now += 2_000_000_000
     s.does(.Do { act, extend: false })
