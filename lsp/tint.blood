@@ -1,0 +1,137 @@
+/// When a server is asked for the names of a text, and what is done with its answers.
+namespace monacula.lsp
+
+/// The names of one text.
+struct Tint {
+    shown: Names = Names {}
+    /// The numbers of the server as they were last sent, and how it calls them: the next answer may be only what has changed.
+    raw: Vec<u32> = []
+    id: str = ""
+    /// Answers that get their places in the text.
+    whole: Option<Placing> = .None
+    part: Option<(monacula.text.Range, Vec<u32>)> = .None
+    /// To ask for, and how often in a row that gave nothing.
+    due: bool = false
+    part_due: bool = false
+    misses: u64 = 0
+    /// How often in a row all names took too long.
+    slow: u64 = 0
+    sent_at: u64 = 0
+    /// No question before this time, after the server has called for one.
+    hold: u64 = 0
+    seen: monacula.text.Range = monacula.text.Range {}
+    asked: monacula.text.Range = monacula.text.Range {}
+}
+
+fn Tint.changed(mut x: Tint, c: monacula.text.Change) { x.shown.moved(c); x.whole = .None; x.part = .None }
+
+/// The server has a new text. `part`: when all names take too long, those on screen can be asked for.
+fn Tint.told(mut x: Tint, part: bool) { x.due = x.slow == 0 || !part; x.part_due = true; x.hold = 0 }
+
+/// The server wants to be asked again: each second at most, as some want it after each answer.
+fn Tint.called(mut x: Tint, part: bool) { x.told(part); x.hold = x.sent_at.saturating_add(AGAIN) }
+const AGAIN: u64 = 1_000_000_000
+
+/// Another server: it knows nothing of what was sent before. The names stay until it answers.
+fn Tint.anew(mut x: Tint) { x.raw = []; x.id = ""; x.whole = .None; x.part = .None; x.due = false; x.part_due = false; x.misses = 0; x.slow = 0; x.sent_at = 0; x.hold = 0 }
+
+fn Tint.has_places(x: Tint) -> bool { x.whole.is_some() || x.part.is_some() }
+
+/// No use of what we have: ask for all, but not for ever.
+priv fn Tint.miss(mut x: Tint) { x.raw = []; x.id = ""; x.misses += 1; if x.misses <= 3 { x.due = true } }
+
+/// Names that get their places in one call: it takes up to a millisecond.
+priv const PLACED_NAMES: u64 = 10_000
+
+/// None: nothing to show. Else the places of names that are others now, or none.
+fn Tint.place(mut x: Tint, t: monacula.text.Text, u: Units, roles: [u8]) -> Option<Vec<u64>> {
+    if std.mem.take(mut x.part) is .Some(one) {
+        let p = Placing {}
+        let _ = p.step(one.1, roles, t, u, 2 * PLACED_NAMES)
+        // Some servers give more than they were asked for.
+        p.list.retain() { n => n.0 >= one.0.from && n.0 < one.0.to }
+        if x.shown.put(one.0, p.list) is .Some(gone) { return .Some(gone) }
+    }
+    let .Some(all) = std.mem.take(mut x.whole) else { return .None }
+    let p = all
+    if p.step(x.raw, roles, t, u, PLACED_NAMES) { return x.shown.put(monacula.text.Range { from: 0, to: t.len() + 1 }, p.list) }
+    x.whole = .Some(p)
+    .None
+}
+
+fn Tint.drop(mut x: Tint) -> Option<Vec<u64>> { x.anew(); x.shown.put(monacula.text.Range { from: 0, to: std.u64.MAX }, []) }
+
+fn Client.waits_for(c: Client, k: Kind, doc: u64) -> bool { std.slice.any(c.asked.view_of(), { a => a.doc == doc && Kind.of(a.id) == k }) }
+
+priv fn Client.sends_changes(c: Client, i: u64) -> bool { c.can.patches && !c.docs[i].tint.id.is_empty() }
+
+priv fn Client.wants_part(c: Client, i: u64) -> bool {
+    let d = c.docs[i]
+    d.tint.part_due && c.can.part && d.tint.seen.from < d.tint.seen.to && (d.tint.due || d.tint.slow > 0 || !c.can.names || c.waits_for(.Names, d.id)) && !c.sends_changes(i) && !c.waits_for(.Part, d.id)
+}
+
+/// When to ask for names: after a rest in typing. Without end when there is nothing to ask.
+fn Client.names_at(c: Client, i: u64) -> u64 {
+    if !c.options.names || c.docs[i].unfit || !(c.wants_part(i) || (c.docs[i].tint.due && !c.waits_for(.Names, c.docs[i].id))) { return std.u64.MAX }
+    std.num.max(c.docs[i].changed_at.saturating_add(c.options.rest), c.docs[i].tint.hold)
+}
+
+/// One question for the whole text is on its way at most, and one for a part. A server that sends changes is asked for these. Any other gives the part on screen first.
+fn Client.ask_names(mut c: Client, i: u64, t: monacula.text.Text, now: u64) {
+    if now < c.names_at(i) { return }
+    let (doc, uri, known) = (c.docs[i].id, c.docs[i].uri.clone(), c.sends_changes(i))
+    let file = "{\"textDocument\":{\"uri\":${quoted(uri)}}"
+    let x = c.docs[i].tint.seen
+    if c.wants_part(i) {
+        c.docs[i].tint.part_due = false
+        c.docs[i].tint.sent_at = now
+        c.docs[i].tint.asked = x
+        c.out.request(c.wait_for(.Part, doc, 0, now.saturating_add(c.options.patience)), "textDocument/semanticTokens/range", json("$file,\"range\":${span_json(c.can.units.span(t, x))}}"))
+    }
+    if !c.docs[i].tint.due || c.waits_for(.Names, doc) { return }
+    c.docs[i].tint.due = false
+    if !c.can.names { return }
+    c.docs[i].tint.sent_at = now
+    let id = c.wait_for(.Names, doc, 0, now.saturating_add(c.options.patience << std.num.min(c.docs[i].tint.slow, 3)))
+    if known { c.out.request(id, "textDocument/semanticTokens/full/delta", json("$file,\"previousResultId\":${quoted(c.docs[i].tint.id)}}")) } else { c.out.request(id, "textDocument/semanticTokens/full", json("$file}")) }
+}
+
+/// An answer to one of these questions. Numbers for an older text are kept: the next changes build on them.
+fn Client.named(mut c: Client, a: Asked, move what: Option<Answer>) {
+    let .Some(i) = c.index(a.doc) else { return }
+    if Kind.of(a.id) == .Part {
+        if !a.fits() { c.docs[i].tint.part_due = true } else if what is .Some(.Names { data, .. }) { c.docs[i].tint.part = .Some((c.docs[i].tint.asked, data)) }
+        return
+    }
+    match what {
+        .Some(.Names { data, id }) => { c.docs[i].tint.raw = data; c.docs[i].tint.id = id }
+        .Some(.Patches { list, id }) => {
+            let .Some(raw) = patched(c.docs[i].tint.raw, list) else { c.docs[i].tint.miss(); return }
+            c.docs[i].tint.raw = move raw
+            c.docs[i].tint.id = id
+        }
+        _ => { c.docs[i].tint.miss(); return }
+    }
+    c.docs[i].tint.misses = 0
+    c.docs[i].tint.slow = 0
+    if a.fits() { c.docs[i].tint.whole = .Some(Placing {}) }
+}
+
+fn Client.tell_names(mut c: Client, i: u64, move gone: Vec<u64>) { c.news.push(.Names { doc: c.docs[i].id, gone: move gone }) }
+
+/// These bytes are on screen: a server that cannot send changes is asked for them first. Without `Options.names` nothing happens.
+pub fn Client.show_names(mut c: Client, doc: u64, seen: monacula.text.Range) {
+    let .Some(i) = c.index(doc) else { return }
+    if c.docs[i].tint.seen != seen { c.docs[i].tint.seen = seen; c.docs[i].tint.part_due = true; c.docs[i].tint.hold = 0 }
+}
+
+/// The names that start in `r`, in order, until `f` gives false.
+pub fn Client.names(c: Client, doc: u64, r: monacula.text.Range, f: |Name| -> bool) {
+    let .Some(i) = c.index(doc) else { return }
+    c.docs[i].tint.shown.each(r) { at, tag => f(Name { at: monacula.text.Range { from: at, to: at + tag / 16 }, role: role_at(tag) }) }
+}
+
+/// The server will not come back: nobody looks after its names any more.
+pub fn Client.drop_names(mut c: Client) {
+    for i in 0..c.docs.len() { if c.docs[i].tint.drop() is .Some(gone) { c.tell_names(i, move gone) } }
+}

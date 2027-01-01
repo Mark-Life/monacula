@@ -1,0 +1,64 @@
+/// servers --times: a key in the demo with a server connected, without a window. The server is played here, as it answers at once.
+namespace monacula.servers
+
+const LINES: u64 = 20_000
+const NOTES: u64 = 5_000
+/// Where the names of a line start, and how long they are.
+const LINE: str = "const item = list.find(entry, 12); // a word"
+const NAMES: [(u64, u64); 4] = [(6, 4), (13, 4), (18, 4), (23, 5)]
+
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n }
+
+fn hear(mut s: monacula.demo.Tools, body: str) { s.client.hear(monacula.lsp.read(std.bytes.of_str(body))) }
+
+fn say(what: str, mut all: Vec<u64>) needs { std.sys.Stdio } {
+    all.sort()
+    let n = all.len()
+    std.sys.Stdio.eprintln("$what: median ${(all[n / 2] + 50) / 100 * 100 / 1000}.${(all[n / 2] + 50) / 100 % 10} us, 99 of 100 below ${all[n * 99 / 100] / 1000} us, worst ${all[n - 1] / 1000} us")
+}
+
+fn notes_json() -> str {
+    let out: Vec<str> = []
+    for i in 0..NOTES { let l = i * LINES / NOTES; out.push("{\"range\":{\"start\":{\"line\":$l,\"character\":6},\"end\":{\"line\":$l,\"character\":10}},\"severity\":${1 + i % 3},\"message\":\"no such name\"}") }
+    "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.ts\",\"diagnostics\":[${std.text.join(out, ",")}]}}"
+}
+
+/// The answer to the question for names: those of all lines.
+fn names_json(id: u64) -> str {
+    let out = "{\"id\":$id,\"result\":{\"resultId\":\"1\",\"data\":["
+    for i in 0..LINES { let was: u64 = 0; for k in 0..4u64 { out.push("${if i + k > 0 { "," } else { "" }}${if k == 0 && i > 0 { 1u64 } else { 0 }},${NAMES[k].0 - was},${NAMES[k].1},${k % 2},0"); was = NAMES[k].0 } }
+    out.push("]}}")
+    out
+}
+
+const CAN: str = "{\"id\":16,\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"semanticTokensProvider\":{\"full\":{\"delta\":true},\"legend\":{\"tokenTypes\":[\"variable\",\"function\"]}}}}}"
+
+fn times(with: bool) needs { std.sys.Stdio } {
+    let text = std.bytes.of_str(std.text.repeat("$LINE\n", LINES))
+    let s = monacula.demo.Tools.open("/p/a.ts", "/p", text, monacula.colors.Theme.dark(), .None, now(), with)
+    while !s.color() {}
+    hear(mut s, CAN)
+    let _ = s.heed_server(now())
+    hear(mut s, notes_json())
+    if with { hear(mut s, names_json(3 * 16 + 12)) }
+    let (turns, keys, sent): (Vec<u64>, Vec<u64>, u64) = ([], [], 0)
+    for _ in 0..60u64 { let t = now(); let _ = s.heed_server(t); while !s.color() {}; turns.push(now() - t); sent += s.client.take_out().len() }
+    say("a turn while ${if with { "${LINES * 4} names and " } else { "" }}$NOTES notes come", mut turns)
+    let seed: u64 = 7
+    for _ in 0..4000u64 {
+        let line = s.code.text().line(next(mut seed, LINES))
+        let at = line.from + next(mut seed, line.to - line.from)
+        s.pane.go(at, at)
+        while !s.color() {}
+        let t = now()
+        s.event(.Type("x"), t)
+        let _ = s.heed_server(t)
+        let _ = s.color()
+        keys.push(now() - t)
+        sent += s.client.take_out().len()
+    }
+    let found: u64 = 0
+    if with { s.names_in(monacula.text.Range { from: 0, to: std.u64.MAX }) { _ => found += 1; true } }
+    say("a key with a server, ${s.code.notes().count(.Error) + s.code.notes().count(.Warning) + s.code.notes().count(.Info)} notes, $found names", mut keys)
+    std.sys.Stdio.eprintln("bytes for the server: $sent")
+}

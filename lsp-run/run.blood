@@ -8,11 +8,15 @@ pub linear struct Server {
     line: Option<Line> = .None
     /// Messages that were taken from the thread, the first one last.
     heard: Vec<monacula.lsp.Message> = []
+    /// The thread has more, for which the bell has rung already.
+    more: bool = false
     /// Ends in a row, each soon after a start.
     fails: u64 = 0
     since: u64 = 0
     /// When to start again.
     again: Option<u64> = .None
+    /// It does not read what waits for it.
+    behind: bool = false
 }
 
 linear struct Line { out: std.sync.Sink<Vec<u8>>, got: std.sync.Shared<std.sync.Mutex<Got>>, thread: std.sys.Thread<()> }
@@ -44,7 +48,7 @@ priv const STEADY: u64 = 60_000_000_000
 /// Starts with the first `turn`.
 pub fn Server.new(move spec: Spec, options: Options, now: u64) -> Server { Server { spec: move spec, options, again: .Some(now) } }
 
-priv fn Spec.launch(s: Spec, options: Options) -> Option<Line> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+priv fn Spec.launch(s: Spec, options: Options) -> Option<Line> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, Bell } {
     let .Some(path) = s.found() else { return .None }
     let out = std.sync.Channel.unbounded<Vec<u8>>()
     let sink = out.sink()
@@ -76,8 +80,8 @@ priv fn Line.close(move l: Line) {
 /// Messages for one turn: more wait for the next one.
 priv const SOME: u64 = 32
 
-/// Once a turn of the app, about 50 times a second while `Client.is_busy`, else less. Waits for nothing.
-pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads } {
+/// Once a turn of the app. Waits for nothing. The next turn is needed after `due`, or when the bell rings.
+pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Threads, Bell } {
     if s.again is .Some(at) {
         if now < at || c.state() == .Stopping { return .Fine }
         s.again = .None
@@ -85,7 +89,7 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
         s.since = std.num.max(now, 1)
         let next = s.spec.launch(s.options)
         match std.mem.replace(mut s.line, move next) { .Some(l) => l.close(), .None => () }
-        if s.line is .None { c.ended(); return .Ended { why: s.spec.missing(), tail: "", again: false } }
+        if s.line is .None { c.ended(); c.drop_names(); return .Ended { why: s.spec.missing(), tail: "", again: false } }
     }
     let over: Option<str> = .None
     let heard = std.mem.take(mut s.heard)
@@ -94,9 +98,11 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
             let behind = false
             std.sync.Shared.with_mutex(l.got) { mut g =>
                 behind = g.behind
+                g.awaited = c.is_waiting()
                 if heard.is_empty() { heard = std.mem.take(mut g.messages); heard.reverse(); g.bytes = 0 }
                 if heard.is_empty() && g.over is .Some(why) { over = .Some(why.clone()) }
             }
+            s.behind = behind
             let bytes = if behind { [] } else { c.take_out() }
             if bytes.len() > 0 { let _ = l.out.send(move bytes) }
         }
@@ -104,16 +110,26 @@ pub fn Server.turn(mut s: Server, mut c: monacula.lsp.Client, now: u64) -> Turn 
     }
     for _ in 0..SOME { let .Some(m) = heard.try_pop() else { break }; c.hear(move m) }
     s.heard = move heard
+    s.more = s.line is .Some(l) && std.sync.Shared.with_mutex(l.got) { mut g => !g.messages.is_empty() || g.over.is_some() }
     let useless = c.tick(now)
     let .Some(why) = (if over.is_some() { move over } else { move useless }) else { return .Fine }
     let tail = s.hang_up()
+    s.behind = false
+    s.more = false
     s.heard = []
     let asked = c.state() == .Stopping
     c.ended()
     s.fails = if now.saturating_sub(s.since) > STEADY { 1 } else { s.fails + 1 }
     let again = !asked && s.fails < s.options.most_fails
-    if again { s.again = .Some(now + s.options.first_wait * (1u64 << (s.fails - 1))) }
+    if again { s.again = .Some(now + s.options.first_wait * (1u64 << (s.fails - 1))) } else { c.drop_names() }
     .Ended { why, tail, again }
+}
+
+/// How long no turn is needed if the bell does not ring, in nanoseconds: the same of the client counts.
+pub fn Server.due(s: Server, c: monacula.lsp.Client, now: u64) -> u64 {
+    if s.again is .Some(at) { return at.saturating_sub(now) }
+    if s.line is .None { return std.u64.MAX }
+    if s.more || !s.heard.is_empty() { 0 } else if s.behind { 100_000_000 } else { c.due(now) }
 }
 
 /// Gives the last it said at the side.
@@ -126,6 +142,6 @@ priv fn Server.hang_up(mut s: Server) -> str {
 
 /// Stops it at once, with all that it has started. To let it end by itself call `Client.stop` and take turns until `Client.is_over`.
 pub fn Server.close(move s: Server) {
-    let Server { spec: _, options: _, line, heard: _, fails: _, since: _, again: _ } = move s
+    let Server { spec: _, options: _, line, heard: _, more: _, fails: _, since: _, again: _, behind: _ } = move s
     match move line { .Some(l) => l.close(), .None => () }
 }

@@ -1,0 +1,135 @@
+/// What a server changes: a fix from a list, a new name with its places shown first, the format of the file. Each is one step of undo, or nothing is done.
+namespace monacula.demo
+
+/// A new name on its way: typed, asked for, then shown with its places until Enter.
+@derive(Eq)
+enum Naming { Typing { name: str, fresh: bool }, Asked { name: str }, Shown { name: str, files: Vec<monacula.lsp.FileEdit> } }
+
+/// Edits of the server as one step of undo. All of them or none: not when the text has changed since, nor when another file is part of it, as this demo has one.
+fn Tools.change(mut s: Tools, files: [monacula.lsp.FileEdit], now: u64) -> bool {
+    let (doc, swaps) = (s.doc, Vec.new<monacula.lsp.Swap>())
+    for f in files {
+        if f.swaps.is_empty() { continue }
+        if s.client.doc_of(f.uri) != .Some(doc) { s.status = "nothing done: it also changes ${file_of(f.uri)}"; return false }
+        if !s.client.fits(doc, f.version) { s.status = CHANGED; return false }
+        for x in f.swaps { swaps.push(x.clone()) }
+    }
+    if swaps.is_empty() { s.status = "nothing to change"; return true }
+    let .Some((cuts, bytes)) = monacula.lsp.cuts_of(s.units, s.code.text(), swaps) else { s.status = "nothing done: the changes overlap"; return false }
+    s.swap(move cuts, move bytes, now)
+    s.status = if swaps.len() == 1 { "1 change" } else { "${swaps.len()} changes" }
+    true
+}
+
+const CHANGED: str = "nothing done: the text has changed"
+
+priv fn file_of(uri: str) -> str { std.path.file_name(monacula.lsp.path_of(uri) ?? "") ?? uri }
+
+/// A list of fixes for the selection, or for the place of the caret.
+pub fn Tools.fixes(mut s: Tools, now: u64) {
+    s.close_list()
+    let at = s.pane.select
+    s.tickets.fixes = s.ask(.Actions { at: monacula.text.Range { from: std.num.min(at.from, at.to), to: std.num.max(at.from, at.to) } }, now)
+    if s.tickets.fixes == 0 { s.status = "the server has no fixes" }
+}
+
+fn Tools.show_fixes(mut s: Tools, list: [monacula.lsp.Action]) {
+    if list.len == 0 { s.status = "no fix here"; return }
+    let all: Vec<monacula.hints.Choice> = []
+    for i in 0..list.len { all.push(monacula.hints.Choice { label: list[i].title.replace("\n", " "), about: if list[i].best { "best" } else { "" }, find: list[i].title.clone(), order: "${i + 1000}" }) }
+    s.fixes = list.to_vec()
+    s.word = s.pane.caret()
+    s.list = monacula.hints.List.of(move all)
+}
+
+/// The edits of a fix, then its command: the server may answer that with `Apply`.
+fn Tools.fix(mut s: Tools, i: u64, now: u64) {
+    let x = s.fixes[i].clone()
+    s.close_list()
+    if !x.edits.is_empty() && !s.change(x.edits, now) { return }
+    if x.command is .Some(c) { let _ = s.ask(.Run(c.clone()), now) }
+}
+
+/// Asks for a new name of the word at the caret. The first letter takes the place of the old one.
+pub fn Tools.rename(mut s: Tools) {
+    if !s.client.can().rename { s.status = "the server cannot rename"; return }
+    let (t, at) = (s.code.text(), s.pane.caret())
+    let from = monacula.lsp.word_start(t, at)
+    let b: Vec<u8> = []
+    t.read(monacula.text.Range { from, to: std.num.min(from + 256, t.len()) }, mut b)
+    let word = std.text.from_utf8_lossy(b)
+    let n: u64 = 0
+    while n < word.len() && in_name(word.byte(n)) { n += 1 }
+    if n == 0 { s.status = "no name here"; return }
+    s.close_list()
+    s.close_box()
+    // What would take the place of the box.
+    s.over_since = 0
+    for id in [s.tickets.all, s.tickets.go] { s.client.cancel(id) }
+    s.said_at = from
+    s.naming = .Some(.Typing { name: word[0..n].clone(), fresh: true })
+    s.show_naming()
+}
+
+priv fn Tools.show_naming(mut s: Tools) {
+    let .Some(x) = s.naming else { return }
+    s.said_top = 0.0
+    s.said = match x {
+        .Typing { name, .. } => [monacula.hints.Said { text: "New name: $name|" }, monacula.hints.Said { text: "Enter shows the places" }]
+        .Asked { name } => [monacula.hints.Said { text: "New name: $name ..." }]
+        .Shown { name, files } => s.places_of(name, files)
+    }
+    if s.wants.read_aloud { s.words.push(monacula.hints.spoken(s.said)) }
+}
+
+/// Each place with its line, as it is now.
+priv fn Tools.places_of(s: Tools, name: str, files: [monacula.lsp.FileEdit]) -> Vec<monacula.hints.Said> {
+    let (lines, count): (Vec<str>, u64) = ([], 0)
+    for f in files {
+        let here = s.client.doc_of(f.uri) == .Some(s.doc)
+        for x in f.swaps {
+            count += 1
+            if lines.len() == 100 { continue }
+            let b: Vec<u8> = []
+            if here && x.at.from.line < s.code.text().lines() { let l = s.code.text().line(x.at.from.line); s.code.text().read(monacula.text.Range { from: l.from, to: std.num.min(l.to, l.from + 200) }, mut b) }
+            lines.push("${file_of(f.uri)}:${x.at.from.line + 1}  ${std.text.trim(std.text.from_utf8_lossy(b))}")
+        }
+    }
+    [monacula.hints.Said { text: "$count ${if count == 1 { "place becomes" } else { "places become" }} $name : Enter does it, Escape leaves it" }, monacula.hints.Said { text: std.text.join(lines, "\n"), code: true }]
+}
+
+fn Tools.show_places(mut s: Tools, files: [monacula.lsp.FileEdit]) {
+    let .Some(.Asked { name }) = s.naming else { return }
+    if !std.slice.any(files, { f => !f.swaps.is_empty() }) { s.stop_naming("nothing to rename"); return }
+    s.naming = .Some(.Shown { name: name.clone(), files: files.to_vec() })
+    s.show_naming()
+}
+
+fn Tools.stop_naming(mut s: Tools, why: str) {
+    s.close_box()
+    if !why.is_empty() { s.status = why.clone() }
+}
+
+/// While a name is on its way the keys are for it. False: the event is for the text.
+fn Tools.name_event(mut s: Tools, e: monacula.view.Event, now: u64) -> bool {
+    let .Some(x) = s.naming else { return false }
+    if e is .Hover(_) | .Scroll { .. } | .Up | .Focus(_) { return e is .Hover(_) | .Scroll { .. } }
+    match e {
+        .Type(t) => if x is .Typing { name, fresh } { s.naming = .Some(.Typing { name: if fresh { t.clone() } else { "$name$t" }, fresh: false }); s.show_naming() }
+        .Key { key: .Backspace, .. } => if x is .Typing { name, .. } { s.naming = .Some(.Typing { name: name[0..name.floor_char_boundary(name.len().saturating_sub(1))].clone(), fresh: false }); s.show_naming() }
+        .Key { key: .Escape, .. } => s.stop_naming("")
+        .Key { key: .Enter, .. } => match x {
+            .Typing { name, .. } => {
+                s.tickets.rename = if name.is_empty() { 0 } else { s.ask(.Rename { at: s.said_at, name: name.clone() }, now) }
+                if s.tickets.rename == 0 { s.stop_naming("no new name"); return true }
+                s.naming = .Some(.Asked { name: name.clone() })
+                s.show_naming()
+            }
+            .Asked { .. } => ()
+            .Shown { files, .. } => { let all = files.clone(); s.stop_naming(""); let _ = s.change(all, now) }
+        }
+        .Key { key, mods } => return s.said.len() > 0 && s.page(s.pane.act(key, mods).0)
+        _ => { s.stop_naming(""); return false }
+    }
+    true
+}

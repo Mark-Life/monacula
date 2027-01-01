@@ -6,8 +6,15 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+void blood_win_wake_ui(void);
+static DWORD loop;
+
+// Ends the wait, also that of `ui`, or the next one. From any thread.
+void idle_ring(void) { blood_win_wake_ui(); if (loop) PostThreadMessageW(loop, WM_NULL, 0, 0); }
+
 uint64_t idle_wait(uint64_t ms, uint64_t windows) {
     (void)windows;
+    loop = GetCurrentThreadId();
     DWORD got = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     return got == WAIT_OBJECT_0 ? 1 : got == WAIT_TIMEOUT ? 0 : 2;
 }
@@ -39,6 +46,9 @@ static void hang_bell(void) { bell = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
 
 // Ends the wait. From any thread: `ui` 0.0.28 has a bell too, but that one rings only while `ui` waits.
 void idle_wake(void) { pthread_once(&once, hang_bell); (void)!write(bell, &(uint64_t){ 1 }, 8); }
+
+void blood_linux_wake_ui(void);
+void idle_ring(void) { blood_linux_wake_ui(); idle_wake(); }
 
 uint64_t idle_wait(uint64_t ms, uint64_t windows) {
     struct pollfd all[65];
