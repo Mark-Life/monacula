@@ -263,7 +263,7 @@ priv fn Book.move_item(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], b
         let x = read(b.state(m), old, [], mut inner).0
         if x.kind == .Blank && first_sign(inner) == inner.len() { lines.push(move old); m += 1; continue }
         if inner.len() <= k || first_sign(inner) <= k || inner[k].quote { break }
-        lines.push(shifted(old, inner, first, k, was, is))
+        lines.push(shifted(old, inner, x.kind == .Code, first, k, was, is))
         m += 1
         size = lines.len()
     }
@@ -272,11 +272,14 @@ priv fn Book.move_item(mut b: Book, t: monacula.text.Text, n: u64, line: [u8], b
 }
 
 /// A line in an item whose text starts at column `is` of the list, not `was`. One that leaves its blanks out stays as it is.
-priv fn shifted(line: Vec<u8>, boxes: [Box], first: u64, k: u64, was: u64, is: u64) -> Vec<u8> {
+/// `code`: in a block between fences, where the bytes count and not the columns.
+priv fn shifted(line: Vec<u8>, boxes: [Box], code: bool, first: u64, k: u64, was: u64, is: u64) -> Vec<u8> {
     let (from, to) = (if first > 0 { boxes[first - 1].to } else { 0 }, boxes[k].to)
     let out = line.slice(0, from)
-    let plain = to - from == was && std.bytes.find_byte(line, from, to, '\t') >= to
     let (all, at) = Cursor { at: from, col: columns_to(line, from) }.blanks(line)
+    // A tab would have another width now.
+    let until = if code || is % 4 == was % 4 { to } else { std.num.max(at, to) }
+    let plain = to - from == was && std.bytes.find_byte(line, from, until, '\t') >= until
     if all < was { return line.clone() }
     for _ in 0..if plain { is } else { all.saturating_sub(was) + is } { out.push(' ') }
     let start = if plain { to } else { at }
