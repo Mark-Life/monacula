@@ -1,0 +1,69 @@
+name: Site
+
+# The public site is built and checked here, and kept as a file of the run. Nothing is deployed and no secret is used.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['site/**', 'web/**', '**.md', 'docs/**', 'colors/**', 'themes/**', 'examples/**', .github/workflows/site.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: blood-0.0.28-linux-x86_64.tar.gz
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+  BLOOD_CC: clang-19
+
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Blood 0.0.28, for the demo and the examples
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.28/$BLOOD"
+          echo "$BLOOD_SHA256  $BLOOD" | sha256sum -c
+          mkdir blood && tar xf "$BLOOD" -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)" >>"$GITHUB_PATH"
+      - name: Packages of the system
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev
+          sudo sh tools/wgpu.sh
+      - name: The examples of the docs compile
+        run: |
+          mkdir -p .deps/examples
+          for e in print show chat changes edit theme; do blood build "$e.main" -o ".deps/examples/$e"; done
+      - name: Build the site, with its tests
+        run: PATH="/usr/lib/llvm-19/bin:$PATH" TEST=1 sh site/build.sh .deps/site
+      - name: Links, sizes, names, and the site in Chromium
+        timeout-minutes: 5
+        run: |
+          sh web/check/get.sh chromium
+          bun site/check.ts .deps/site chromium .deps/pictures
+      - name: The setup for Cloudflare, by its types only
+        if: always()
+        run: |
+          cd site/infra
+          bun install --frozen-lockfile --ignore-scripts
+          bun run check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: site
+          path: |
+            .deps/site
+            .deps/pictures
+          retention-days: 14

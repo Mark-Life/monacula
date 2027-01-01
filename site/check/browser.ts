@@ -1,0 +1,97 @@
+// The site as a reader has it: in a browser without a window, with the headers that Cloudflare will send.
+import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
+import { weakTexts } from './contrast.ts'
+import { serve } from '../serve.ts'
+
+const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
+const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
+/** What came over the line: path and bytes. */
+const fetched = (h: Hands) => h.run<[string, number][]>(`[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map(x => [new URL(x.name).pathname, x.transferSize])`)
+
+export async function checkBrowser(folder: string, kind: Kind, pictures?: string) {
+  const server = serve(folder), url = `http://127.0.0.1:${server.port}`
+  const browser = await launch(kind)
+  console.log(`${kind} ${browser.version}`)
+  const open = async (path: string, options = {}) => {
+    const h = await browser.open(url + path, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark', ...options })
+    h.page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) h.errors.push(m.text()) })
+    return h
+  }
+  try {
+    const h = await open('/')
+    await wait(500)
+    const came = await fetched(h)
+    want('the first page brings no demo', '', came.map(([p]) => p).filter(p => /^\/demo|wasm/.test(p)).join())
+    want('and the picture of one theme only', true, came.some(([p]) => p.includes('app-dark')) && !came.some(([p]) => p.includes('app-light')))
+    console.log(`note  first page: ${came.length} requests, ${came.reduce((sum, [, n]) => sum + n, 0)} bytes with their headers`)
+
+    await h.page.keyboard.press('Tab')
+    want('the first key leads past the bar', 'Skip to content', await h.run('document.activeElement.textContent'))
+    const start = h.page.getByRole('button', { name: 'Start the demo' })
+    await start.focus()
+    await h.page.keyboard.press('Enter')
+    const frame = h.page.frameLocator('#demo-frame')
+    await frame.locator('#theme option').first().waitFor({ state: 'attached' })
+    await frame.locator('canvas').click({ position: { x: 900, y: 120 } })
+    await h.page.keyboard.press('ControlOrMeta+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('on the first page'); await wait(100)
+    want('the demo runs on the first page', 'on the first page', await h.page.frames()[1]!.evaluate(() => document.querySelector('textarea')!.value))
+    want('no errors there', '', h.errors.join('\n'))
+
+    await h.page.getByRole('button', { name: 'Light' }).click()
+    want('the other theme', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
+    await h.page.goto(`${url}/docs/find/`)
+    want('it stays on the next page', 'rgb(252, 252, 253)', await h.run('getComputedStyle(document.body).backgroundColor'))
+    want('code has colors', true, await h.run(`new Set([...document.querySelectorAll('.code code span')].map(x => getComputedStyle(x).color)).size > 3`))
+    await h.until(`performance.getEntriesByType('resource').some(x => x.name.endsWith('.wasm'))`)
+    await wait(300)
+    await h.page.keyboard.press('ControlOrMeta+KeyK')
+    await h.page.getByPlaceholder(/search/i).waitFor({ state: 'visible' })
+    await h.page.keyboard.type('many carets')
+    await h.until(`document.querySelector('.hit')`)
+    await h.page.keyboard.press('Enter')
+    await h.page.waitForURL('**/docs/design/#many-carets')
+    want('the search finds a place', '/docs/design/#many-carets', await h.run('location.pathname + location.hash'))
+    await h.until(`(top => top > 0 && top < innerHeight)(document.querySelector('#many-carets').getBoundingClientRect().top)`)
+    want('no errors in the docs', '', h.errors.join('\n'))
+    await h.close()
+
+    const small = { viewport: { width: 360, height: 740 }, hasTouch: true }
+    for (const path of PAGES) {
+      const p = await open(path, small)
+      want(`${path} fits a phone`, 360, await p.run('document.documentElement.scrollWidth'))
+      await p.close()
+    }
+    const menu = await open('/docs/find/', small)
+    await menu.page.getByRole('button', { name: 'Toggle navigation' }).click()
+    want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())
+    await menu.close()
+
+    for (const path of PAGES.slice(0, 7)) for (const theme of ['dark', 'light'] as const) {
+      const p = await open(path, { colorScheme: theme })
+      want(`${path} can be read, ${theme}`, '', await p.page.evaluate(weakTexts))
+      await p.close()
+    }
+
+    if (pictures) for (const [name, path] of [['first', '/'], ['docs', '/docs/find/']] as const) for (const theme of ['dark', 'light'] as const) {
+      const p = await open(path, { colorScheme: theme })
+      await wait(300)
+      await p.page.screenshot({ path: `${pictures}/${name}-${theme}.png`, fullPage: name === 'first' })
+      await p.close()
+    }
+
+    const times: number[][] = []
+    for (let i = 0; i < 9; i++) {
+      const p = await open('/')
+      await wait(200)
+      times.push(await p.run(`[performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? NaN, performance.getEntriesByType('navigation')[0].loadEventEnd]`))
+      await p.close()
+    }
+    console.log(`time  first page, this machine, median of 9: first words ${median(times.map(t => t[0]!)).toFixed(0)} ms, all loaded ${median(times.map(t => t[1]!)).toFixed(0)} ms`)
+  } finally {
+    await browser.close()
+    server.stop(true)
+  }
+  const { steps, bad } = score()
+  console.log(`${steps - bad} of ${steps} right`)
+  return bad === 0
+}

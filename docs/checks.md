@@ -40,6 +40,8 @@ To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun color
 
 `bun web/check.ts` uses the demo in Chromium, Firefox or WebKit: [docs/demo.md](demo.md#web). The job runs it in Chromium.
 
+`bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium, and compiles all examples.
+
 ## Times without a window
 
 The main table of [docs/speed.md](speed.md) for your machine, about 2 minutes, macOS or Linux:

@@ -1,0 +1,104 @@
+/// Writes the site.     site REPO PUBLIC SEARCH.wasm OUT
+namespace site
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4 { std.sys.Stdio.eprintln("site REPO PUBLIC SEARCH.wasm OUT"); return 2 }
+        let table = build(args[0], args[1], args[2], args[3]) catch {
+            site.docs.Wrong { why } => { std.sys.Stdio.eprintln("WRONG ${why}"); return 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("WRONG ${path}: ${kind}"); return 1 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("WRONG a file is no UTF-8 at ${at}"); return 1 }
+        }
+        std.sys.Stdio.eprintln(table)
+    }
+    0
+}
+
+priv fn build(root: str, public: str, search: str, to: str) -> str needs { std.sys.Fs } fails { site.docs.Wrong, std.sys.IoError, std.Malformed } {
+    let out = web.build.Site.new(to)
+    out.origin = site.frame.ORIGIN.clone()
+    out.clean = true
+    out.prune = false
+    out.emit_manifest = false
+    out.prefetch = true
+    out.prefetch_exclude = ["/demo/*"]
+    out.public_dir = public.clone()
+
+    let (tokens, colors) = (std.sys.Fs.read_text("${root}/site/styles/tokens.css")?, site.paint.css())
+    let style = out.add_asset_bytes("site.css", std.bytes.of_str("${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/landing.css")?}"))
+    let docs_style = out.add_asset_bytes("docs.css", std.bytes.of_str("${web.docs.stylesheet()}${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/docs.css")?}"))
+
+    if site.facts.stale(std.sys.Fs.read_text("${root}/docs/speed.md")?) is .Some(line) { fail site.docs.Wrong { why: "the landing page says what docs/speed.md does not: ${line}" } }
+    let parts = site.landing.Parts {
+        dark: out.add_asset("app-dark.webp", "${root}/site/pictures/app-dark.webp")?
+        light: out.add_asset("app-light.webp", "${root}/site/pictures/app-light.webp")?
+        poster: out.add_asset("demo.webp", "${root}/site/pictures/demo.webp")?
+        sample: std.sys.Fs.read_text("${root}/examples/show/main.blood")?
+        version: site.release.VERSION.clone()
+    }
+    site.frame.with_head(site.frame.About { title: "Monacula: show and edit code, fast", text: "A light text editor, and packages in the Blood language that color, show and edit code, changes, chats and Markdown.", path: "/", style: style.clone() }) { head =>
+        out.add_page("/", head) { v => site.landing.draw(parts, mut v) }
+    }
+    site.frame.with_head(site.frame.About { title: "The demo: Monacula", text: "Code, changes, a chat and Markdown in your browser, as WebAssembly.", path: "/demo/", style: style.clone() }) { head =>
+        out.add_page("/demo/", head) { v => site.landing.demos(mut v) }
+    }
+    site.frame.with_head(site.frame.About { title: "Not here: Monacula", text: "This page is not here.", path: "/404.html", style: style.clone(), hidden: true }) { head =>
+        out.add_page("/404.html", head) { v => site.landing.lost(mut v) }
+    }
+    out.add_raw_file("card.jpg", "${root}/site/pictures/card.jpg")?
+    add_docs(root, search, docs_style, mut out)?
+
+    out.header("/*", "Content-Security-Policy", policy(std.sys.Fs.read_text("${public}/demo/demo.html")?)?)
+    out.header("/*", "X-Frame-Options", "SAMEORIGIN")
+    let report = out.build()?
+    if !report.warnings.is_empty() { fail site.docs.Wrong { why: std.text.join(report.warnings, "\n") } }
+    report.format_table()
+}
+
+priv fn add_docs(root: str, search: str, style: str, mut out: web.build.Site) needs { std.sys.Fs } fails { site.docs.Wrong, std.sys.IoError } {
+    let pages = site.docs.load(root, mut out)?
+    let about = web.docs.Site {
+        name: "Monacula"
+        description: "Packages in the Blood language that color, show and edit code, and a light text editor made of them."
+        repo: site.docs.REPO.clone()
+        origin: site.frame.ORIGIN.clone()
+        base: site.docs.BASE.clone()
+        brand_href: "/"
+        sections: [("Docs", "/docs/"), ("Demo", "/demo/"), ("Download", "/#download")]
+        groups: site.docs.groups()
+        assets: [
+            ("search", out.add_asset("search.wasm", search)?),
+            ("index", out.add_asset_bytes("search.bin", web.encode(web.docs.Index.build(pages, site.docs.BASE)))),
+        ]
+        figure: site.docs.figure
+    }
+    let shown = pages.map { p => site.docs.painted(p) }
+    for i in 0..shown.len() {
+        let p = shown[i]
+        let source = web.Head.Tag.attr(web.Head.Tag.link("alternate", about.url(p.markdown_path())), "type", "text/markdown")
+        site.frame.with_head(site.frame.About { title: "${p.title}: Monacula", text: p.description.clone(), path: about.url(p.path()), style: style.clone(), more: [move source] }) { head =>
+            out.add_page(about.url(p.path()), head) { v => web.docs.draw_page(about, shown, i, web.docs.Chrome { tail: palette }, mut v) }
+        }
+        out.add_raw("docs/${p.slug}.md", p.markdown)
+    }
+    out.add_raw("docs/llms.txt", web.docs.llms_txt(about, shown, ""))
+}
+
+/// The search. Its program comes when the page is at rest, as it has to hear Ctrl and K.
+priv fn palette(s: web.docs.Site, mut v: web.View<()>) { v.mount(web.docs.search.app(s.asset("index")), src: s.asset("search"), boot: .Idle) }
+
+/// Only files of the site, and of the scripts that stand in a page only those that are known here.
+priv fn policy(demo: str) -> str fails { site.docs.Wrong } {
+    let early = between(demo, "<script>", "</script>")?
+    let failed = between(demo, "onerror=\"", "\"></script>")?
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-hashes' ${hash(site.frame.THEME)} ${hash(early)} ${hash(failed)}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+}
+
+priv fn between(text: str, open: str, close: str) -> str fails { site.docs.Wrong } {
+    let .Ok(at) = try text.find(open) else { fail site.docs.Wrong { why: "web/demo.html has no ${open}" } }
+    let rest = text[at + open.len()..].clone()
+    rest[..rest.find(close) ?? 0].clone()
+}
+
+priv fn hash(script: str) -> str { "'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script)), .Standard)}'" }
