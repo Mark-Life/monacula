@@ -29,7 +29,7 @@ export async function framed(open: Open, kind: Kind) {
   want('and over it again', 120, await turn(y, 120))
   await h.page.frameLocator('#demo-frame').getByRole('link', { name: 'About' }).click()
   await h.page.waitForURL('**/demo/')
-  want('About leaves the frame', 1, h.page.frames().length)
+  want('About leads to the page of the demo', '/demo/', await h.run('location.pathname'))
   want('no errors with the frame', '', h.errors.join('\n'))
   await h.close()
   if (kind !== 'chromium') return

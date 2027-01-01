@@ -9,30 +9,42 @@ pub const THEME: str = "try{var t=localStorage['bw:data-theme'];if(t)document.do
 /// For the search of the docs. The name of its key, and it opens empty.
 pub const SEARCH: str = "if(!/Mac|iPhone|iPad/.test(navigator.platform))document.documentElement.dataset.keys='ctrl';addEventListener('beforetoggle',function(e){if(e.newState=='open')e.target.querySelectorAll('#docs_search input').forEach(function(i){i.value='';i.dispatchEvent(new Event('input',{bubbles:true}))})},true)"
 
-pub struct About { pub title: str, pub text: str, pub path: str, pub style: str, pub more: Vec<web.Head.Tag> = [], pub hidden: bool = false }
+/// Which button for a file is seen. An iPad calls itself a Mac.
+pub const SYSTEM: str = "(function(n){var p=n.platform;document.documentElement.dataset.system=/Mac/.test(p)&&n.maxTouchPoints<2?'macos':/Win/.test(p)?'windows':/Linux/.test(p)&&!/Android/.test(n.userAgent)?'linux':''})(navigator)"
+
+pub struct About { pub title: str, pub text: str, pub path: str, pub style: str, pub card: str = "card-home.jpg", pub says: str = "The Monacula editor with a TypeScript file", pub more: Vec<web.Head.Tag> = [], pub hidden: bool = false }
+
+pub fn script(body: str) -> web.Head.Tag { web.Head.Tag { kind: "script", attrs: [], body: body.clone() } }
 
 /// A `Head` borrows its words, so it goes to `f`.
 pub fn with_head(a: About, f: web.Head -> ()) {
     let canonical = if a.hidden { "" } else { "${ORIGIN}${a.path}" }
     let more = a.more.clone()
-    more.push(web.Head.Tag { kind: "script", attrs: [], body: THEME.clone() })
+    more.push(script(THEME))
     f(web.Head {
         title: a.title, description: a.text, canonical, noindex: a.hidden
         icons: web.Icons { svg: "/favicon.svg" }
         color_scheme: "light dark"
         styles: [a.style.clone()]
-        social: web.Social { card: .LargeImage, site_name: "Monacula", image: "${ORIGIN}/card.jpg", image_width: 1200, image_height: 630, image_alt: "Monacula: a Markdown page, dark and light" }
+        social: web.Social { card: .LargeImage, site_name: "Monacula", image: "${ORIGIN}/${a.card}", image_width: 1200, image_height: 630, image_alt: a.says.clone() }
         more: move more
     })
 }
 
+/// "Download" only when there is something to download.
+pub fn sections(version: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Docs", "/docs/"), ("Demo", "/demo/")]
+    if !version.is_empty() { out.push(("Download", "/#get")) }
+    out
+}
+
 /// The same bar as that of the docs, which `web.docs` draws.
-pub fn bar(mut v: web.View<()>) {
+pub fn bar(version: str, mut v: web.View<()>) {
     v.link("#content", class: "skip") { v => v.text("Skip to content") }
     v.header(class: "top") { v =>
         v.link("/", class: "brand") { v => v.cls("span", "brand-mark") { _ => () }; v.text("Monacula") }
         v.nav(class: "sections", label: "Site") { v =>
-            for (name, to) in [("Docs", "/docs/"), ("Demo", "/demo/"), ("Download", "/#download")] { v.link(to, class: "quiet") { v => v.text(name) } }
+            for (name, to) in sections(version) { v.link(to, class: "quiet") { v => v.text(name) } }
         }
         v.cls("div", "top-links") { v =>
             v.link(site.docs.REPO, class: "quiet") { v => v.text("GitHub") }
@@ -47,13 +59,36 @@ priv fn theme(value: str, name: str, mut v: web.View<()>) {
     v.tap_button(.DocAttr { name: "data-theme", value: value.clone(), remember: true }, class: class, title: title) { v => v.text(name) }
 }
 
-pub struct Picture { pub src: str, pub alt: str, pub class: str, pub width: u64, pub height: u64 }
+pub fn foot(mut v: web.View<()>) {
+    v.footer(class: "end") { v =>
+        v.p { v => v.text("Monacula is open source under the MIT license. It is a young project, made with the help of AI.") }
+        v.nav(label: "More") { v =>
+            for (name, to) in [("GitHub", site.docs.REPO), ("Docs", "/docs/"), ("What is new", "/docs/changelog/"), ("Licenses", "/demo/licenses"), ("Notices", "/NOTICE.txt")] { v.link(to) { v => v.text(name) } }
+        }
+    }
+}
+
+pub fn card(name: str, text: str, to: str, mut v: web.View<()>) {
+    v.li { v =>
+        v.h3 { v => v.link(to) { v => v.text(name) } }
+        v.p { v => v.text(text) }
+    }
+}
+
+/// A picture in the dark and in the light theme, both of one size.
+pub struct Pair { pub dark: str, pub light: str, pub width: u64, pub height: u64 }
 
 /// The browser fetches a lazy picture only if it can be seen, so the one for the other theme costs nothing.
-pub fn picture(p: Picture, mut v: web.View<()>) {
-    v.el("img", class: p.class) { v =>
-        v.attr("src", p.src)
-        v.attr("alt", p.alt)
+pub fn pair(p: Pair, alt: str, mut v: web.View<()>) {
+    if p.dark == p.light { return picture(p.dark, "", p, alt, mut v) }
+    picture(p.dark, "in-dark", p, alt, mut v)
+    picture(p.light, "in-light", p, alt, mut v)
+}
+
+priv fn picture(src: str, class: str, p: Pair, alt: str, mut v: web.View<()>) {
+    v.el("img", class: class) { v =>
+        v.attr("src", src)
+        v.attr("alt", alt)
         v.attr("width", "${p.width}")
         v.attr("height", "${p.height}")
         v.attr("loading", "lazy")

@@ -1,31 +1,47 @@
 # Files and drafts
 
-`monacula.files` needs no window. Bytes that are no UTF-8, line breaks and a last break stay as they were found.
+`monacula.files` opens and saves text files, and keeps drafts of unsaved text. It needs no window. What it does not understand stays as it was in the file: bytes that are not UTF-8, the kind of line breaks, and the break at the end.
 
 ```blood
-let k = monacula.files.Keeper.start(folder, monacula.files.Pace {})?       // one for the app: threads for the disk
-let o = monacula.files.open(path, monacula.files.Wish {})                  // Ok: o.text, o.form, o.was. Err: a Trouble, t.say() is a sentence
-let g = k.guard(monacula.files.Header { path: .Some(path.clone()), form: o.form, was: .Some(o.was.clone()) }, code.text())
+// One for the whole app. It has threads for the disk.
+let k = monacula.files.Keeper.start(folder, monacula.files.Pace {})?
 
-g.changed(change, now)                                  // after each edit
-k.keep(mut g, code.text(), now, false)                  // each turn; g.due() says when it is needed next
-k.save(mut g, code.text(), monacula.files.Order { path: path.clone(), form: g.header().form, was: g.header().was.clone() }, now)
-for n in k.news() { ... g.heard(n, now) }               // Found: a draft of before. Saved, NotSaved, NotKept: tell the user. No answer for long: g.waited(now)
-k.finish()                                              // waits until all is written
+// Ok: o.text, o.form, o.was. Err: a Trouble, and t.say() explains it.
+let o = monacula.files.open(path, monacula.files.Wish {})
+let g = k.guard(monacula.files.Header {
+    path: .Some(path.clone()), form: o.form, was: .Some(o.was.clone())
+}, code.text())
+
+// After each edit.
+g.changed(change, now)
+
+// Each turn. g.due() says when it is needed next.
+k.keep(mut g, code.text(), now, false)
+k.save(mut g, code.text(), monacula.files.Order {
+    path: path.clone(), form: g.header().form, was: g.header().was.clone()
+}, now)
+
+// Found is a draft from an earlier run. Tell the user about Saved, NotSaved and
+// NotKept. If no answer comes for a long time: g.waited(now).
+for n in k.news() { ... g.heard(n, now) }
+
+// Waits until everything is written.
+k.finish()
 ```
 
-- `Trouble.Changed`: somebody else has changed the file. Ask, then save with `over: true`. `monacula.files.look(mut was)` tells it earlier.
-- `Trouble.Exists`: the name is taken, and `was` does not belong to it, as after "Save as". Ask, then `over: true`.
-- `Trouble.Letter`: the encoding has no such letter. It says where.
-- `k.drop(g)`: the user throws the text away.
-- Latin-1 and Windows-1252 only when picked: `Wish { encoding: .Some(.Latin1) }`. The limit is 1 GB: `most`.
-- To run out of memory ends the app. Tell `Wish` how much is `free`, and a file over 16 MB that would take more is not read: `Trouble.NoMemory`.
+- `Trouble.Changed`: another program has changed the file. Ask the user, then save with `over: true`. `monacula.files.look(mut was)` can tell you earlier.
+- `Trouble.Exists`: there is already a file with this name, and it is not the one you opened, as after "Save as". Ask the user, then save with `over: true`.
+- `Trouble.Letter`: the encoding has no such character. It says where.
+- `k.drop(g)`: call it when the user discards the text.
+- Latin-1 and Windows-1252 are used only when you ask for them: `Wish { encoding: .Some(.Latin1) }`.
+- The size limit is 1 GB. `most` changes it.
+- An app that runs out of memory ends. So tell `Wish` how much is `free`: a file over 16 MB that needs more is not read, and you get `Trouble.NoMemory`.
 
-What a kill or a power cut can do: [DESIGN.md](../DESIGN.md#files). Try it, with files of its own:
+What can be lost when the app is killed or the power fails: [DESIGN.md](../DESIGN.md#files). You can try it. The check makes its own files:
 
 ```sh
 sh files/tools/check.sh .deps/files-check
-.deps/files-check saves 300     # kills a program that saves, at random moments
-.deps/files-check rivals 100    # two programs that save one file at the same time
-.deps/files-check drafts 100    # the same while it types
+.deps/files-check saves 300   # kills a program at random moments while it saves
+.deps/files-check rivals 100  # two programs save one file at the same time
+.deps/files-check drafts 100  # kills a program at random moments while it types
 ```

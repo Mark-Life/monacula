@@ -35,6 +35,6 @@ for what in "$@"; do case $what in
         build readme ;;
     listed) copy show listed; more listed 'languages themes lsp diff'; build listed ;;
     languages) copy show languages; more languages languages; text languages monacula.colors.Engine monacula.languages.Engine; build languages ;;
-    themes) copy show themes; more themes themes; text themes 'monacula.window.show(path, \(.*to_read(move code)\)' 'let page = \1; page.theme = monacula.themes.named(path) ?? page.theme; monacula.window.show(path, move page'; build themes ;;
+    themes) copy show themes; more themes themes; text themes 'let page = .*' '&; page.theme = monacula.themes.named(path) ?? page.theme'; build themes ;;
     *) copy "$what" "$what"; build "$what" ;;
 esac; done

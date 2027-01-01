@@ -35,7 +35,7 @@ export const wait = (ms: number) => Bun.sleep(ms)
 export async function launch(kind: Kind) {
   const browser = await playwright[kind].launch()
   const open = async (url: string, options: BrowserContextOptions = {}, before?: string) => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', ...options })
     if (before) await context.addInitScript(before)
     const page = await context.newPage()
     const errors: string[] = []

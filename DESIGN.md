@@ -1,7 +1,7 @@
 # Monacula: design
 
-One text tree, Pierre's lexers (most translated, 35 languages by hand) and a custom-drawn view.
-The text is stored once. Whole, streamed and edited text get equal colors.
+Monacula stores a text once, in a tree, and draws it itself. The lexers come from Pierre: most are translated, and 35 languages are written by hand.
+A text gets the same colors whether it was loaded whole, streamed in, or edited.
 How fast it is, and how that was measured: [docs/speed.md](docs/speed.md).
 
 ## Packages
@@ -1241,11 +1241,21 @@ Doc <── State.keep (keep.blood) <── Answer, News <───────�
 ## Tests
 
 ```sh
-sh tools/test.sh    # blood test, all packages
-sh tools/gate.sh    # fetches Pierre, makes the cases, runs both checkers and the stress inputs, tries patches with git
-sh tools/colors.sh 1 3000 1500 10000    # a part of it: lexers by hand against translated, also in CI
-sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts    # real language servers, into .deps only
-sh tools/random.sh .deps/random && .deps/random 1800    # random work for 1,800 s; prints a seed on failure
+# blood test, all packages
+sh tools/test.sh
+
+# fetches Pierre, makes the cases, runs both checkers and the stress inputs,
+# tries patches with git
+sh tools/gate.sh
+
+# a part of it: lexers by hand against translated, also in CI
+sh tools/colors.sh 1 3000 1500 10000
+
+# real language servers, into .deps only
+sh tools/servers/get.sh && sh tools/servers/build.sh .deps/servers-check && node tools/servers/real.ts
+
+# random work for 1,800 s; prints a seed on failure
+sh tools/random.sh .deps/random && .deps/random 1800
 ```
 
 Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one line, line by line, edited in a live document), up to 8 lines of each sample cut in the middle of a character, and random texts and edits (seed 7, 4 rounds).
@@ -1325,8 +1335,11 @@ With `VIEW=changes` it does 25 steps in a diff (scroll, layout, a click on a num
 More runs by hand, after `tools/gate.sh`:
 
 ```sh
-.deps/build/check/check slope 1 100    # time of n against 2n bytes, and with 1 MB behind; the gate prints a short run
-bun colors/tools/hangs.ts .deps/pierre/packages/highlights    # endless loops in Pierre's own lexers: over 3 minutes on 5 to 6 cores
+# time of n against 2n bytes, and with 1 MB behind; the gate prints a short run
+.deps/build/check/check slope 1 100
+
+# endless loops in Pierre's own lexers: over 3 minutes on 5 to 6 cores
+bun colors/tools/hangs.ts .deps/pierre/packages/highlights
 ```
 
 `check real` takes the same two lexers over 53 real files (`colors/tools/real.sh` fetches them), whole and with parts lost, doubled or put in. `check dense` takes them over short texts of nothing but tokens of one language, for each language with a lexer by hand, one in eight in a fence of Markdown, also behind `>`. It finds what needs two rare neighbors: the gate runs 720,000 for each commit. `check one FILE LANGUAGE` does the same for one text.

@@ -2,19 +2,42 @@
 
 ## Tests
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or newer. The gate also needs `git`, [Bun](https://bun.sh) and network access on its first run.
+This page shows how to run the tests and take the times yourself. You need [Blood](https://github.com/anomalyco/blood) 0.0.28 with Clang 16 or newer. `tools/gate.sh` also needs `git`, [Bun](https://bun.sh) and, on its first run, the network.
 
 ```sh
-sh tools/test.sh   # unit tests of all packages
-sh tools/gate.sh   # colors and code against Pierre, Blood against its compiler, patches against git
-sh tools/colors.sh 1 3000 1500 10000   # the lexers written by hand against the translated ones, short, with seed 1; also in the gate, longer, with other texts for each commit
-sh tools/layers.sh  # the parts without a window: here, as WebAssembly, and machine code for other systems; also in the gate
-sh tools/examples.sh  # builds the examples and uses each one in a window: Linux with Xvfb, elsewhere only `print`
-sh tools/outside.sh main    # fresh projects outside of the repo that take the packages from GitHub
-bun tools/surface.ts  # the public names of each package, and those without a line that explains them
-bun tools/release.ts  # is each package complete for others, and does each link lead somewhere?
-sh tools/random.sh .deps/random && .deps/random 60    # random work in all languages for 60 s
-blood test app -k 'random work' --seeds 1000:100    # random work on texts and files, with quit and kill, 100 sessions from seed 1000: Linux
+# Unit tests of all packages.
+sh tools/test.sh
+
+# Compares colors with Pierre, Blood with its compiler, and patches with git.
+sh tools/gate.sh
+
+# Compares the lexers written by hand with the translated ones: a short run with
+# seed 1. The gate does a longer one, with other texts for each commit.
+sh tools/colors.sh 1 3000 1500 10000
+
+# Builds the parts without a window for this machine, as WebAssembly, and for
+# other systems. The gate does this too.
+sh tools/layers.sh
+
+# Builds the examples and uses each one in a window, on Linux with Xvfb. On other
+# systems only `print`.
+sh tools/examples.sh
+
+# Makes new projects outside the repo that take the packages from GitHub.
+sh tools/outside.sh main
+
+# Lists the public names of each package, and those without an explanation.
+bun tools/surface.ts
+
+# Checks that each package is complete, and that each link leads somewhere.
+bun tools/release.ts
+
+# Random edits in all languages for 60 s.
+sh tools/random.sh .deps/random && .deps/random 60
+
+# Random work on texts and files, with quit and kill: 100 sessions from seed
+# 1000, on Linux.
+blood test app -k 'random work' --seeds 1000:100
 ```
 
 [This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
@@ -40,7 +63,7 @@ To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun color
 
 `bun web/check.ts` uses the demo in Chromium, Firefox or WebKit: [docs/demo.md](demo.md#web). The job runs it in Chromium.
 
-`bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium, and compiles all examples.
+`bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium on the pages of today and on the pages as they will be with a release, and compiles all examples.
 
 ## Times without a window
 
@@ -55,12 +78,22 @@ Beside other programs, about 7 minutes: `sh bench/compare/run.sh`. [Its rules](.
 One part alone:
 
 ```sh
-sh bench/texts.sh     # fetches the texts
+# fetches the texts
+sh bench/texts.sh
 sh bench/times.sh .deps/times
-.deps/times .deps/texts lexers               # or: table, lines, memory, open, view, find, hard, folds, blocks, answers, people, editor, crowd, key, notes, all
-.deps/times .deps/texts file python FILE     # a file of your own
-.deps/times .deps/texts reviews              # edits, wrap and find in diffs
-.deps/times .deps/texts changes              # diffs; patches of your own may follow
+
+# or: table, lines, memory, open, view, find, hard, folds, blocks, answers,
+# people, editor, crowd, key, notes, all
+.deps/times .deps/texts lexers
+
+# a file of your own
+.deps/times .deps/texts file python FILE
+
+# edits, wrap and find in diffs
+.deps/times .deps/texts reviews
+
+# diffs; patches of your own may follow
+.deps/times .deps/texts changes
 ```
 
 ## Times in a real window
@@ -69,12 +102,18 @@ On macOS. A window opens, takes the focus and gets keys and scrolling from the p
 
 ```sh
 sh bench/build.sh .deps/stock
-sh bench/run.sh ".deps/stock|check"                                   # do keys, mouse and trackpad do the right thing?
-sh bench/run.sh ".deps/stock|people"                                  # an input method; with READER=1 the tree for screen readers
+
+# do keys, mouse and trackpad do the right thing?
+sh bench/run.sh ".deps/stock|check"
+
+# an input method; with READER=1 the tree for screen readers
+sh bench/run.sh ".deps/stock|people"
 F="fling 1,fling 1,fling 1,fling 1"
 FILE=a-long-file.ts sh bench/run.sh ".deps/stock|single 30,fast 250,steady 4,steady 4,$F,$F,resize 3" >.deps/times.txt
 bun bench/report.ts .deps/times.txt
-STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"    # the picture above
+
+# the picture above
+STREAM=docs/sample/answer.md sh bench/run.sh ".deps/stock|shot docs/demo.png"
 ```
 
 - `VIEW=answers`, with the plan `stream 10`: a chat whose answers arrive, also on Linux. `RATE`, `ANSWERS`, `UP`: see [answers.blood](../bench/answers.blood). On Linux `RATE=500 ANSWERS=1 UP=0 sh bench/film.sh .deps/stock .deps/film.raw` films it and looks for flicker and jumps with [frames.ts](../bench/frames.ts), which also says what it does not see.

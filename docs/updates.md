@@ -1,6 +1,6 @@
 # How the app updates itself
 
-Nothing is online yet: there is no release and no list of versions, and the key in the app is an empty placeholder. Such an app asks nobody and takes nothing. What the owner does first: [release.md](release.md#the-app).
+The app can look for a new version, ask you, and replace itself. This is not online yet: there is no release, and the key in the app is empty. Such an app sends no request and installs nothing. What has to happen first: [release.md](release.md#the-app).
 
 ```text
 3 s after the start, or "Look for a New Version" in the menu
@@ -12,33 +12,33 @@ latest.json ── signature right? newer? for this system? ──no──> noth
 "Monacula 0.2.0 is here"   [Update]  [Later]  [What is new]
   │ Update
   ▼
-fetch, size and SHA-256 right?, unpack, does it run and say 0.2.0? ──no──> "Not updated", and why
+download, size and SHA-256 right?, unpack, does it run and say 0.2.0? ──no──> "Not updated", and why
   │ yes
   ▼
 all unsaved texts into drafts ──one fails──> "Not updated": which text, and why
   │
   ▼
-the new folder takes the place of the old one, in one step of the disk
+the new folder replaces the old one, in one step on the disk
   │
   ▼
-the new one starts, with the same tabs, texts and places
-  ├── its first picture is there ──> the old folder is deleted
-  └── it ends, or hangs ──> the old folder is back, and starts
+the new version starts, with the same tabs, texts and positions
+  ├── it shows its first frame ──> the old folder is deleted
+  └── it ends, or hangs ──> the old folder comes back, and starts
 ```
 
 ## What you see
 
-![The question, and below it the message after a new version that did not start well](updates.png)
+![The question, and below it the message after a new version failed to start](updates.png)
 
-- **It asks, and installs nothing before "Update".** The question is a line above the text. It takes no key, so you can go on writing.
-- **"Later"** is for this version: the app does not ask again until there is a newer one. The menu still finds it.
-- **You went on writing while it was fetched?** Then it asks once more before it starts anew.
-- **A command in a terminal waits for a text**, as `git commit` does? Then the app does not start anew, and says so.
-- **Off:** `"updates": false` in the [settings](../app/README.md#settings). The menu still looks when you ask.
+- **It asks first, and installs nothing until you press "Update".** The question is a line above the text. It does not take the keyboard, so you can go on writing.
+- **"Later" skips this version.** The app does not ask again until there is a newer one. You can still find this one from the menu.
+- **If you go on writing during the download,** it asks once more before it restarts.
+- **If a command in a terminal is waiting for a file**, as `git commit` does, the app does not restart, and says so.
+- **To turn it off,** put `"updates": false` into the [settings](../app/README.md#settings). You can still look from the menu.
 
 ## What it sends
 
-One request to `https://monacula.mark-life.com/releases/latest.json`, and after "Update" one to GitHub for the file. The whole request:
+It sends one request to `https://monacula.mark-life.com/releases/latest.json`, and after "Update" one to GitHub for the file. This is the whole request:
 
 ```text
 GET /releases/latest.json
@@ -47,7 +47,7 @@ User-Agent: Monacula
 Accept: */*
 ```
 
-No number of yours, no version, no system, no cookie. The server sees your address on the net, as each server does. `curl` of your system makes the request and does not read your `.curlrc`. It goes through the proxy in your `HTTPS_PROXY`, if you have one.
+It has no user id, no version, no system and no cookie. The server sees your IP address, as every server does. The `curl` of your system makes the request, and does not read your `.curlrc`. If you have set a proxy in `HTTPS_PROXY`, it is used.
 
 ## Where the app can replace itself
 
