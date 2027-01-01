@@ -9,6 +9,8 @@ fn Place.before(a: Place, b: Place) -> bool { a.key.before(b.key) || (a.key == b
 
 fn Chat.part(c: Chat, k: Key) -> view Part from { c } { c.answers[k.answer].parts[k.part] }
 
+fn Chat.has(c: Chat, k: Key) -> bool { k.answer < c.answers.len() && k.part < c.answers[k.answer].parts.len() }
+
 priv fn Chat.ends(c: Chat) -> (Place, Place) { if c.to.before(c.from) { (c.to, c.from) } else { (c.from, c.to) } }
 
 /// The selected bytes of a part. Over several parts a diff is taken as a whole.
@@ -25,6 +27,7 @@ fn Chat.is_wide(c: Chat) -> bool { c.from.key != c.to.key }
 
 /// Tells the pane of a part what of it is selected.
 fn Chat.mark(mut c: Chat, k: Key) {
+    if c.part(k).kind is .Text { return }
     let (r, wide, focused, back) = (c.chosen(k), c.is_wide(), c.focused, c.to.before(c.from))
     if c.answers[k.answer].parts[k.part].kind is .Diff {
         for d in mut c.answers[k.answer].parts[k.part].diff { if wide || k != c.from.key { d.unselect() }; d.focused = focused }
@@ -51,11 +54,22 @@ fn Chat.local(c: Chat, s: Seat, x: f32, y: f32) -> (f32, f32) {
     (x - c.side, if diff && s.from < 10.0 { y - 10.0 + s.from.to_f32() } else { y })
 }
 
-fn Chat.press(mut c: Chat, x: f32, y: f32, clicks: u32, extend: bool) {
+fn Chat.press_at(mut c: Chat, x: f32, y: f32, clicks: u32, extend: bool) needs { Prose } {
     let .Some((s, down)) = c.seat_at(y) else { return }
     let (k, was) = (s.key, c.from)
+    // At the start the other end is in no part.
+    let extend = extend && c.has(was.key)
     c.drag = monacula.view.Drag.of(clicks, monacula.text.Range {}, x, y)
     if c.is_apps(c.part(k)) { c.from = Place { key: k }; c.to = c.from; return }
+    if c.part(k).kind is .Text && !(extend && k != was.key) {
+        let at = c.letter(s, x, down)
+        let r = c.part(k).flow.around(c.part(k).code.text(), at, clicks)
+        c.aim = if extend || clicks > 1u32 { .None } else { c.link_at(x, y) }
+        if !extend { c.from = Place { key: k, at: r.from } }
+        c.to = Place { key: k, at: r.to }
+        c.drag = monacula.view.Drag.of(if extend { 1u32 } else { clicks }, r, x, y)
+        return
+    }
     let (a, b) = c.local(s, x, down)
     if extend && k != was.key { c.drag_to(x, y); return }
     c.tell(k, .Down { x: a, y: b, clicks, extend })
@@ -64,7 +78,7 @@ fn Chat.press(mut c: Chat, x: f32, y: f32, clicks: u32, extend: bool) {
 
 /// An event for the pane or the diff of a part.
 fn Chat.tell(mut c: Chat, k: Key, e: monacula.view.Event) {
-    let look = c.look_of(c.answers[k.answer].parts[k.part].kind)
+    let look = c.look_of()
     if c.answers[k.answer].parts[k.part].kind is .Diff { for d in mut c.answers[k.answer].parts[k.part].diff { d.apply(e) } } else { c.answers[k.answer].parts[k.part].tell(look, e) }
 }
 
@@ -78,10 +92,11 @@ fn Chat.read_back(mut c: Chat, k: Key) {
     c.to = Place { key: k, at: b }
 }
 
-fn Chat.drag_to(mut c: Chat, x: f32, y: f32) {
+fn Chat.drag_to(mut c: Chat, x: f32, y: f32) needs { Prose } {
     c.drag.move_to(x, y)
     let .Some((s, down)) = c.seat_at(y) else { return }
     let (k, (a, b)) = (s.key, c.local(s, x, down))
+    if c.part(k).kind is .Text && !c.own_text { let at = c.letter(s, x, down); c.stretch(k, at); return }
     if k == c.from.key {
         if c.is_apps(c.part(k)) { return }
         if c.is_wide() && !(c.part(k).kind is .Diff) { let n = c.from.at; c.answers[k.answer].parts[k.part].pane.go(n, n) }
@@ -92,7 +107,7 @@ fn Chat.drag_to(mut c: Chat, x: f32, y: f32) {
         return
     }
     let p = c.part(k)
-    let look = c.look_of(p.kind)
+    let look = c.look_of()
     let at = if c.is_apps(p) || p.kind is .Diff { 0 } else { p.pane.at(p.code, look, a, b) }
     c.to = Place { key: k, at }
 }
@@ -106,23 +121,66 @@ pub fn Chat.select_all(mut c: Chat) {
     if last == first { c.tell(last, .Do { act: .SelectAll, extend: false }) }
 }
 
+/// The letter of a text at a point of what is shown of it.
+priv fn Chat.letter(mut c: Chat, s: Seat, x: f32, down: f32) -> u64 needs { Prose } {
+    let k = s.key
+    Prose.at(mut c.answers[k.answer].parts[k.part].flow, mut c.press, c.answers[k.answer].parts[k.part].code.text(), x - c.side, down.to_f64() + s.from)
+}
+
+/// A drag to a letter of a text. After a double click it goes by words, after three clicks by paragraphs.
+priv fn Chat.stretch(mut c: Chat, k: Key, at: u64) {
+    c.to = Place { key: k, at }
+    let d = c.drag
+    if d.clicks <= 1u32 || !(c.part(c.from.key).kind is .Text) { return }
+    let r = c.part(k).flow.around(c.part(k).code.text(), at, d.clicks)
+    let back = k.before(c.from.key) || (k == c.from.key && at < d.first.from)
+    c.from.at = if back { d.first.to } else { d.first.from }
+    c.to.at = if back { r.from } else if k == c.from.key { std.num.max(r.to, d.first.to) } else { r.to }
+}
+
+/// The other end of the selection goes on by a key, in the text where it is.
+fn Chat.walk(mut c: Chat, act: monacula.view.Act) needs { Prose } {
+    let (k, by): (Key, monacula.markdown.Step) = (c.to.key, match act {
+        .Left => .Left
+        .Right => .Right
+        .WordLeft => .WordLeft
+        .WordRight => .WordRight
+        .Up => .Up
+        .Down => .Down
+        .LineStart => .Start
+        .LineEnd => .End
+        _ => return
+    })
+    c.to.at = Prose.step(mut c.answers[k.answer].parts[k.part].flow, mut c.press, c.answers[k.answer].parts[k.part].code.text(), std.num.min(c.to.at, c.part(k).code.text().len()), by)
+}
+
+/// The address of the link at a point of the list.
+fn Chat.link_at(c: Chat, x: f32, y: f32) -> Option<str> {
+    let .Some((s, down)) = c.seat_at(y) else { return .None }
+    if c.part(s.key).kind is .Text { c.part(s.key).flow.link(x - c.side, down.to_f64() + s.from) } else { .None }
+}
+
 /// What a diff has selected inside of itself is the text of one side.
 priv fn Part.selected(p: Part) -> str { for d in p.diff { return d.selected() }; p.pane.selected(p.code) }
 
-/// The selected text. Blocks that are in it as a whole come with their fences, so that all of an answer is its source again.
-pub fn Chat.selected(c: Chat) -> str {
+priv fn Chat.source(mut c: Chat, k: Key, r: monacula.text.Range, more: bool) -> str needs { Prose } { Prose.source(mut c.answers[k.answer].parts[k.part].flow, mut c.press, c.answers[k.answer].parts[k.part].code.text(), r, more) }
+
+/// The selected text as Markdown. Blocks that are in it as a whole come with their fences, so that all of an answer is its source again. Some words of one style are only these words.
+pub fn Chat.selected(mut c: Chat) -> str needs { Prose } {
     let (a, b) = c.ends()
-    if c.answers.is_empty() || a.key.part >= c.answers[a.key.answer].parts.len() { return "" }
-    if !c.is_wide() && !(b.at == std.u64.MAX) { return c.part(a.key).selected() }
+    if !c.has(a.key) { return "" }
+    if !c.is_wide() && !(b.at == std.u64.MAX) { return if c.part(a.key).kind is .Text { let r = c.chosen(a.key); c.source(a.key, r, false) } else { c.part(a.key).selected() } }
     let (out, k, first) = ("", a.key, true)
     loop {
-        let (p, r) = (c.part(k), c.chosen(k))
+        let r = c.chosen(k)
+        let some = if c.part(k).kind is .Text { c.source(k, r, c.is_wide()) } else { let b: Vec<u8> = []; c.part(k).code.text().read(r, mut b); std.text.from_utf8_lossy(b) }
+        let p = c.part(k)
         let whole = r.from == 0 && r.to == p.code.text().len()
+        // Nothing of it is seen in the selection.
+        if first && some.is_empty() && p.kind is .Text && k != b.key { k = c.after(k) ?? return out; continue }
         if !first { out.push(if k.part == 0 { "\n\n" } else { p.lead }) } else if whole && k.part == 0 { out.push(p.lead) }
         if whole { out.push(p.source()) } else {
-            let some: Vec<u8> = []
-            p.code.text().read(r, mut some)
-            out.push(std.text.from_utf8_lossy(some))
+            out.push(some)
             if k != b.key && !p.close.is_empty() { out.push("\n") }
         }
         first = false

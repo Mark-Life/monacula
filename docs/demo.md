@@ -52,11 +52,11 @@ A file as a page with its colors:
 .deps/demo --theme light --html page.html docs/sample/queue.ts
 ```
 
-An answer in Markdown that arrives bit by bit, with blocks of code and a diff:
+An answer in Markdown that arrives bit by bit, with a diff, a list and a table:
 
 ```sh
-.deps/demo --chat docs/sample/fix.md
-.deps/demo --chat-shot docs/chat.png docs/sample/fix.md
+.deps/demo --chat docs/sample/reply.md                                # a click on a link prints its address
+.deps/demo --theme light --chat-shot chat.png docs/sample/reply.md     # a picture without a window
 ```
 
 Changes of two files, or of a patch:

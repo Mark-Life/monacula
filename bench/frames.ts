@@ -5,7 +5,7 @@
 const [film, w, h, mode] = process.argv.slice(2)
 const [W, H] = [Number(w), Number(h)]
 const RIGHT = mode === 'still' ? 14 : 90
-const LINE = 18
+const LINE = 28
 const TOP = mode === 'still' ? 0 : 44
 const file = Bun.file(film)
 const size = W * H * 4

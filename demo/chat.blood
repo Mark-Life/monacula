@@ -17,7 +17,7 @@ fn Talk.of(move answer: Vec<u8>, theme: monacula.colors.Theme) -> Talk {
 }
 
 /// The next bytes. False when all has come.
-fn Talk.receive(mut s: Talk, bytes: u64) -> bool {
+fn Talk.receive(mut s: Talk, bytes: u64) -> bool needs { monacula.chat.Prose } {
     let to = std.num.min(s.sent + bytes, s.answer.len())
     s.chat.push(mut s.engine, 0, s.answer.view_of()[s.sent..to])
     s.sent = to
@@ -25,15 +25,16 @@ fn Talk.receive(mut s: Talk, bytes: u64) -> bool {
     to < s.answer.len()
 }
 
-fn Talk.hear(mut s: Talk, e: monacula.chat.Event) {
+fn Talk.hear(mut s: Talk, e: monacula.chat.Event) needs { monacula.chat.Prose, std.sys.Stdio } {
     if e is .At(.Key { key: .Char { ch }, mods }) { if monacula.host.chord(mods) {
         if ch == 'p' { s.chat.set_theme(next_style(s.chat.theme())); return }
         if ch == 't' { s.chosen += 1; s.chat.set_theme(theme_for(s.wants, s.chosen, s.chat.theme().style(monacula.colors.BLOOD))); return }
     } }
     s.chat.on(mut s.engine, e)
+    if s.chat.take_link() is .Some(address) { std.sys.Stdio.eprintln("link $address") }
 }
 
-fn Talk.turn(mut s: Talk, mut w: ui.Window, now: monacula.host.Wants) -> monacula.window.Next needs { ui.WindowHost, monacula.rich_copy.Clipboard } {
+fn Talk.turn(mut s: Talk, mut w: ui.Window, now: monacula.host.Wants) -> monacula.window.Next needs { ui.WindowHost, monacula.chat.Prose, monacula.rich_copy.Clipboard } {
     let contrast = now.contrast != s.wants.contrast
     if contrast { let theme: monacula.colors.Theme = s.chat.theme().to_owned(); dress(now, s.wants, mut theme, s.chosen); s.chat.set_theme(move theme) }
     s.wants = now
@@ -43,9 +44,9 @@ fn Talk.turn(mut s: Talk, mut w: ui.Window, now: monacula.host.Wants) -> monacul
     next
 }
 
-fn chat_window(move s: Talk) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
+fn chat_window(move s: Talk) -> u8 needs { monacula.chat.Prose, std.sys.Stdio, ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
     monacula.window.run(move s,
-        { s => monacula.window.Spec { focus: s.chat.focus("answer"), ..monacula.window.Spec.of("Monacula", s.chat.theme()) } },
+        { s => monacula.window.Spec { focus: s.chat.focus("answer"), fonts: monacula.markdown.faces(), ..monacula.window.Spec.of("Monacula", s.chat.theme()) } },
         { place => ChatMsg.Placed(place) },
         { s, mut v => s.chat.draw(mut v, "answer") { move e => .At(move e) } },
         { mut s, move m, mut cmds => match move m {
@@ -56,19 +57,20 @@ fn chat_window(move s: Talk) -> u8 needs { ui.WindowHost, monacula.host.Screen, 
         { mut s, mut w, wants => s.turn(mut w, wants) })
 }
 
-fn chat_shot(move s: Talk, png: str) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+fn chat_shot(move s: Talk, png: str) -> u8 needs { monacula.markdown.Letters, monacula.chat.Prose, ui.WindowHost, std.sys.Stdio } {
     let w: f32 = 760.0
     let _ = s.receive(s.answer.len())
     // As high as the answer, but no higher than a screen.
-    let stands = stage(w, 900.0)
+    let stands = page_stage(w, 900.0)
     s.chat.look = monacula.host.with_faces(s.chat.look, stands)
-    s.chat.restyle()
+    s.chat.set_fonts(stands.host_handle())
     s.chat.put(mut s.engine, ui.Rect { x: 0.0, y: 0.0, w, h: 900.0 })
     let high: f64 = 14.0
     for p in s.chat.parts(0) { high += p.high() + 14.0 }
     let h = std.num.min(high, 900.0).to_f32()
     stands.close()
-    let window = stage(w, h)
+    let window = page_stage(w, h)
+    s.chat.set_fonts(window.host_handle())
     s.chat.put(mut s.engine, ui.Rect { x: 0.0, y: 0.0, w, h })
     s.chat.scroll(-1.0e9)
     while !s.chat.settle(mut s.engine) {}
