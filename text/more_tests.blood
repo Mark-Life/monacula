@@ -48,6 +48,7 @@ priv fn check_places(t: monacula.text.Text, b: [u8], start: u64) {
         let end = std.num.min(hit, b.len)
         let to = if hit < b.len && end > from && b[end - 1] == '\r' { end - 1 } else { end }
         assert t.line(line) == (monacula.text.Line { from, to, next: std.num.min(end + 1, b.len) })
+        assert t.line_start(line) == from
         let u = units(b[0..at])
         assert t.units_before(at) == u && t.at_units(u) == at
         if at < b.len && b[at] >= 0xF0u8 { assert t.at_units(u + 1) == at }
@@ -230,4 +231,25 @@ test "a byte keeps its home while the text changes, and has it again after an un
     let back = t.places_of(r, homes)
     assert back.len() == r.to - r.from
     for x in back { assert x.0 == x.1 }
+}
+
+/// The last line break of a piece is near its end, far from it, or the only one.
+test "the start of a line that is written in" {
+    for wide in [0u64, 1, 31, 254, 255, 256, 257, 3000] {
+        for lines in [1u64, 2, 300] {
+            let b: Vec<u8> = []
+            for _ in 0..lines { b.push_bytes(b"ab\n") }
+            let from = b.len()
+            for _ in 0..wide { b.push('x') }
+            b.push_bytes(b"tail\nend")
+            let t = monacula.text.Text.of(b.clone())
+            for at in [from + wide, from] {
+                let _ = t.edit(monacula.text.Range { from: at, to: at + 1 }, b"y")
+                b[at] = 'y'
+                for n in 0..t.lines() { assert t.line_start(n) == t.line(n).from && t.line_of(t.line_start(n)) == n }
+                assert t.line_start(lines) == from && t.line(lines) == (monacula.text.Line { from, to: from + wide + 4, next: from + wide + 5 })
+            }
+            assert all(t) == b
+        }
+    }
 }

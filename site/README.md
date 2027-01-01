@@ -16,6 +16,7 @@ bun site/check.ts .deps/site         # links, sizes, names in code, then the pag
 - `TEST=1` before `site/build.sh` runs the tests of the pages too. `DEMO=FOLDER` takes a demo that [web/build.sh](../web/build.sh) has written before.
 - blood-web needs Blood 0.0.30, the packages use 0.0.28. `site/blood.sh` loads 0.0.30 into `.deps` and checks its sum: the Blood on your machine stays as it is.
 - Notices of others for the pages: `public/NOTICE.txt`. Those of the demo come with the demo.
+- The pictures of the app, `pictures/app-dark.webp` and `app-light.webp`: `monacula --theme dark --shot PNG docs/sample/colors.ts` on Linux, with the window of `app/state.blood` at 720 by 570 points for larger letters.
 - A new docs page: one line in the table at the top of `pages/docs.blood`.
 - Numbers on the page are in `pages/facts.blood`. The build stops when that place in [docs/speed.md](../docs/speed.md) has another one.
 - A release: write its number into `VERSION` in `pages/release.blood`, and the page offers the files instead of saying that there are none.
