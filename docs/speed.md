@@ -189,7 +189,7 @@ One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a br
 | One step of it, with the frame | 0.22 / 1.1 | 0.55 / 2.9 |
 | To the next hit, with the frame | 0.12 / 0.22 | 0.33 / 0.68 |
 
-Many carets where long lines wrap: Down takes about 78 µs a caret on the EPYC. 51,584 carets took 4 s, in one call.
+Many carets where long lines wrap: 30,000 carets in 20 MB with lines of 31 KB, Down in one call, EPYC 9645, middle of 3: 0.10 s in code (0.30 s before), 0.18 s with Japanese in it (0.60 s), 0.50 s with joined emoji (5.4 s). End: 0.10 s (0.60 s). `times FOLDER crowd`.
 
 A frame three lines on, against the version without edits, 10 rounds in turns, medians in µs:
 
