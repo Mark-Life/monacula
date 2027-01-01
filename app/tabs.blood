@@ -39,6 +39,27 @@ priv fn take_from(mut all: Vec<u64>, x: u64) { if place_in(all, x) is .Some(i) {
 @derive(Copy, Eq)
 enum Goes { AsSet, Tab, Own }
 
+/// Files asked for together are one `lot`. They come from the disk in any order, and stand in the order of `n`.
+@derive(Copy, Eq)
+struct Turn { lot: u64 = 0, n: u64 = 0 }
+
+fn State.await_file(mut s: State, path: str) {
+    s.turn = if s.awaited.is_empty() { Turn { lot: s.turn.lot + 1, n: 1 } } else { Turn { n: s.turn.n + 1, ..s.turn } }
+    s.awaited.push((path.clone(), s.turn))
+}
+
+/// Where a file goes that was asked for with others: its place, and whether it is the last one.
+priv fn State.in_turn(s: State, w: u64, turn: Turn) -> (u64, bool) {
+    let tabs = s.wins[w].tabs
+    let (after, before): (Option<u64>, Option<u64>) = (.None, .None)
+    if turn.lot > 0 {
+        for t in 0..tabs.len() {
+            if s.place(tabs[t]) is .Some(i) && s.docs[i].order.lot == turn.lot { if s.docs[i].order.n < turn.n { after = .Some(t + 1) } else if before is .None { before = .Some(t) } }
+        }
+    }
+    (after ?? before ?? (place_in(tabs, s.wins[w].shown) ?? 0) + 1, before is .None)
+}
+
 /// A tab that was closed.
 struct Shut { path: str, select: monacula.text.Range, win: u64, at: u64 }
 
@@ -68,10 +89,16 @@ fn State.put_in(mut s: State, move d: Doc, goes: Goes) -> u64 {
     }
     let id = s.number()
     d.id = id
+    let turn = d.order
     s.docs.push(move d)
     let w = if goes is .Tab || (goes is .AsSet && s.settings.open == "tab") { s.win(s.front) } else { Option<u64>.None }
     match w {
-        .Some(w) => { s.stop_walk(w); let at = (place_in(s.wins[w].tabs, s.wins[w].shown) ?? 0) + 1; let _ = try s.wins[w].tabs.insert(at, id) }
+        .Some(w) => {
+            s.stop_walk(w)
+            let (at, last) = s.in_turn(w, turn)
+            let _ = try s.wins[w].tabs.insert(at, id)
+            if !last { let _ = try s.wins[w].used.insert(1, id); if s.place(id) is .Some(i) { s.docs[i].pane.focused = false }; s.seat(w); let _ = s.color(PATIENCE); return id }
+        }
         .None => { s.wins.push(Win.of(id, id)); s.front = id }
     }
     s.show(id)
