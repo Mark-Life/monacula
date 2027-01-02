@@ -38,7 +38,7 @@ pub fn main() -> u8 {
 | `width` | The width of a word, in the font that `dress` takes |
 | `known` | Fonts with numbers that are there: one that the system lacks becomes its usual one |
 
-**Costs:** the program above is 1.43 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come no other packages of ours, and `ui` of Blood.
+**Costs:** the program above is 1.52 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come no other packages of ours, and `ui` of Blood.
 
 **Limits**
 

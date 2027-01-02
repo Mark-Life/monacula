@@ -118,9 +118,16 @@ if r.take_job() is .Some(j) { ... }
 
 // After each batch of events, for input methods.
 r.tell_host(place, mut window)
+
+// For screen readers: the text that is written, and words for the rest.
+r.read_aloud = wants.read_aloud
+r.writer(place) { code, mut pane, look, at =>
+    monacula.host.hear(window, code, mut pane, look, at)
+}
+monacula.host.announce(window, r.take_words())
 ```
 
-`cut` and `paste` return a `Reply` too. For the caret and screen readers, see [the editor alone](../edit/README.md#the-editor-alone).
+`cut` and `paste` return a `Reply` too. For the caret, see [the editor alone](../edit/README.md#the-editor-alone).
 
 The full example: [demo/diff.blood](../../demo/diff.blood) and [demo/diff_edit.blood](../../demo/diff_edit.blood).
 

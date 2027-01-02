@@ -34,7 +34,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
 #define SERVICE "org.freedesktop.portal.IBus"
 #define CONTEXT "org.freedesktop.IBus.InputContext"
 static void (*wake)(void);
-enum { EV_TEXT = 8, UINT = 'u', INT = 'i', STRING = 's', PATH = 'o', BOOL = 'b', END = 0, RELEASED = 1 << 30, CAN_FOCUS = 8 };
+enum { EV_TEXT = 8, RELEASED = 1 << 30, CAN_FOCUS = 8 };
 // STILL_MS: so long the window stands still for an answer. Most come sooner, then a letter is in the next frame. HANG_MS: after that the input method hangs, and the key is for `ui`.
 enum { STILL_MS = 50, HANG_MS = 3000, PAUSE_MS = 1000, LONGEST_PAUSE_MS = 30000, JOBS = 256 };
 

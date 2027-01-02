@@ -200,7 +200,7 @@ macOS counts `.ts` as a video type. If you choose Monacula for it, such videos o
 
 ## Known limits on Linux
 
-- Screen readers do not work yet.
+- Screen readers such as Orca work in our checks, but nobody has listened yet. [Please try it](../docs/linux-test.md#with-a-screen-reader).
 - Under Wayland, the window does not come to the front when you open a file that is already open.
 
 If you have a Linux desktop, [please help us test](../docs/linux-test.md).

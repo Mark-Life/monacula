@@ -149,6 +149,18 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     }
 }
 
+// The corner of a window on the screen, and the pixels of a point.
+static void where(uint64_t host, float wide, float into[3]) {
+    const Window *w = at(host);
+    if (!w || w->display || !w->xwin || wide <= 0) return;
+    xcb_connection_t *c = (xcb_connection_t *)w->key;
+    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c, xcb_get_geometry(c, w->xwin), NULL);
+    xcb_translate_coordinates_reply_t *t = g ? xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, w->xwin, g->root, 0, 0), NULL) : NULL;
+    if (t) into[0] = t->dst_x, into[1] = t->dst_y, into[2] = g->width / wide;
+    free(g);
+    free(t);
+}
+
 // The caret of a field of `ui` in points, and how wide the window is. A height of 0: no such field, but then maybe an editor.
 void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) {
     static uint64_t active;
@@ -162,19 +174,17 @@ void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) 
     if (active == host && !memcmp(now, old, sizeof now)) return;
     memcpy(old, now, sizeof now);
     active = host;
-    xcb_connection_t *c = (xcb_connection_t *)me->key;
-    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(c, xcb_get_geometry(c, me->xwin), NULL);
-    xcb_translate_coordinates_reply_t *t = g ? xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, me->xwin, g->root, 0, 0), NULL) : NULL;
-    if (t && wide > 0) {
-        float scale = g->width / wide;
-        letters_keys_to(host, t->dst_x + (int)(x * scale), t->dst_y + (int)(y * scale), (int)(w * scale + 1), (int)(h * scale), idle_wake);
-    }
-    free(g);
-    free(t);
+    float at[3] = { 0, 0, 0 };
+    where(host, wide, at);
+    if (at[2] > 0) letters_keys_to(host, (int)at[0] + (int)(x * at[2]), (int)at[1] + (int)(y * at[2]), (int)(w * at[2] + 1), (int)(h * at[2]), idle_wake);
 }
 #else
+static void where(uint64_t host, float wide, float into[3]) { (void)host; (void)wide; (void)into; }
 void linux_caret(uint64_t host, float x, float y, float w, float h, float wide) { (void)host; (void)x; (void)y; (void)w; (void)h; (void)wide; }
 #endif
+
+void idle_ring(void);
+void linux_reader(uint64_t on) { reader_listen(on, &(ReaderHooks){ idle_ring, where, blood_ui_post_event }); }
 
 #if __has_include(<wayland-client.h>)
 #include <wayland-client.h>

@@ -116,16 +116,13 @@ After each batch of events:
 // What the user has set in the system.
 let wants = monacula.host.Wants.now()
 
-// Dead keys on macOS and input methods, such as Japanese, need this.
-// `main` provides `monacula.letters.Fonts` for it.
-pane.tell_host(code, look, place, mut window)
-
 // The caret blinks: draw, and call it again after this many nanoseconds.
 if pane.beat(now, wants.beat) is .Some(ns) { ... }
 
-// For a screen reader: the letter, word or line the caret moved to.
+// Dead keys on macOS, input methods such as Japanese, and screen readers need
+// this. `main` provides `monacula.letters.Fonts` for it.
 pane.read_aloud = wants.read_aloud
-monacula.host.announce(window, pane.take_words())
+monacula.host.tell(mut window, code, mut pane, look, place)
 ```
 
 - **Focus:** give it to `monacula.view.focus_id(id)`, not to `id`.

@@ -33,6 +33,14 @@ void select_close(Select *);
 void select_wayland_put(Select *, const uint8_t *text, size_t n);
 char *select_wayland_get(Select *, size_t *n);
 
+// letters/native/reader: see reader.h there.
+typedef struct {
+    void (*wake)(void);
+    void (*where)(uint64_t host, float wide, float into[3]);
+    uint64_t (*act)(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+} ReaderHooks;
+void reader_listen(uint64_t on, const ReaderHooks *);
+
 // letters/native/keys.c
 int letters_caret_of(uint64_t host, float into[4]);
 int letters_keys_wanted(void);

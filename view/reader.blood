@@ -38,7 +38,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, size: ui.
     let t = c.text()
     let style = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     v.platform_field_with_hint("text", if p.label.is_empty() { "${c.lang().name()} editor, ${counted(t.lines())}" } else { p.label.clone() }, "", "", ui.doc.Selection {}, 0, true, ui.FieldSpec { w: .Fixed(size.w), h: .Fixed(size.h), style })
-    if p.read_aloud { v.describe(0u8, piece(t, p.heard(t))) }
+    if p.read_aloud && !p.answers { v.describe(0u8, piece(t, p.heard(t))) }
 }
 
 fn counted(lines: u64) -> str { if lines == 1 { "1 line" } else { "$lines lines" } }
@@ -75,11 +75,14 @@ priv fn lines<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: V
     for x in shown {
         // The rows of one line are one node.
         if list.len() > 0 && x.k > 0 { continue }
-        let hidden = match p.rows.fold_at(x.line) { .Some(f) => ", ${counted(f.last - f.line)} folded", .None => "" }
-        list.push(Said { key: "${x.line}", y: x.y, words: "${line_words(t, x.line, x.line, look)}$hidden${p.note_words(c, x.line)}" })
+        list.push(Said { key: "${x.line}", y: x.y, words: "${line_words(t, x.line, x.line, look)}${p.fold_words(x.line)}${p.note_words(c, x.line)}" })
     }
     say(mut v, p.size, list)
 }
+
+priv fn Pane.fold_words(p: Pane, line: u64) -> str { match p.rows.fold_at(line) { .Some(f) => ", ${counted(f.last - f.line)} folded", .None => "" } }
+
+priv fn without_comma(s: str) -> str { if s.starts_with(", ") { s[2..s.len()].clone() } else { s.clone() } }
 
 /// Words for the last move of the caret, once, for `ui.Window.a11y_announce`. Empty when there is nothing to say.
 /// `ui` 0.0.28 does not tell a screen reader that the caret of a field has moved.
@@ -90,6 +93,11 @@ fn Pane.tell_move(mut p: Pane, c: monacula.code.Code, act: Act, extend: bool, wa
     if !p.read_aloud { return }
     let t = c.text()
     let at = p.caret()
+    if p.answers {
+        let n = t.line_of(at)
+        p.words = if n == t.line_of(was) { "" } else { without_comma("${p.fold_words(n)}${p.note_words(c, n)}") }
+        return
+    }
     let passed = piece(t, cropped(monacula.text.Range { from: std.num.min(was, at), to: std.num.max(was, at) }))
     p.words = if act == .SelectAll { "all selected" } else if extend {
         if was == at { "" } else { "${spoken(passed)} ${if (at > p.anchor()) == (at > was) { "selected" } else { "not selected" }}" }

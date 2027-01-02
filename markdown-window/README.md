@@ -34,7 +34,7 @@ For changes, links and saving, put the `Page` into the `run` of `monacula.window
 
 ![The window with the text of the program](../docs/markdown-window.png)
 
-**Costs:** the program above is 4.25 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `letters`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 4.44 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `letters`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 

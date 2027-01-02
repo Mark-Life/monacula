@@ -22,6 +22,7 @@ pub fn main() fails { std.sys.IoError } {
 | `Board` | The clipboard: give it `Reply.need` of the editor |
 | `faces`, `with_faces` | Fonts for code, and how wide their letters are in this window |
 | `Wants`, `announce` | What the user has set, and words for a screen reader |
+| `tell` | Once a turn for each editor: its caret for input methods, and what is new for a screen reader. In place of `Pane.tell_host` and `announce` |
 | `Doorbell` | Wakes a sleeping window from a thread |
 
 A whole loop: [demo/page.blood](../demo/page.blood), `page_window`.

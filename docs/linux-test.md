@@ -31,6 +31,23 @@ Use files that do not matter, or copies. For each step, write "ok", or what you 
 12. **Open with.** Write `./monacula --register` in the terminal. Now Monacula is among your apps, with its icon, also in the bar while it runs. Right click a text file, **Open with**: it is in the list. Do not make it the usual program.
 13. **Use it for a while**, if you like. Let the computer sleep and wake it up. Does the window still work?
 
+## With a screen reader
+
+For somebody who uses Orca every day, or wants to try it. About 10 minutes. Orca goes on and off with Super, Alt and S in GNOME, or write `orca` in a terminal. We have only read what Orca would say, nobody has listened.
+
+1. Start Orca, then Monacula with a file: `./monacula FILE`. Orca says the name of the window, the kind of text and the first line.
+2. Turn Orca off and on while Monacula runs. It speaks again, and nothing hangs.
+3. Arrows, with Ctrl for words, Home and End, Page down. Orca says the letter, the word, the line, once. An empty line is "blank".
+4. Shift with the arrows: it says what is selected, and what no longer is. Then Ctrl and A.
+5. Type, with the echo of Orca for letters and for words. Backspace and Delete: it says what is gone. Ctrl and Z.
+6. Insert and the keys of the number pad: the line, the word, the letter at the caret, and "say all".
+7. Ctrl and F, type a word, Enter, then Escape. The field is called "Find", and after Escape you are at the hit.
+8. Ctrl, Shift and P: the list of all commands. Type, and go with Down: Orca says each command. Escape.
+9. Two files, then Ctrl and Tab. Ctrl and W with a text that is not saved: you hear the question, and with Tab its answers.
+10. A large file, if you have one. Are the answers still fast?
+
+Tell us what was said twice, too late, or not at all, and the version: `orca --version`.
+
 ## Tell us
 
 Send us an answer in the way you got this, or open [an issue](https://github.com/Mark-Life/monacula/issues/new) (everybody can read it):

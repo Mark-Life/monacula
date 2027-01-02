@@ -197,6 +197,23 @@ fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) needs { Scr
     }
 }
 
+/// What a screen reader on Linux can ask of the windows, and the answers that need no text. True when it has asked since the last turn. When it has moved a caret, nobody else knows that there is something to draw.
+priv fn hear_all<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) -> bool needs { ui.WindowHost, monacula.letters.Fonts } {
+    if monacula.letters.Fonts.reader_ready() == 0 { return false }
+    for d in r.sh.items {
+        let active = r.window(d.id) is .Some(w) && w.focused
+        let .Some(i) = r.find_slot(d.id) else { continue }
+        if move r.take_slot(i) is .Some(w) {
+            let v = w.session.scene.slab.v
+            monacula.letters.show(w.sh.host_handle(), r.sh.title_bytes.view_of()[d.title_off..d.title_off + d.title_len], ui.Size { w: v.vw, h: v.vh }, active, w.session.scene.a11y)
+            r.restore_slot(i, move w)
+        }
+    }
+    let had = monacula.letters.Fonts.reader_turn()
+    if had & 2 != 0 { r.invalidate_all() }
+    had != 0
+}
+
 /// See `ui.app.Runner.next`.
 @inline
 pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
@@ -210,6 +227,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
 ) -> bool from {} needs { ui.WindowHost, Screen, monacula.letters.Fonts } {
     if r.should_exit() { return false }
     if !p.off { newest(mut r) }
+    if monacula.letters.LINUX && hear_all(mut r) { p.false_calls = 0 }
     let clean = false
     defer { if !clean { r.abort_turn() } }
     let tries: u8 = 0
