@@ -19,11 +19,16 @@ const sceneOf = (text: string): Scene => {
 }
 const bytesOf = (color: string) => { const [r, g, b] = color.match(/[\d.]+/g)!.map(Number); return (255 << 24 | b! << 16 | g! << 8 | r!) >>> 0 }
 
-/** As a whole: some servers give no parts of a file, and Safari then plays none. It also plays only what is in the page, so the film lies below its canvas. */
+const files = new Map<string, Promise<string>>()
+/** As a whole: some servers give no parts of a file, and Safari then plays none. */
+const fileOf = (name: string) => {
+  const file = files.get(name) ?? fetch(`/films/${name}.mp4`).then(async answer => { if (!answer.ok) throw new Error(`${name}: ${answer.status}`); return URL.createObjectURL(await answer.blob()) })
+  files.set(name, file)
+  return file
+}
+/** Safari plays only what is in the page, so the film lies below its canvas. */
 async function fetched(name: string, canvas: HTMLCanvasElement) {
-  const answer = await fetch(`/films/${name}.mp4`)
-  if (!answer.ok) throw new Error(`${name}: ${answer.status}`)
-  const video = Object.assign(document.createElement('video'), { className: 'reel', ariaHidden: 'true', muted: true, playsInline: true, src: URL.createObjectURL(await answer.blob()), preload: 'auto' })
+  const video = Object.assign(document.createElement('video'), { className: 'reel', ariaHidden: 'true', muted: true, playsInline: true, src: await fileOf(name), preload: 'auto' })
   canvas.before(video)
   await new Promise((done, failed) => { video.addEventListener('loadeddata', done, { once: true }); video.addEventListener('error', failed, { once: true }); video.load() })
   return video
@@ -31,8 +36,12 @@ async function fetched(name: string, canvas: HTMLCanvasElement) {
 
 /** What changes while a film runs. */
 async function film(canvas: HTMLCanvasElement, paused: () => boolean, follow: Follow = () => {}): Promise<Film> {
-  const scenes = canvas.dataset.films!.split(' ').map(sceneOf), pen = canvas.getContext('2d', { willReadFrequently: true })!
+  const named = canvas.dataset.films!.split(' ')
+  // A film alone melts into itself.
+  const scenes = (named.length > 1 ? named : [...named, ...named]).map(sceneOf), pen = canvas.getContext('2d', { willReadFrequently: true })!
   const video = (i: number) => scenes[i]!.video ??= fetched(scenes[i]!.name, canvas)
+  /** A short film has a short change. */
+  const melt = () => Math.min(MELT, now.duration / 4)
   const after = (i: number) => (i + 1) % scenes.length
   let at = 0, now = await video(0), next: HTMLVideoElement | undefined, seen = false, last = -1, busy = false
 
@@ -48,7 +57,7 @@ async function film(canvas: HTMLCanvasElement, paused: () => boolean, follow: Fo
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const { color, backgroundColor } = getComputedStyle(canvas), [lit, dark] = [bytesOf(color), bytesOf(backgroundColor)]
     const picture = read(now, scenes[at]!, w, h), dots = new Uint32Array(picture.data.buffer), level = scenes[at]!.level
-    const mix = next ? Math.min(1, next.currentTime / MELT) : 0
+    const mix = next ? Math.min(1, next.currentTime / melt()) : 0
     const over = next && mix > 0 ? new Uint32Array(read(next, scenes[after(at)]!, w, h).data.buffer) : undefined, above = scenes[after(at)]!.level
     for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
       const was = level[dots[i]! & 255]!, t = over ? was * (1 - mix) + above[over[i]! & 255]! * mix : was
@@ -65,9 +74,8 @@ async function film(canvas: HTMLCanvasElement, paused: () => boolean, follow: Fo
   /** Fetches, starts and takes over the next scene at its time. */
   async function turn() {
     const left = now.duration - now.currentTime, to = after(at)
-    if (to === at) { if (left < BEAT / 1000) { now.currentTime = 0; go() } return }
-    if (next) { if (next.currentTime >= MELT) { now.pause(); now.currentTime = 0; [now, next, at] = [next, undefined, to] } return }
-    if (left < AHEAD) { const v = await video(to); if (now.duration - now.currentTime < MELT) { v.currentTime = 0; next = v; go() } }
+    if (next) { if (next.currentTime >= melt()) { now.pause(); now.currentTime = 0; [now, next, at] = [next, undefined, to] } return }
+    if (left < AHEAD) { const v = await video(to); if (now.duration - now.currentTime < melt()) { v.currentTime = 0; next = v; go() } }
   }
   const beat = async () => {
     if (!seen || paused() || now.currentTime === last && !next) return

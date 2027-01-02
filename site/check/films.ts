@@ -7,6 +7,16 @@ const shown = (h: Hands) => h.run<number>(`(() => { const c = document.querySele
 const inks = (h: Hands) => h.run<number>(`(() => { const c = document.querySelector('canvas[data-films]'); return new Set(new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer)).size })()`)
 const moves = async (h: Hands) => { const was = await shown(h); await wait(700); return was !== await shown(h) }
 
+/** Looks at the films of the numbers for longer than each of them is, and names those that are nearly black in between. */
+const DARK = `(async () => {
+  const all = [...document.querySelectorAll('.facts canvas')], dark = new Set(), end = performance.now() + 6500
+  while (performance.now() < end) {
+    for (const c of all) { const d = new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer); let lit = 0; for (let i = 0; i < d.length; i += 7) if ((d[i] & 255) > 100) lit++; if (lit * 7 / d.length < 0.2) dark.add(c.dataset.films) }
+    await new Promise(done => setTimeout(done, 30))
+  }
+  return [...dark].join()
+})()`
+
 export async function films(open: Open) {
   const h = await open('/')
   await h.until(`document.querySelector('canvas[data-films]').width !== 300`)
@@ -21,6 +31,9 @@ export async function films(open: Open) {
   await button.click()
   await h.page.waitForResponse(/ship\.mp4/, { timeout: 15_000 })
   want('the next scene comes before the first one ends', '', h.errors.join('\n'))
+  await h.run(`document.documentElement.style.scrollBehavior = 'auto', document.querySelector('.facts').scrollIntoView({ block: 'center' })`)
+  await h.until(`[...document.querySelectorAll('.facts canvas')].every(c => c.width !== 300)`)
+  want('a film alone starts again without a dark moment', '', await h.run(DARK))
   await h.close()
 
   const docs = await open('/docs/')
