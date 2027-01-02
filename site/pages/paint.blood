@@ -47,6 +47,8 @@ pub fn css() -> str {
         ("panel", t.theme.line),
         ("select", t.theme.select),
         ("accent", t.theme.caret),
+        ("number", t.theme.number),
+        ("number-here", t.theme.number_here),
     ] { out.push("  --${name}: ${hex(color)};\n") }
     out.push("}\n")
     for i in 1..t.all.len() {
@@ -93,6 +95,46 @@ pub fn colored(lang: str, text: str, mut v: web.View<()>) {
     v.code { v => for (class, piece) in pieces(lang, text) { if class.is_empty() { v.text(piece) } else { v.cls_text("span", class, piece) } } }
 }
 
+/// The pieces of each line, with its end.
+priv fn rows(lang: str, text: str) -> Vec<Vec<(str, str)>> {
+    let out: Vec<Vec<(str, str)>> = [[]]
+    for (class, piece) in pieces(lang, text) {
+        let parts = piece.split("\n")
+        for i in 0..parts.len() {
+            let last = out.len() - 1
+            if i + 1 < parts.len() {
+                out[last].push((class.clone(), "${parts[i]}\n"))
+                out.push([])
+            } else if !parts[i].is_empty() { out[last].push((class.clone(), parts[i].clone())) }
+        }
+    }
+    out
+}
+
+/// As the editor shows it: numbered by CSS, and a long line goes on below its own first letter.
+pub fn numbered(lang: str, text: str, mut v: web.View<()>) {
+    v.code { v =>
+        for row in rows(lang, text) {
+            let whole = ""
+            for (_, piece) in row { whole.push(piece) }
+            let blank = if whole.trim().is_empty() { 0 } else { whole.len() - whole.trim_start().len() }
+            v.el("span", class: "row") { v =>
+                v.attr("style", "--in: $blank")
+                // Apart, so that no line ends behind it.
+                if blank > 0 { v.cls_text("span", "in", whole[0..blank]) }
+                let skip = blank
+                for (class, piece) in row {
+                    let n = if skip < piece.len() { skip } else { piece.len() }
+                    skip -= n
+                    let rest = piece[n..]
+                    if rest.is_empty() { continue }
+                    if class.is_empty() { v.text(rest) } else { v.cls_text("span", class, rest) }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw(lang: str, text: str, mut v: web.View<()>) {
     v.div(class: "code") { v =>
         v.tap_button(.Copy { text: text.trim_end().clone() }, class: "copy", label: "Copy code") { v => v.text("Copy") }
@@ -113,6 +155,14 @@ test "the text stays whole, and code has colors" {
         assert all == "${text.trim_end()}\n"
         assert (used > 1) == (lang != "nothing")
     }
+}
+
+test "a numbered text has all its lines, and the empty one at its end" {
+    let text = "pub fn main() -> u8 {\n\n    0 // é\n}"
+    let all = ""
+    for row in rows("blood", text) { for (_, piece) in row { all.push(piece) } }
+    assert all == "$text\n"
+    assert rows("blood", text).len() == 5
 }
 
 test "each class that code can wear is in the style" {
