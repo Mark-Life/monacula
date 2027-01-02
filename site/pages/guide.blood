@@ -1,0 +1,144 @@
+/// A page of the docs, drawn like the first page. Blocks and search are those of `web.docs`.
+namespace site.guide
+
+/// The film behind the title of the start page. Who wants less motion sees its first picture.
+pub const SCENE: str = "enter:0:.85"
+
+pub fn draw(about: web.docs.Site, pages: [web.docs.Page], at: u64, version: str, tail: fn(web.docs.Site, mut web.View<()>) -> (), mut v: web.View<()>) {
+    let page = pages[at]
+    let first = page.slug == "index"
+    site.frame.bar(version, small, mut v)
+    if first { opening(page.title, mut v) }
+    v.div(class: "shell") { v =>
+        side(about, pages, page, mut v)
+        v.main(id: "content") { v =>
+            v.attr("tabindex", "-1")
+            v.el("article") { v =>
+                if !first { v.h1 { v => v.text(page.title) } }
+                for i in 0..page.blocks.len() {
+                    if page.blocks[i] is .Table { align, head, rows } { table(align, head, rows, mut v) } else { web.docs.draw_blocks(about, page.blocks[i..i + 1], mut v) }
+                }
+            }
+            if at + 1 < pages.len() { next(about, pages[at + 1], mut v) }
+            v.p(class: "source") { v => v.link(about.url(page.markdown_path())) { v => v.text("This page as Markdown") } }
+        }
+    }
+    site.frame.foot(mut v)
+    tail(about, mut v)
+}
+
+/// Where the list of pages has no place of its own.
+priv fn small(mut v: web.View<()>) {
+    v.div(class: "small") { v =>
+        opener("seek", false, mut v)
+        v.tap_button(.Toggle { target: "docs_nav" }, class: "menu") { v => v.text("Menu") }
+    }
+}
+
+priv fn opener(class: str, key: bool, mut v: web.View<()>) {
+    v.el("button", class: class) { v =>
+        v.attr("type", "button")
+        v.attr("popovertarget", "docs_search")
+        v.text("Search")
+        if key { v.cls_text("kbd", "", "⌘K") }
+    }
+}
+
+priv fn opening(title: str, mut v: web.View<()>) {
+    v.section(class: "opening") { v =>
+        site.frame.film(SCENE, mut v)
+        v.h1 { v => v.text(title) }
+        site.frame.credit(false, mut v)
+    }
+}
+
+/// All pages, and below the one that is open its parts.
+priv fn side(about: web.docs.Site, pages: [web.docs.Page], open: web.docs.Page, mut v: web.View<()>) {
+    v.nav(id: "docs_nav", class: "side", label: "Docs", hidden: true) { v =>
+        opener("find", true, mut v)
+        for g in about.groups {
+            v.ul { v =>
+                for p in pages {
+                    if !g.slugs.contains(p.slug) { continue }
+                    v.li { v =>
+                        v.link(about.url(p.path())) { v =>
+                            if p.slug == open.slug { v.aria(.Current("page")) }
+                            v.text(p.nav)
+                        }
+                        if p.slug == open.slug { parts(p, mut v) }
+                    }
+                }
+            }
+        }
+        v.div(class: "also") { v =>
+            v.link(site.docs.REPO) { v => v.text("GitHub") }
+            site.frame.controls(open.slug == "index", mut v)
+        }
+    }
+}
+
+priv fn parts(page: web.docs.Page, mut v: web.View<()>) {
+    let heads = page.headings().filter { h => h.0 == 2 }
+    if heads.len() < 2 { return }
+    v.ul(class: "parts") { v => for (_, id, text) in heads { v.li { v => v.link("#${id}") { v => v.text(text) } } } }
+}
+
+/// Room for the two columns of a table: a short one is as wide in all tables.
+priv fn room(rows: [Vec<Vec<web.docs.Inline>>]) -> str {
+    if longest(rows, 1) <= 20 { "table few by_name" } else if longest(rows, 0) <= 32 { "table few by_text" } else { "table few" }
+}
+
+priv fn longest(rows: [Vec<Vec<web.docs.Inline>>], i: u64) -> u64 {
+    let most = 0u64
+    for row in rows {
+        let n = if i < row.len() { web.docs.plain(row[i]).len() } else { 0 }
+        if n > most { most = n }
+    }
+    most
+}
+
+/// A table of up to three columns turns into a list on a phone. CSS takes its meaning away there, so the roles say it.
+priv fn table(align: [web.docs.Align], head: [Vec<web.docs.Inline>], rows: [Vec<Vec<web.docs.Inline>>], mut v: web.View<()>) {
+    let names = head.map { h => web.docs.plain(h) }
+    let shape = if head.len() == 2 { room(rows) } else if head.len() == 3 { "table few".clone() } else { "table".clone() }
+    v.div(class: shape) { v =>
+        v.el("table") { v =>
+            v.attr("role", "table")
+            if names.any({ n => !n.is_empty() }) {
+                v.el("thead") { v =>
+                    v.attr("role", "rowgroup")
+                    v.el("tr") { v =>
+                        v.attr("role", "row")
+                        for i in 0..head.len() { cell("th", "columnheader", align, i, "", head[i], mut v) }
+                    }
+                }
+            }
+            v.el("tbody") { v =>
+                v.attr("role", "rowgroup")
+                for row in rows {
+                    v.el("tr") { v =>
+                        v.attr("role", "row")
+                        for i in 0..row.len() { cell("td", "cell", align, i, if i > 0 && head.len() == 3 { names[i].clone() } else { "" }, row[i], mut v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn cell(tag: str, role: str, align: [web.docs.Align], i: u64, name: str, text: [web.docs.Inline], mut v: web.View<()>) {
+    v.el(tag, class: if i < align.len() && align[i] is .End { "num" } else { "" }) { v =>
+        v.attr("role", role)
+        if !name.is_empty() { v.attr("data-name", name) }
+        web.docs.draw_inlines(text, mut v)
+    }
+}
+
+priv fn next(about: web.docs.Site, page: web.docs.Page, mut v: web.View<()>) {
+    v.nav(class: "next", label: "Next page") { v =>
+        v.link(about.url(page.path())) { v =>
+            v.cls_text("span", "mono", "Next")
+            v.text(page.nav)
+        }
+    }
+}

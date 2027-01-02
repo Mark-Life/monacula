@@ -30,9 +30,11 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 |---|---|
 | The release | Write its number into `VERSION` in `pages/release.blood`. The pages then show the downloads. Without a number they say that there is no release |
 | The numbers on the start page | Edit `pages/facts.blood`. The build stops if [docs/speed.md](../docs/speed.md) has another number in that place |
-| The docs pages | Add a line to the table at the top of `pages/docs.blood` |
+| The docs pages | Add a line to the table at the top of `pages/docs.blood`. Only pages for those who use Monacula stand there. The address of a page that goes leads to its file on GitHub: `GONE` in the same file |
+| How a docs page looks | `pages/guide.blood` draws it, with `styles/docs.css`. `scripts/docs.ts` runs the film on the start page. The bar, the films, their buttons and the foot are the same on all pages: `pages/frame.blood` and `styles/common.css` |
 | The cards for links, and the picture above | `bun site/pictures.ts .deps/site`, after a build |
 | The films | Put a short `.mp4` without sound into `public/films`, and name it in `data-films`: `scripts/film.ts` says what can stand there. The page draws it in two colors |
+| The sounds | `sounds.ts` mixes them from [blood-sound](https://github.com/anomalyco/blood-sound) and writes `public/sounds`. A film on the first page has the sound of its name. `scripts/sound.ts` plays them, from the first click or key on |
 | The editor on the first page | `stage/`: its script, its colors, and the texts in it. The program is that of [examples/show](../examples/show/README.md), and `stage/after` has the same after a change |
 | Notices for the code of others | `public/NOTICE.txt`. The demo brings its own |
 

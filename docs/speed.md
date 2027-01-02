@@ -1,30 +1,26 @@
-# How fast it is
+# All measurements
 
-**To draw a frame takes 2 to 5 ms of work on a MacBook Air M4, even in a file of a million lines. A 60 Hz screen leaves 16.7 ms for each frame.** Where it is slow: [Limits](#limits). To measure it yourself:
+These are all the numbers behind [How fast it is](how-fast.md). Read that page first if you only want to know whether Monacula is fast enough. What is slow: [Limits](#limits).
+
+To get the main tables for your machine:
 
 ```sh
 sh bench/all.sh my-numbers.md
 ```
 
-You need Blood 0.0.28, Clang, git and curl. The script downloads the test texts, builds one program, runs it three times and prints the first two tables of this page. No window opens. On both machines below it took 2 minutes or less, plus the first build: 40 s on the EPYC.
+You need Blood 0.0.28, Clang, git and curl. It takes about 2 minutes after the first build, and no window opens.
 
-| Name on this page | Machine |
-|---|---|
-| M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
-| EPYC | AMD EPYC 9645, Linux, one core. It is a shared server with other work on it, so a single row can differ by a factor of 3 between runs |
+Unless a section says otherwise:
 
-All numbers of Monacula are with Blood 0.0.28. Each part says when the M4 was measured; where it does not, it was on 31 Dec 2026 or 1 Jan 2027, at the commit of that time. The M4 columns of the next two tables: 2 Jan 2027, commit `0bab8bd`. Where this commit stands, checks and docs had changes on top, the measured code had none. On 2 Jan an app of its owner ran beside the measurements; the load of the whole machine was 1.7 to 5.9 on its 10 cores. The EPYC, if nothing else is said: 31 Dec 2026. The EPYC columns of the next two tables: commit `fad9e64`. The row with 1 MB in one line: 2 Jan, where the version before took 114 µs / 144 µs in the same hour. All else on the EPYC: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. There the table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
+| Name | Machine | Measured |
+|---|---|---|
+| M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off | 31 Dec 2026 or 1 Jan 2027. Tables of `bench/all.sh`: 2 Jan, commit `0bab8bd` |
+| EPYC | AMD EPYC 9645, Linux, one core, no graphics card | 31 Dec 2026, commit `3b98e8a`. Tables of `bench/all.sh`: commit `fad9e64` |
 
-Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
-
-| File, machine | Before the new rules | With them | Now |
-|---|---:|---:|---:|
-| 1.6 MB of Blood, M4 | 4.03 | 4.20 | 4.16 |
-| The same, EPYC | 6.58 | 7.03 | 6.77 |
-| `std/tasks.blood`, 217 KB, M4 | 0.389 | 0.421 | 0.407 |
-| The same, EPYC | 0.542 | 0.597 | 0.585 |
-
-M4: one build of each, 16 rounds in turns, the middle one of the fastest passes. "Now" was the faster one in 13 of 16 rounds, for both files. EPYC: there one build says nothing, as the order of its functions moves it more than this. So each version was linked with its functions in 6 orders, 8 rounds in turns; the number is the median of the 6. For the 1.6 MB the 6 orders took 6.74 to 7.26 ms with the new rules, and 6.71 to 6.87 now. For `tasks.blood` they overlap: 0.581 to 0.603 and 0.581 to 0.602.
+- All with Blood 0.0.28.
+- "1.5 ms / 1.6 ms" is the median and the slowest 1%.
+- "Before" and "Now" are two versions of Monacula.
+- The EPYC is a shared server. A single row can differ by a factor of 3 between runs.
 
 ## Without a window
 
@@ -182,7 +178,7 @@ One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 1.8 µs, a br
 
 ### Edits, wrap and find in a diff
 
-`times reviews`: two texts of 100,000 lines with 1,000 changes, side by side, then a patch of 1,000 files, 15 MB. Milliseconds, median / slowest 1%, the middle one of three runs, M4 2 Jan 2027, EPYC 31 Dec 2026:
+`times reviews`: two texts of 100,000 lines with 1,000 changes, side by side, then a patch of 1,000 files, 15 MB. Milliseconds, median / slowest 1%, the middle one of three runs, M4 2 Jan 2027, EPYC 31 Dec 2026, commit `3fe1f5b`:
 
 | What | M4 | EPYC |
 |---|---:|---:|

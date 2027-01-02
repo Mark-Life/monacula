@@ -1,6 +1,7 @@
 // A finger: a move scrolls and goes on for a while, a tap is a click, a long press selects and then drags the end of the selection.
 export type Act = {
-  scroll: (x: number, y: number, dx: number, dy: number) => void
+  /** Gives how far the page under the finger has moved down with it. */
+  scroll: (x: number, y: number, dx: number, dy: number) => number
   tap: (x: number, y: number) => void
   /** False: nothing to select there, so it stays a tap. */
   hold: (x: number, y: number) => boolean
@@ -47,13 +48,14 @@ export function touch(canvas: HTMLCanvasElement, { scroll, tap, hold, fixed, dra
       along = Math.abs(dy) > 2 * Math.abs(dx) ? [0, 1] : Math.abs(dx) > 2 * Math.abs(dy) ? [1, 0] : [1, 1]
     }
     moved = true
+    let gone = 0
     if (held) drag(next.x, next.y)
     else {
       const ms = Math.max(next.time - at.time, 8)
       speed = [dx, dy].map((d, i) => 0.6 * speed[i] + 0.4 * along[i] * d / ms)
-      scroll(next.x, next.y, along[0] * dx, along[1] * dy)
+      gone = scroll(next.x, next.y, along[0] * dx, along[1] * dy)
     }
-    at = next
+    at = { ...next, y: next.y - gone }
   }
   const up = (ev: PointerEvent) => {
     const { x, y, time } = place(ev), was = at, drags = held

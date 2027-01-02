@@ -52,7 +52,7 @@ blood test app -k 'random pictures' --seeds 1000:100
 
 ![Four of the examples in windows under Linux](examples.png)
 
-[app.yml](../.github/workflows/app.yml) makes the downloads of the app and uses each of them in a window: [its checks](../app/README.md#build-it).
+[app.yml](../.github/workflows/app.yml) makes the downloads of the app and uses each of them in a window: [its checks](#the-app).
 
 `sh rich-copy/tools/check.sh` on macOS: code with colors goes to a clipboard of its own and comes back as macOS reads it. Yours is left alone.
 
@@ -74,6 +74,36 @@ To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun color
 `bun web/app/check.ts` uses the app in one of them, with real files, downloads, reloads, two tabs and a browser that is killed while somebody types or while it saves: [docs/browser.md](browser.md#for-developers). The job runs it in Chromium. The random work of the app's own tests also goes through the letters between a page and its worker: `blood test app -k "in a browser loses nothing" --seeds 1000:200`. With files that others change, and a browser that forgets what it has allowed: `-k "files in two tabs"`. For a disk that is really full, give a folder on a small one: `SMALL=FOLDER bun web/app/check.ts`.
 
 `bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium on the pages of today and on the pages as they will be with a release, and compiles all examples.
+
+To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
+
+What can be lost when a program is killed while it writes. The check makes its own files:
+
+```sh
+sh files/tools/check.sh .deps/files-check
+.deps/files-check saves 300   # kills a program at random moments while it saves
+.deps/files-check rivals 100  # two programs save one file at the same time
+.deps/files-check drafts 100  # kills a program at random moments while it types
+```
+
+## The app
+
+[app.yml](../.github/workflows/app.yml) builds the app for all three systems, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it: [release.md](release.md#the-app).
+
+| Check | |
+|---|---|
+| `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
+| `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With"; on macOS also tabs, a start right after the end, `kill`, settings |
+| `sh app/linux/keys.sh PROGRAM` | an input method of our own that is slow, hangs, goes or comes late: each letter once and in its place |
+| `bash app/update.sh` | builds 9.0.1 and 9.0.2, and updates one to the other over a server on this computer; then a 9.0.3 that does not start, and the way back |
+| `pwsh app/windows/setup.ps1 SETUP` | installs, installs again while it runs, removes |
+| `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
+
+On macOS `app/mac/check.sh` and `app/update.sh` type into the window in front, and the terminal needs the right to do so. With `HANDS=1` a copy of the app presses its own keys: no right is needed, and it also runs over `ssh`.
+
+`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build. [NEWS.md](../app/NEWS.md) says what is new in each version.
+
+The icon is drawn by `bun app/icon/draw.ts`.
 
 ## Times without a window
 

@@ -23,7 +23,7 @@ const SHADOW = 3000
 const card = (name: string, path: string, style = '', pause?: number) => shot({ path, width: 1200, height: 630, style, pause }, h => h.page.screenshot({ path: `${into}/${name}.jpg`, type: 'jpeg', quality: 84 }))
 
 try {
-  await card('card-home', '/', '.hero { min-height: 0 } .over nav, .say .button, .credit { display: none !important } h1 { font-size: 9rem }', SHADOW)
+  await card('card-home', '/', '.hero { min-height: 0 } .bar nav, .say .button, .credit { display: none !important } h1 { font-size: 9rem }', SHADOW)
   await card('card-docs', '/docs/')
   await card('card-demo', '/demo/', '', 4000)
   const size = { width: 1440, height: 900 }

@@ -2,12 +2,13 @@
 import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 import { weakTexts } from './contrast.ts'
 import { films } from './films.ts'
+import { sounds } from './sounds.ts'
 import { framed, toEditor } from './framed.ts'
 import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
 
 const DARK = 'rgb(13, 9, 8)'
-const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
+const PAGES = ['/', '/docs/', '/docs/edit/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
 const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
 /** What came over the line: path and bytes. */
 const fetched = (h: Hands) => h.run<[string, number][]>(`[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map(x => [new URL(x.name).pathname, x.transferSize])`)
@@ -20,6 +21,36 @@ const grounds = (h: Hands) => h.run<[number[], number[]]>(`(() => {
   return [[...at.getContext('2d').getImageData(at.width - 40, at.height - 4, 1, 1).data], [...pen.getImageData(0, 0, 1, 1).data]]
 })()`)
 const themeOf = (h: Hands) => h.page.frameLocator('#demo-frame').locator('#theme').evaluate(x => (x as HTMLSelectElement).selectedOptions[0]!.text)
+
+/** On a phone one word opens the links and the buttons of the film. */
+async function phoneMenu(open: (path: string, options?: object) => Promise<Hands>, small: object) {
+  for (const [path, has] of [['/', 'Docs,GitHub,Pause,Sound'], ['/nothing', 'Docs,GitHub,Sound']] as const) {
+    const h = await open(path, small)
+    await h.page.getByRole('button', { name: 'Menu' }).click()
+    want(`${path}: the menu has the links and the buttons`, has, await h.run(`[...document.querySelectorAll('#menu :is(a, button)')].filter(e => e.checkVisibility()).map(e => e.textContent).join()`))
+    if (path === '/') {
+      await h.page.getByRole('button', { name: 'Pause or play' }).click()
+      want('its button stops the film', 'Play', await h.page.locator('#menu [data-pause]').textContent())
+    }
+    await h.page.keyboard.press('Escape')
+    want('Escape closes it', false, await h.page.locator('#menu').isVisible())
+    await h.close()
+  }
+}
+
+/** The logo, the name and the links of the bar have one size and one place on all pages. */
+async function sameBar(open: (path: string, options?: object) => Promise<Hands>) {
+  for (const width of [1920, 1440, 390]) {
+    const h = await open('/', { viewport: { width, height: 900 } }), found = new Set<string>()
+    for (const path of PAGES) {
+      await h.page.goto(new URL(path, h.page.url()).href)
+      found.add(await h.run(`JSON.stringify([...document.querySelectorAll('.brand, .brand-mark')].map(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) }))`))
+    }
+    want(`${width}: the logo has one size and place on all pages`, 1, found.size)
+    if (found.size > 1) console.log([...found].join('\n'))
+    await h.close()
+  }
+}
 
 export async function checkBrowser(folder: string, kind: Kind, pictures?: string) {
   const server = serve(folder), url = `http://127.0.0.1:${server.port}`
@@ -50,15 +81,44 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     want('the editor runs on the first page', 'on the first page', await h.page.locator('.editor textarea').inputValue())
     const [there, here] = await grounds(h)
     want('its ground is that of the page', here.join(), there.join())
+    const parts = h.page.getByRole('tablist', { name: 'Parts of the editor' })
+    const held = Promise.withResolvers<void>()
+    await h.page.route('**/changes.wasm', async r => { await held.promise; await r.continue() })
+    const canvas = h.page.locator('.editor canvas')
+    await parts.getByRole('tab', { name: 'Diff' }).click()
+    want('a tab that still loads takes the old part away at once', 'false,true', [await canvas.isVisible(), await parts.getByRole('tab', { name: 'Diff' }).getAttribute('aria-selected')].join())
+    held.resolve()
+    await h.until(`monacula.part === 'changes'`)
+    want('and then shows its own', true, await canvas.isVisible())
+    await h.page.unroute('**/changes.wasm')
     for (const [name, part] of [['Diff', 'changes'], ['Chat', 'chat'], ['Markdown', 'page']] as const) {
       await h.page.keyboard.press('Escape')
-      await h.page.getByRole('tab', { name }).click()
+      await parts.getByRole('tab', { name }).click()
       await h.until(`monacula.part === '${part}'`)
-      want(`the tab ${name}`, 'true', await h.page.getByRole('tab', { name }).getAttribute('aria-selected'))
+      want(`the tab ${name}`, 'true', await parts.getByRole('tab', { name }).getAttribute('aria-selected'))
     }
     await h.page.keyboard.press('ArrowRight')
     await h.until(`monacula.part === 'code'`)
     want('the arrows go round the tabs', 'Code', await h.run('document.activeElement.textContent'))
+    const bench = () => h.run<string>(`[...document.querySelectorAll('.bench')].filter(x => x.checkVisibility({ visibilityProperty: true })).map(x => x.querySelector('h3').textContent).join()`)
+    const first = await bench()
+    await h.page.getByRole('tab', { name: 'Memory' }).click()
+    want('a tab shows its comparison, and no other', 'Memory with a small file', await bench())
+    want('and leaves the editor as it is', 'code', await h.run('monacula.part'))
+    await h.page.keyboard.press('ArrowRight')
+    want('the arrow keys go round', first, await bench())
+    want('with the focus on the tab', 'Color', await h.run('document.activeElement.textContent'))
+    const middle = async (of: string) => { await h.run(`document.documentElement.style.scrollBehavior = 'auto', document.querySelector('${of}').scrollIntoView({ block: 'center' })`); await wait(100) }
+    await h.page.locator('.editor canvas').click({ position: { x: 700, y: 120 } })
+    await h.page.keyboard.press('ArrowRight')
+    want('the arrow keys stay in the editor while one writes there', 'code', await h.run('monacula.part'))
+    await middle('#versus')
+    await h.page.keyboard.press('ArrowRight')
+    want('without a press the arrow keys turn the comparisons on the screen', 'Find 1,000 changes in a million lines', await bench())
+    await h.run('document.activeElement.blur()'); await middle('#try')
+    await h.page.keyboard.press('ArrowRight')
+    await h.until(`monacula.part === 'changes'`)
+    want('and the parts of the editor, when those are on the screen', 'Find 1,000 changes in a million lines', await bench())
     want('no errors there', '', h.errors.join('\n'))
 
     await h.page.goto(`${url}/demo/`)
@@ -77,13 +137,13 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.getByPlaceholder(/search/i).waitFor({ state: 'hidden' })
     await h.page.keyboard.press('ControlOrMeta+KeyK')
     await h.page.getByPlaceholder(/search/i).waitFor({ state: 'visible' })
-    await h.page.keyboard.type('many carets')
-    want('a second search takes the place of the first', 'many carets', await h.page.getByPlaceholder(/search/i).inputValue())
+    await h.page.keyboard.type('editor alone')
+    want('a second search takes the place of the first', 'editor alone', await h.page.getByPlaceholder(/search/i).inputValue())
     await h.until(`document.querySelector('.hit')`)
     await h.page.keyboard.press('Enter')
-    await h.page.waitForURL('**/docs/design/#many-carets')
-    want('the search finds a place', '/docs/design/#many-carets', await h.run('location.pathname + location.hash'))
-    await h.until(`(top => top > 0 && top < innerHeight)(document.querySelector('#many-carets').getBoundingClientRect().top)`)
+    await h.page.waitForURL('**/docs/edit/#the-editor-alone')
+    want('the search finds a place', '/docs/edit/#the-editor-alone', await h.run('location.pathname + location.hash'))
+    await h.until(`(top => top > 0 && top < innerHeight)(document.querySelector('#the-editor-alone').getBoundingClientRect().top)`)
     want('no errors in the docs', '', h.errors.join('\n'))
     await h.close()
 
@@ -96,11 +156,14 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     }
     for (const width of [1440, 1024, 390]) await wide(open, width)
     await framed(open, kind)
+    await sameBar(open)
     await films(open)
+    await sounds(open, kind)
     await release(open)
 
+    await phoneMenu(open, small)
     const menu = await open('/docs/find/', small)
-    await menu.page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await menu.page.getByRole('button', { name: 'Menu' }).click()
     want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())
     await menu.close()
 
