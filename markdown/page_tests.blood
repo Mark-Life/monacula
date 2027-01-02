@@ -83,6 +83,51 @@ test "far lines get their heights in spare time, and the screen stays" {
         assert d.pane.lines(d.c, d.look).from == was && d.pane.uncounted(0) is .None
         let real = d.pane.height(d.c, d.look)
         assert guessed > 0.5 * real && guessed < 2.0 * real
+        // After a key only the lines around it are counted again.
+        d.edit(0, 0, "x")
+        assert d.page.work(d.c, mut d.pane, d.look, 2_000)
+        for x in [monacula.view.Event.Compose { text: "ni", caret: 2 }, .Type("\u{4f60}"), .Compose { text: "ni", caret: 2 }, .Compose { text: "", caret: 0 }] { let _ = d.does(x); assert d.page.work(d.c, mut d.pane, d.look, 2_000) }
+    }
+}
+
+test "after edits all heights are as on a new page" (seed: u64) {
+    provide { Letters.Fake } {
+        let r = std.rand.seeded(seed)
+        let parts = ["## head\n", "\n", "some words of a line that goes on and on, so that it takes more than one row of the page\n", "- an item\n", "> ", "| a | b |\n|---|---|\n| c | d |\n| e | f |\n", "```\n", "==\n", "**", "x", "  ", "| g | h |\n"]
+        let s = ""
+        for _ in 0..60u64 { s.push(parts[r.below(12)]) }
+        if r.below(8) == 0 { s.push("\n\n| a | b |\n|---|---|\n"); for _ in 0..MOST_ROWS - 2 + r.below(4) { s.push("| c | d and some more words, so many that a raw row needs two rows of the page for them all |\n") }; s.push("\nend\n") }
+        let d = desk(s)
+        while !d.page.work(d.c, mut d.pane, d.look, 1_000_000) {}
+        for step in 0..30u64 {
+            let t = d.c.text()
+            let from = t.line(r.below(t.lines())).from
+            let to = if r.below(2) == 0 { from } else { std.num.min(t.len(), t.line(t.line_of(from)).to + r.below(2)) }
+            d.edit(from, to, if r.below(3) == 0 { "" } else { parts[r.below(12)] })
+            if r.below(3) == 0 {
+                // An input method, while the text above or below it changes, and another one before all is counted.
+                for _ in 0..1 + r.below(2) {
+                    let at = d.c.text().line(r.below(d.c.text().lines())).from
+                    d.pane.go(at, at)
+                    let _ = d.does(.Compose { text: ["# ", "```", "words of a draft that is so long that it takes more than one row of the page, or two"][r.below(3)].clone(), caret: 1 })
+                    let n = d.c.text().line(r.below(d.c.text().lines()))
+                    if r.below(2) == 0 { d.edit(n.from, if r.below(2) == 0 { n.from } else { n.to }, ["", "\n\n", "## head\n"][r.below(3)]) }
+                    // Far from it only the count brings its height back.
+                    if r.below(2) == 0 { let far = r.below(d.c.text().len() + 1); d.pane.go(far, far) }
+                    let _ = d.does(if r.below(2) == 0 { .Compose { text: "", caret: 0 } } else { .Type("y") })
+                }
+            }
+            if r.below(3) == 0 { continue }
+            let rounds: u64 = 0
+            while !d.page.work(d.c, mut d.pane, d.look, 1_000_000) { rounds += 1; assert rounds < 20 }
+            let new = desk(monacula.view.whole_text(d.c))
+            while !new.page.work(new.c, mut new.pane, new.look, 1_000_000) {}
+            // Only the line with the caret can look another way.
+            d.pane.go(0, 0)
+            d.page.heard(d.c, mut d.pane, d.look, [])
+            while !d.page.work(d.c, mut d.pane, d.look, 1_000_000) {}
+            if d.pane.height(d.c, d.look) != new.pane.height(new.c, new.look) { assert "${d.text()}: step $step, ${d.pane.height(d.c, d.look)}" == "${new.pane.height(new.c, new.look)}" }
+        }
     }
 }
 
