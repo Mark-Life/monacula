@@ -5,7 +5,7 @@ import { fonts } from '../paint.ts'
 import type { Name } from '../program.ts'
 
 const place = document.querySelector<HTMLElement>('#stage .editor')!
-const tabs = [...document.querySelectorAll<HTMLButtonElement>('.tabs button')]
+const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role=tab][data-part]')]
 
 /** The tabs choose the part. */
 const menu: Menu = ({ worn, wear, show }) => {

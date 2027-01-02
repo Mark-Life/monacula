@@ -1,0 +1,90 @@
+/// The comparisons on the landing page. Their numbers come from the tables of docs/speed.md at each build, so both say the same.
+namespace site.benches
+
+/// Within one: the same machine, the same work, the same kind of program.
+/// `under`: the lines of docs/speed.md, one after the other, that lead to its table.
+/// `note`: `#0` and `#1` stand for the numbers of `cites`.
+priv struct Bench { tab: str, title: str, unit: str, note: str, under: [str; 2], rows: Vec<Row>, cites: Vec<Row> = [] }
+/// `column` is counted from the one behind the name.
+priv struct Row { name: str, line: str, column: u64, ours: bool = false }
+
+/// `number`: none for a program that did not do it.
+pub struct Bar { pub name: str, pub ours: bool, pub text: str, pub number: Option<f64>, pub part: f64 = 0.0 }
+pub struct Shown { pub tab: str, pub title: str, pub note: str, pub bars: Vec<Bar> }
+
+priv const M4: str = "### The same on the M4"
+priv const EDITORS: [str; 2] = ["## Against whole editors", "| What |"]
+priv const LINUX: str = "Linux server, 2 Jan 2027."
+
+priv fn all() -> Vec<Bench> {
+    [
+        Bench { tab: "Color", title: "Color a large TypeScript file", unit: "ms", under: [M4, "| Color a whole text |"], rows: [
+            Row { name: "Pierre", line: "| Pierre Highlights ", column: 1 }
+            Row { name: "Monacula", line: "| Monacula, WebAssembly in Bun |", column: 1, ours: true }
+            Row { name: "Lezer, of CodeMirror", line: "| Lezer ", column: 1 }
+            Row { name: "Shiki", line: "| Shiki 4.8.3, JavaScript", column: 1 }
+        ], note: "MacBook Air M4, all in Bun. Our lexers come from Pierre. Shiki also picks theme colors. Native Monacula: #0 ms.", cites: [Row { name: "", line: "| Monacula, native |", column: 1 }] }
+        Bench { tab: "Diff", title: "Find 1,000 changes in a million lines", unit: "ms", under: [M4, "| Diff of two texts"], rows: [
+            Row { name: "Monacula", line: "| Monacula, native |", column: 2, ours: true }
+            Row { name: "diff, of Blood", line: "| Package `diff` ", column: 2 }
+            Row { name: "imara-diff, Myers", line: "| imara-diff 0.2.0, Myers |", column: 2 }
+            Row { name: "imara-diff, histogram", line: "| imara-diff 0.2.0, histogram |", column: 2 }
+        ], note: "MacBook Air M4, native programs. With each line changed imara-diff takes #0 ms, and Monacula #1.", cites: [Row { name: "", line: "| imara-diff 0.2.0, Myers |", column: 3 }, Row { name: "", line: "| Monacula, native |", column: 3 }] }
+        Bench { tab: "Start", title: "Start with a small file", unit: "ms", under: EDITORS, rows: across("| Start to the text after that, a small file, ms |"), note: "${LINUX} Not the very first start. VSCodium, which is VS Code without the parts of Microsoft, does much more." }
+        Bench { tab: "Large file", title: "Open a file of 100 MB", unit: "ms", under: EDITORS, rows: across("| **100 MB:** start to the text, ms |"), note: "${LINUX} Until the text is there. Monacula goes on to color all of it. VSCodium and Sublime Text show it without colors." }
+        Bench { tab: "Typing", title: "From a key to its letter on the screen", unit: "ms", under: EDITORS, rows: across("| A letter, ms |"), note: "${LINUX} It has no graphics card, so the processor draws. With a card the order may be another one." }
+        Bench { tab: "Memory", title: "Memory with a small file", unit: "MB", under: EDITORS, rows: across("| Memory with that file, MB |"), note: "${LINUX} Ours has a stand-in for the graphics card in it." }
+    ]
+}
+
+/// A table of editors has one column for each. CodeMirror and Monaco stay out: they are parts for a page, and a whole browser would count with them.
+priv fn across(line: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for name in ["Monacula", "VSCodium", "Sublime Text", "gedit"] { out.push(Row { name: name.clone(), line: line.clone(), column: out.len() + 1, ours: out.is_empty() }) }
+    out
+}
+
+/// The fastest first. Fails when docs/speed.md has lost a line.
+pub fn read(speed: str) -> Vec<Shown> fails { site.docs.Wrong } {
+    let out: Vec<Shown> = []
+    for b in all() {
+        let bars: Vec<Bar> = []
+        for r in b.rows {
+            let cell = cell_of(speed, b.under, r)?
+            let number = number_of(cell, b.unit)
+            if number is .None && cell != "did not" { fail site.docs.Wrong { why: "docs/speed.md: no ${b.unit} in ${cell}, ${r.line}" } }
+            bars.push(Bar { name: r.name.clone(), ours: r.ours, text: if number is .None { cell } else { "${digits(cell, b.unit)} ${b.unit}" }, number })
+        }
+        let longest: f64 = 0.0
+        for x in bars { if (x.number ?? 0.0) > longest { longest = x.number ?? 0.0 } }
+        for x in mut bars { x.part = (x.number ?? 0.0) / longest * 100.0 }
+        bars.sort_by_key() { x => ((x.number ?? 1000000000.0) * 1000.0).to_u64() }
+        let note = b.note.clone()
+        for i in 0..b.cites.len() { note = note.replace("#${i}", digits(cell_of(speed, b.under, b.cites[i])?, b.unit)) }
+        out.push(Shown { tab: b.tab.clone(), title: b.title.clone(), note: move note, bars: move bars })
+    }
+    out
+}
+
+priv fn cell_of(speed: str, under: [str; 2], r: Row) -> str fails { site.docs.Wrong } {
+    let at: u64 = 0
+    for line in speed.lines() {
+        if at < 2 { if line.starts_with(under[at]) { at += 1 }; continue }
+        if !line.starts_with("|") { break }
+        if line.starts_with(r.line) { let cells = line.split("|"); if cells.len() > r.column + 1 { return cells[r.column + 1].trim().clone() } }
+    }
+    fail site.docs.Wrong { why: "docs/speed.md has no ${r.line} under ${under[1]}" }
+}
+
+/// A cell of diffs has the lines of the answer behind the time.
+priv fn digits(cell: str, unit: str) -> str { cell.split(", ")[0].replace(" ${unit}", "").trim().clone() }
+priv fn number_of(cell: str, unit: str) -> Option<f64> { try std.num.parse_f64(digits(cell, unit).replace(",", "")) }
+
+test "a bar has the number of its own table, the fastest stands first, and another unit is no number" {
+    let speed = "| Monacula | 9 ms |\n### The same on the M4\n| Diff of two texts | a | b |\n|---|\n| git, Myers | 1 ms, 5 | 1,286 ms, 3,511 |\n\n| git, Myers | 1 ms | 2 ms |\n"
+    let r = Row { name: "git", line: "| git, Myers", column: 2 }
+    let cell = cell_of(speed, [M4, "| Diff of two texts"], r)?
+    assert digits(cell, "ms") == "1,286" && number_of(cell, "ms") == .Some(1286.0)
+    assert number_of("3 µs", "ms") is .None
+    assert (try { cell_of(speed, [M4, "| Color"], r)? }) is .Err(_)
+}

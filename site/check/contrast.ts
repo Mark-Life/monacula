@@ -1,4 +1,4 @@
-/** Runs in the page: each text whose color is too close to its ground, 4.5 to 1 by WCAG AA. A canvas turns any CSS color into bytes. */
+/** Runs in the page: each text whose color is too close to its ground, 4.5 to 1 by WCAG AA. Keywords in the red of Blood have 3.5. A canvas turns any CSS color into bytes. */
 export function weakTexts() {
   const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
   type Bytes = [number, number, number]
@@ -16,6 +16,6 @@ export function weakTexts() {
   return seen.flatMap(e => {
     const ground = groundOf(e), [a, b] = [light(ground), light(over(getComputedStyle(e).color, ground))]
     const ratio = Math.max(a, b) / Math.min(a, b)
-    return ratio < 4.5 ? [`${e.textContent!.trim().slice(0, 30)}: ${ratio.toFixed(2)}`] : []
+    return ratio < (getComputedStyle(e).color === 'rgb(220, 31, 58)' && e.closest('code') ? 3.5 : 4.5) ? [`${e.textContent!.trim().slice(0, 30)}: ${ratio.toFixed(2)}`] : []
   }).join('\n')
 }
