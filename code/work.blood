@@ -14,6 +14,7 @@ const LAST_READ: u64 = 32_768
 struct Window { bytes: Vec<u8> = [], at: u64 = 0, size: u64 = FIRST_READ }
 
 /// The end of the line, break included, that starts at `from`. False when the line does not fit in the window.
+@inline(always)
 fn Window.reach(mut w: Window, t: monacula.text.Text, from: u64) -> Option<u64> {
     let len = t.len()
     if from >= w.at && from <= w.at + w.bytes.len() {
@@ -88,14 +89,16 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
     let at = c.text.line_start(p.from)
     let before = if p.from == 0 { monacula.colors.START } else { c.pages.after(p.from - 1) }
     let follows = false
-    let w = Window {}
-    let rows = Page {}
+    let spare = std.mem.replace(mut e.spare, monacula.colors.Spare {})
+    let w = Window { bytes: move spare.bytes }
+    w.bytes.clear()
+    let rows = Page { ends: move spare.ends, tokens: move spare.tokens, after: move spare.after }
     loop {
         if p.to < count && c.is_going_down() && c.states.is_ample() {
             c.drop_from(p.from)
             p.to = count
         }
-        if !c.forget() { return left }
+        if !c.forget() { break }
         if c.is_going_down() && c.states.is_ample() {
             c.edge = p.from
             c.pages.set_after(p.from - 1, monacula.colors.START)
@@ -176,12 +179,16 @@ priv fn Code.lex<E: monacula.colors.Lexer>(mut c: Code, mut e: monacula.colors.E
             if n > SHORT { break }
         }
         c.pages.put(room, first, mut rows)
-        if done { return left }
+        if done { break }
         if left == 0 || p.from >= p.until || halt {
             c.todo.put(p.from, p.to)
-            return left
+            break
         }
     }
+    // The list of a long line is too large to keep.
+    if rows.tokens.cap() > HEAVY { rows.tokens = [] }
+    e.spare = monacula.colors.Spare { bytes: move w.bytes, ends: move rows.ends, tokens: move rows.tokens, after: move rows.after }
+    left
 }
 
 /// After an edit above the place reached: the old states below would take the room of the new ones. So the search goes on from this line.
