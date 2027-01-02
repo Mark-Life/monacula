@@ -103,7 +103,7 @@ test "in a browser: an opened file is a copy that is kept, text from the clipboa
         p.s.open_copy("a.ts", b"let a = 1\r\n".to_vec())
         p.s.open_copy("a.ts", b"let a = 2\r\n".to_vec())
         let copies = p.s.docs.filter({ d => d.path == "a.ts" })
-        assert copies.len() == 2 && !copies[0].changed && copies[0].note.contains("copy of your file")
+        assert copies.len() == 2 && !copies[0].changed && copies[0].note.contains("your file does not change")
         let m = p.s.pasted("x")
         p.sees(move m)
         assert text_of(p.s.docs[p.front()]) == "xlet a = 2\n"
@@ -133,7 +133,7 @@ test "in a browser: a second tab says how many texts are open in the first" {
         b.hears_of(1)
         b.passes(1, 20, false)
         let (words, bad) = b.s.words_here(b.s.docs[b.front()], b.s.browser ?? Browser {})
-        assert text_of(b.s.docs[0]) == "" && words == "1 unsaved text is open in another tab of the browser" && !bad
+        assert text_of(b.s.docs[0]) == "" && words == "1 unsaved text is open in another tab" && !bad
         a.end()
         b.look_around()
         b.hears_of(0)
@@ -231,4 +231,72 @@ test "random work in two tabs in a browser loses nothing, with reloads, kills an
         b.end()
         if !bad.is_empty() { assert bad == "seed $seed" }
     }
+}
+
+test "in a browser: with a store that keeps nothing, no word says that the text is safe, and an empty text has nothing to copy" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        for width in [1100.0f32, 320.0] {
+            let p = open_page(.Pc)
+            p.s.resize(ui.Size { w: width, h: 600.0 })
+            let _ = p.s.wake(p.now, monacula.host.Wants {}, true)
+            p.board = "precious"
+            p.acts(.Text(.CopyAll))
+            assert p.board == "precious" && p.s.docs[0].note == "There is no text to copy"
+            p.acts(.Save)
+            assert p.s.docs[0].box[0].picks.len() == 1 && !p.s.docs[0].box[0].title.contains("keeps")
+            p.sees(.Cancel(p.s.front))
+            p.types("words")
+            assert safe_words(p.s.docs[0], p.s.browser ?? Browser {}).contains("keeps it")
+            p.s.docs[0].unkept = monacula.files.Trouble.Full.in_browser()
+            assert safe_words(p.s.docs[0], p.s.browser ?? Browser {}).contains("only in this window")
+            let (words, serious) = p.s.words_here(p.s.docs[0], p.s.browser ?? Browser {})
+            assert serious && words.contains("nly in this window")
+            p.acts(.Save)
+            assert p.s.docs[0].box[0].title.contains("only in this window") && !p.s.docs[0].box[0].title.contains("keeps")
+            p.end()
+        }
+    }
+}
+
+test "in a browser: Escape closes what is open, and only then Tab may leave the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let p = open_page(.Pc)
+        p.types("foo")
+        assert !p.s.closes()
+        for a in [Do.Find, .Commands] {
+            p.acts(a)
+            assert p.s.closes()
+            p.key(.Escape, ui.Mods {})
+            assert !p.s.closes()
+        }
+        let _ = p.s.focus(false)
+        assert !p.s.docs[0].pane.focused
+        let _ = p.s.focus(true)
+        assert p.s.docs[0].pane.focused
+        p.end()
+    }
+}
+
+test "in a browser: the first change of each text goes out at once, the next ones together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        for text in ["base", "base!"] {
+            let p = open_page(.Pc)
+            p.passes(1, 9, false)
+            p.types(if text == "base" { "base" } else { "!" })
+            p.passes(1, 9, false)
+            assert !p.s.is_unkept()
+            p.types("?")
+            p.passes(1, 9, false)
+            assert p.s.is_unkept()
+            p.key(.Backspace, ui.Mods {})
+            p.rests()
+            p.end()
+        }
+    }
+}
+
+test "words for a narrow page: a name keeps its end, and lines break at blanks" {
+    assert shorter("a.ts", 9) == "a.ts" && shorter("my-notes-of-the-week.md", 12) == "my-note…k.md" && shorter("日本日本日本.md", 9) == "日本….md"
+    assert lines_of("The browser may delete it.", 12) == ["The browser", "may delete", "it."]
+    assert lines_of("a/long/name/without/blanks", 10) == ["a/long/nam", "e/without/", "blanks"] && lines_of("", 5) == [""]
 }

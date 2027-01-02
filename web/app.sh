@@ -26,7 +26,7 @@ cp -R "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/$hash/js" web/ui
 bun build web/app/page.ts --minify --outfile "$out/page.js"
 bun build files/web/worker.ts --minify --outfile "$out/drafts.js"
 part() { sed -n "/^<$1>/,/^<\/$1>/p" web/demo.html | sed 's/The demo/Monacula/; s/the demo/Monacula/'; }
-{ cat web/app/head.html; part style; part main; sed -n '/^<script type="module"/,$p' web/demo.html | sed 's/The demo/Monacula/'; } >"$out/index.html"
+{ cat web/app/head.html; part style; part main | sed 's/<textarea /<textarea autofocus /'; sed -n '/^<script type="module"/,$p' web/demo.html | sed 's/The demo/Monacula/'; } >"$out/index.html"
 sh web/licenses.sh "$root" "$out"
 cd "$out"
 all=0

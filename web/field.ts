@@ -5,7 +5,7 @@ export type Told = { label: string, value: string, from: number, to: number }
 const NOTHING: Told = { label: 'Keys for the text on the screen', value: ' ', from: 0, to: 1 }
 
 /** `select` has both ends counted from the start of the selection, and is false where nothing can be selected. */
-type Act = { write: (s: string) => void, erase: () => void, select: (from: number, to: number) => boolean }
+type Act = { ready: () => boolean, write: (s: string) => void, erase: () => void, select: (from: number, to: number) => boolean }
 
 /** What an edit has put in place of `was[from..to]`. The caret is behind it: a phone may first move the caret, or replace a word. */
 export function changed(was: Told, now: string, caret: number) {
@@ -21,7 +21,7 @@ export function changed(was: Told, now: string, caret: number) {
   return { from, to: was.value.length - end, text: now.slice(from, now.length - end) }
 }
 
-export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { write, erase, select }: Act) {
+export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { ready, write, erase, select }: Act) {
   /** What the program knows of the field. */
   let known = NOTHING
   const put = (told: Told = NOTHING) => {
@@ -45,8 +45,8 @@ export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { write,
   }
   let composing = false
   typed.addEventListener('compositionstart', () => { composing = true; draft.hidden = false })
-  typed.addEventListener('compositionend', () => { composing = false; draft.hidden = true; draft.textContent = ''; take() })
-  typed.addEventListener('input', () => { if (composing) draft.textContent = news().text; else take() })
+  typed.addEventListener('compositionend', () => { composing = false; draft.hidden = true; draft.textContent = ''; if (ready()) take() })
+  typed.addEventListener('input', () => { if (composing) draft.textContent = news().text; else if (ready()) take() })
   // A phone moves the caret with its space bar, a screen reader with its own keys.
   const follow = () => {
     const { selectionStart: from, selectionEnd: to } = typed
@@ -62,5 +62,7 @@ export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { write,
     if (from === to) typed.select()
     try { return act() } finally { if (!value) typed.value = ''; typed.setSelectionRange(from, to) }
   }
-  return { put, follow, lend, composing: () => composing }
+  /** What was typed before the program was there. */
+  const early = () => { if (typed.value && !composing) take() }
+  return { put, early, follow, lend, composing: () => composing }
 }

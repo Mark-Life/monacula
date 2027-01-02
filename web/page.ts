@@ -15,6 +15,10 @@ export type Of = { place: HTMLElement, files: Parts, menu: Menu, inside: boolean
 export type Own = {
   imports: (exports: () => any) => Imports
   key: (p: Program, ev: KeyboardEvent) => Key | undefined
+  /** Would Escape close something? */
+  closes: (p: Program) => boolean
+  /** The keys come to the page, or do not any more. */
+  focused: (p: Program, yes: boolean) => void
   started: (p: Program) => void
   /** Behind each step. */
   after: () => void
@@ -162,13 +166,14 @@ export function start({ place, files, menu, inside, app }: Of) {
       if (now && timed(() => now!.write(s, typed))) step()
     }
     const field = fieldOf(typed, draft, {
+      ready: () => !!now,
       write: s => text(s, true),
       erase: () => { hand.typing(); act(EV.key, 0, 127) },
       select(from, to) { waiting(); const did = !!now?.select(from, to); if (did) step(); return did },
     })
 
     /** What the program asks the page for. It comes in the click that means it, so the browser allows it. */
-    let taken = ''
+    let taken: string | undefined
     /** That of a copy or a cut which is under way: an app puts the text there by itself. */
     let board: DataTransfer | undefined
     function grant(wish: string) {
@@ -182,7 +187,7 @@ export function start({ place, files, menu, inside, app }: Of) {
       taken = s
       typed.focus({ preventScroll: true })
       const done = field.lend(() => document.execCommand('copy'))
-      taken = ''
+      taken = undefined
       return done
     }
     function news(words: string) { message.textContent = words; message.hidden = false; setTimeout(() => { if (message.textContent === words) message.hidden = true }, 5000) }
@@ -198,8 +203,8 @@ export function start({ place, files, menu, inside, app }: Of) {
     /** The next copy takes the colors along. */
     let colors = false
     function clip(ev: ClipboardEvent) {
-      if (edge && !taken) return clipped(ev, 'c')
-      const s = taken || now?.selected()
+      if (edge && taken === undefined) return clipped(ev, 'c')
+      const s = taken ?? now?.selected()
       if (s) ev.clipboardData!.setData('text/plain', s)
       if (s && colors) ev.clipboardData!.setData('text/html', now!.html())
       ev.preventDefault()
@@ -210,7 +215,7 @@ export function start({ place, files, menu, inside, app }: Of) {
     typed.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return
       if (ev.key === 'Tab' && (leaving || !edge && !now?.field())) return
-      if (ev.key !== 'Shift') leaving = ev.key === 'Escape'
+      if (ev.key !== 'Shift') leaving = ev.key === 'Escape' && !(edge && now && edge.closes(now))
       // Like the other keys of the demo: Alt, on a Mac Control.
       if (!edge && ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
         ev.preventDefault()
@@ -227,6 +232,13 @@ export function start({ place, files, menu, inside, app }: Of) {
       hand.typing()
       act(EV.key, key.mods, key.code)
     })
+    if (edge) {
+      // Later: a copy moves the focus while the program runs.
+      let keys = true, told = true
+      const tellKeys = (yes: boolean) => { keys = yes; queueMicrotask(() => { if (!now || keys === told) return; told = keys; edge.focused(now, keys); step() }) }
+      typed.addEventListener('focus', () => tellKeys(true))
+      typed.addEventListener('blur', () => tellKeys(false))
+    }
     typed.addEventListener('copy', clip)
     typed.addEventListener('cut', ev => { if (edge) return clipped(ev, 'x'); clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
     typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
@@ -328,6 +340,7 @@ export function start({ place, files, menu, inside, app }: Of) {
         if (!sizes.has(p)) sizes.set(p, SIZE)
         hand.hide()
         finger.rest()
+        const first = !now
         now = p
         edge?.started(p)
         log.part = place.dataset.part = name
@@ -335,6 +348,7 @@ export function start({ place, files, menu, inside, app }: Of) {
         choice.dress()
         to(p.id, FOCUS)
         if (!inside) typed.focus()
+        if (first) field.early()
         // A frame would show the bar alone first: in WebKit that costs 20 ms.
         picture(30)
       },

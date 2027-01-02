@@ -26,6 +26,19 @@ export async function start(of: Of) {
   await b.close()
 }
 
+/** The program takes its time to arrive, and somebody types already. */
+export async function early(of: Of) {
+  const b = await browser(of, 'early')
+  await b.context.route('**/app.wasm', async r => { await wait(1500); await r.continue() })
+  const page = await b.context.newPage()
+  await page.goto(of.url); await page.keyboard.type('typed early'); await page.keyboard.press('Backspace'); await wait(700)
+  if (of.pictures) await page.screenshot({ path: `${of.pictures}/${of.kind}-loading.png` })
+  const text = () => page.evaluate(() => document.querySelector<HTMLTextAreaElement>('main textarea')!.value)
+  await page.waitForFunction('globalThis.monacula?.first > 0'); await wait(200); await page.keyboard.type('!'); await wait(200)
+  want('what was typed before the program was there is not lost', 'typed earl!', await text())
+  await b.close()
+}
+
 export async function large(of: Of) {
   const b = await browser(of, 'large'), h = await b.open()
   const gaps = async () => { const all = await h.run<number[]>('gaps.splice(0)'); return `longest ${Math.max(0, ...all)} ms, ${all.length} longer than 30 ms` }
@@ -50,6 +63,8 @@ export async function large(of: Of) {
   await h.key('End', CTRL); await wait(300)
   want('50 MB: there again after a reload', true, (await h.run<string>(`document.querySelector('main textarea').value`)).endsWith('last words'))
   console.log(`time  50 MB, back ${Date.now() - back - 300} ms after the first picture`)
+  await wait(3000); await h.run(WATCH); await h.type('!'); await wait(4000)
+  console.log(`time  50 MB, the first letter after it came back: ${await gaps()}`)
   want('errors in the page', '', h.errors.join('\n'))
   await b.close()
 }

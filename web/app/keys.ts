@@ -3,11 +3,12 @@ import { CODES, mac, SIGNS, type Key } from '../keys.ts'
 
 const CMD = 1, SHIFT = 2, OPTION = 4, CONTROL = 8, F1 = 63236
 
-/** The place of the key counts where Option or AltGr would make another sign of it, or the letters are not Latin. */
+/** The letter that the key has. Its place counts where Option makes another sign of it, or the letters are not Latin. */
 const letterOf = (e: KeyboardEvent) => {
-  const signs = e.altKey || e.ctrlKey && mac
-  if (!signs && /^[a-z0-9[\]/,=-]$/i.test(e.key)) return e.key.toLowerCase()
-  return /^(?:Key|Digit)(.)$/.exec(e.code)?.[1].toLowerCase() ?? SIGNS[e.code]
+  const own = e.altKey || e.ctrlKey && mac, place = /^(?:Key|Digit)(.)$/.exec(e.code)?.[1].toLowerCase() ?? SIGNS[e.code]
+  // For the tabs by number: in France the row of digits gives them only with Shift. On Windows Alt and the block of digits write a letter.
+  if (own && /^(?:Digit|Numpad)/.test(e.code)) return place
+  return /^[a-z0-9[\]/,=-]$/i.test(e.key) ? e.key.toLowerCase() : place
 }
 
 /** Undefined: the browser keeps the key, or it becomes text. */

@@ -11,6 +11,8 @@ pub struct Browser {
     promised: bool = false
     /// So many drafts are open in other tabs of the browser.
     elsewhere: u64 = 0
+    /// The middle width of a letter in the words of the app.
+    letter: f32 = 7.0
 }
 
 /// What the page does for the app, behind the call in which it was asked.
@@ -46,6 +48,22 @@ pub fn State.resize(mut s: State, size: ui.Size) {
     let .Some(b) = s.browser else { return }
     s.browser = .Some(Browser { size, ..b })
     s.stay_open()
+}
+
+pub fn State.measure(mut s: State, letter: f32) { if s.browser is .Some(b) { s.browser = .Some(Browser { letter, ..b }) } }
+
+/// Do the keys come to the page? Without them no caret blinks. Gives the message for what follows from it.
+pub fn State.focus(mut s: State, on: bool) -> Msg {
+    if !s.writes() { return .Asked }
+    if s.field_in_use() is .Some((i, k)) { s.docs[i].fields[k].pane.focused = on } else if s.at_front() is .Some(i) { s.docs[i].pane.focused = on }
+    .Fresh(s.front)
+}
+
+/// Would Escape close something, or give up a selection? If not, the next Tab leaves the page.
+pub fn State.closes(s: State) -> bool {
+    let .Some(i) = s.at_front() else { return false }
+    let d = s.docs[i]
+    !d.box.is_empty() || d.escapes(d.aimed).is_some() || d.pane.count_carets() > 1 || d.pane.select.from != d.pane.select.to
 }
 
 /// With its last tab a window goes. Here comes a new one with an empty text.
@@ -99,7 +117,7 @@ pub fn State.open_copy(mut s: State, name: str, move bytes: Vec<u8>) {
     let (text, form) = monacula.files.read(move bytes, .None)
     let d = Doc { id: 0, path: name.clone(), code: monacula.code.Code.of(lang_of(name), move text), form }
     d.clean = .Some(d.as_now())
-    d.note = "A copy of your file. Changes do not go into the file"
+    d.note = "A copy: your file does not change"
     let _ = s.put(move d)
 }
 
@@ -227,26 +245,55 @@ fn is_in_browser(a: Do) -> bool {
 }
 
 /// Save and close, while no text can go into a file.
-fn State.no_file_yet(s: State) -> Box { Box { title: "Monacula cannot save into a file here yet. ${s.safety()}", picks: [Pick { label: "Copy the whole text", does: .Act(.Text(.CopyAll)) }, Pick { label: "OK" }] } }
+fn State.no_file_yet(s: State, d: Doc) -> Box { Box { title: "Monacula cannot save into a file here yet. ${s.safety(d)}", picks: with_copy(d, [Pick { label: "OK" }]) } }
 
-fn ask_drop(name: str) -> Box { Box { title: "\"$name\" is in no file. Close it and lose it?", picks: [Pick { label: "Copy the whole text", does: .Act(.Text(.CopyAll)) }, Pick { label: "Close and lose it", does: .Discard }, cancel()] } }
+fn ask_drop(d: Doc) -> Box { Box { title: "\"${d.title()}\" is in no file. Close it and lose it?", picks: with_copy(d, [Pick { label: "Close and lose it", does: .Discard }, cancel()]) } }
 
-fn State.safety(s: State) -> str { if s.browser is .Some(b) && b.promised { "The browser keeps it." } else { "The browser may delete it." } }
+priv fn with_copy(d: Doc, rest: Vec<Pick>) -> Vec<Pick> {
+    let all: Vec<Pick> = if d.code.text().len() == 0 { [] } else { [Pick { label: "Copy the whole text", does: .Act(.Text(.CopyAll)) }] }
+    for x in rest { all.push(x.clone()) }
+    all
+}
+
+priv fn State.safety(s: State, d: Doc) -> str { if d.code.text().len() == 0 { "" } else if d.is_in_danger() { "Your text is only in this window: copy it before you close it." } else if s.browser is .Some(b) && b.promised { "The browser keeps it." } else { "The browser may delete it." } }
+
+/// The store of the browser does not have it, or does not say.
+priv fn Doc.is_in_danger(d: Doc) -> bool { !d.unkept.is_empty() || d.changed && d.late }
+
+/// As narrow as a phone: no room for all words and buttons.
+fn Browser.is_narrow(b: Browser) -> bool { b.size.w < 720.0 }
+
+/// So many letters have room in this width, also in words that are wider than most.
+fn Browser.fits(b: Browser, w: f32) -> u64 { std.num.max(0.88 * w / b.letter, 1.0).to_u64() }
 
 /// `Doc.words` for the status bar of a page.
 fn State.words_here(s: State, d: Doc, b: Browser) -> (str, bool) {
-    if d.changed && d.late && d.unkept.is_empty() { return ("The store of the browser does not answer. What you typed last is only in this window.", true) }
-    if !d.unkept.is_empty() { return (d.unkept.clone(), true) }
+    if d.is_in_danger() {
+        let why = if d.unkept.is_empty() { "The store of the browser does not answer. What you typed last is only in this window." } else { d.unkept.clone() }
+        return (if why.len() <= b.fits(b.size.w - 24.0) { why } else { "Only in this window: copy your text" }, true)
+    }
     if !d.note.is_empty() || b.elsewhere == 0 { return (d.note.clone(), false) }
-    (if b.elsewhere == 1 { "1 unsaved text is open in another tab of the browser" } else { "${b.elsewhere} unsaved texts are open in other tabs of the browser" }, false)
+    (if b.elsewhere == 1 { "1 unsaved text is open in another tab" } else { "${b.elsewhere} unsaved texts are open in other tabs" }, false)
 }
+
+priv fn safe_words(d: Doc, b: Browser) -> str {
+    if d.code.text().len() == 0 { return "Type, paste, or ${if b.is_narrow() { "open a file" } else { "drop a file here" }}" }
+    if d.is_in_danger() { return "In no file, and only in this window" }
+    if b.is_narrow() { return if b.promised { "In no file. This browser keeps it" } else { "In no file. The browser may delete it" } }
+    if b.promised { "In no file. This browser keeps it" } else { "In no file. This browser keeps it, but may delete it" }
+}
+
+/// The status bar where words need all of it: on a narrow page, and when a text is in danger.
+fn status_here(mut v: ui.View<Msg>, p: Paint, words: str, serious: bool, d: Doc, b: Browser) { monacula.letters.text(mut v, "note", if words.is_empty() { safe_words(d, b) } else { words }, if serious { p.strong } else { p.weak }) }
 
 /// The title of a page: also for those without a keyboard.
 fn title_here(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc, b: Browser) {
-    monacula.letters.text(mut v, "name", d.marked(), p.strong)
+    let words = if b.is_narrow() { "" } else { safe_words(d, b) }
+    // The space at both edges, in and between the buttons, and their words, which are wider than others.
+    let rest = 120.0 + (19 + std.text.char_count(words)).to_f32() * b.letter
+    monacula.letters.text(mut v, "name", shorter(d.marked(), b.fits(b.size.w - rest)), p.strong)
     link(mut v, "new", "New", p, .Act(id, .NewTab))
     link(mut v, "open", "Open", p, .Act(id, .Open))
     link(mut v, "commands", "Commands", p, .Act(id, .Commands))
-    let empty = d.code.text().len() == 0
-    monacula.letters.text(mut v, "safety", if empty { "Type, paste, or drop a file here" } else if b.promised { "In no file. This browser keeps it" } else { "In no file. This browser keeps it, but may delete it" }, p.weak)
+    if !words.is_empty() { monacula.letters.text(mut v, "safety", words, p.weak) }
 }

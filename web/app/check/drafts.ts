@@ -9,14 +9,17 @@ export async function returns(of: Of) {
   const b = await browser(of, 'returns'), h = await b.open()
   const yes = async (d: Dialog) => { await wait(50); await d.accept() }
   h.page.on('dialog', yes)
-  // WebKit makes no new file while a page goes away, so this is the second change of the text.
-  await h.type('one'); await wait(2500); await h.type(' two')
-  await h.page.reload(); await h.ready(); await wait(500)
-  want('a reload in the middle of typing', 'one two', await h.all())
-  await h.key('End', CTRL); await h.type(' three'); await wait(2500); await h.type(' four')
+  const slowly = async (s: string) => { for (const x of s) { await h.type(x); await wait(150) } }
+  await slowly('one two')
+  await h.page.reload(); await h.back()
+  want('a reload in the middle of typing into a new text', 'one two', await h.all())
+  await h.key('End', CTRL); await slowly(' three')
+  await h.page.reload(); await h.back()
+  want('and into a text that has just come back', 'one two three', await h.all())
+  await h.key('End', CTRL); await wait(2500); await slowly(' four')
   const gone = h.page.waitForEvent('close')
   await h.page.close({ runBeforeUnload: true }); await gone
-  const again = await b.open(); await wait(500)
+  const again = await b.open(); await again.back()
   want('a tab that is closed in the middle of typing', 'one two three four', await again.all())
   // Before the worker has said a word.
   await again.page.close()
@@ -35,7 +38,7 @@ export async function tabs(of: Of) {
   await one.type('in the first'); await wait(2500)
   const two = await b.open(); await wait(500); await two.run(SEEN)
   want('a second tab does not show the text of the first', '', await two.run(`document.querySelector('main textarea').value`))
-  want('and says where it is', true, await two.shows('1 unsaved text is open in another tab of the browser'))
+  want('and says where it is', true, await two.shows('1 unsaved text is open in another tab'))
   await two.shot('elsewhere')
   await two.type('in the second'); await wait(2500)
   want('each has its own', 'in the first|in the second', `${await one.all()}|${await two.all()}`)
@@ -43,6 +46,25 @@ export async function tabs(of: Of) {
   await two.key('Digit1', ALT); const a = await two.all(); await two.key('Digit2', ALT); const c = await two.all()
   want('the first is closed: its text comes to the second', 'in the first|in the second', [a, c].sort().join('|'))
   want('errors in the page', '', [...one.errors, ...two.errors].join('\n'))
+  await b.close()
+}
+
+/** The browser keeps nothing: it must not be called safe anywhere, also on a phone. */
+export async function unkept(of: Of) {
+  of.own.before = `Object.defineProperty(navigator, 'storage', { value: undefined });`
+  const b = await browser(of, 'unkept'), h = await b.open()
+  await h.type('words')
+  want('a store that does not work: the page says it', true, await h.shows('copy it before you close it'))
+  want('and nothing calls the text kept', false, /keeps it|may delete/.test(await h.words()))
+  await h.key('s', CTRL)
+  want('also not the answer to Save', true, await h.shows('cannot save into a file here yet. Your text is only') && !/keeps it|may delete/.test(await h.words()))
+  await h.shot('unkept'); await h.key('Escape')
+  await h.page.setViewportSize({ width: 320, height: 568 }); await wait(300)
+  want('a narrow page has shorter words for it', true, await h.shows('Only in this window: copy your text'))
+  await h.key('s', CTRL); await h.shot('unkept-narrow')
+  want('and its box breaks the lines', 'Monacula cannot save into a file here yet. Your text is only in this window: copy it before you close it.', (await h.words()).split('\n').slice(-10).join(' ').match(/Monacula cannot.*close it\./)?.[0])
+  want('errors in the page', '', h.errors.join('\n'))
+  of.own.before = ''
   await b.close()
 }
 
@@ -60,7 +82,7 @@ export async function kills(of: Of, times: number) {
     }
     const last = Date.now()
     await b.kill()
-    const c = await browser(of, `kill-${i}`), g = await c.open(); await wait(700)
+    const c = await browser(of, `kill-${i}`), g = await c.open(); await g.back()
     const found = await g.all(), lost = typed.find(([, s]) => s.length > found.length)
     if (!text.startsWith(found)) bad ||= `found ${JSON.stringify(found)} of ${JSON.stringify(text)}`
     else if (lost) worst = Math.max(worst, last - lost[0])

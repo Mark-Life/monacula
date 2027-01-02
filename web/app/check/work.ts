@@ -47,6 +47,9 @@ export async function writes(of: Of) {
 export async function commands(of: Of) {
   const b = await browser(of, 'commands'), h = await b.open()
   const { type, key, all, board, calm, page } = h
+  await h.put('precious'); await key('c', ALT); await key('s', CTRL); await key('Enter'); await key('c', CTRL); await key('x', CTRL); await calm()
+  want('an empty text does not take the place of what was copied', 'precious', await board())
+  want('and the page goes on', '', await h.message())
   await type('# Title')
   await key('F1'); await h.shot('commands')
   const list = await h.words()
@@ -83,7 +86,7 @@ export async function files(of: Of) {
   const { type, key, all, board, calm, page } = h
   await h.drop('notes.md', '# One\r\n\r\n- [ ] do it\r\n'); await calm()
   want('a dropped file is a tab', 'notes.md | Monacula', (await h.title()).replace(/^• /, ''))
-  want('and the page says that it is a copy', true, await h.shows('A copy of your file'))
+  want('and the page says that it is a copy', true, await h.shows('your file does not change'))
   await key('e', CTRL); await calm(); await h.shot('markdown')
   await key('c', ALT); want('its text comes out whole', '# One\r\n\r\n- [ ] do it\r\n'.replaceAll('\r', ''), (await board()).replaceAll('\r', ''))
   await key('Home', CTRL); await key('End'); await type('!'); await key('c', ALT)
@@ -94,9 +97,41 @@ export async function files(of: Of) {
   await wait(200); await calm()
   want('Ctrl and O: files that are picked', 'let b = 2\n', await all())
   await key('BracketLeft', ALT); want('Alt and [: the tab before', 'let a = 1\n', await all())
-  await wait(2500); await page.reload(); await h.ready(); await wait(500)
-  const words = await h.words()
-  want('after a reload the copies are there, unchanged ones too', true, ['notes.md', 'a.ts', 'b.ts'].every(x => words.includes(x)))
+  await wait(2500); await page.reload(); await h.ready()
+  want('after a reload the copies are there, unchanged ones too', true, await h.shows('notes.md') && await h.shows('a.ts') && await h.shows('b.ts'))
+  want('errors in the page', '', h.errors.join('\n'))
+  await b.close()
+}
+
+/** Letters on other keyboards: what stands on the key counts, as the list of commands shows it. By script: a browser without a window has only one keyboard. */
+export async function keyboards(of: Of) {
+  const b = await browser(of, 'keyboards'), h = await b.open()
+  const alt = async (key: string, code: string) => { await h.run(`void document.querySelector('main textarea').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', altKey: true, bubbles: true, cancelable: true }))`); await h.calm() }
+  const asks = async () => { const all = await h.words(), yes = all.includes('Close it and lose it?'); if (yes) await h.key('Escape'); return yes }
+  await h.type('text')
+  await alt('w', 'KeyZ'); want('French: Alt and W closes', true, await asks())
+  await alt('z', 'KeyW'); want('French: Alt and Z does not', false, await asks())
+  await alt('ц', 'KeyW'); want('Russian: the place of W closes', true, await asks())
+  await alt('t', 'KeyT'); await h.type('second'); await alt('&', 'Digit1')
+  want('French: Alt and the key of 1', 'text', await h.all())
+  await alt('1', 'Numpad2'); want('Alt and the block of digits is left to Windows', 'text', await h.all())
+  want('errors in the page', '', h.errors.join('\n'))
+  await b.close()
+}
+
+/** Escape, then Tab: out of the page, but only when there was nothing to close. */
+export async function leaves(of: Of) {
+  const b = await browser(of, 'leaves'), h = await b.open()
+  const { type, key } = h, here = () => h.run<boolean>(`document.activeElement === document.querySelector('main textarea')`)
+  await type('foo'); await key('f', CTRL); await type('foo'); await key('Escape'); await key('Tab'); await type('bar')
+  want('Escape closes find, and Tab stays in the text', true, await here() && (await h.all()).includes('bar'))
+  await h.fresh(); await key('F1'); await key('Escape'); await key('Tab'); await type('x')
+  want('the same behind the list of commands', true, await here() && /^\s+x$/.test(await h.all()))
+  const frames = () => h.run<number>(`new Promise(done => { const from = monacula.frames.length; setTimeout(() => done(monacula.frames.length - from), 2000) })`)
+  await key('End', CTRL); await key('Escape'); await key('Tab'); await wait(1500)
+  want('with nothing to close Tab leaves, and no caret blinks', 'false 0', `${await here()} ${await frames()}`)
+  await h.run(`void document.querySelector('main textarea').focus()`); await wait(100)
+  want('back again it blinks', true, await frames() > 0)
   want('errors in the page', '', h.errors.join('\n'))
   await b.close()
 }
@@ -128,7 +163,14 @@ export async function phones(of: Of) {
   want('a long press selects a word', false, await h.run(`document.querySelector('#picked').hidden`))
   await h.page.locator('#picked [name=copy]').click(); want('and its button copies', 'beta', await h.board())
   await h.drop('a.ts', 'let a = 1'); await h.calm(); await h.shot('phone')
-  want('a narrow page has room for the words that count', true, await h.shows('A copy of your file') && !(await h.words()).includes('Line 1'))
+  want('a narrow page has room for the words that count', true, await h.shows('your file does not change') && !(await h.words()).includes('Line 1'))
+  const long = 'my-notes-of-the-week-before-the-last-one.md'
+  for (const width of [390, 320]) {
+    await h.page.setViewportSize({ width, height: 780 }); await wait(200)
+    await h.drop(long, '# Notes'); await h.calm()
+    want(`${width} wide: a long name has dots, and its end`, true, (await h.words()).includes('….md') || /my-\S*….*md/.test(await h.words()))
+    await h.shot(`phone-${width}`); await h.key('s', CTRL); await h.shot(`phone-${width}-save`); await h.key('Escape')
+  }
   await h.key('Digit1', ALT); await h.key('End')
   await h.page.setViewportSize({ width: 390, height: 430 }); await wait(300); await h.calm(); await h.type('!')
   want('the keyboard of a phone takes half of it: it goes on', 'alpha beta!', await h.all())

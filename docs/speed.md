@@ -801,17 +801,18 @@ Run it: `sh files/tools/check.sh .deps/files-check && .deps/files-check times`.
 
 ### The app in a browser
 
-All of the app over the line: 2.18 MB with gzip, of it 2.10 MB the program and 0.06 MB the worker for drafts. EPYC 9645, Linux, no window, browsers of Playwright 1.66, folder on the same machine, 1100 x 700, 2 Jan 2027, `bun web/app/check.ts`:
+All of the app over the line: 2.19 MB with gzip, of it 2.11 MB the program and 0.06 MB the worker for drafts. EPYC 9645, Linux, no window, browsers of Playwright 1.66, folder on the same machine, 1100 x 700, 2 Jan 2027, `bun web/app/check.ts`:
 
 | | Chromium 161 | Firefox 162 | WebKit 27.2 |
 |---|---:|---:|---:|
-| First picture, first visit, one run | 134 ms | 160 ms | 191 ms |
-| First picture after that, median of 7 | 61 ms | 106 ms | 77 ms |
+| First picture, first visit, one run | 125 ms | 173 ms | 178 ms |
+| First picture after that, median of 7 | 58 ms | 118 ms | 76 ms |
 | A letter, the program and the drawing | 0.9 + 0.4 ms | 1 + 1 ms | 1 + 1 ms |
-| A file of 50 MB is there after | 293 ms | 217 ms | 470 ms |
-| Opening it, the page does not answer for | 196 ms | 102 ms | 270 ms |
-| To its end, ten letters, until the draft is written | under 30 ms | under 30 ms | under 30 ms |
-| The oldest letter lost in 5 kills was typed | 3.8 s before | 3.8 s before | 3.9 s before |
+| A file of 50 MB is there after | 308 ms | 239 ms | 524 ms |
+| Opening it, the page does not answer for | 205 ms | 109 ms | 253 ms |
+| To its end, ten letters, until the draft is written | 36 ms | under 30 ms | 36 ms |
+| The first letter after it came back, as all of it goes into a new draft | 52 ms | under 30 ms | 50 ms |
+| The oldest letter lost in 5 kills was typed | 3.9 s before | 3.2 s before | 2.7 s before |
 
 - Firefox and WebKit give whole milliseconds only. WebKit of Playwright is not Safari.
 - "Does not answer" is the longest time in which the page took no other event. The file goes once more in whole to the worker, for its draft.

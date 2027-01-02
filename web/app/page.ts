@@ -68,6 +68,8 @@ start({
         }
       },
       key: (p, ev) => keyOfApp(ev, ({ code, mods }) => !!p.exports().web_takes(p.handle, code, mods)),
+      closes: p => !!p.exports().web_closes(p.handle),
+      focused: (p, yes) => { p.exports().web_focus(p.handle, yes ? 1 : 0) },
       started(p) { program = p; ({ post } = keep()) },
       after() { const all = wishes; wishes = []; all.forEach(grant) },
     }

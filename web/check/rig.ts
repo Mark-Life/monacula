@@ -83,7 +83,7 @@ export function hands(page: Page) {
   const copied = async () => { await put('nothing was copied'); await key('c', CTRL); return board() }
   const all = async () => { await key('a', CTRL); return copied() }
   const fresh = async () => { await key('a', CTRL); await key('Backspace') }
-  /** What a screen reader finds. */
-  const words = async () => { await wait(350); return run<string>(`[...document.querySelectorAll('#words > *')].map(x => x.textContent).join('\\n')`) }
+  /** What a screen reader finds: 200 ms after the last picture, and one of a caret that blinks may come between. */
+  const words = async () => { await wait(450); return run<string>(`[...document.querySelectorAll('#words > *')].map(x => x.textContent).join('\\n')`) }
   return { run, until, calm, key, type, click, wheel, put, board, copied, all, fresh, words }
 }
