@@ -15,8 +15,16 @@ priv const NO_TAB: u64 = std.u64.MAX
 @derive(Copy, Eq)
 struct Gauge { bytes: u64, before: u64, behind: u64 = NO_TAB }
 
-/// Inner: belongs to one text. See `rule`. `stops` are the starts of each 64th part.
-pub struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [], stops: Vec<Spot> = [] }
+/// Inner: belongs to one text. See `rule`. `blocks` are the sums of 64 parts each, and `stops` where they start:
+/// so an edit adds up one block and then the blocks, not all parts.
+pub struct Ruler { line: u64, rev: monacula.text.Rev, tab: u64, parts: Vec<Gauge> = [], blocks: Vec<Gauge> = [], stops: Vec<Spot> = [] }
+
+/// Two parts as one: what stands behind a tab stop stands behind it in any place.
+@inline
+fn Gauge.with(a: Gauge, b: Gauge, tab: u64) -> Gauge {
+    let bytes = a.bytes + b.bytes
+    if a.behind == NO_TAB { Gauge { bytes, before: a.before + b.before, behind: b.behind } } else { Gauge { bytes, before: a.before, behind: b.end(a.behind, tab) } }
+}
 
 @inline
 fn Gauge.end(g: Gauge, column: u64, tab: u64) -> u64 { if g.behind == NO_TAB { column + g.before } else { next_stop(column + g.before, tab) + g.behind } }
@@ -55,18 +63,27 @@ fn Ruler.of(t: monacula.text.Text, line: u64, tab: u64) -> Ruler {
     let l = t.line(line)
     let r = Ruler { line, rev: t.rev(), tab, parts: Vec.with_capacity((l.to - l.from) / PART + 2) }
     let _ = measure(t, l, tab, 0, [], mut r.parts)
-    r.add_up()
+    r.add_up(0, r.parts.len())
     r
 }
 
 const STOP: u64 = 64
 
-priv fn Ruler.add_up(mut r: Ruler) {
+/// Parts `[from, to)` are new.
+fn Ruler.add_up(mut r: Ruler, from: u64, to: u64) {
+    let count = (r.parts.len() + STOP - 1) / STOP
+    r.blocks.truncate(count)
+    while r.blocks.len() < count { r.blocks.push(Gauge { bytes: 0, before: 0 }) }
+    for k in from / STOP..std.num.min((to + STOP - 1) / STOP, count) {
+        let sum = Gauge { bytes: 0, before: 0 }
+        for i in k * STOP..std.num.min((k + 1) * STOP, r.parts.len()) { sum = sum.with(r.parts[i], r.tab) }
+        r.blocks[k] = sum
+    }
     r.stops.clear()
     let p = Spot {}
-    for k in 0..r.parts.len() {
-        if k % STOP == 0 { r.stops.push(p) }
-        p = Spot { at: p.at + r.parts[k].bytes, column: r.parts[k].end(p.column, r.tab) }
+    for g in r.blocks {
+        r.stops.push(p)
+        p = Spot { at: p.at + g.bytes, column: g.end(p.column, r.tab) }
     }
 }
 
@@ -86,6 +103,8 @@ fn Ruler.follow(mut r: Ruler, t: monacula.text.Text, x: monacula.text.Change) ->
     let first: u64 = 0
     let start: u64 = 0
     // The character after a border decides if it is one, so the change must be behind that.
+    let k = std.slice.partition_point(r.stops.view_of()) { s => s.at + 4 <= a }
+    if k > 1 { first = (k - 1) * STOP; start = r.stops[k - 1].at }
     while first + 1 < r.parts.len() && start + r.parts[first].bytes + 4 <= a { start += r.parts[first].bytes; first += 1 }
     let after = start
     let next = first
@@ -98,12 +117,15 @@ fn Ruler.follow(mut r: Ruler, t: monacula.text.Text, x: monacula.text.Change) ->
     let new: Vec<Gauge> = []
     let hit = measure(t, l, r.tab, start, old, mut new)
     let keep = if hit < old.len() { next + hit } else { r.parts.len() }
-    if keep - first == new.len() { for k in 0..new.len() { r.parts[first + k] = new[k] } } else {
+    if keep - first == new.len() {
+        for k in 0..new.len() { r.parts[first + k] = new[k] }
+        r.add_up(first, keep)
+    } else {
         new.append_copy(r.parts.slice(keep, r.parts.len()))
         r.parts.truncate(first)
         r.parts.append_copy(new)
+        r.add_up(first, r.parts.len())
     }
-    r.add_up()
     true
 }
 
