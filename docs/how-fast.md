@@ -25,30 +25,30 @@ All on a MacBook Air M4 with a 60 Hz screen:
 
 ## Against other editors
 
-Monacula opens large files fastest. With a small file, Sublime Text and gedit start sooner, and every other editor here shows a letter sooner.
+Monacula opens large files fastest. With a small file, Sublime Text starts sooner and shows a letter sooner.
 
 | A small file | Start | Memory | Type a letter |
 |---|---:|---:|---:|
-| **Monacula** | 318 ms | 114 MB | 32 ms |
-| VSCodium | 1,980 ms | 1,160 MB | 28 ms |
-| Sublime Text | 196 ms | 133 MB | 10 ms |
-| gedit | 212 ms | 25 MB | 17 ms |
-| CodeMirror 6 | 524 ms | 373 MB | 29 ms |
-| Monaco | 797 ms | 526 MB | 24 ms |
+| **Monacula** | 268 ms | 109 MB | 16 ms |
+| VSCodium | 1,860 ms | 1,150 MB | 27 ms |
+| Sublime Text | 209 ms | 130 MB | 11 ms |
+| gedit | 270 ms | 22 MB | 19 ms |
+| CodeMirror 6 | 429 ms | 376 MB | 21 ms |
+| Monaco | 942 ms | 532 MB | 22 ms |
 
 | A file of 100 MB | Open | Type a letter |
 |---|---:|---:|
-| **Monacula** | 440 ms | 35 ms |
-| VSCodium | 2,180 ms | 17 ms |
-| Sublime Text | 3,240 ms | 10 ms |
-| gedit | 2,630 ms | 70 ms |
-| CodeMirror 6 | 982 ms | 23 ms |
-| Monaco | 1,340 ms | 18 ms |
+| **Monacula** | 384 ms | 14 ms |
+| VSCodium | 2,180 ms | 16 ms |
+| Sublime Text | 3,790 ms | 10 ms |
+| gedit | 2,750 ms | 81 ms |
+| CodeMirror 6 | 903 ms | 25 ms |
+| Monaco | 1,400 ms | 15 ms |
 
 - Measured on a Linux server **without a graphics card**. Monacula is made to draw with one, so here the processor does that work. We have not compared editors on a computer with a card.
 - VSCodium is VS Code without Microsoft's additions. It does much more than Monacula.
 - CodeMirror and Monaco run in Chromium, and the browser counts in their start and memory.
-- The very first start took Monacula 841 ms. Only VSCodium was slower.
+- The very first start took Monacula 1,030 ms. Only VSCodium was slower.
 
 [All rows](speed.md#against-whole-editors), also for a line of 10 MB.
 
@@ -80,9 +80,9 @@ Comparing two texts, on the M4:
 ## Where it is slow
 
 - **Thousands of carets.** With 10,000 carets a letter takes 32 to 44 ms on the M4, and some refreshes are missed. On a Markdown page, 6,000 carets take about 150 ms on the Linux server.
-- **100 MB files.** You can type at once, but the server's processor stays busy for 6 to 9 s to color the whole file.
+- **100 MB files.** You can type at once, but the server's processor stays busy for about 3 s to color the whole file.
 - **Large files in a browser.** When you open 50 MB, the page freezes for 0.1 to 0.25 s on the server.
-- **No graphics card.** Each letter costs about 85 ms of processor time, spread over several cores.
+- **No graphics card.** The processor has to draw, and that is about 10 of the 16 ms a letter takes on the server.
 - **The first start of a new version on a Mac** takes about 0.4 s, because macOS checks the program.
 - **macOS itself** sometimes shows all programs one refresh late. A letter then takes about 44 ms.
 

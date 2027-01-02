@@ -35,6 +35,7 @@ Not released yet. For Blood 0.0.28.
 **Systems**
 
 - On Linux, all languages and color emoji work with the fonts of the system: [`letters`](letters/README.md).
+- Without a graphics card, draw faster where your app has painted the background already: `view.Look.ground`.
 - In a browser, [drafts](docs/browser.md) survive a reload: `files.Keeper.by_post`.
 
 [Which package to take](docs/choose.md).
@@ -56,6 +57,7 @@ Only if you took a commit from before 2 January 2027.
 | A cut deleted the text at once | On `editor.Need.Cut`, copy the text, then call `Editor.cut` or `Review.cut` |
 | `view.Event.Up` when the mouse button goes up | Send `Drop { x, y }`. `Up` now means that the drag was cancelled |
 | `host.faces` and `markdown.faces` returned another type | They return a `Vec<ui.app.FontSpec>`, as `window.Spec.fonts` takes it |
+| An id in a window you build yourself: `ui.key("window").child(key)` | `window.id_of(key)`. The old id finds nothing and gives no error |
 
 **In `main`,** provide two more services: `monacula.letters.Fonts`, and for a window `monacula.host.Screen.Real`.
 

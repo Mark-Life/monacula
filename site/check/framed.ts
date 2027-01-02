@@ -65,6 +65,8 @@ export async function framed(open: Open, kind: Kind) {
   await phone.h.run(`document.querySelector('#stage').scrollIntoView({ block: 'center' })`)
   want('at the end of the text the finger moves the page', true, await swipe() > 100)
   await phone.h.run(`document.querySelector('#stage').scrollIntoView({ block: 'center' })`)
+  // How far the swipe went hangs on the time it took, and not each place has a word.
+  await phone.h.page.keyboard.press('Control+Home')
   await wait(300)
   await finger('touchStart', 40)
   await wait(700)

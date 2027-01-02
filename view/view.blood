@@ -22,10 +22,11 @@ fn show<Msg>(mut v: ui.View<Msg>, key: str, c: monacula.code.Code, p: Pane, look
     let gutter = p.gutter(c, look)
     let shown = p.shown(c, look)
     let marked = !c.notes().is_empty()
-    let ground = v.style(ui.Style { bg: .Some(color(theme.ground)), clip_children: true })
+    let ground = v.style(ui.Style { bg: if look.ground { ground_of(color(theme.ground)) } else { .None }, clip_children: true })
     let clip = v.style(ui.Style { clip_children: true })
     let side = v.style(ui.Style { bg: theme.gutter.map { move c => color(c) }, clip_children: true })
     v.stack(key, ui.Box { w: .Fixed(p.size.w), h: .Fixed(p.size.h), style: ground }) { mut v =>
+        if look.ground { fill_ground(mut v, p.size.w, p.size.h, color(theme.ground)) }
         v.row("rows", ui.Box { h: .Fixed(p.size.h) }) { mut v =>
             v.stack("numbers", ui.Box { w: .Fixed(gutter), h: .Fixed(p.size.h), style: side }) { mut v => numbers(mut v, c, p, shown, look, theme, gutter); if marked { note_signs(mut v, c, p, shown, theme) }; if look.folds { signs(mut v, c, p, shown, look, theme, gutter) } }
             v.stack("code", ui.Box { w: .Fixed(std.num.max(p.size.w - gutter, 0.0)), h: .Fixed(p.size.h), style: clip }) { mut v => body(mut v, c, p, shown, look, theme, how == .Edit); if how != .Within { thumb(mut v, p.size.w - gutter, p.size.h.to_f64(), p.scroll(true), p.lowest(c, look), theme); if marked { note_bar(mut v, c, p, look, p.size.w - gutter, theme) } } }
@@ -87,6 +88,18 @@ pub fn focus_id(editor: ui.Id) -> ui.Id { editor.child("text") }
 pub fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
     if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
 }
+
+/// Inner: the ground for the style of a box that `fill_ground` paints. On Linux none.
+pub fn ground_of(ink: ui.Color) -> Option<ui.Color> { if monacula.letters.LINUX { .None } else { .Some(ink) } }
+
+/// Inner: the ground of the open box on Linux. All else has to be in boxes inside of it: `ui` paints triangles over text and rectangles of the same box.
+/// `ui` 0.0.28 works out corners, border, shadow and glass for each pixel of a rectangle, of a plain one too: 7 to 10 ms for a window of 1440 x 900 when four cores stand in for a graphics card. Two triangles take 1 to 2.
+pub fn fill_ground<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, ink: ui.Color) {
+    if !monacula.letters.LINUX || !(w > 0.0 && h > 0.0) { return }
+    v.tris([half(w, h, 0.0, 0.0, ink), half(w, h, w, h, ink)])
+}
+
+priv fn half(w: f32, h: f32, x: f32, y: f32, ink: ui.Color) -> ui.engine.TriInst { ui.engine.tri_solid(w, 0.0, 0.0, h, x, y, ink, 1.0, ui.engine.NO_CLIP, 0) }
 
 /// Inner: puts text in the middle of its line, on a half point: whole pixels on a sharp screen. Each emoji in it is painted alone.
 pub fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {

@@ -69,11 +69,34 @@ fn rects(f: Frame) -> Vec<[f32; 4]> {
     let (fb, _) = painted(f)
     let gutter = f.pane.gutter(f.c, f.look)
     let r: Vec<[f32; 4]> = []
-    for i in 1..fb.quads.len() {
-        let at = std.simd.f32x4.to_array(fb.quads[i].rect)
+    for q in over_ground(fb) {
+        let at = std.simd.f32x4.to_array(q.rect)
         r.push([at[0] - gutter, at[1], at[2], at[3]])
     }
     r
+}
+
+/// On Linux the ground is no rectangle.
+fn over_ground(fb: ui.engine.FrameBuffers) -> [ui.engine.QuadInst] { fb.quads.view_of()[(if monacula.letters.LINUX { 0 } else { 1 })..fb.quads.len()] }
+
+test "the ground has the color of the theme and goes to all edges, below all else" {
+    let (fb, _) = painted(frame(code("let a", false), true))
+    let ink = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, monacula.view.color(theme().ground), 1.0, ui.engine.NO_CLIP, 0).ink_a
+    if monacula.letters.LINUX {
+        assert fb.tris.len() == 2
+        let area = 0.0f32
+        for t in fb.tris {
+            let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+            area += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            for p in [a, b, c] { assert (p[0] == 0.0 || p[0] == W) && (p[1] == 0.0 || p[1] == H) }
+            assert (t.ink_a == ink).all() && (t.ink_b == ink).all() && (t.ink_c == ink).all()
+            assert std.simd.u32x4.to_array(t.meta)[1] == 0
+        }
+        assert area == W * H
+        for q in fb.quads { assert q.flags >> 8 & 255 > 0 }
+    } else {
+        assert std.simd.f32x4.to_array(fb.quads[0].rect) == [0.0, 0.0, W, H] && (fb.quads[0].fill == ink).all()
+    }
 }
 
 const TWO: str = "let a = \"b\"\n\tif"

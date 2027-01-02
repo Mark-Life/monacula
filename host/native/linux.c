@@ -3,6 +3,7 @@
 #include "frame.h"
 #include "drop.h"
 #include <dlfcn.h>
+#include <glob.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +31,28 @@ char *select_wayland_get(Select *s, size_t *n) { (void)s; (void)n; return NULL; 
 void frame_close(Frame *f) { (void)f; }
 void frame_show(Frame *f, int w, int h, bool light, const uint8_t *title, size_t n) { (void)f; (void)w; (void)h; (void)light; (void)title; (void)n; }
 #endif
+
+// `ui` 0.0.28 makes OpenGL ready beside Vulkan, and Vulkan opens the driver of each kind of card. Where no card is, both are work for nothing at each start.
+// So both hear that they shall leave it, when they ask for these variables. `setenv` would do too, but other threads read the variables at that time, and a program that we start would get them.
+static const char *const SAID[][2] = { { "__EGL_VENDOR_LIBRARY_FILENAMES", "/dev/null" }, { "VK_LOADER_DRIVERS_DISABLE", "*intel*,*radeon*,*nouveau*,*nvidia*,*virtio*,*gfxstream*,*asahi*,*broadcom*,*panfrost*,*powervr*,*dzn*" } };
+
+static bool has_card(void) {
+    glob_t found = { 0 };
+    for (const char *const *at = (const char *const[]){ "/dev/dri/render*", "/dev/nvidia*", "/dev/dxg", NULL }; *at; at++) glob(*at, found.gl_pathc ? GLOB_APPEND : 0, NULL, &found);
+    bool any = found.gl_pathc > 0;
+    globfree(&found);
+    return any;
+}
+
+static char *told(char *given, const char *name) {
+    for (int i = 0; i < 2; i++) if (!given && !strcmp(name, SAID[i][0]) && !has_card()) return (char *)SAID[i][1];
+    return given;
+}
+
+typedef char *Ask(const char *);
+char *getenv(const char *name) { static Ask *_Atomic real; if (!real) real = real_one("getenv"); return told(real(name), name); }
+// The loader of Vulkan asks with this one.
+char *secure_getenv(const char *name) { static Ask *_Atomic real; if (!real) real = real_one("secure_getenv"); return told(real(name), name); }
 
 static void let_go(Window *w) {
     if (w->select) select_close(w->select);
