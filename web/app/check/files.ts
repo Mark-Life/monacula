@@ -246,7 +246,7 @@ export async function speed(of: Of) {
     for (let i = 0; i < 400 && !(await h.title()).includes(name); i++) await wait(10)
     const there = Date.now() - from
     await wait(size > 1e7 ? 6000 : 500); await h.run(`void (saves = [], gaps = [], ${size > 1e7} && watch())`)
-    for (let i = 0; i < times; i++) { await first(h, 'x'); await h.key('s', CTRL); await wait(size > 1e7 ? 2500 : 100) }
+    for (let i = 0; i < times; i++) { await first(h, 'x'); await h.key('s', CTRL); await h.until(`saves.length > ${i}`); await wait(size > 1e7 ? 2000 : 50) }
     const all = await h.run<number[]>('saves'), gap = await h.run<number>('gaps.reduce((a, b) => Math.max(a, b), 0)')
     want(`${name}: all saves are in the file`, `${times} true`, `${all.length} ${bytes(`${at}/${name}`).startsWith('x'.repeat(times))}`)
     console.log(`time  ${name}: dropped and there after ${there} ms at most, saved ${middle(all).toFixed(1)} ms after the key (median of ${times}, longest ${Math.max(...all).toFixed(0)})${gap ? `, longest time without an answer ${gap.toFixed(0)} ms` : ''}`)
