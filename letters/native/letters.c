@@ -335,6 +335,7 @@ uint64_t letters_line(const uint8_t *text, size_t n, uint64_t size, uint8_t *int
         if (!f || !f->file || FT_New_Face(ft, (const char *)f->file, f->index, &font)) break;
         FT_Set_Pixel_Sizes(font, 0, (FT_UInt)size);
         hb_font_t *shape = hb_ft_font_create_referenced(font);
+        hb_ft_font_set_load_flags(shape, FT_LOAD_DEFAULT);
         hb_buffer_t *row = hb_buffer_create();
         hb_buffer_add_utf8(row, (const char *)text, (int)n, (unsigned)from, (int)(to - from));
         hb_buffer_guess_segment_properties(row);
