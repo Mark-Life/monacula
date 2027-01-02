@@ -51,6 +51,9 @@ go() { "$app" "$@" >"$work/app.log" 2>&1 & run=$!; }
 mkdir "$work/state"; echo '{ "open": "window" }' >"$work/state/settings.json"
 go "$work/one.ts" "$work/two.md"
 window two.md
+if ! find /dev -maxdepth 2 \( -path '/dev/dri/render*' -o -path '/dev/nvidia*' -o -path /dev/dxg \) | grep -q .; then
+    want 'no graphics card: no driver of one, and no OpenGL' libvulkan_lvp "$(grep -oE 'lib(EGL_[a-z]+|vulkan_[a-z_]+)' "/proc/$run/maps" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+fi
 keys ctrl+a; want 'the second file' "$(cat "$work/two.md")" "$(copied)"
 window one.ts
 keys ctrl+a; want 'the first file' "$(cat "$work/one.ts")" "$(copied)"

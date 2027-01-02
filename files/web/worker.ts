@@ -166,6 +166,8 @@ let line: Promise<unknown> = (async () => {
   e = (await WebAssembly.instantiate(await r.arrayBuffer(), { env: store })).instance.exports
   desk = e.desk_open()
 })()
+// The first letter tells the page. Until it comes this is no error of the page.
+line.catch(() => {})
 const then = (f: () => Promise<unknown>) => { line = line.then(f).catch(x => { postMessage({ broken: String(x) }); self.close() }) }
 
 onmessage = ({ data }: MessageEvent<Letter | 'find' | 'bye'>) => then(
