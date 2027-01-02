@@ -37,12 +37,15 @@ pub enum Todo {
 pub struct State {
     pub engine: monacula.languages.Engine = monacula.languages.Engine.new()
     pub theme: monacula.colors.Theme
-    pub look: monacula.view.Look = monacula.host.expected(monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true })
+    pub look: monacula.view.Look = monacula.host.expected(monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true, ground: false })
     pub docs: Vec<Doc> = []
     pub wins: Vec<Win> = []
     /// The first window is made before its file is known, and shown after that.
     pub waiting: bool = true
     pub measured: bool = false
+    /// Is the ground painted as triangles yet? Not before `ease_at`: see `State.ease`.
+    pub eased: bool = true
+    pub ease_at: u64 = 0
     pub wants: monacula.host.Wants = monacula.host.Wants {}
     /// The window that the user works in.
     pub front: u64 = FIRST
@@ -122,7 +125,7 @@ const STEP: u64 = 65_536
 /// How long coloring may hold back a frame, in nanoseconds.
 const PATIENCE: u64 = 4_000_000
 
-pub fn State.new(theme: monacula.colors.Theme) -> State { State { theme: theme.clone() } }
+pub fn State.new(theme: monacula.colors.Theme) -> State { State { theme: theme.clone(), eased: !monacula.letters.LINUX } }
 
 /// The window that shows this file already.
 pub fn State.shows(s: State, path: str) -> Option<u64> {
@@ -231,6 +234,16 @@ priv fn restyle(mut d: Doc, was: monacula.view.Look, now: monacula.view.Look) {
     if !d.compare.is_empty() { d.compare[0].restyle(now) }
 }
 
+/// So long after the first frame, and after each message of the user.
+const PAUSE: u64 = 300_000_000
+
+/// On the very first start the stand-in of a graphics card takes about 0.1 s to make the program for triangles ready. Neither the text nor a key shall wait for that, so it is done in the first pause. True when it is time.
+fn State.ease(mut s: State, now: u64) -> bool {
+    if s.eased || !s.measured || now < s.ease_at { return false }
+    s.eased = true
+    true
+}
+
 /// Call when they may have changed. True if they have.
 pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
     if s.wants == now { return false }
@@ -302,6 +315,7 @@ priv fn refusal(need: monacula.editor.Need) -> str {
 /// `board` does the work with the clipboard.
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.editor.Need| -> monacula.editor.Got) {
     let sizing = m is .Size(_, _)
+    if !s.eased && !(m is .Work | .Blink(_)) { s.ease_at = std.perf.now_ns() + PAUSE }
     let of: Option<u64> = match m {
         .Size(id, _) | .At(id, _) | .Pull(id) | .Blink(id) | .Fresh(id) | .Act(id, _) | .Tab(id, _) | .Pick(id, _) | .PickStrip(id, _) | .Cancel(id) | .Enter(id) | .Step(id, _) | .In(id, _, _) | .PickNamed(id, _, _) => .Some(id)
         _ => .None

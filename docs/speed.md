@@ -742,49 +742,53 @@ On power, Bun 1.5.0, git 2.54.0 of Apple, 2 Jan 2027, one run of the script, 4 m
 
 ## Against whole editors
 
-Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `9f8b724`, 2 Jan 2027. `CORES=8-11 sh bench/compare/editors/run.sh` fetches VSCodium 1.143, Sublime Text 4215, gedit 48.1, CodeMirror 6.0.2 and Monaco 0.58 in Chromium 162, and looks at all from outside in the same way. The middle one of three rounds. Times of a key are seen from outside, so the drawing is in them. [Rules, versions, licenses and what is not equal](../bench/compare/README.md#whole-editors).
+Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `da96271`, 2 Jan 2027, with other work on the server (load 1.8 to 12, mostly near 4.6). `CORES=8-11 sh bench/compare/editors/run.sh` fetches VSCodium 1.143, Sublime Text 4215, gedit 48.1, CodeMirror 6.0.2 and Monaco 0.58 in Chromium 162, and looks at all from outside in the same way. The middle one of three rounds. Times of a key are seen from outside, so the drawing is in them. [Rules, versions, licenses and what is not equal](../bench/compare/README.md#whole-editors).
 
 | What | Monacula | VSCodium | Sublime Text | gedit | CodeMirror 6 | Monaco |
 |---|---:|---:|---:|---:|---:|---:|
-| The very first start to the text, caches empty, one run, ms | 841 | 2,460 | 608 | 292 | 604 | 803 |
-| Until the picture is complete, ms | 841 | 5,670 | 608 | 292 | 665 | 1,520 |
-| Start to the text after that, a small file, ms | 318 | 1,980 | 196 | 212 | 524 | 797 |
-| Until the picture is complete, with its colors, ms | 318 | 4,380 | 196 | 212 | 589 | 1,590 |
-| Until it rests, ms | 1,750 | 4,760 | 502 | 251 | 751 | 1,760 |
-| Memory with that file, MB | 114 | 1,160 | 133 | 25 | 373 | 526 |
-| A letter, ms | 32 | 28 | 10 | 17 | 29 | 24 |
-| Page down, ms | 29 | 45 | 26 | 13 | 60 | 51 |
-| **100 MB:** start to the text, ms | 440 | 2,180 | 3,240 | 2,630 | 982 | 1,340 |
-| Until the picture is complete, ms | 440 | 2,600 | 3,240 | 2,630 | 1,060 | 1,340 |
-| Until it rests, ms | 5,660 | 5,010 | 3,260 | 67,500 | 1,250 | 1,760 |
-| Memory, MB | 314 | 773 | 436 | 1,040 | 503 | 551 |
-| A letter at the top, ms | 35 | 17 | 10 | 70 | 23 | 18 |
-| Page down, ms | 32 | 24 | 27 | 39 | 81 | 32 |
-| To the end of the file: first change, ms | 33 | 30 | 16 | 190 | 55 | 31 |
-| To the end of the file: last change, ms | 33 | 33 | 134 | 324 | 55 | 31 |
-| A letter at the end, ms | 32 | 14 | 9 | 128 | 37 | 17 |
-| **One line of 10 MB:** start to the text, ms | 332 | 1,780 | 500 | 316 | 499 | 884 |
-| Until the picture is complete, ms | 917 | 3,030 | 500 | 316 | 499 | 1,070 |
-| Until it rests, ms | 3,510 | 15,100 | 751 | did not | 6,500 | 13,400 |
-| Memory, MB | 167 | 3,380 | 228 | 114 | 555 | 1,890 |
-| A letter at its start, ms | 32 | 162 | 138 | did not | 74 | 170 |
-| To its end: first change, ms | 21 | 96 | 32 | did not | 33 | 69 |
-| To its end: last change, ms | 22 | 97 | 419 | did not | 33 | 70 |
-| A letter at its end, ms | 28 | did not | 327 | did not | 47 | did not |
+| The very first start to the text, caches empty, one run, ms | 1,030 | 2,990 | 660 | 247 | 516 | 796 |
+| Until the picture is complete, ms | 1,030 | 5,990 | 660 | 247 | 564 | 1,660 |
+| Start to the text after that, a small file, ms | 268 | 1,860 | 209 | 270 | 429 | 942 |
+| Until the picture is complete, with its colors, ms | 268 | 4,540 | 209 | 270 | 500 | 1,780 |
+| Until it rests, ms | 250 | 5,530 | 753 | 251 | 501 | 2,010 |
+| Memory with that file, MB | 109 | 1,150 | 130 | 22 | 376 | 532 |
+| A letter, ms | 16 | 27 | 11 | 19 | 21 | 22 |
+| Page down, ms | 13 | 44 | 29 | 11 | 44 | 53 |
+| **100 MB:** start to the text, ms | 384 | 2,180 | 3,790 | 2,750 | 903 | 1,400 |
+| Until the picture is complete, ms | 384 | 2,520 | 3,790 | 2,750 | 993 | 1,400 |
+| Until it rests, ms | 3,010 | 5,010 | 3,760 | 82,100 | 1,260 | 1,760 |
+| Memory, MB | 308 | 785 | 432 | 1,050 | 505 | 550 |
+| A letter at the top, ms | 14 | 16 | 10 | 81 | 25 | 15 |
+| Page down, ms | 14 | 22 | 28 | 39 | 76 | 28 |
+| To the end of the file: first change, ms | 14 | 27 | 18 | 170 | 35 | 31 |
+| To the end of the file: last change, ms | 14 | 27 | 135 | 327 | 35 | 31 |
+| A letter at the end, ms | 14 | 14 | 13 | 126 | 36 | 14 |
+| **One line of 10 MB:** start to the text, ms | 281 | 1,730 | 685 | 342 | 499 | 813 |
+| Until the picture is complete, ms | 691 | 3,020 | 685 | 342 | 499 | 966 |
+| Until it rests, ms | 752 | 16,500 | 752 | did not | 6,530 | 13,300 |
+| Memory, MB | 148 | 3,400 | 221 | 133 | 557 | 1,900 |
+| A letter at its start, ms | 16 | 171 | 173 | did not | 77 | 172 |
+| To its end: first change, ms | 9 | 100 | 35 | did not | 35 | 88 |
+| To its end: last change, ms | 10 | 101 | 447 | did not | 36 | 89 |
+| A letter at its end, ms | 9 | did not | 369 | did not | 56 | did not |
 | **Size on disk,** MB | 16 | 632 | 71 | 16 | 709 | 721 |
 
 "Did not": not within 120 s, or the letter cannot be seen.
 
 Where others win:
 
-- **Sublime Text answers a key fastest:** 10 ms against our 32, and it starts sooner with a small file. Without a graphics card a program stands in for one: of about 85 ms of CPU for a key, on several cores, 2 are on the thread of the app. So this says little of a computer with a card. We have not run the others on one.
-- **The very first start,** when no program has filled its caches yet: we take 841 ms and come fifth of six. Only VSCodium is slower. One run each.
-- **gedit needs the least memory and starts sooner** with a small file: 25 MB against 114. In ours is that stand-in too.
-- At the top of the 100 MB file a letter is faster in VSCodium, Sublime Text, CodeMirror and Monaco than here. VSCodium, Sublime Text and Monaco show that file without colors.
-- In the line of 10 MB our text stands there after 0.33 s, but its colors are complete only after 0.92. Sublime Text and CodeMirror have their last picture after 0.50.
-- We work on behind the text for 6 to 9 s after the start with 100 MB, to color all of it. Sublime Text, CodeMirror and Monaco rest sooner. With a small file our number says little, 1.3 to 4.1 s: the blinking caret, drawn by the stand-in, comes near the limit of 30%.
+- **Sublime Text answers a key fastest:** 11 ms against our 16, and it starts sooner with a small file, 209 ms against 268. Without a graphics card a program stands in for one, and about 10 of our 16 ms are its drawing. So this says little of a computer with a card. We have not run the others on one.
+- **The very first start,** when no program has filled its caches yet: we take 1,030 ms and come fifth of six. Only VSCodium is slower. One run each, 841 ms in a run before. Most of it is the stand-in, which makes its programs for drawing ready.
+- **gedit needs the least memory,** 22 MB against 109, and starts a small file as fast as we do. In ours is that stand-in too.
+- **A letter in the 100 MB file** is a little faster in Sublime Text at the top, 10 ms against 14, and the same in VSCodium, Monaco and here. Those three show that file without colors.
+- In the line of 10 MB our text stands there after 0.28 s, but its colors are complete only after 0.69. gedit has its last picture after 0.34, CodeMirror after 0.50, and Sublime Text takes as long as we do.
+- We work on behind the text for 2.8 to 3.5 s after the start with 100 MB, to color all of it. CodeMirror and Monaco rest sooner. We look only each 0.25 s, so with a small file our 250 is the first look: it says that the app rests about when its text is there, not that it rests before.
 
-Where we win: the 100 MB file stands there after 0.44 s, the next one is CodeMirror with 0.98. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about twice as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes. A jump to the end is complete in one picture here, while Sublime Text goes on for 0.13 s in the 100 MB and 0.42 in the long line.
+Where we win: the 100 MB file stands there after 0.38 s, the next one is CodeMirror with 0.90. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about five times as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes. A jump to the end is complete in one picture here, while Sublime Text goes on for 0.12 s in the 100 MB and 0.41 in the long line.
+
+**What changed since commit `9f8b724`,** without a graphics card: a letter took 32 ms, a page 29, a start 318. The ground of a window is now two triangles and no longer two rectangles, one below the other, and a start looks for no driver of a card that is not there. Old and new in turns on the same cores: a letter 24 to 30 ms and 14 to 15, a later start 339 and 264 ms (middle of 9). The same at a later commit of that day: a letter 28 to 29 and 16 to 19 ms, a later start 323 and 286 (middle of 7).
+
+**The very first start** is about as it was: 812 ms before and 766 now, the middle of 12 in turns, on another hour of the same day. The triangles cost about 0.1 s there, once, and the app makes them ready in the first pause of 0.3 s. Return pressed 0.02 s after the text has its last change after 58 ms before and 45 now (middle of 8, caches empty each time). Pressed just when that pause ends it is slower, 39 ms before and 75 now.
 
 ## Files
 
