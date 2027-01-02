@@ -66,7 +66,7 @@ The sizes above are those of the program on the page of each package, made by `b
 
 `bun tools/readmes.ts` builds all these programs, compares what they print, and fails when a size is off by more than 4%. It runs for each pull request. It builds them inside this repository.
 
-Built from GitHub, as your program is, they are up to 5% larger with the same compiler: `code` 1.54 MB, `languages` 2.75 MB, `view` 3.15 MB, `window` 3.98 MB. `sh tools/outside.sh main page:window` does that, and fails when a size is off by more than 8%.
+Built from GitHub, as your program is, they are up to 5% larger with the same compiler: `code` 1.54 MB, `languages` 2.75 MB, `view` 3.15 MB, `window` 4.07 MB. `sh tools/outside.sh main page:window` does that, and fails when a size is off by more than 8%.
 
 ## How they depend on each other
 
