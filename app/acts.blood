@@ -14,6 +14,8 @@ pub enum Do {
     GoTo, Lang, Encoding, Ending, Indent
     /// The file has changed outside, and here is own text.
     KeepMine, LoadTheirs, Compare, EndCompare
+    /// The browser shall let the page at the file.
+    Reach
     /// Change a text that cannot be saved under its name.
     Allow
     /// A file by a few letters of its name, a command by its name.
@@ -98,13 +100,17 @@ fn State.act(mut s: State, id: u64, a: Do) {
     if s.on_tabs(id, a) || s.docs[i].loading { return }
     let (look, now) = (s.docs[i].seen(s.look), s.now())
     match a {
-        .Save if s.browser is .Some(_) => { s.docs[i].box = [s.no_file_yet(s.docs[i])]; aim(mut s.docs[i], .Box) }
+        .Save if s.docs[i].gate != .Open && !s.docs[i].changed && !s.docs[i].unsure => s.act(id, .Reach)
+        .Reach => s.ask_for_way(i)
+        .Quick if s.browser is .Some(_) => { s.docs[i].box = [s.pick_recent()]; aim(mut s.docs[i], .Box) }
+        // Only a file can be read again.
+        .Encoding if s.browser is .Some(_) && !s.docs[i].has_way() => { s.docs[i].box = [pick_encoding(s.docs[i].form.encoding, false)]; aim(mut s.docs[i], .Box) }
         // Whoever wanted to close it before wants to go on with it now.
         .Save => { s.docs[i].closing = false; s.save(i) }
         .SaveAs => { s.docs[i].closing = false; s.todo.push(.AskSave(id)) }
         .KeepMine => { keep_mine(mut s.docs[i], now); aim(mut s.docs[i], .Text) }
         .LoadTheirs => { take_theirs(mut s.docs[i], look, now); aim(mut s.docs[i], .Text) }
-        .Compare => { let (read_aloud, look) = (s.wants.read_aloud, s.docs[i].as_source(s.look)); compare(mut s.docs[i], look, read_aloud); aim(mut s.docs[i], .Text) }
+        .Compare => { let (read_aloud, look) = (s.wants.read_aloud, s.docs[i].as_source(s.look)); let name = if s.browser is .Some(_) { s.docs[i].title() } else { s.docs[i].path.clone() }; compare(mut s.docs[i], look, name, read_aloud); aim(mut s.docs[i], .Text) }
         .Page => s.turn(i)
         .Text(.CopyAll) if s.docs[i].code.text().len() == 0 => s.docs[i].note = "There is no text to copy"
         .Text(t) => { s.need = run(mut s.docs[i], look, t, now); if t == .CopyAll { s.docs[i].note = "The whole text is copied" } }
@@ -131,7 +137,7 @@ fn State.anywhere(mut s: State, id: u64, a: Do) -> bool {
         .Bigger => s.zoom_by(1.0)
         .Smaller => s.zoom_by(-1.0)
         .Usual => { s.zoom = 0.0; s.dress() }
-        .Forget => s.note(.Clear)
+        .Forget => { s.note(.Clear); if s.browser is .Some(_) { s.todo.push(.Forget) } }
         .Install => s.todo.push(.Install)
         .Site => s.todo.push(.Site)
         .OpenWith => s.todo.push(.OpenWith(true))
@@ -152,13 +158,13 @@ priv fn run(mut d: Doc, look: monacula.view.Look, a: monacula.view.Act, now: u64
 
 priv fn keep_mine(mut d: Doc, now: u64) { d.keep_mine(now) }
 priv fn take_theirs(mut d: Doc, look: monacula.view.Look, now: u64) { d.take_theirs(look, now) }
-priv fn aim(mut d: Doc, a: Aim) { d.aim(a) }
+fn aim(mut d: Doc, a: Aim) { d.aim(a) }
 
 /// Mine beside that of the file, only to read.
-priv fn compare(mut d: Doc, look: monacula.view.Look, read_aloud: bool) {
+priv fn compare(mut d: Doc, look: monacula.view.Look, name: str, read_aloud: bool) {
     let .Changed(theirs) = d.theirs.clone() else { return }
     let layout: monacula.diff.Layout = if d.size.w > 1100.0 { .Two } else { .One }
-    let head = monacula.diff.Head { old_path: std.bytes.of_str(d.path), new_path: std.bytes.of_str(d.path) }
+    let head = monacula.diff.Head { old_path: std.bytes.of_str(name), new_path: std.bytes.of_str(name) }
     let r = monacula.diff_view.Review.single(look, monacula.diff_view.Sheet.of(move head, move theirs.text, d.bytes(), monacula.diff.Options { layout }))
     r.read_aloud = read_aloud
     d.compare = [move r]
@@ -203,9 +209,14 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
         .ToTab(t) => s.show(t)
         .SaveAs => s.todo.push(.AskSave(id))
         .OpenWords => if !words.is_empty() { s.ask_open(s.at_home(words)) }
+        // A download has nothing in its way.
+        .SaveWords if s.browser is .Some(_) => if !words.is_empty() { s.todo.push(.Save { id, path: name_only(words), over: true }) }
         .SaveWords => if !words.is_empty() { s.save_as(i, s.at_home(words), false) }
         .Over => s.save_as(i, path, true)
-        .AsUtf8 => { set_form(mut s.docs[i], monacula.files.Form { encoding: .Utf8, ending: s.docs[i].form.ending }, now); s.save(i) }
+        .AsUtf8(_) if path.is_empty() => s.todo.push(.AskUtf8(id))
+        // For another file: the one of this text keeps its bytes.
+        .AsUtf8(over) if over || path != s.docs[i].path => s.save_to(i, path, over, true)
+        .AsUtf8(_) => { set_form(mut s.docs[i], monacula.files.Form { encoding: .Utf8, ending: s.docs[i].form.ending }, now); s.save(i) }
         .Read(e) => { s.docs[i].reread = true; s.asks.push(.Open { path: s.docs[i].path.clone(), encoding: .Some(e) }) }
         .QuitAnyway => { let lost = std.mem.take(mut s.losing); s.quit(now); s.losing = move lost }
         .Act(a) => s.act(id, a)
@@ -213,6 +224,7 @@ fn State.does(mut s: State, i: u64, x: Does, path: str, words: str) {
         // For the kind of theme that is on now, so it shows at once.
         .Theme => s.set(if s.theme.dark { "dark" } else { "light" }, path)
         .Style => s.set("blood", path)
+        .File if s.browser is .Some(_) => s.ask_open(path)
         .File => s.ask_open(if split_spot(words) is .Some((name, _)) { "$path${words[name.len()..words.len()]}" } else { path })
         _ => answer(mut s.docs[i], look, x, words, now)
     }

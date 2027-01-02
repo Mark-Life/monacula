@@ -1,16 +1,39 @@
 # The app in a browser
 
-The real Monacula app runs in a page: the same program as on the desktop, with tabs, search, themes, many carets and Markdown as a page. **It is not published yet, and it cannot save into a file yet.** You can build it and try it: [below](#for-developers).
+The real Monacula app runs in a page: the same program as on the desktop, with tabs, search, themes, many carets and Markdown as a page. In Chrome, Edge and other browsers of that family it opens and saves your files. **It is not published yet.** You can build it and try it: [below](#for-developers).
 
-![The app in Chromium](app-web.png)
+![The app in Chromium, as another program has changed a file with unsaved text](app-web.png)
 
-| | In the page |
-|---|---|
-| Open a file | pick it or drop it. The app gets a **copy**: changes do not go into your file |
-| Save | not yet. The text stays in the browser. "Copy the Whole Text" (Alt and C, on a Mac Control and C) takes it out |
-| Come back | tabs with text are there again after a reload, a closed tab or a crash. Their order and carets are not kept, and settings last until you close the page |
-| Not there | saving, several windows, pictures in Markdown, the settings file, language of a saved file (encoding, line breaks), updates |
-| Largest file | 200 MB |
+| | Chrome, Edge | Firefox, Safari |
+|---|---|---|
+| Open | pick a file or drop it | pick it or drop it. The app gets a **copy**: changes do not go into your file |
+| Save | into the file | a **new file** among your downloads. The page calls it "downloaded", never "saved" |
+| Save as | the browser asks where | asks for a name, then downloads |
+| Recent files | Alt and O, on a Mac Control and O | no |
+| Come back | tabs are there again with their files, after a reload, a closed tab or a crash | tabs are there again with their text |
+
+Not there yet: folders, several windows, pictures in Markdown, the settings file, updates. The order of tabs and the carets are not kept, and settings last until you close the page. The largest file has 200 MB.
+
+## Your files
+
+This is for Chrome and its family.
+
+- **A save writes the whole file or leaves the old one.** The browser writes a new file beside it, which then takes the name. Encoding, line breaks and the end of the last line stay, as on the desktop.
+- **When others change the file,** the page sees it within 2 s in the tab that you look at, when you come back to a tab, and before each save. Without own text the new one comes in. With own text it asks: keep mine, load theirs, or compare. Nothing is written over without that question. A file that is suddenly empty is not loaded: your text stays, and the page asks.
+- **The same file in two tabs** is the same case: the second save asks.
+- **After a reload the browser may want to ask you again** before the page gets the file. Then a line says "Until you allow it again, this file is not read and not saved", with one button. The browser shows one question or two. Chrome also offers "Allow on every visit".
+- **A file that is gone, renamed or without the right to write,** and a full disk: the page says it, your text stays, and you can save it again or as another file.
+
+What the browser does, and we cannot change:
+
+- **"Save as" on a file that is there already empties it at the moment you pick it.** Then the app writes your text. If that fails, as on a full disk, the old text of that file is gone. The page says so. A letter that the encoding of the text cannot hold is told before you pick a file, so nothing is emptied then.
+- Others who write in the few milliseconds between our last look and the new file are not seen. The same is so on the desktop.
+- A file with a second name (a hard link) gets cut off from it: the other name keeps the old text. The app on the desktop keeps both together.
+- A kill in the middle of a save can leave `NAME.crswap` beside your file. You can delete it.
+- Some folders, such as those of the system, cannot be picked. A dropped link comes as a copy.
+- The page sees the name of a file, never its folder. So two tabs of one name have a number.
+
+**Downloads, in Firefox and Safari.** Nobody tells the page if the file has arrived. So the text stays in the browser until you close its tab, closing asks "Is it there, and can this text go?", and after a reload the text counts as unsaved again. Most browsers name a second download `a (1).txt`.
 
 ## Keys
 
@@ -25,6 +48,7 @@ The same as in the app, but a browser keeps some for itself. These have another 
 | Size of the letters | Alt and =, -, 0 | Control and =, -, 0 |
 | Wrap lines | Alt and Z | Control and Z |
 | Copy the whole text | Alt and C | Control and C |
+| Recent files | Alt and O | Control and O |
 | All commands | F1, Ctrl, Shift and P | F1, Command, Shift and P |
 
 On keyboards of other countries the letter on the key counts, and the place where the key has no Latin letter.
@@ -45,7 +69,7 @@ This is what the page can promise.
 | You close or reload the tab | there. If the last keys are not written yet, the browser asks before it closes |
 | The browser freezes a tab in the background, or throws it away | there: it is written as soon as the tab is hidden |
 | The same page in two tabs | each tab has its own text. When you look at a tab, it says how many texts are open in others, and it never writes over them. When you close one, its text goes to the other, at the moment you go to that tab |
-| The disk is full, or the browser gives no more room | stays in the window, and the page says so: in the title, in the status bar and when you save. Written when there is room: with your next change, or within about half a minute |
+| The disk is full, or the browser gives no more room | stays in the window, and the page says so: in the title and in the status bar. Written when there is room: with your next change, or within about half a minute |
 | A private window | Chrome: kept until you close the window. Firefox and Safari's engine keep nothing, and the page says so |
 | You clear the data of the site, with the page open | stays in the window, and is written again within about 11 s |
 | You clear the data of the site, with the page closed | **gone** |
@@ -58,7 +82,7 @@ This is what the page can promise.
 - **A page that is very busy** writes a little later. The oldest change lost in 189 kills was 4.8 s old, in WebKit on a loaded machine.
 - The text lies on your computer, in the store of this site, not encrypted. Nothing is sent anywhere.
 
-Tried with the browsers of Playwright 1.66: Chromium 161, Firefox 162, WebKit 27.2, on Linux, without a window. Not tried: Safari itself, a phone, macOS, Windows. What browsers delete by themselves is from their documentation: [limits and cleaning](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), [the 7 days of Safari](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
+Tried with the browsers of Playwright 1.66: Chromium 161, Firefox 162, WebKit 27.2, on Linux, without a window. There a program answers the boxes "open" and "save as" of the browser. By hand, in a window: Chrome for Testing 153 with a file dropped onto the page, and its questions before a save and after a start. Not tried: those boxes in a window, Safari itself, a phone, macOS, Windows. What browsers delete by themselves is from their documentation: [limits and cleaning](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), [the 7 days of Safari](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
 
 ## For developers
 

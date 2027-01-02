@@ -43,8 +43,12 @@ pub fn open(path: str, wish: Wish) -> Result<Opened, Trouble> needs { std.sys.Fs
         .Ok(x) => move x
         .Err(t) => return .Err(if t is .TooBig { size, .. } { if size > wish.most { .TooBig { size, most: wish.most } } else { .NoMemory { size, free: wish.free } } } else { move t })
     }
+    .Ok(Opened.of(move bytes, move was, wish))
+}
+
+fn Opened.of(move bytes: Vec<u8>, move was: Was, wish: Wish) -> Opened {
     let (text, form) = read(move bytes, wish.encoding)
-    .Ok(Opened { text: move text, form, was: move was })
+    Opened { text: move text, form, was: move was }
 }
 
 /// What became of the file on the disk.
@@ -58,15 +62,10 @@ pub fn look(mut was: Was) -> Result<Now, Trouble> from {} needs { std.sys.Fs, st
         .Ok(st) => st
         .Err(e) => return match Trouble.of(e) { .Missing => .Ok(.Gone), t => .Err(move t) }
     }
-    if st.kind != .File || st.len != was.size { return .Ok(.Changed) }
-    if was.settled && was.is_like(st) { return .Ok(.Same) }
+    if st.kind != .File { return .Ok(.Changed) }
+    if was.glance(Was.of(was.path, st, 0, 0)) is .Some(now) { return .Ok(now) }
     match move fetch(was.path, was.size) {
-        .Ok(x) => {
-            let (_, new) = x
-            if new.sum != was.sum || new.size != was.size { return .Ok(.Changed) }
-            was = new.clone()
-            .Ok(.Same)
-        }
+        .Ok(x) => .Ok(was.meet(x.1))
         .Err(.Missing) => .Ok(.Gone)
         // It grew under our eyes.
         .Err(.TooBig { .. }) => .Ok(.Changed)
@@ -74,14 +73,26 @@ pub fn look(mut was: Was) -> Result<Now, Trouble> from {} needs { std.sys.Fs, st
     }
 }
 
-fn Was.is_like(w: Was, st: std.sys.Stat) -> bool { w.id == st.file_id() && w.size == st.len && w.modified == st.modified.ns && w.changed == st.changed.ns }
+/// What its size and times say. None: only the bytes can tell. `now`: without a sum.
+fn Was.glance(w: Was, now: Was) -> Option<Now> { if w.size != now.size { .Some(.Changed) } else if w.settled && w.is_like(now) { .Some(.Same) } else { .None } }
+
+/// What the bytes say. The same ones: then it learns the new times.
+fn Was.meet(mut w: Was, now: Was) -> Now {
+    if now.sum != w.sum || now.size != w.size { return .Changed }
+    w = now.clone()
+    .Same
+}
+
+fn Was.is_like(w: Was, x: Was) -> bool { w.id == x.id && w.size == x.size && w.modified == x.modified && w.changed == x.changed }
 
 /// File systems count time in steps of up to two seconds.
 const QUIET: i64 = 3_000_000_000
 
 fn Was.of(path: str, st: std.sys.Stat, sum: u64, now: i64) -> Was {
-    Was { path: path.clone(), id: st.file_id(), size: st.len, modified: st.modified.ns, changed: st.changed.ns, sum, settled: std.num.max(st.modified.ns, st.changed.ns) < now - QUIET }
+    Was { path: path.clone(), id: st.file_id(), size: st.len, modified: st.modified.ns, changed: st.changed.ns, sum, settled: is_quiet(std.num.max(st.modified.ns, st.changed.ns), now) }
 }
+
+fn is_quiet(last: i64, now: i64) -> bool { last < now - QUIET }
 
 fn sum_of(bytes: [u8]) -> u64 { std.hash.xxh64(bytes, 0) }
 
@@ -130,7 +141,7 @@ fn fetch_open(fd: std.os.Fd, full: str, most: u64) -> Result<(Vec<u8>, Was), Tro
         }
         let was = Was.of(full, st, sum_of(bytes), now)
         tries += 1
-        if tries == 3 || was.is_like(std.sys.Fs.stat_fd(fd)?) { return .Ok((move bytes, move was)) }
+        if tries == 3 || was.is_like(Was.of(full, std.sys.Fs.stat_fd(fd)?, 0, 0)) { return .Ok((move bytes, move was)) }
     }
 }
 

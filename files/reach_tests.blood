@@ -1,0 +1,151 @@
+/// Jobs of a page, against a page in memory: the same answers as on a disk, and others who write in between.
+/// More of it: `blood test files -k "a page gives" --seeds 1000:5000`
+namespace monacula.files
+
+/// One file, as a browser shows it. `aside`: the new one without its name.
+struct OnPage { file: Option<Vec<u8>> = .None, modified: i64 = 1_000_000_000, now: i64 = 2_000_000_000, aside: Vec<u8> = [], handed: Vec<u8> = [], done: Vec<str> = [] }
+
+priv fn OnPage.sight(p: OnPage) -> Sight { Sight { size: match p.file { .Some(b) => b.len(), .None => 0 }, modified: p.modified, now: p.now } }
+
+priv fn OnPage.put(mut p: OnPage, b: Option<Vec<u8>>) { p.now += 1_000_000; p.modified = p.now; p.file = b.clone() }
+
+fn OnPage.does(mut p: OnPage, d: Deed) -> Told {
+    p.now += 1_000_000
+    p.done.push(match d { .Ask => "ask", .Take => "take", .See => "see", .Read => "read", .Write(_) => "write", .Swap => "swap", .Hand(_) => "hand" })
+    match d {
+        .Ask | .Take => .Done
+        .See => if p.file is .None { .Failed(.Missing) } else { .Seen(p.sight()) }
+        .Read => match p.file.clone() { .Some(b) => .Bytes(p.sight(), move b), .None => .Failed(.Missing) }
+        .Write(b) => { p.aside = b.clone(); .Done }
+        .Swap => { let b = std.mem.take(mut p.aside); p.put(.Some(move b)); .Done }
+        .Hand(b) => { p.handed = b.clone(); .Done }
+    }
+}
+
+/// `between`: runs before each deed.
+priv fn OnPage.goes(mut p: OnPage, move r: Reach, between: |mut OnPage, u64| -> ()) -> Ended {
+    let told = Told.Done
+    let n: u64 = 0
+    loop {
+        match move r.next(move told) {
+            .Over(e) => return move e
+            .Do(d) => { between(mut p, n); told = p.does(d); n += 1 }
+        }
+    }
+}
+
+priv fn OnPage.opens(mut p: OnPage) -> Opened {
+    match move p.goes(Reach.open("/1/a.txt", Wish {}), { _, _ => () }) { .Opened(.Ok(o)) => move o, _ => copied("none", []) }
+}
+
+priv fn a_save(text: str, o: Order) -> Reach { Reach.save(Save { key: "k", rev: 1, text: std.bytes.of_str(text), order: o.clone() }, false) }
+
+priv fn said(e: Ended) -> Option<Trouble> { match e { .Saved(.NotSaved { trouble, .. }) => .Some(trouble.clone()), _ => .None } }
+
+priv fn sample(mut tape: std.Tape) -> Vec<u8> { let all: [[u8]; 7] = [b"", b"one\ntwo\n", b"one\r\ntwo", b"\xEF\xBB\xBFone\r", b"\xFF\xFEa\0\r\0\n\0", b"a\nb\r\nc\rd", b"\x80\xFF no letters \xC3"]; all[tape.pick(7)].to_vec() }
+
+test "a page gives the same as a disk: what is opened, and what a save does to a file that others have changed" (seed: u64, mut tape: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras } { as_on_a_disk(mut tape)? }
+}
+
+priv fn as_on_a_disk(mut tape: std.Tape) needs { std.sys.Fs, std.sys.Clock, Extras, std.test.Asserts } fails { std.sys.IoError } {
+    let was = sample(mut tape)
+    let theirs = sample(mut tape)
+    std.sys.Fs.make_dir_all("/1")?
+    std.sys.Fs.write("/1/a.txt", was.clone())?
+    let page = OnPage { file: .Some(was.clone()) }
+    let here = match open("/1/a.txt", Wish {}) { .Ok(o) => o.clone(), .Err(_) => { assert false; return } }
+    let there = page.opens()
+    assert here.text == there.text && here.form == there.form
+    let over = tape.pick(3) == 0
+    let known = tape.pick(4) > 0
+    let form = match tape.pick(3) { 0 => here.form, 1 => Form { encoding: .Latin1, ending: .CrLf }, _ => Form { encoding: .Utf16Be } }
+    let text = ["", "x\ny", "日本\n", "é\r\n"][tape.pick(4)]
+    let after = [Option<Vec<u8>>.Some(move theirs), .None, .Some(move was)][tape.pick(3)].clone()
+    if after is .Some(b) { if b != (page.file ?? []) { let _ = try std.sys.Fs.write("/1/a.txt", b.clone()) } } else { let _ = try std.sys.Fs.remove("/1/a.txt") }
+    if after != page.file { page.put(after) }
+    let disk = save(std.bytes.of_str(text), Order { path: "/1/a.txt", form, was: if known { .Some(here.was.clone()) } else { .None }, over }, "/safe")
+    let end = page.goes(a_save(text, Order { path: "/1/a.txt", form, was: if known { .Some(there.was.clone()) } else { .None }, over }), { _, _ => () })
+    assert trouble(disk) == said(end)
+    let now: Option<Vec<u8>> = match try std.sys.Fs.read("/1/a.txt") { .Ok(b) => .Some(b.clone()), .Err(_) => .None }
+    assert now == page.file
+    // What was written is known: nobody else has changed it.
+    if end is .Saved(.Saved { saved, form, .. }) {
+        assert saved.sure && page.goes(Reach.look("/1/a.txt", .Some(saved.was.clone()), Wish {}, false), { _, _ => () }) is .Looked { now: .Ok(.None), .. }
+        if form.encoding is .Utf8 | .Utf16Be { let o = page.opens(); assert write(o.text.clone(), o.form) == .Ok((now ?? []).clone()) }
+    }
+}
+
+test "others write at any moment of a save: what they wrote stays, but for the time of the last call" (seed: u64, mut tape: std.Tape) {
+    let page = OnPage { file: .Some(b"old".to_vec()), now: [2_000_000_000i64, 9_000_000_000][tape.pick(2)] }
+    let was = page.opens().was.clone()
+    let (at, what) = (tape.pick(7), [Option<Vec<u8>>.Some(b"new".to_vec()), .Some(b"longer".to_vec()), .None][tape.pick(3)].clone())
+    page.done = []
+    let end = page.goes(a_save("mine", Order { path: "/1/a.txt", was: .Some(was) }), { mut p, n => if n == at { p.put(what.clone()) } })
+    let swap = when(page.done, "swap")
+    if end is .Saved(.NotSaved { trouble, .. }) { assert trouble == .Changed && page.file == what && swap is .None } else {
+        let .Some(s) = swap else { assert false; return }
+        // Before the last look only a file that went away does not stop it.
+        assert at >= s || what is .None
+        if at <= s { assert page.file == .Some(b"mine".to_vec()) }
+    }
+}
+
+priv fn when(all: Vec<str>, x: str) -> Option<u64> { for i in 0..all.len() { if all[i] == x { return .Some(i) } }; .None }
+
+test "a file that rests is not read again, one that has just changed is, and only other bytes count" {
+    let p = OnPage { file: .Some(b"one".to_vec()), now: 9_000_000_000 }
+    let was = p.opens().was.clone()
+    p.done = []
+    assert p.goes(Reach.look("/1/a.txt", .Some(was.clone()), Wish {}, false), { _, _ => () }) is .Looked { now: .Ok(.None), .. } && p.done == ["see"]
+    p.done = []
+    assert p.goes(Reach.look("/1/a.txt", .Some(was.clone()), Wish {}, true), { _, _ => () }) is .Looked { now: .Ok(.None), .. } && p.done == ["take", "see"]
+    // The same bytes with another time.
+    p.put(.Some(b"one".to_vec()))
+    p.done = []
+    let .Looked { was: .Some(newer), now: .Ok(.None) } = p.goes(Reach.look("/1/a.txt", .Some(was.clone()), Wish {}, false), { _, _ => () }) else { assert false; return }
+    assert p.done == ["see", "read"] && newer.modified == p.modified
+    p.put(.Some(b"two".to_vec()))
+    assert p.goes(Reach.look("/1/a.txt", .Some(newer), Wish {}, false), { _, _ => () }) is .Looked { now: .Ok(.Some(o)), .. } && o.text == b"two".to_vec()
+    assert p.goes(Reach.look("/1/a.txt", .Some(was), Wish { most: 2 }, false), { _, _ => () }) is .Looked { now: .Err(.TooBig { size: 3, most: 2 }), .. }
+    assert p.goes(Reach.open("/1/a.txt", Wish { most: 2 }), { _, _ => () }) is .Opened(.Err(.TooBig { .. }))
+}
+
+test "another program writes as many bytes in the same moment: a look sees it, and a save runs over nothing" {
+    for saves in [false, true] {
+        let p = OnPage { file: .Some(b"one".to_vec()), modified: 2_000_000_000, now: 2_000_000_000 }
+        let was = p.opens().was.clone()
+        p.file = .Some(b"two".to_vec())
+        p.now = 20_000_000_000
+        if saves {
+            let end = p.goes(a_save("mine", Order { path: "/1/a.txt", was: .Some(was) }), { _, _ => () })
+            assert said(end) == .Some(.Changed) && p.file == .Some(b"two".to_vec())
+        } else { assert p.goes(Reach.look("/1/a.txt", .Some(was), Wish {}, false), { _, _ => () }) is .Looked { now: .Ok(.Some(o)), .. } && o.text == b"two".to_vec() }
+    }
+}
+
+test "what the page cannot do ends the job, and nothing is written" {
+    for (at, t) in [(0u64, Trouble.Unasked), (1, .Denied), (2, .Full), (3, .Disk { code: 5 }), (4, .Full)] {
+        let p = OnPage { file: .Some(b"old".to_vec()), now: 9_000_000_000 }
+        let (r, told, n) = (a_save("mine", Order { path: "/1/a.txt", was: .Some(p.opens().was.clone()) }), Told.Done, 0u64)
+        let end = loop {
+            match move r.next(move told) {
+                .Over(e) => break move e
+                .Do(d) => { told = if n == at { .Failed(t.clone()) } else { p.does(d) }; n += 1 }
+            }
+        }
+        assert said(end) == .Some(t.clone()) && p.file == .Some(b"old".to_vec())
+    }
+}
+
+test "a text that goes among the downloads has the bytes of its form, is not sure, and a draft of a copy knows if it was changed" {
+    let p = OnPage {}
+    let o = copied("a.txt", b"one\r\n".to_vec())
+    assert o.text == b"one\n".to_vec()
+    let s = Save { key: "k", rev: 1, text: b"two\n".to_vec(), order: Order { path: "a.txt", form: o.form } }
+    assert p.goes(Reach.save(move s, true), { _, _ => () }) is .Saved(.Saved { saved, .. }) && !saved.sure && saved.way == .Handed && p.handed == b"two\r\n".to_vec() && p.done == ["hand"]
+    let f = Found { key: "k", header: Header { path: .Some("a.txt"), form: o.form, was: .Some(o.was.clone()) }, text: o.text.clone(), written: 0, hurt: false }
+    assert f.is_untouched()
+    f.text = b"two\n".to_vec()
+    assert !f.is_untouched()
+}

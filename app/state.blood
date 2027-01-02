@@ -22,12 +22,17 @@ pub enum Mouse { Down(u64), Over(f32), Up, Close(u64), Page(bool) }
 pub enum Todo {
     /// The panel of the system for a path, for this text.
     AskOpen(u64), AskSave(u64)
-    Save { id: u64, path: str, over: bool }
+    /// The same in a browser, for a text that goes there as UTF-8.
+    AskUtf8(u64)
+    /// `utf8`: in place of its own encoding, which stays until the save has worked.
+    Save { id: u64, path: str, over: bool, utf8: bool = false }
     /// This window.
     Front(u64)
     /// Other fonts for all windows.
     Fonts
     Install, Site, OpenWith(bool), About
+    /// The browser shall forget the files of before.
+    Forget
     /// The system shows this address.
     Visit(str)
 }
@@ -110,6 +115,9 @@ pub struct State {
     pub browser: Option<Browser> = .None
     /// On its way from the clipboard of the browser.
     given: str = ""
+    /// What the page does with files, and what it shall do next: see `reach.blood`.
+    jobs: Vec<Job> = []
+    chores: Vec<Chore> = []
     next: u64 = FIRST
     working: bool = false
 }
@@ -130,7 +138,7 @@ pub fn State.shows(s: State, path: str) -> Option<u64> {
 
 /// The draft of this text is not needed any more, unless only the draft is sure to stay.
 fn State.let_go(mut s: State, i: u64) {
-    if s.docs[i].unsure && !s.docs[i].changed { return }
+    if s.browser is .None && s.docs[i].unsure && !s.docs[i].changed { return }
     if take_guard(mut s.docs[i]) is .Some(g) { s.gone.push(g) }
 }
 
@@ -139,17 +147,21 @@ priv fn take_guard(mut d: Doc) -> Option<monacula.files.Guard> { d.guard.try_pop
 /// Under its own name.
 fn State.save(mut s: State, i: u64) {
     let (id, path) = (s.docs[i].id, s.docs[i].path.clone())
-    if path.is_empty() { s.todo.push(.AskSave(id)); return }
+    if path.is_empty() || (s.reaches() && !has_way(path)) { s.todo.push(.AskSave(id)); return }
     if s.docs[i].theirs is .Changed(_) { s.docs[i].closing = false; s.docs[i].note = "Not saved. First pick one of the three above"; return }
-    if !s.docs[i].changed && !s.docs[i].unsure { s.docs[i].note = "Saved already"; return }
+    if !s.docs[i].changed && !s.docs[i].unsure { s.docs[i].note = if s.browser is .Some(_) && !has_way(path) { "Nothing has changed" } else { "Saved already" }; return }
     s.todo.push(.Save { id, path, over: false })
 }
 
-fn State.save_as(mut s: State, i: u64, path: str, over: bool) {
+fn State.save_as(mut s: State, i: u64, path: str, over: bool) { s.save_to(i, path, over, false) }
+
+fn State.save_to(mut s: State, i: u64, path: str, over: bool, utf8: bool) {
     let id = s.docs[i].id
     if path == s.docs[i].path && !over { s.save(i); return }
-    if s.shows(path) is .Some(other) && other != id { s.docs[i].closing = false; s.docs[i].strip = [notice("Not saved: this file is open already.")]; return }
-    s.todo.push(.Save { id, path: path.clone(), over })
+    // A download has nothing in its way.
+    let hands = s.browser is .Some(_) && !has_way(path)
+    if !hands && s.shows(path) is .Some(other) && other != id { s.docs[i].closing = false; s.docs[i].strip = [notice("Not saved: this file is open already.")]; return }
+    s.todo.push(.Save { id, path: path.clone(), over, utf8 })
 }
 
 /// No question here: the texts come back at the next start.
@@ -162,7 +174,7 @@ fn State.quit(mut s: State, now: u64) {
 
 fn State.at_home(s: State, path: str) -> str { if path.starts_with("~/") && !s.home.is_empty() { "${s.home}${path[1..path.len()]}" } else { path.clone() } }
 
-fn State.ask_open(mut s: State, path: str) {
+pub fn State.ask_open(mut s: State, path: str) {
     s.await_file(path)
     s.asks.push(.Open { path: path.clone() })
 }

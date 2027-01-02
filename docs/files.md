@@ -72,7 +72,7 @@ To learn earlier that a file has changed, call `monacula.files.look(mut was)`.
 
 - A draft is written 1 s after the last key, and every 4 s while the user keeps typing. A crash can cost the last 5 s.
 - Drafts are not encrypted. Only the user's own account can read them.
-- In a browser it keeps drafts, but cannot save files yet.
+- In a browser only Chrome and its family can save into a file. In the others a save is a download.
 
 ## In a browser
 
@@ -82,4 +82,12 @@ A browser has no threads for this, so a worker keeps the drafts:
 2. In `turn`, send what `k.letter()` gives to a `Desk` in the worker.
 3. Give the answers of the `Desk` to `k.heard`.
 
-Both sides are in [files/web](../files/web). What can be lost there: [the editor in a browser](browser.md).
+Both sides are in [files/web](../files/web).
+
+Files are opened and saved step by step, because only the page can reach them:
+
+1. Start a job with `Reach.open` or `Reach.look`, or take the next save from `k.reach()`.
+2. `r.next(told)` says what the page does now, such as `See`, `Write` or `Swap`. Do it, and give the result to the next call.
+3. Stop at `Over`. It has the same results as `open`, `look` and `save`.
+
+[web/app/files.ts](../web/app/files.ts) does this in Chromium. What can be lost there: [the editor in a browser](browser.md).

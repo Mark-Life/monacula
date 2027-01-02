@@ -38,7 +38,8 @@ pub enum Does {
     OpenWords
     SaveWords
     Over
-    AsUtf8
+    /// Into the file of the box, or into one that is still to be picked. True: what is there may go.
+    AsUtf8(bool)
     ToLine
     Show(u64)
     /// The tab with this text.
@@ -111,22 +112,25 @@ fn ask_line(lines: u64) -> Box { Box { title: "Go to line", label: "Line, or lin
 
 fn ask_path(saves: bool, start: str) -> Box { Box { title: if saves { "Save as" } else { "Open a file" }, label: "Path of the file", words: start.clone(), enter: if saves { .SaveWords } else { .OpenWords } } }
 
-fn ask_over(path: str) -> Box { Box { title: "There is a file with this name already. Replace it?", path: path.clone(), picks: [cancel(), Pick { label: "Replace it", does: .Over }] } }
+fn ask_over(path: str, utf8: bool) -> Box { Box { title: "There is a file with this name already. Replace it?", path: path.clone(), picks: [cancel(), Pick { label: "Replace it", does: if utf8 { .AsUtf8(true) } else { .Over } }] } }
 
-/// A save that did not work: why, and what helps. Nothing is lost, the text stays here.
-fn cannot_save(t: monacula.files.Trouble, name: str) -> Box {
+/// A save that did not work: why, and what helps. The text stays here. `path`: where it should go. `over`: what is there may go.
+/// `emptied`: the browser has done that to the file already, when the user picked it.
+fn cannot_save(t: monacula.files.Trouble, name: str, path: str, over: bool, emptied: bool) -> Box {
     let picks: Vec<Pick> = match t {
-        .Letter { misfit } => if misfit.letter is .Some(_) { [Pick { label: "Save as UTF-8", does: .AsUtf8 }, Pick { label: "Show it", does: .Show(misfit.at) }] } else { [Pick { label: "Show it", does: .Show(misfit.at) }] }
+        .Letter { misfit } => if misfit.letter is .Some(_) { [Pick { label: "Save as UTF-8", does: .AsUtf8(over) }, Pick { label: "Show it", does: .Show(misfit.at) }] } else { [Pick { label: "Show it", does: .Show(misfit.at) }] }
         _ => [Pick { label: "Save as another file", does: .SaveAs }]
     }
+    if t == .Unasked { picks = [Pick { label: "Ask again", does: if over { .Over } else { .Act(.Save) } }, Pick { label: "Save as another file", does: .SaveAs }] }
     picks.push(cancel())
-    Box { title: "\"$name\" is not saved. ${t.say()}", picks: move picks }
+    let why = if emptied { "${if t == .Full { "The disk is full." } else { t.say() }} The browser has emptied the file that you picked." } else { t.say() }
+    Box { title: "\"$name\" is not saved. $why", path: path.clone(), picks: move picks }
 }
 
-/// The file is no longer what it was when it was read.
-fn outside(gone: bool) -> Box {
+/// The file is no longer what it was when it was read. `empty`: nothing is in it now.
+fn outside(gone: bool, empty: bool) -> Box {
     if gone { return Box { title: "The file is gone. Your text is still here.", picks: [Pick { label: "Save it again", does: .Act(.Save) }, Pick { label: "Save as another file", does: .Act(.SaveAs) }] } }
-    Box { title: "Another program has changed the file, and you have unsaved text.", picks: [Pick { label: "Keep mine", does: .Act(.KeepMine) }, Pick { label: "Load theirs", does: .Act(.LoadTheirs) }, Pick { label: "Compare", does: .Act(.Compare) }] }
+    Box { title: if empty { "The file is empty now. Your text is still here." } else { "Another program has changed the file, and you have unsaved text." }, picks: [Pick { label: "Keep mine", does: .Act(.KeepMine) }, Pick { label: "Load theirs", does: .Act(.LoadTheirs) }, Pick { label: "Compare", does: .Act(.Compare) }] }
 }
 
 fn read_only() -> Box { Box { title: "You have no right to change this file.", picks: [Pick { label: "Edit it anyway, and save it as another file", does: .Act(.Allow) }] } }

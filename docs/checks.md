@@ -42,7 +42,7 @@ sh tools/random.sh .deps/random && .deps/random 60
 
 # Random work on texts and files, with quit and kill: 100 sessions from seed
 # 1000, on Linux.
-blood test app -k 'random work' --seeds 1000:100
+blood test app -k 'random work' -k 'files in two tabs' --seeds 1000:100
 
 # Random pictures on pages: 100 sessions, on Linux.
 blood test app -k 'random pictures' --seeds 1000:100
@@ -71,7 +71,7 @@ To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun color
 
 `bun web/check.ts` uses the demo in Chromium, Firefox or WebKit: [docs/demo.md](demo.md#web). The job runs it in Chromium.
 
-`bun web/app/check.ts` uses the app in one of them, with reloads, two tabs and a browser that is killed while somebody types: [docs/browser.md](browser.md#for-developers). The job runs it in Chromium. The random work of the app's own tests also goes through the letters between a page and its worker: `blood test app -k "in a browser loses nothing" --seeds 1000:200`.
+`bun web/app/check.ts` uses the app in one of them, with real files, downloads, reloads, two tabs and a browser that is killed while somebody types or while it saves: [docs/browser.md](browser.md#for-developers). The job runs it in Chromium. The random work of the app's own tests also goes through the letters between a page and its worker: `blood test app -k "in a browser loses nothing" --seeds 1000:200`. With files that others change, and a browser that forgets what it has allowed: `-k "files in two tabs"`. For a disk that is really full, give a folder on a small one: `SMALL=FOLDER bun web/app/check.ts`.
 
 `bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium on the pages of today and on the pages as they will be with a release, and compiles all examples.
 

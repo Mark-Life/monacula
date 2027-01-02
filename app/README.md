@@ -222,7 +222,7 @@ bash app/windows/package.sh
 
 On Linux and Windows, the result is in `.deps/app`.
 
-You can also build a version that runs [in a browser](../docs/browser.md). It cannot save to files yet.
+You can also build a version that runs [in a browser](../docs/browser.md). In Chrome and Edge it saves into your files.
 
 If you change the app: [how to check it](../docs/checks.md#the-app), [how to release it](../docs/release.md#the-app).
 

@@ -29,7 +29,7 @@ async function open(context: Awaited<ReturnType<typeof launch>>['context'], of: 
     document.querySelector('canvas')!.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
   }, [name, text])
   const shot = async (name: string) => { if (of.pictures) { await h.calm(); await page.screenshot({ path: `${of.pictures}/${of.kind}-${name}.png` }) } }
-  /** In words: is this to be seen? */
-  const shows = async (words: string) => { for (let i = 0; i < 20; i++) if ((await h.words()).includes(words)) return true; return false }
+  /** In words: is this to be seen? A box breaks its lines. */
+  const shows = async (words: string) => { for (let i = 0; i < 20; i++) if ((await h.words()).replaceAll('\n', ' ').includes(words)) return true; return false }
   return { ...h, page, errors, ready, back, load, message, drop, shot, shows, title: () => page.title() }
 }

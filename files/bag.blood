@@ -6,7 +6,7 @@ namespace monacula.files
 struct Bag { sent: Vec<str> = [], known: Set<str> = Set.new(), dropped: Set<str> = Set.new() }
 
 /// For a program that may not wait and has no threads, as a page in a browser. Each turn send what `letter` gives to a `Desk`, and give its
-/// answers to `heard`. Each draft gets its file with the first change. Files are not saved this way yet: the answer is `NotSaved` with `Denied`, and the text stays in its draft.
+/// answers to `heard`. Each draft gets its file with the first change. What `save` asks for, `reach` gives.
 pub fn Keeper.by_post(pace: Pace) -> Keeper {
     let (job_line, save_line) = (std.sync.Channel.unbounded<Job>(), std.sync.Channel.unbounded<Save>())
     let (jobs, saves) = (job_line.sink(), save_line.sink())
@@ -15,14 +15,22 @@ pub fn Keeper.by_post(pace: Pace) -> Keeper {
 
 /// The next one to send. None: there is none, or this keeper has threads.
 pub fn Keeper.letter(mut k: Keeper) -> Option<Letter> {
-    let .Post { jobs, saves } = k.ends else { return .None }
-    while saves.try_recv() is .Ok(s) { tell(k.news, .NotSaved { key: s.key.clone(), trouble: .Denied }) }
+    let .Post { jobs, .. } = k.ends else { return .None }
     let .Ok(j) = jobs.try_recv() else { return .None }
     match j {
         .Keep { key, .. } => { k.bag.sent.push(key.clone()); let _ = k.bag.known.insert(key.clone()) }
         .Drop { key, .. } => { let _ = k.bag.dropped.insert(key.clone()) }
     }
     .Some(j.letter())
+}
+
+/// The next save, as a job for a page that reaches the file. `hands`: it does not, so the text goes into a new file of the user. The news at its end are for `Guard.heard`.
+/// None: there is none, or this keeper has threads.
+pub fn Keeper.reach(mut k: Keeper, hands: |str| -> bool) -> Option<Reach> {
+    let .Post { saves, .. } = k.ends else { return .None }
+    let .Ok(s) = saves.try_recv() else { return .None }
+    let hands = hands(s.order.path)
+    .Some(Reach.save(move s, hands))
 }
 
 /// An answer: `Keeper.news` gives it to the app. False: it is no letter of ours.

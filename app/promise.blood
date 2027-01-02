@@ -1,0 +1,49 @@
+/// What a page in a browser says about a text: where it is, and who keeps it.
+namespace monacula.app
+
+/// As narrow as a phone: no room for all words and buttons.
+fn Browser.is_narrow(b: Browser) -> bool { b.size.w < 720.0 }
+
+/// So many letters have room in this width, also in words that are wider than most.
+fn Browser.fits(b: Browser, w: f32) -> u64 { std.num.max(0.88 * w / b.letter, 1.0).to_u64() }
+
+/// The store of the browser does not have it, or does not say, and no file has it either.
+fn Doc.is_in_danger(d: Doc) -> bool { !d.unkept.is_empty() && (d.changed || d.unsure || d.path.is_empty()) || d.changed && d.late }
+
+/// `Doc.words` for the status bar of a page.
+fn State.words_here(s: State, d: Doc, b: Browser) -> (str, bool) {
+    if d.is_in_danger() {
+        let why = if d.unkept.is_empty() { "The store of the browser does not answer. What you typed last is only in this window." } else { d.unkept.clone() }
+        return (if why.len() <= b.fits(b.size.w - 24.0) { why } else { "Only in this window: copy your text" }, true)
+    }
+    if d.slow { return ("Not saved yet: the file does not answer, or the browser waits for your answer.", true) }
+    if !d.note.is_empty() || b.elsewhere == 0 { return (d.note.clone(), false) }
+    (if b.elsewhere == 1 { "1 unsaved text is open in another tab" } else { "${b.elsewhere} unsaved texts are open in other tabs" }, false)
+}
+
+fn safe_words(d: Doc, b: Browser) -> str {
+    if d.code.text().len() == 0 && d.path.is_empty() { return "Type, paste, or ${if b.is_narrow() { "open a file" } else { "drop a file here" }}" }
+    let (way, far) = (d.has_way(), d.gate != .Open)
+    let place = if way { if far { "File not reached" } else if b.is_narrow() { "Not saved" } else { "Not in your file yet" } } else if d.unsure && !d.changed { "Downloaded" } else { "In no file" }
+    if d.is_in_danger() { return "$place, and only in this window" }
+    if way && !far && !d.changed { return "In your file" }
+    if !way && !d.changed && !d.unsure && !d.path.is_empty() { return "A copy of your file" }
+    if far { return if b.is_narrow() { place } else { "$place. This browser keeps your text${if b.grants.promised { "" } else { ", but may delete it" }}" } }
+    if b.grants.promised { "$place. This browser keeps it" } else if b.is_narrow() { "$place. The browser may delete it" } else { "$place. This browser keeps it, but may delete it" }
+}
+
+/// The status bar where words need all of it: on a narrow page, and when a text is in danger.
+fn status_here(mut v: ui.View<Msg>, p: Paint, words: str, serious: bool, d: Doc, b: Browser) { monacula.letters.text(mut v, "note", if words.is_empty() { safe_words(d, b) } else { words }, if serious { p.strong } else { p.weak }) }
+
+/// The title of a page: also for those without a keyboard.
+fn title_here(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc, b: Browser) {
+    let words = if b.is_narrow() { "" } else { safe_words(d, b) }
+    // The space at both edges, in and between the buttons, and their words, which are wider than others.
+    let rest = 140.0 + (23 + std.text.char_count(words)).to_f32() * b.letter
+    monacula.letters.text(mut v, "name", shorter(d.marked(), b.fits(b.size.w - rest)), p.strong)
+    link(mut v, "new", "New", p, .Act(id, .NewTab))
+    link(mut v, "open", "Open", p, .Act(id, .Open))
+    link(mut v, "save", "Save", p, .Act(id, .Save))
+    link(mut v, "commands", "Commands", p, .Act(id, .Commands))
+    if !words.is_empty() { monacula.letters.text(mut v, "safety", words, p.weak) }
+}

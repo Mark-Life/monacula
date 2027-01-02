@@ -1,0 +1,206 @@
+/// The files of the user in a browser. Only the page reaches them, and only when the user has picked them: see `files/reach.blood` for how a job goes.
+/// Here is which text a job is for, and what follows from its end.
+namespace monacula.app
+
+/// What the page does next. None: this job is over, and the file is free for other tabs.
+pub struct Chore { pub job: u64, pub path: str, pub deed: Option<monacula.files.Deed> = .None }
+
+priv enum Goal { Open, Look { id: u64, turn: u64, asks: bool }, Save }
+
+struct Job { n: u64, goal: Goal, reach: monacula.files.Reach }
+
+/// Does the browser let this page at the file of a text? After a new start it wants to ask the user again. `Refused`: it was asked, and did not.
+@derive(Copy, Eq)
+enum Gate { Open, Shut, Refused }
+
+/// A copy of a file takes some times its size in memory.
+const LARGEST: u64 = 200_000_000
+
+/// A file that the page can reach has a path: its number there, and its name. A name alone is a copy, or a text among the downloads.
+fn has_way(path: str) -> bool { path.starts_with("/") }
+
+fn Doc.has_way(d: Doc) -> bool { has_way(d.path) }
+
+fn State.reaches(s: State) -> bool { s.browser is .Some(b) && b.grants.reaches }
+
+/// A name from the user for a download.
+fn name_only(words: str) -> str { std.text.trim(words).replace("/", "-").replace("\\", "-") }
+
+/// Makes jobs of what waits: looks that are due, saves, and files to open.
+fn State.send_out(mut s: State, mut k: monacula.files.Keeper, now: u64) needs { std.sys.Fs } {
+    if s.browser is .Some(b) && b.grants.shown && s.asking is .None {
+        let seen = s.wins.map({ w => w.shown })
+        for i in 0..s.docs.len() { let often = each(s.docs[i], seen); if s.docs[i].has_way() && next_look(mut s.docs[i], now, often) is .Some(q) { s.asks.push(move q) } }
+    }
+    let rest: Vec<Todo> = []
+    std.mem.take(mut s.todo).drain_with() { move t => match move t {
+        .Save { id, path, over, utf8 } => if s.place(id) is .Some(i) {
+            // A file that was picked is empty until it is written.
+            if over && s.docs[i].saving is .Some(_) { rest.push(.Save { id, path: path.clone(), over, utf8 }) } else { send_save(mut s.docs[i], k, path, over, utf8, now); if !has_way(path) { s.docs[i].note = "" } }
+        }
+        t => rest.push(move t)
+    } }
+    s.todo = move rest
+    loop { let .Some(r) = k.reach({ p => !has_way(p) }) else { break }; s.begin(k, .Save, move r) }
+    std.mem.take(mut s.asks).drain_with() { move q => match move q {
+        .Open { path, encoding, .. } => s.begin(k, .Open, monacula.files.Reach.open(path, monacula.files.Wish { encoding, most: LARGEST }))
+        .Look { id, turn, path, was, form, asks } => s.begin(k, .Look { id, turn, asks }, monacula.files.Reach.look(path, was, monacula.files.Wish { encoding: picked(form), most: LARGEST }, asks))
+        _ => ()
+    } }
+}
+
+/// When a file is due. None: none is.
+fn State.looks_at(s: State, now: u64) -> Option<u64> {
+    let .Some(b) = s.browser else { return .None }
+    if !s.asks.is_empty() || s.todo.any({ t => t is .Save { .. } }) { return .Some(now) }
+    let at: Option<u64> = .None
+    let seen = s.wins.map({ w => w.shown })
+    for d in s.docs {
+        let t: Option<u64> = if d.saving is .Some(x) { if d.slow { .None } else { .Some(x.since + SLOW + 1) } } else if b.grants.shown && d.has_way() && !d.looking && s.asking is .None { .Some(if d.looked == 0 { now } else { d.looked + each(d, seen) }) } else { .None }
+        if t is .Some(t) { at = .Some(std.num.min(at ?? t, t)) }
+    }
+    at
+}
+
+priv fn State.begin(mut s: State, k: monacula.files.Keeper, move goal: Goal, move reach: monacula.files.Reach) {
+    let n = s.number()
+    s.jobs.push(Job { n, goal: move goal, reach: move reach })
+    let _ = s.told(k, n, .Done)
+}
+
+/// The page tells how the last chore of a job went. True when it shows.
+pub fn State.told(mut s: State, k: monacula.files.Keeper, job: u64, move t: monacula.files.Told) -> bool {
+    for at in 0..s.jobs.len() {
+        if s.jobs[at].n != job { continue }
+        let path = s.jobs[at].reach.path.clone()
+        match move next_of(mut s.jobs[at], move t) {
+            .Do(d) => { s.chores.push(Chore { job, path: move path, deed: .Some(move d) }); return false }
+            .Over(e) => {
+                s.chores.push(Chore { job, path: path.clone() })
+                let .Ok(j) = move try s.jobs.remove(at) else { return false }
+                let shows = s.ended(k, j.goal, path, move e)
+                // Saved, and then the last tab was closed.
+                s.stay_open()
+                return shows
+            }
+        }
+    }
+    false
+}
+
+priv fn next_of(mut j: Job, move t: monacula.files.Told) -> monacula.files.Next { j.reach.next(move t) }
+
+priv fn State.ended(mut s: State, k: monacula.files.Keeper, goal: Goal, path: str, move e: monacula.files.Ended) -> bool {
+    let now = s.now()
+    match move e {
+        .Opened(file) => s.hear(.Opened { asked: path.clone(), path: path.clone(), spot: .None, file: move file, writable: true }, now)
+        .Saved(n) => { if n is .Saved { key, .. } { s.opens_gate(key) }; s.learn(k, n, now) }
+        .Looked { was, now: seen } => {
+            let .Look { id, turn, asks } = goal else { return false }
+            if s.asking is .Some(_) { if s.place(id) is .Some(i) { s.docs[i].looking = false; s.docs[i].looked = 0 }; return false }
+            let shows = s.judge(id, path, seen is .Err(.Unasked), asks, now)
+            let seen: Result<Seen, monacula.files.Trouble> = match move seen { .Ok(.None) => .Ok(.Same), .Ok(.Some(o)) => .Ok(.Changed(move o)), .Err(.Missing) => .Ok(.Gone), .Err(.Unasked) => return shows, .Err(t) => .Err(move t) }
+            s.hear(.Looked { id, turn, was: move was, now: move seen }, now) || shows
+        }
+    }
+}
+
+priv fn State.opens_gate(mut s: State, key: str) { for d in mut s.docs { if d.guard.len() > 0 && d.guard[0].key == key { d.gate = .Open } } }
+
+/// Is the browser between the page and this file? True when that is news.
+priv fn State.judge(mut s: State, id: u64, path: str, shut: bool, asked: bool, now: u64) -> bool {
+    let .Some(i) = s.place(id) else { return false }
+    // Meanwhile this text has lost its file, or has another one.
+    if s.docs[i].path != path { s.docs[i].looking = false; return false }
+    let was = s.docs[i].gate
+    s.docs[i].gate = if !shut { .Open } else if asked || was == .Refused { .Refused } else { .Shut }
+    if shut { s.docs[i].looking = false; s.docs[i].looked = now }
+    // One answer of the user can count for all files.
+    if asked && !shut { for d in mut s.docs { if d.gate != .Open { d.looked = 0 } } }
+    s.docs[i].gate != was
+}
+
+/// Behind the click or the key in which the user wants it.
+fn State.ask_for_way(mut s: State, i: u64) {
+    let d = s.docs[i]
+    s.asks.push(.Look { id: d.id, turn: d.turn, path: d.path.clone(), was: d.was.clone(), form: d.form, asks: true })
+}
+
+fn no_way(g: Gate) -> Box {
+    if g == .Refused { return Box { title: "The browser did not let this page at the file. It is not read and not saved.", picks: [Pick { label: "Ask again", does: .Act(.Reach) }, Pick { label: "Save as another file", does: .Act(.SaveAs) }] } }
+    Box { title: "Until you allow it again, this file is not read and not saved.", picks: [Pick { label: "Allow", does: .Act(.Reach) }] }
+}
+
+/// The user has picked a file for this text, or none: then `path` is empty. A browser has emptied it already, so the text goes there whatever it was.
+pub fn State.picked_for(mut s: State, id: u64, path: str) {
+    s.asking = .None
+    let .Some(i) = s.place(id) else { return }
+    if path.is_empty() { s.docs[i].closing = false; return }
+    let (now, utf8) = (s.now(), s.browser is .Some(b) && b.utf8)
+    s.docs[i].emptied = path.clone()
+    for d in mut s.docs { if d.id != id && d.path == path { loses_file(mut d, now) } }
+    s.todo.push(.Save { id, path: path.clone(), over: true, utf8 })
+}
+
+/// The user saves another text there.
+priv fn loses_file(mut d: Doc, now: u64) {
+    d.path = d.title()
+    d.was = .None
+    d.clean = .None
+    d.theirs = .Same
+    d.compare = []
+    d.turn += 1
+    d.gate = .Open
+    d.emptied = ""
+    d.retell(now)
+    d.note = "Its file gets another text now, so this one is in no file"
+}
+
+/// A letter that its encoding cannot hold.
+priv fn Doc.misfit(d: Doc) -> Option<monacula.files.Misfit> { if d.form.encoding is .Utf8 | .Utf8Bom { return .None }; match monacula.files.write(d.bytes(), d.form) { .Ok(_) => .None, .Err(m) => .Some(m) } }
+
+/// A new name is wanted: from the browser, or for a download from a box of our own.
+fn State.ask_name(mut s: State, id: u64, utf8: bool) -> Option<Favor> {
+    let i = s.place(id)?
+    let name = if s.docs[i].path.is_empty() { "Untitled.txt" } else { s.docs[i].title() }
+    if s.docs[i].saving is .Some(_) { s.docs[i].closing = false; s.docs[i].note = "Still saving. Ask again in a moment"; return .None }
+    if s.browser is .Some(b) && b.grants.reaches {
+        // Before the browser shows its box: that empties the file already.
+        if !utf8 && s.docs[i].misfit() is .Some(misfit) { s.docs[i].closing = false; s.docs[i].strip = [cannot_save(.Letter { misfit }, name, "", false, false)]; return .None }
+        s.browser = .Some(Browser { utf8, ..b })
+        s.asking = .Some((id, true))
+        return .Some(.Name { id, name: move name })
+    }
+    s.docs[i].box = [Box { title: "Download as a new file", label: "Name of the file", words: move name, enter: .SaveWords }]
+    aim(mut s.docs[i], .Box)
+    .None
+}
+
+/// Files of before, the last one first.
+pub fn State.recall(mut s: State, move paths: Vec<str>) { s.memory.files = move paths }
+
+fn State.pick_recent(s: State) -> Box {
+    if s.memory.files.is_empty() { return notice("No recent files") }
+    let b = Box { title: "Open a recent file", label: "Letters of its name" }
+    for p in s.memory.files { b.picks.push(Pick { label: name_in(p), path: p.clone(), does: .File }) }
+    b
+}
+
+/// A browser does not tell the folder, so texts of one name get a number.
+fn State.numbered(s: State, docs: [u64], from: u64, to: u64) -> Vec<(str, str)> {
+    let names: Vec<str> = []
+    for d in docs { names.push(match s.place(d) { .Some(i) => s.docs[i].title(), .None => "" }) }
+    let out: Vec<(str, str)> = []
+    for i in from..to {
+        let n = 1u64
+        if s.place(docs[i]) is .Some(d) && !s.docs[d].path.is_empty() { for k in 0..i { if names[k] == names[i] { n += 1 } } }
+        out.push((names[i].clone(), if n > 1 { "$n" } else { "" }))
+    }
+    out
+}
+
+/// A download that the browser has taken may still not be there.
+fn ask_close_handed(name: str, changed: bool) -> Box {
+    if changed { return Box { title: "The last words of \"$name\" are in no file. Download it before it closes?", picks: [Pick { label: "Download", does: .Save }, Pick { label: "Close and lose it", does: .Discard }, cancel()] } }
+    Box { title: "\"$name\" was downloaded as a new file. Is it there, and can this text go?", picks: [Pick { label: "Close", does: .Discard }, Pick { label: "Download again", does: .Act(.Save) }, cancel()] }
+}

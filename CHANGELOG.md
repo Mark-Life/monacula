@@ -36,7 +36,7 @@ Not released yet. For Blood 0.0.28.
 
 - On Linux, all languages and color emoji work with the fonts of the system: [`letters`](letters/README.md).
 - Without a graphics card, draw faster where your app has painted the background already: `view.Look.ground`.
-- In a browser, [drafts](docs/browser.md) survive a reload: `files.Keeper.by_post`.
+- In a browser, [drafts](docs/browser.md) survive a reload: `files.Keeper.by_post`. Open and save files that only the page can reach: `files.Reach`, `Keeper.reach`, `files.copied`.
 
 [Which package to take](docs/choose.md).
 
@@ -68,6 +68,8 @@ Only if you took a commit from before 2 January 2027.
 | `view.Event` | `Drop`, `Visit`, `Middle` |
 | `editor.Need` | `Cut`, `Select`, `PasteSelected` |
 | `files.News` | `Lost`, `Elsewhere`. They come only in a browser |
+| `files.Trouble` | `Unasked`. Only in a browser |
+| `files.Way` | `Handed`. Only in a browser |
 
 **No longer public:**
 
