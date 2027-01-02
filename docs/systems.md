@@ -32,7 +32,7 @@ Input methods (Chinese, Japanese) and dead keys are in place, and the data for s
 | Files dropped on the window of the app | yes | yes |
 | Light or dark, high contrast, blinking of the caret as in the desktop, also while it runs | yes | yes |
 | Scale 1.25 and 1.5 | the scale of X11 | drawn at 2, and the desktop makes it smaller |
-| Screen readers, such as Orca | yes, asked by script and by Orca 48.1 without a voice | the same code, not tried. A reader does not learn where on the screen a letter is |
+| Screen readers, such as Orca | yes, asked by script and by Orca 48.1 without a voice | asked by script in sway: text, caret, typing, selection, search. Orca was not run there. A reader does not learn where on the screen a letter is |
 
 Tried by script on Debian 13 (EPYC 9645): X11 in Xvfb with openbox. Wayland in Mutter 48.7 (buttons, move, pull, scale 2), sway 1.10 (wheel, input methods, copy, files, scales 1.25, 1.5), Weston 14 (start). Input methods: fcitx5 and ibus with pinyin under X11, fcitx5 under sway. The program also ran in the file systems of Ubuntu 24.04, Debian 13 and Fedora 43. Not tried: a graphics card, a real keyboard and touchpad, KDE, ibus in GNOME itself, Japanese and Korean input methods.
 
