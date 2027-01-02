@@ -1,6 +1,7 @@
 #!/bin/bash
 # app/update.sh: builds the app as 9.0.1 and as 9.0.2, which take updates from a server on this computer, and does real updates. On Linux, macOS, and Windows in Git Bash.
 # It types into the window in front: do not touch anything. Needs what the package script of the system needs, and bun.
+# HANDS=1: on macOS the app presses its own keys, so the terminal needs no right, and it also runs over ssh. See app/mac/hands.sh.
 # UPDATE_RUN=1: only the run, with the builds of the last time.
 set -eu
 unset MONACULA_KIND
@@ -21,6 +22,7 @@ if [ -z "${UPDATE_RUN:-}" ]; then
     key=$(bun app/update.ts key $all)
     for version in 9.0.1 9.0.2; do
         MONACULA_TEST="$version $key $feed" $pack $all/$version
+        [ -z "${HANDS:-}" ] || sh app/mac/hands.sh into $all/$version/$name $all/hands
         [ "$file" != Monacula-macos-arm64.zip ] || archive $all/$version
     done
     mkdir -p $all/9.0.3
@@ -43,4 +45,5 @@ if [ "$(uname)" = Linux ]; then
     work=$PWD/$all/screen rules=; mkdir -p "$work"
     . tools/screen.sh
 fi
+[ -z "${HANDS:-}" ] || export HANDS="$PWD/$all/hands"
 bun app/update.ts run $all "$there/$name" $all/9.0.2/$file $all/9.0.3/$file

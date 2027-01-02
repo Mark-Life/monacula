@@ -152,7 +152,7 @@ export async function framed(browser: Browser, url: string) {
   await frame.locator('#theme option').first().waitFor({ state: 'attached' })
   const inside = h.page.frames()[1]
   await frame.locator('canvas').click({ position: { x: 1100, y: 60 } })
-  await h.page.keyboard.press('Control+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('in a frame'); await wait(100)
+  await h.fresh(); await h.type('in a frame'); await wait(100)
   want('in a frame of another site, from another folder', 'in a frame', await inside.evaluate(() => document.querySelector('textarea')!.value))
   await h.close()
   site.stop(true)

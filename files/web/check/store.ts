@@ -128,7 +128,7 @@ export async function refused(kind: Kind, server: Server, profiles: string) {
   server.own.missing = ''
   want('it loads later: the text is kept', true, await late.kept())
   await late.page.close()
-  server.own.before = `self.no = true; { const real = navigator.storage.getDirectory.bind(navigator.storage); Object.defineProperty(navigator.storage, 'getDirectory', { value: () => self.no ? Promise.reject(new DOMException('', 'SecurityError')) : real() }) };`
+  server.own.before = `self.no = true; { const p = StorageManager.prototype, real = p.getDirectory; p.getDirectory = function () { return self.no ? Promise.reject(new DOMException('', 'SecurityError')) : real.call(this) } };`
   const t = await goesOn('the store says no')
   want('the store says no: in words for it', true, /does not let this page keep/.test((await t.state()).why))
   await t.page.workers()[0].evaluate('self.no = false')
