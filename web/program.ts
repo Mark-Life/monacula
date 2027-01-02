@@ -2,10 +2,14 @@
 import { ABI_VERSION, HEADER, HEADER_BYTES, HEADER_WORDS, STRIDE } from './ui/abi.js'
 import { ascentOf, cellOf, descentOf, widthOf, type Plane, type Planes } from './paint.ts'
 
-export type Name = 'code' | 'changes' | 'chat' | 'page'
+/** `app` is the whole editor, the others are parts of the demo. */
+export type Part = 'code' | 'changes' | 'chat' | 'page'
+export type Name = Part | 'app'
 /** The texts of each part: `old/a.ts` is the file `old/a.ts.txt`, and its name is `a.ts`. A browser takes .ts for a film. */
 export type Files = { program: string, texts: string[] }
-export type Parts = Record<Name, Files>
+export type Parts = Partial<Record<Name, Files>>
+/** Functions that the program calls. `exports` is there when it does. */
+export type Imports = Record<string, (...given: number[]) => unknown>
 export type Frame = { flags: number, deadline: number, undrawn: number }
 export type Worn = { theme: number, style: number, ground: number, ink: number, dark: boolean }
 
@@ -62,16 +66,17 @@ const joined = (names: string[], texts: ArrayBuffer[]) => {
   return all
 }
 
-export async function program(name: Name, { program, texts: names }: Files, width: number, height: number, size: number) {
+export async function program(name: Name, { program, texts: names }: Files, width: number, height: number, size: number, own: (exports: () => any) => Imports = () => ({})) {
   let e: any
   const bytes = (at: number, n: number) => decoder.decode(new Uint8Array(e.memory.buffer, at >>> 0, n >>> 0))
-  const env = {
+  const env: Imports = {
+    ...own(() => e),
     web_width: (at: number, n: number, size: number, face: number) => widthOf(bytes(at, n), size, face),
     web_ascent: (size: number, face: number) => ascentOf(size, face),
     web_descent: (size: number, face: number) => descentOf(size, face),
   }
   // `ui` names functions of a real window too. Nothing here calls them.
-  const all = new Proxy(env, { get: (own, what) => own[what as keyof typeof own] ?? (() => { throw new Error(`${String(what)}: not in a browser`) }) })
+  const all = new Proxy(env, { get: (own, what) => own[what as string] ?? (() => { throw new Error(`${String(what)}: not in a browser`) }) })
   const [{ instance }, ...texts] = await Promise.all([start(`${program}.wasm`, { env: all }), ...names.map(f => load(`${f}.txt`).then(r => r.arrayBuffer()))])
   e = instance.exports
   const ready = performance.now()
@@ -86,7 +91,8 @@ export async function program(name: Name, { program, texts: names }: Files, widt
   }
 
   return {
-    name, ready,
+    name, ready, handle,
+    exports: () => e,
     id: BigInt.asUintN(64, e.web_id()) as bigint,
     memory: (): ArrayBuffer => e.memory.buffer,
     step(kind: number, mods: number, a: number, b: number): Frame {

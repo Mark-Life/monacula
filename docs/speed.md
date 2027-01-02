@@ -13,7 +13,7 @@ You need Blood 0.0.28, Clang, git and curl. The script downloads the test texts,
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. It is a shared server with other work on it, so a single row can differ by a factor of 3 between runs |
 
-All numbers of Monacula are with Blood 0.0.28. Each part says when the M4 was measured; where it does not, it was on 31 Dec 2026 or 1 Jan 2027, at the commit of that time. The M4 columns of the next two tables: 2 Jan 2027, commit `0bab8bd`. Where this commit stands, checks and docs had changes on top, the measured code had none. On 2 Jan an app of its owner ran beside the measurements; the load of the whole machine was 1.7 to 5.9 on its 10 cores. The EPYC, if nothing else is said: 31 Dec 2026. The EPYC columns of the next two tables: commit `fad9e64`. All else on the EPYC: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. There the table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
+All numbers of Monacula are with Blood 0.0.28. Each part says when the M4 was measured; where it does not, it was on 31 Dec 2026 or 1 Jan 2027, at the commit of that time. The M4 columns of the next two tables: 2 Jan 2027, commit `0bab8bd`. Where this commit stands, checks and docs had changes on top, the measured code had none. On 2 Jan an app of its owner ran beside the measurements; the load of the whole machine was 1.7 to 5.9 on its 10 cores. The EPYC, if nothing else is said: 31 Dec 2026. The EPYC columns of the next two tables: commit `fad9e64`. The row with 1 MB in one line: 2 Jan, where the version before took 114 µs / 144 µs in the same hour. All else on the EPYC: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. There the table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
 
 Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
 
@@ -106,7 +106,7 @@ All else, median / slowest 1%. Less is better:
 | A backtick in line 3: colors of the screen | 132 µs / 141 µs | 224 µs / 427 µs |
 | The same: colors of all lines below | 16.1 ms / 16.3 ms | 32.7 ms / 44.3 ms |
 | A piece of 20 bytes from a stream, text and colors | 0.50 µs / 1.12 µs | 1.23 µs / 3.25 µs |
-| 1 MB in one line: a key in the middle, text and colors | 45.7 µs / 49.4 µs | 79.2 µs / 141 µs |
+| 1 MB in one line: a key in the middle, text and colors | 45.7 µs / 49.4 µs | 56.3 µs / 89.2 µs |
 | 16 MB in one line: caret left at its end | 1.45 µs | 2.25 µs |
 | The same: describe and lay out a frame | 8.75 µs | 28.9 µs |
 | 1,000,000 lines: describe and lay out a frame | 51.6 µs / 65.2 µs | 93.3 µs / 183 µs |
@@ -122,7 +122,19 @@ All else, median / slowest 1%. Less is better:
 
 Since `bc9a542` a key costs less. EPYC, 100,000 lines, old and new in turns, four rounds: at a random place 4.0 to 4.4 µs before and 3.1 to 3.6 now, typing at one place 1.27 to 1.32 before and 0.88 to 1.0 now. Opening, all colors and the long lines take the same. On the M4 a key at a random place took 1.95 µs on 31 Dec and takes 1.25 now, typing at one place 0.66 and 0.45.
 
-**Slower since then: one very long line.** A letter in the middle of 1 MB in one line took 37.9 µs on the M4 on 31 Dec and takes 45.7 now. In one line of 16 MB it took 55 to 56 µs until `10d1f1e`, 71.5 at `7bc1b6a`, 90 to 95 since `7615ef3`. Not fixed yet.
+**One very long line got slower and is fast again.** A letter at the end of 16 MB took 38.4 µs on the M4 on 31 Dec and 89.7 on 2 Jan. The cause: the line keeps the state of the lexer at about 2,000 places, each with room for all our lexers. With each new lexer these grew, from 824 to 1,464 bytes, and every letter moved them all. Now one place takes 104 bytes, and a letter moves none. EPYC, 2 Jan 2027, commit `ea153ce` and now in turns, medians of 3 rounds, µs:
+
+| One line of plain TypeScript | 1 MB before | 1 MB now | 16 MB before | 16 MB now |
+|---|---:|---:|---:|---:|
+| A letter at its end | 8.6 | 3.6 | 106 | 3.3 |
+| A letter in the middle, always at one place | 8.0 | 2.5 | 103 | 4.2 |
+| The same with its colors | 156 | 18.7 | 446 | 54.1 |
+| A letter anywhere in the line | 12.2 | 6.3 | 246 | 39.1 |
+| The same with its colors | 114 | 43.0 | 1,089 | 221 |
+| A frame | 12.8 | 11.9 | 17.3 | 11.8 |
+| All colors when opened | 12.5 ms | 12.1 ms | 202 ms | 145 ms |
+
+The colors of a letter at the end took 12.7 µs in 1 MB before and 19.9 now, and 255 and 3.9 in 16 MB. That depends on how far the last kept place is: in ten lines of about 1 MB, one some hundred bytes longer than the other, a letter with its colors took 213,000 to 1,141,000 instructions before and 74,000 to 289,000 now. **What stays:** a change that makes more or fewer tokens in the middle moves the tokens behind it. In 16 MB the slowest such letter took 1.3 ms, before 3.2. The M4 was not measured again yet: its numbers on this page are from before this. `bench/work.sh` [counts the work of a letter](checks.md#work-counted) in CI, so this cannot come back unseen.
 
 Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
 
@@ -153,6 +165,8 @@ Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48
 | Undo past 9,000 changes of others | 0.91 | 2.1 |
 | These changes, told at once | 0.08 | 0.17 |
 | The same, told one by one, for all of them | 544 | 1009 |
+
+A letter at 10,000 carets with its first step of colors and a frame takes 2.7 ms on the EPYC. In instructions, with the colors of all these lines: 61% are colors, as each of the 10,000 lines is read and lexed again, 36% the change of the text with its undo, 3% the frame. Lines close to each other are now read together: 98.3 million instructions before, 79.7 now. A step of colors went from 0.78 to 0.70 ms, old and new in turns, the rest takes the same.
 
 With 10,000 carets a slow command misses a refresh of 16.7 ms on the EPYC, on the M4 none here does; its colors and the frame come on top.
 
@@ -644,7 +658,7 @@ M4, 2 Jan 2027, commit `e5ad62a`, one line of TypeScript, caret at its end, the 
 | 16 MB, Chinese | 13.6 ms | 6.7 µs | 100 µs | 110 µs | 24.8 µs |
 | 16 MB, joined emoji | 50.2 ms | 16.3 µs | 119 µs | 142 µs | 53.1 µs |
 
-A letter and its colors were faster on 31 Dec 2026, one run: 5.0 and 5.8 µs in 1 MB, 38.4 and 60.0 µs in 16 MB, both plain. [More](#without-a-window).
+These are from before a letter stopped moving what is kept along the line. On the EPYC a letter in 16 MB then went from 106 to 3.3 µs. [More](#without-a-window).
 
 ## Against others
 
@@ -654,9 +668,9 @@ EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read 
 
 | Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
 |---|---:|---:|---:|---:|---:|
-| Monacula, native | 1.61 ms | 0.21 ms | 0.96 ms | 0.36 ms | 0.44 ms |
-| Monacula, WebAssembly in Bun | 2.28 ms | 0.29 ms | 1.30 ms | 0.55 ms | 12.0 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.34 ms | 0.31 ms | 1.56 ms | 0.46 ms | 11.2 ms |
+| Monacula, native | 1.61 ms | 0.21 ms | 0.96 ms | 0.32 ms | 0.44 ms |
+| Monacula, WebAssembly in Bun | 2.28 ms | 0.29 ms | 1.30 ms | 0.46 ms | 12.0 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.34 ms | 0.31 ms | 1.56 ms | 0.45 ms | 11.2 ms |
 | Lezer 1.5.8, of CodeMirror, in Bun | 78.5 ms | 18.1 ms | 67.8 ms | 52.5 ms | 42.6 ms |
 | Shiki 4.8.3, Oniguruma, in Bun | 942 ms | 59.8 ms | 1294 ms | 254 ms | 376 ms |
 | Shiki 4.8.3, JavaScript, in Bun | 394 ms | 52.5 ms | 540 ms | 200 ms | 794 ms |
@@ -673,9 +687,9 @@ The native program has its code in itself: its cold time has no loading in it.
 
 | 108,000 lines of TypeScript, for an editor | Open, all colors | A key in the middle | A backtick in line 3, all colors |
 |---|---:|---:|---:|
-| Monacula, native | 28.7 ms | 0.86 µs | 28.0 ms |
-| Monacula, WebAssembly in Bun | 46.7 ms | 1.73 µs | 45.2 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 92.1 ms | 1.52 µs | 56.4 ms |
+| Monacula, native | 28.7 ms | 0.83 µs | 28.0 ms |
+| Monacula, WebAssembly in Bun | 46.7 ms | 1.48 µs | 45.2 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 92.1 ms | 1.44 µs | 56.4 ms |
 | Lezer 1.5.8, of CodeMirror, in Bun | 676 ms | 0.32 ms | 86.9 ms |
 
 | Diff of two texts, time and lines in the answer | 100,000 lines, 3 changed | 1,000,000 lines, 1,000 changes | 500,000 lines, each one changed |
@@ -687,8 +701,8 @@ The native program has its code in itself: its cold time has no loading in it.
 | git, histogram, with reading the files | 63.3 ms, 5 | 1005 ms, 3,511 | 548 ms, 999,976 |
 | git, Myers, with reading the files | 64.9 ms, 5 | 932 ms, 3,511 | 447 ms, 1,000,000 |
 
-- **Our lexers come from Pierre, and as WebAssembly they are about as fast as Pierre's.** What makes the first row faster is the native program. For HTML Pierre was ahead in each run, by 20 to 28%.
-- **For one key we are level with Pierre in the same Bun, and our native program is 1.8 times as fast.** The three key numbers above Lezer are of a later run, commit `bc9a542`: three rounds in turns. Before it a key took us 1.9 times as long as Pierre. Old and new WebAssembly in turns, three rounds: 2.94 and 1.72 µs. The cause was ours, not the compiler: a search for the start of the line through 4 KB, nine allocations for each key, and moving the whole state in and out of its box. Lezer needs 0.3 ms. All are far below one refresh of the screen.
+- **Our lexers come from Pierre, and as WebAssembly they are as fast as Pierre's.** What makes the first row faster is the native program. The key for Monacula and Pierre is of 2 Jan 2027, medians of 4 rounds in turns. In the same rounds, before / now / Pierre: TypeScript 2.45 / 2.59 / 2.58 ms, JSON 0.31 / 0.29 / 0.32, CSS 1.37 / 1.34 / 1.48. The column HTML is of the same day, 20 rounds as WebAssembly, 0.56 / 0.46 / 0.45, and 10 native, 0.38 and 0.32. In HTML a search of 16 bytes at a time looked for the end of each name, and most names have under 5 letters. So the first 16 bytes are now read one by one. That costs something where all names are long: a page made only of names with 27 to 32 letters takes 14% more instructions than before, one of short values without quotes 6% more.
+- **For one key we are level with Pierre in the same Bun, and our native program is 1.7 times as fast.** As WebAssembly a key went from 1.74 to 1.48 µs. Two parts of that were ours, not the compiler's: five lists made anew for each key, and in `bench/compare/engines.ts` a new array and a new view of the memory for each letter. Lezer needs 0.3 ms. All are far below one refresh of the screen. The file `compare.wasm` is 1,431,530 bytes, before 1,427,170.
 - A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
 - The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
 
@@ -722,7 +736,7 @@ On power, Bun 1.5.0, git 2.54.0 of Apple, 2 Jan 2027, one run of the script, 4 m
 | git, histogram, with reading the files | 22.4 ms, 5 | 326 ms, 3,511 | 183 ms, 999,976 |
 | git, Myers, with reading the files | 21.6 ms, 5 | 286 ms, 3,511 | 148 ms, 1,000,000 |
 
-- **In WebAssembly Pierre is a little ahead here:** 9 to 16% in TypeScript, JSON and CSS, 45% in HTML, and a key takes us 0.75 µs against its 0.54. Opening a whole document we are 1.4 times as fast.
+- **In WebAssembly Pierre was a little ahead here,** at commit `e5ad62a`; HTML and the key are faster since, and not measured here again yet: 9 to 16% in TypeScript, JSON and CSS, 45% in HTML, and a key takes us 0.75 µs against its 0.54. Opening a whole document we are 1.4 times as fast.
 - The native program is the fastest in all rows of the first two tables.
 - Diffs: with each line changed, imara-diff with Myers is the fastest again, then the package `diff` of Blood. With many changes in a long text we win by 5 times and more.
 
@@ -802,6 +816,27 @@ Drafts of a text of 100 MB, the same runs:
 | Found again at the next start | 21 | 86 |
 
 Run it: `sh files/tools/check.sh .deps/files-check && .deps/files-check times`.
+
+### The app in a browser
+
+All of the app over the line: 2.19 MB with gzip, of it 2.11 MB the program and 0.06 MB the worker for drafts. EPYC 9645, Linux, no window, browsers of Playwright 1.66, folder on the same machine, 1100 x 700, 2 Jan 2027, `bun web/app/check.ts`:
+
+| | Chromium 161 | Firefox 162 | WebKit 27.2 |
+|---|---:|---:|---:|
+| First picture, first visit, one run | 125 ms | 173 ms | 178 ms |
+| First picture after that, median of 7 | 58 ms | 118 ms | 76 ms |
+| A letter, the program and the drawing | 0.9 + 0.4 ms | 1 + 1 ms | 1 + 1 ms |
+| A file of 50 MB is there after | 308 ms | 239 ms | 524 ms |
+| Opening it, the page does not answer for | 205 ms | 109 ms | 253 ms |
+| To its end, ten letters, until the draft is written | 36 ms | under 30 ms | 36 ms |
+| The first letter after it came back, as all of it goes into a new draft | 52 ms | under 30 ms | 50 ms |
+| The oldest letter lost in 5 kills was typed | 3.9 s before | 3.2 s before | 2.7 s before |
+
+- Firefox and WebKit give whole milliseconds only. WebKit of Playwright is not Safari.
+- "Does not answer" is the longest time in which the page took no other event. The file goes once more in whole to the worker, for its draft.
+- Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium, without a cache: first picture after 573 ms, median of 7.
+- The demo draws as before, main and the branch in turns, 4 rounds of 100 letters and 100 turns of the wheel on one core. A letter: 3.9 to 4.2 and 3.8 to 5.0 ms in Chromium, 8 to 10 and 8 to 9 ms in Firefox. The wheel: 3.1 to 3.2 and 3.0 to 3.8 ms, 9 to 10 and 8 to 11 ms.
+- The desktop app of Linux grew by 19 KB, to 8.74 MB.
 
 ### Drafts in a browser
 

@@ -97,26 +97,28 @@ pub fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
 priv fn page(mut v: ui.View<Msg>, p: Paint, w: Win, s: State, d: Doc) {
     let id = w.id
     // `ui` gives them also while a field has the keys.
-    if d.box.is_empty() { for k in keys(monacula.view.Platform.here()) { v.key(k.key, k.mods, .Act(id, k.act)) } }
+    if d.box.is_empty() { for k in s.keys() { v.key(k.key, k.mods, .Act(id, k.act)) } }
     if d.box.is_empty() && d.escapes(d.aimed) is .Some(a) { v.key(.Escape, ui.Mods {}, .Act(id, a)) }
-    title(mut v, p, d, s.home)
+    title(mut v, p, id, d, s)
     if d.tabbed { tabs(mut v, p, s, w) }
     if d.news() is .Some(b) { strip(mut v, p, id, b) }
     if d.compare.is_empty() {
         if d.search.open { search(mut v, p, id, s, d) }
         if d.is_page() { monacula.markdown.edit(mut v, PANE, d.code, d.page[0], d.pane, d.seen(s.look), s.theme, monacula.markdown.Inks.of(s.theme)) { move e => .At(id, move e) } } else { monacula.view.edit(mut v, PANE, d.code, d.pane, d.seen(s.look), s.theme) { move e => .At(id, move e) } }
     } else { monacula.diff_view.show(mut v, COMPARE, d.compare[0], s.theme) { move e => .At(id, move e) } }
-    status(mut v, p, id, d)
+    status(mut v, p, id, d, s)
 }
 
-priv fn title(mut v: ui.View<Msg>, p: Paint, d: Doc, home: str) {
+priv fn title(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc, s: State) {
     let left: f32 = if std.os.target_os() == 1 { BUTTONS } else { 12.0 }
     let bar = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.ground, p.text, 0.05)), pad: ui.Insets { left, right: 12.0, top: 0.0, bottom: 0.0 } })
     v.row("title", line(HEAD, bar)) { mut v =>
         // macOS writes the name itself, with the icon of the file.
-        if std.os.target_os() == 1 { return }
+        if std.os.target_os() == 1 && s.browser is .None { return }
+        if s.browser is .Some(b) { title_here(mut v, p, id, d, b); return }
         monacula.letters.text(mut v, "name", d.marked(), p.strong)
         let folder = if d.path.is_empty() { "" } else { std.path.parent_in(std.path.host_flavor(), d.path) ?? "" }
+        let home = s.home.clone()
         monacula.letters.text(mut v, "folder", if !home.is_empty() && folder.starts_with(home) { "~${folder[home.len()..folder.len()]}" } else { folder }, p.weak)
     }
 }
@@ -148,17 +150,21 @@ priv fn search(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
     }
 }
 
-priv fn status(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc) {
+priv fn status(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc, s: State) {
     v.row("status", line(FOOT, p.bar)) { mut v =>
         if d.loading { v.text("note", d.note, p.weak); return }
+        let (words, serious) = if s.browser is .Some(b) { s.words_here(d, b) } else { d.words() }
+        // As narrow as a phone there is room for one of both.
+        if s.browser is .Some(b) && (serious || b.is_narrow()) { status_here(mut v, p, words, serious, d, b); return }
         link(mut v, "place", d.where_is(), p, .Act(id, .GoTo))
         link(mut v, "lang", d.code.lang().name(), p, .Act(id, .Lang))
         if d.is_markdown() { link(mut v, "page", if d.as_page { "Page" } else { "Source" }, p, .Act(id, .Page)) }
-        link(mut v, "encoding", name_of(d.form.encoding), p, .Act(id, .Encoding))
-        link(mut v, "ending", end_name(d.form.ending), p, .Act(id, .Ending))
+        if s.browser is .None {
+            link(mut v, "encoding", name_of(d.form.encoding), p, .Act(id, .Encoding))
+            link(mut v, "ending", end_name(d.form.ending), p, .Act(id, .Ending))
+        }
         link(mut v, "indent", indent_name(d.shown_indent), p, .Act(id, .Indent))
-        let (words, serious) = d.words()
-        if !serious && d.pointed() is .Some(address) { v.text("note", "$address   ${if std.os.target_os() == 1 { "⌘" } else { "Ctrl+" }}click opens it", p.weak); return }
+        if !serious && d.pointed() is .Some(address) { v.text("note", "$address   ${if s.platform == .Mac { "⌘" } else { "Ctrl+" }}click opens it", p.weak); return }
         monacula.letters.text(mut v, "note", words, if serious { p.strong } else { p.weak })
     }
 }
@@ -220,7 +226,8 @@ priv fn over(mut v: ui.View<Msg>, p: Paint, id: u64, s: State, d: Doc) {
                     v.key(.Down, ui.Mods {}, .Step(id, false))
                     v.key(.Tab, ui.Mods {}, .Step(id, false))
                     v.key(.Tab, ui.Mods { shift: true }, .Step(id, true))
-                    monacula.letters.text(mut v, "title", b.title, p.strong)
+                    let lines: Vec<str> = if s.browser is .Some(x) { lines_of(b.title, x.fits(d.box_width())) } else { [b.title.clone()] }
+                    for k in 0..lines.len() { monacula.letters.text(mut v, if k == 0 { "title" } else { "title$k" }, lines[k], p.strong) }
                     if !b.label.is_empty() { d.fields[2].draw(mut v, "words", p, look_of_fields(s.look), s.theme) { move e => .In(id, .Box, move e) } }
                     let list = b.fits()
                     let (from, to) = b.shown(list.len())

@@ -71,6 +71,8 @@ To make `colors/gen` and `languages/gen` again: `sh tools/pierre.sh && bun color
 
 `bun web/check.ts` uses the demo in Chromium, Firefox or WebKit: [docs/demo.md](demo.md#web). The job runs it in Chromium.
 
+`bun web/app/check.ts` uses the app in one of them, with reloads, two tabs and a browser that is killed while somebody types: [docs/browser.md](browser.md#for-developers). The job runs it in Chromium. The random work of the app's own tests also goes through the letters between a page and its worker: `blood test app -k "in a browser loses nothing" --seeds 1000:200`.
+
 `bun site/check.ts` checks the public site after its build: every link and anchor, the sizes, that each name of a package in the code of the docs exists, then the pages in a browser with mouse, keys, phone size and the contrast of each text: [site](../site/README.md). The job `Site` runs it in Chromium on the pages of today and on the pages as they will be with a release, and compiles all examples.
 
 ## Times without a window
@@ -105,6 +107,10 @@ sh bench/times.sh .deps/times
 # diffs; patches of your own may follow
 .deps/times .deps/texts changes
 ```
+
+## Work, counted
+
+`sh bench/work.sh` counts the instructions of a letter and of opening a file under Valgrind, and fails when one is over its limit. A busy machine gives the same numbers, so the job for Linux runs it on each change. Cases: a letter at the end and in the middle of one line of 4 MB, at one place, far apart and at 10,000 carets in 108,000 lines; a frame; opening these lines up to the first picture; all colors of 400 KB. A limit stands 14 to 22% above its count in that job. A case that fails or counts nothing fails too. If a change costs more on purpose, set it anew there.
 
 ## Times in a real window
 

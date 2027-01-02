@@ -2,11 +2,22 @@
 /// `web/build.sh` makes one program of each file in `sites`: they all have a `Site` with the same functions.
 namespace monacula.web
 
-/// What the page knows of its fonts, in points.
-pub extern service Paper {
+/// What the page knows and does. Lengths are in points.
+pub shareable extern service Paper {
     fn width(text: [u8], size_pt: f32, face: u32) -> f32 = "web_width";
     fn ascent(size_pt: f32, face: u32) -> f32 = "web_ascent";
     fn descent(size_pt: f32, face: u32) -> f32 = "web_descent";
+    /// Nanoseconds since the page was loaded: a program here has no clock.
+    fn now() -> f64 = "web_now";
+    /// What the user has set, in bits: 1 the keys of a Mac, 2 light, 4 more contrast, 8 the browser keeps what it stores.
+    fn wants() -> u32 = "web_wants";
+    /// Into the clipboard at once. 0: the browser does not let the page.
+    fn copy(text: [u8]) -> u32 = "web_copy";
+    /// For after this call: `l` and the address of a link, `s` and words for a screen reader, `t` and the title of the page, `o` to pick files, `p` to paste.
+    fn ask(kind: u32, words: [u8]) = "web_ask";
+    fn random(mut out: [u8]) = "web_random";
+    /// A letter for the worker with the drafts.
+    fn post(head: [u8], body: [u8]) = "web_post";
 }
 
 pub layer Letters.Measured: monacula.markdown.Letters needs { Paper } {
@@ -37,7 +48,7 @@ fn files_of(all: [u8]) -> Vec<(str, Vec<u8>)> {
 const FIND: (str, (str, u32, u32)) = ("Find", (" ", 0, 1))
 
 /// Each call takes the site out and puts it back: the box of it, as the site itself has some kilobytes.
-priv fn with(handle: u64, f: |mut Site| -> u32) -> u32 {
+fn with(handle: u64, f: |mut Site| -> u32) -> u32 {
     let .Some(s) = std.hot.try_box_take<Box<Site>>(handle) else { return 0 }
     defer { std.hot.box_put<Box<Site>>(handle, move s) }
     let one = s.view_of_mut()
@@ -45,7 +56,7 @@ priv fn with(handle: u64, f: |mut Site| -> u32) -> u32 {
 }
 
 /// Copies when there is room, and says how much there is.
-priv fn give(b: [u8], mut out: [u8]) -> u32 {
+fn give(b: [u8], mut out: [u8]) -> u32 {
     if b.len <= out.len { for i in 0..b.len { out[i] = b[i] } }
     b.len.to_u32()
 }
@@ -88,30 +99,6 @@ pub fn web_select(handle: u64, anchor: i32, caret: i32) -> u32 needs { Paper } {
 /// What a copy takes: the selection of what is in use.
 @export("web_selected")
 pub fn web_selected(handle: u64, mut out: [u8]) -> u32 needs { Paper } { with(handle) { mut s => give(std.bytes.of_str(s.selected()), mut out) } }
-
-/// The same with its colors, as HTML.
-@export("web_html")
-pub fn web_html(handle: u64, mut out: [u8]) -> u32 needs { Paper } { with(handle) { mut s => give(std.bytes.of_str(s.rich().html), mut out) } }
-
-/// The themes, each in a line: `dark` or `light`, a tab, its name. Then an empty line and the styles for Blood.
-@export("web_themes")
-pub fn web_themes(mut out: [u8]) -> u32 {
-    let all = ""
-    for i in 0..monacula.themes.IDS.len + 2 { let t = monacula.demo.theme_at(i); all = "$all${if t.dark { "dark" } else { "light" }}\t${t.name}\n" }
-    for s in monacula.colors.Style.for_blood() { all = "$all\n${s.name}" }
-    give(std.bytes.of_str(all), mut out)
-}
-
-/// The theme and the style with these numbers.
-@export("web_wear")
-pub fn web_wear(handle: u64, theme: u32, style: u32) -> u32 needs { Paper } {
-    with(handle) { mut s =>
-        let styles = monacula.colors.Style.for_blood()
-        s.wear(theme.to_u64(), theme_for(theme.to_u64(), styles[style.to_u64() % styles.len()]))
-        s.changed()
-        1
-    }
-}
 
 /// What it wears: the numbers of the theme and of the style, the ground and the ink as `0xrrggbb`, and 1 if it is dark.
 @export("web_worn")

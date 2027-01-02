@@ -3,7 +3,18 @@
 namespace monacula.colors
 
 /// Inner: the state of a lexer between two tokens. All places in it are counted from `at`, so it stays good when text before it grows.
-pub struct Rest { pub at: u64 = 0, priv own: Hands = Hands {} }
+/// A long line keeps one each 2 KB, so it holds the lexer in use as the bytes of its state, and nothing of the others.
+pub struct Rest {
+    pub at: u64 = 0
+    priv lang: Lang = PLAIN
+    /// The first line of the text.
+    priv first: bool = false
+    priv newline: bool = false
+    priv has_ahead: bool = false
+    priv ahead: Lexeme = Lexeme {}
+    priv pen: Pen = Pen {}
+    priv image: std.bytes.Bytes = std.bytes.Bytes.new()
+}
 
 /// Inner: `Short`: the window may have cut something the lexer looked at. `Refused`: HTML or CSS in a template, which only an engine can lex.
 @derive(Copy, Eq)
@@ -34,74 +45,102 @@ pub fn Engine.line_start(mut e: Engine, states: States, lang: Lang, before: Stat
     let near = hand == .Script || hand == .Python || hand == .Rust || hand == .Blood || hand == .Json || hand == .Json5 || hand == .Lines
     if !near || e.only_translated { return .None }
     e.open(states, lang, before, 0)
-    .Some(Rest { own: e.own.clone() })
+    let r = Rest { lang, first: before == START }
+    e.own.save(mut r.image)
+    .Some(r)
 }
 
 @inline
 @overflow(wrap)
-priv fn Rest.shift(mut r: Rest, by: u64) {
-    r.own.json.at += by
-    r.own.python.at += by
-    r.own.rust.at += by
-    r.own.blood.at += by
-    r.own.js.at += by
-    r.own.js.source += by
-    r.own.js.ahead.from += by
-    r.own.js.ahead.to += by
-    r.own.pen.done += by
-    r.own.pen.to += by
+priv fn Pen.shift(mut p: Pen, by: u64) { p.done += by; p.to += by }
+
+@inline
+@overflow(wrap)
+priv fn Lexeme.shift(mut x: Lexeme, by: u64) { x.from += by; x.to += by }
+
+/// Puts one of the lexers that can rest to its place in the line.
+priv fn Hands.seat(mut s: Hands, r: Rest, at: u64) {
+    let begun = r.at != 0
+    s.hand = Hand.of(r.lang)
+    s.load(r.lang, r.image, r.first)
+    match s.hand {
+        .Script => {
+            s.js.at = at
+            s.js.begun = begun
+            s.js.source = if begun { std.u64.MAX } else { 0 }
+            s.js.newline = r.newline
+            s.js.has_ahead = r.has_ahead
+            s.js.ahead = r.ahead
+            s.js.ahead.shift(at)
+        }
+        .Python => { s.python.at = at; s.python.begun = begun }
+        .Rust => { s.rust.at = at; s.rust.begun = begun }
+        .Blood => { s.blood.at = at; s.blood.begun = begun }
+        _ => { s.json.at = at; s.json.begun = begun }
+    }
+    s.pen = r.pen
+    s.pen.shift(at)
+}
+
+/// What the lexer knows at its place `at`.
+@overflow(wrap)
+priv fn Rest.take(mut r: Rest, s: Hands, at: u64) {
+    r.image.clear()
+    s.save(mut r.image)
+    r.pen = s.pen
+    r.pen.ink = 0
+    r.pen.shift(0 - at)
+    if s.hand != .Script { return }
+    r.newline = s.js.newline
+    r.has_ahead = s.js.has_ahead
+    r.ahead = s.js.ahead
+    r.ahead.shift(0 - at)
 }
 
 /// Inner: the first byte that is not lexed yet; one token may be read already. Nothing in front of the nearest byte that `stops` before it matters any more.
 @overflow(wrap)
-pub fn Rest.base(r: Rest) -> u64 { if r.own.js.has_ahead { r.at + r.own.js.ahead.from } else { r.at } }
+pub fn Rest.base(r: Rest) -> u64 { if r.has_ahead { r.at + r.ahead.from } else { r.at } }
 
 /// Inner: the bytes that have their tokens.
 @overflow(wrap)
-pub fn Rest.done(r: Rest) -> u64 { r.at + r.own.pen.done }
+pub fn Rest.done(r: Rest) -> u64 { r.at + r.pen.done }
 
 /// Inner: lexes on to the first pause at or after byte `until` of the line. `b` holds the line from byte `start` on and 32 zero bytes;
 /// `whole` tells that it reaches the end of the line. `ink` is the length of the line without its break.
 @overflow(wrap)
-pub fn Rest.run(mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: u64, mut out: Vec<Token>) -> Step {
-    r.shift(r.at - start)
-    r.own.pen.ink = ink - start
+pub fn Engine.go_on(mut e: Engine, mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: u64, mut out: Vec<Token>) -> Step {
     let n = b.len - AFTER
+    let from = r.at - start
     // Never true for a rest of this text; a lexer behind the end of its bytes would trap.
-    let lost = r.own.at() > n || (r.own.js.has_ahead && r.own.js.ahead.to > n)
+    let lost = from > n || (r.has_ahead && from + r.ahead.to > n)
     if lost { return if whole { .Refused } else { .Short } }
+    e.own.seat(r, from)
+    e.own.pen.ink = ink - start
     let fuel = std.num.min(ROUNDS + ROUNDS_PER_BYTE * n, 0xffff_ffff).to_u32()
-    let stop = until - start
-    let ended = match r.own.run(b, stop, mut fuel, mut out) {
+    let ended = match e.own.run(b, until - start, mut fuel, mut out) {
         .End => true
         .Pause => false
         .Hole | .Leave | .Closed => return .Refused
     }
     if fuel == 0 { return .Refused }
-    let at = r.own.at()
-    r.shift(0 - at)
+    let at = e.own.at()
     r.at = start + at
+    r.take(e.own, at)
     if whole { return if ended { .Ended } else { .Paused } }
     if ended || !is_out_of_sight(at, n, b[std.num.min(at + STEP_OVER, n)..n]) { .Short } else { .Paused }
 }
 
 /// Inner: two rests from which equal text gives equal tokens and an equal state.
 pub fn Rest.same(a: Rest, b: Rest) -> bool {
-    if a.own.pen.kind != b.own.pen.kind || a.own.pen.last != b.own.pen.last || a.own.pen.done != b.own.pen.done || a.own.pen.to != b.own.pen.to { return false }
-    if a.own.js.has_ahead != b.own.js.has_ahead || a.own.js.newline != b.own.js.newline || a.own.js.begun != b.own.js.begun { return false }
-    let (x, y) = (a.own.js.ahead, b.own.js.ahead)
-    if a.own.js.has_ahead && (x.t != y.t || x.word != y.word || x.from != y.from || x.to != y.to) { return false }
-    std.slice.eq(a.image().view_of(), b.image().view_of())
-}
-
-priv fn Rest.image(r: Rest) -> std.bytes.Bytes {
-    let image = std.bytes.Bytes.new()
-    r.own.save(mut image)
-    image
+    if a.pen.kind != b.pen.kind || a.pen.last != b.pen.last || a.pen.done != b.pen.done || a.pen.to != b.pen.to { return false }
+    if a.has_ahead != b.has_ahead || a.newline != b.newline || (a.at == 0) != (b.at == 0) { return false }
+    let (x, y) = (a.ahead, b.ahead)
+    if a.has_ahead && (x.t != y.t || x.word != y.word || x.from != y.from || x.to != y.to) { return false }
+    std.slice.eq(a.image.view_of(), b.image.view_of())
 }
 
 /// Inner: the state after the line, once it has ended.
-pub fn Rest.close(r: Rest, mut states: States) -> StateId { states.id_of(r.image().view_of()) }
+pub fn Rest.close(r: Rest, mut states: States) -> StateId { states.id_of(r.image.view_of()) }
 
 /// Inner: bytes that it holds.
-pub fn Rest.memory(r: Rest) -> u64 { std.mem.size_of<Rest>() + r.own.json.stack.cap() + r.own.js.brackets.cap() + 4 * (r.own.js.holes.cap() + r.own.js.insides.cap()) + 8 * r.own.js.tags.cap() }
+pub fn Rest.memory(r: Rest) -> u64 { std.mem.size_of<Rest>() + r.image.len() }

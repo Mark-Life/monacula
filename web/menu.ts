@@ -1,20 +1,28 @@
 // The bar above the demo: which part is on screen, and what it wears.
-import type { Name, Worn } from './program.ts'
+import type { Name, Part, Worn } from './program.ts'
 
 export type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
 
 /** `dress`: a part has come up. `look`: it may wear something else now. */
 export type Menu = (of: Of) => { start: () => Promise<void>, look: () => void, dress: () => void, is: (name: Name) => boolean }
 
-const ABOUT: Record<Name, string> = {
+const ABOUT: Record<Part, string> = {
   code: 'A file, a streaming text, and an editor: type on the right.',
   changes: 'Click into the new text and type. Accept or reject each change.',
   chat: 'An answer as it arrives. Each block has a button to copy it.',
   page: 'Click and write on the page. Alt and E (Mac: Control and E) shows the source.',
 }
-const isName = (s: string): s is Name => s in ABOUT
-const here = (): Name => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
+const isName = (s: string): s is Part => s in ABOUT
+const here = (): Part => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
+
+/** What stands around the canvas has the colors of the program. */
+export const wearIt = ({ ground, ink, dark }: Worn) => {
+  const root = document.documentElement.style
+  root.setProperty('--ground', hex(ground))
+  root.setProperty('--ink', hex(ink))
+  root.colorScheme = dark ? 'dark' : 'light'
+}
 
 export const menu: Menu = ({ themes, worn, wear, show, toDemo }) => {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!, style = document.querySelector<HTMLSelectElement>('#style')!
@@ -41,10 +49,7 @@ export const menu: Menu = ({ themes, worn, wear, show, toDemo }) => {
     chosen = [w.theme, w.style]
     theme.value = String(w.theme)
     style.value = String(w.style)
-    const root = document.documentElement.style
-    root.setProperty('--ground', hex(w.ground))
-    root.setProperty('--ink', hex(w.ink))
-    root.colorScheme = w.dark ? 'dark' : 'light'
+    wearIt(w)
   }
   /** A part that comes up wears what was chosen before it. */
   const dress = () => {

@@ -5,16 +5,15 @@ type Act = {
   /** Is something selected, and can it be written? */
   state: () => { some: boolean, writes: boolean }
   copy: (cut: boolean) => void
-  paste: (s: string) => void
+  paste: () => void
   all: () => void
-  refused: () => void
   /** The grip takes the end of the selection along: the middle of the caret first, then where it goes. */
   grab: (x: number, y: number) => void
   drag: (x: number, y: number) => void
   drop: (x: number, y: number) => void
 }
 
-export function handOf(main: HTMLElement, { state, copy, paste, all, refused, grab, drag, drop }: Act) {
+export function handOf(main: HTMLElement, { state, copy, paste, all, grab, drag, drop }: Act) {
   const bar = main.querySelector<HTMLElement>('#picked')!, grip = main.querySelector<HTMLElement>('#grip')!
   let caret: Box | undefined, off: [number, number] | undefined, bare = false
   const buttons = Object.fromEntries([...bar.querySelectorAll('button')].map(b => [b.name, b])) as Record<'copy' | 'cut' | 'paste' | 'all', HTMLButtonElement>
@@ -70,9 +69,7 @@ export function handOf(main: HTMLElement, { state, copy, paste, all, refused, gr
   buttons.all.addEventListener('click', () => { all(); bare = false; fill() })
   buttons.paste.addEventListener('click', () => {
     hide()
-    // The browser asks the user, or shows a button of its own.
-    const read = navigator.clipboard?.readText?.()
-    if (read) read.then(paste, refused); else refused()
+    paste()
   })
   const point = (ev: PointerEvent): [number, number] => { const r = main.getBoundingClientRect(); return [ev.clientX - r.left - off![0], ev.clientY - r.top - off![1]] }
   grip.addEventListener('pointerdown', ev => {
