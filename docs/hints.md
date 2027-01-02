@@ -40,9 +40,13 @@ Each level looks different without its color too: an error has a wavy line and a
 To use a language server:
 
 ```blood
-let server = monacula.lsp_run.Server.new(monacula.lsp_run.Spec {
-    program: "typescript-language-server", args: ["--stdio"], folder: folder.clone()
-}, monacula.lsp_run.Options {}, now)
+let spec = monacula.lsp_run.Spec {
+    program: "typescript-language-server"
+    args: ["--stdio"], folder: folder.clone()
+}
+let server = monacula.lsp_run.Server.new(
+    spec, monacula.lsp_run.Options {}, now
+)
 let client = monacula.lsp.Client.new(monacula.lsp.Options {
     root: monacula.lsp.uri_of(folder)
 }, now)
