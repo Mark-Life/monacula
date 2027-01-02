@@ -1,4 +1,4 @@
-// The sounds of the site. Nothing loads and nothing is heard before somebody presses a button with `data-sound`. site/sounds.ts makes the files.
+// The sounds of the site. They load and start with the first click or key, as no browser plays earlier, and a button with `data-sound` mutes them. site/sounds.ts makes the files.
 const KEY = 'sound'
 /** The part of projector.mp3 that repeats, in seconds. */
 export const LOOP = { from: 0.1, to: 7.1 }
@@ -7,24 +7,23 @@ export const LOOP = { from: 0.1, to: 7.1 }
 export type Scene = { name: string, time: number }
 type Voice = { source: AudioBufferSourceNode, gain: GainNode, began: number }
 
-const stored = () => { try { return localStorage.getItem(KEY) === 'on' } catch { return false } }
+const stored = () => { try { return localStorage.getItem(KEY) !== 'off' } catch { return true } }
 const store = (on: boolean) => { try { localStorage.setItem(KEY, on ? 'on' : 'off') } catch {} }
 
-/** Wires the buttons, the tabs and the copy buttons of the page. `early` are the sounds to fetch at once when it is switched on. */
+/** Wires the buttons, the tabs and the copy buttons of the page. `early` are the sounds to fetch at the first press. */
 export function sounds(early: string[] = []) {
   let on = stored(), context: AudioContext | undefined
-  const files = new Map<string, AudioBuffer | undefined>(), voices = new Map<string, Voice>()
+  const files = new Map<string, AudioBuffer>(), asked = new Map<string, Promise<void>>(), voices = new Map<string, Voice>()
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-sound]')]
 
-  const load = async (name: string) => {
-    if (files.has(name)) return
-    files.set(name, undefined)
+  const fetched = async (name: string) => {
     try {
       const answer = await fetch(`/sounds/${name}.mp3`)
       if (!answer.ok) throw new Error(`${answer.status}`)
       files.set(name, await context!.decodeAudioData(await answer.arrayBuffer()))
     } catch (e) { console.warn(`no sound ${name}: ${e}`) }
   }
+  const load = (name: string) => { const file = asked.get(name) ?? fetched(name); asked.set(name, file); return file }
   const ready = () => on && context?.state === 'running'
   const start = (name: string, time: number, soft: number, loop = false) => {
     const buffer = files.get(name)
@@ -52,34 +51,39 @@ export function sounds(early: string[] = []) {
     }
     for (const [name, time] of wanted) if (!voices.has(name)) { const voice = start(name, time, 0.15, name === 'projector'); if (voice) voices.set(name, voice) }
   }
-  const once = (name: string) => { if (ready()) start(name, 0, 0) }
-
-  const show = () => { for (const b of buttons) { b.textContent = on ? 'Mute' : 'Sound'; b.hidden = false } }
+  const show = () => { for (const b of buttons) { b.textContent = ready() ? 'Mute' : 'Sound'; b.hidden = false } }
   const wake = async () => {
-    context ??= new AudioContext()
+    if (!context) { context = new AudioContext(); context.addEventListener('statechange', show) }
     const all = ['tab', 'copy', ...early].map(load)
-    await context.resume()
+    // Firefox refuses when one leaves the page before it is ready.
+    await context.resume().catch(() => {})
     return Promise.all(all)
   }
+  /** The press that wakes the sounds is heard too. */
+  const once = (name: string) => { if (on && context) void Promise.all([wake(), load(name)]).then(() => { if (ready()) start(name, 0, 0) }) }
   const turn = (to: boolean) => {
     store(on = to)
     show()
-    if (on) void wake().then(() => once('tab')); else for (const name of [...voices.keys()]) end(name)
+    if (on) { void wake(); once('tab') } else for (const name of [...voices.keys()]) end(name)
   }
-  for (const b of buttons) b.addEventListener('click', () => turn(!on))
+  for (const b of buttons) b.addEventListener('click', () => turn(!ready()))
   show()
 
-  // A browser lets a page be heard only after a press, also when the sound was on at the last visit.
   const presses = ['click', 'keydown'] as const
-  const pressed = () => { if (on) void wake(); if (ready()) for (const p of presses) removeEventListener(p, pressed, true) }
+  const pressed = (e: Event) => {
+    // The button speaks for itself. Tab and shortcuts are ways around, not into the page.
+    if ((e.target as Element).closest?.('[data-sound]') || e instanceof KeyboardEvent && (e.key === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return
+    if (on) void wake()
+    if (ready()) for (const p of presses) removeEventListener(p, pressed, true)
+  }
   for (const p of presses) addEventListener(p, pressed, true)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) void context?.suspend(); else if (on) void context?.resume() })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) void context?.suspend(); else if (on && context) void wake() })
 
   document.addEventListener('click', e => { if ((e.target as Element).closest('.copy')) once('copy') })
   // A tab can be chosen by a press, by its own keys or by those of the page.
   const chosen = new MutationObserver(all => { if (all.some(m => m.oldValue !== 'true' && (m.target as Element).ariaSelected === 'true')) once('tab') })
   for (const list of document.querySelectorAll('[role=tablist]')) chosen.observe(list, { subtree: true, attributeFilter: ['aria-selected'], attributeOldValue: true })
 
-  if (on && document.querySelector('.lost')) void wake().then(() => load('lost')).then(() => once('lost'))
+  if (on && document.querySelector('.lost')) void wake().then(() => once('lost'))
   return { follow }
 }

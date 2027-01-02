@@ -1,4 +1,4 @@
-// The sounds: none before somebody wants them, then those of the film, of the tabs and of the copy button, and the choice stays.
+// The sounds: none before the first press, then those of the film, of the tabs and of the copy button, and the choice stays.
 import { wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 
 type Open = (path: string, options?: object) => Promise<Hands>
@@ -18,26 +18,20 @@ export async function sounds(open: Open, kind: Kind) {
   await h.until(`document.querySelector('canvas[data-films]').width !== 300`)
   await h.page.keyboard.press('Tab')
   await wait(300)
-  want('no sound comes before somebody wants it', '', came.join())
+  want('no sound loads before the first press', '', came.join())
   const button = h.page.locator('.credit [data-sound]')
   want('the button says what it does', 'Sound', await button.textContent())
-  await button.click()
-  want('and a press turns it', 'Mute', await button.textContent())
+  await h.page.locator('h1').click()
   const plays = await h.run<boolean>(DEVICE)
   if (kind !== 'firefox') want('this browser can play', true, plays)
-  if (plays) await listen(h); else console.log('note  no place for sound here: only the buttons are checked')
+  if (plays) await listen(h); else console.log('note  no place for sound here: only the start is checked')
 
-  await h.page.goto(new URL('/docs/', h.page.url()).href)
-  const foot = h.page.locator('.end [data-sound]')
-  want('the next page knows the choice', 'Mute', await foot.textContent())
-  await foot.click()
-  await h.page.reload()
-  want('and it can be turned off again', 'Sound', await foot.textContent())
   await h.close()
 }
 
 async function listen(h: Hands) {
   await h.until(near(7, 7.5)); await h.until(near(3.9, 8.7))
+  want('a click anywhere starts the film sound', 'Mute', await h.page.locator('.credit [data-sound]').textContent())
   await h.page.getByRole('button', { name: 'Pause or play' }).click()
   await h.until('ended >= 2')
   await h.run('heard.length = 0'); await wait(400)
@@ -47,12 +41,20 @@ async function listen(h: Hands) {
   want('a tab is heard, once', 1, await h.run('heard.length'))
 
   await h.page.goto(new URL('/docs/find/', h.page.url()).href)
-  await h.page.locator('h1').click()
-  await wait(500)
+  // The first press of a page is heard.
   await h.page.locator('.copy').first().click()
   await h.until(near(0.35, 0.6))
   await h.page.goto(new URL('/nothing-here/', h.page.url()).href)
   await h.page.locator('h1').click()
   await h.until(near(3.7, 3.95))
+  const foot = h.page.locator('.end [data-sound]')
+  await h.until(`document.querySelector('.end [data-sound]').textContent === 'Mute'`)
+  await foot.click()
+  want('the button mutes them', 'Sound', await foot.textContent())
+  await h.page.goto(new URL('/', h.page.url()).href)
+  await h.page.locator('h1').click(); await wait(700)
+  want('and the next page stays silent', '0,Sound', await h.run(`[heard.length, document.querySelector('.credit [data-sound]').textContent].join()`))
+  await h.page.locator('.credit [data-sound]').click()
+  await h.until(near(7, 7.5))
   want('the sounds make no errors', '', h.errors.join('\n'))
 }
