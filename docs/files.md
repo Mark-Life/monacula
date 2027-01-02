@@ -35,17 +35,10 @@ k.finish()
 - `k.drop(g)`: call it when the user discards the text.
 - Latin-1 and Windows-1252 are used only when you ask for them: `Wish { encoding: .Some(.Latin1) }`.
 - The size limit is 1 GB. `most` changes it.
-- An app that runs out of memory ends. So tell `Wish` how much is `free`: a file over 16 MB that needs more is not read, and you get `Trouble.NoMemory`.
+- Tell `Wish` how much memory is `free`: a file over 16 MB that needs more is not read, and you get `Trouble.NoMemory`. Without that, the app can run out of memory and end.
 
 **When a draft cannot be kept,** the guard tries again after 1 s, and then waits twice as long each time, 32 s at most. A new change is tried without this wait.
 
 **Without threads,** as in a browser: `Keeper.by_post` in place of `Keeper.start`, all else the same. Each turn send what `k.letter()` gives to the program that keeps the drafts, a `Desk`, and give its answers to `k.heard`. `files/web` has both sides for a page and a worker. Drafts only, no saves yet. [What a browser can promise](browser.md).
 
-What can be lost when the app is killed or the power fails: [DESIGN.md](../DESIGN.md#files). You can try it. The check makes its own files:
-
-```sh
-sh files/tools/check.sh .deps/files-check
-.deps/files-check saves 300   # kills a program at random moments while it saves
-.deps/files-check rivals 100  # two programs save one file at the same time
-.deps/files-check drafts 100  # kills a program at random moments while it types
-```
+What can be lost when the app is killed or the power fails: [DESIGN.md](../DESIGN.md#files).

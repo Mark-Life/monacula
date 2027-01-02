@@ -1,8 +1,8 @@
 # Markdown as a page
 
-For a window in a few lines take [markdown-window](../markdown-window/README.md). This page is about what it can do, and about `monacula.markdown` inside an app of your own.
+`monacula.markdown` shows Markdown as a formatted page that you can write on. Marks such as `#` and `**` are hidden, except where a caret is. The file stays plain Markdown, byte for byte. Carets, undo, search, clipboard and input methods work as in code.
 
-`monacula.markdown` shows Markdown as a formatted page that you can write on. Marks such as `#` and `**` are hidden, except where a caret is. The file stays plain Markdown, byte for byte. Carets, undo, search, clipboard and input methods work as in code: they come from `monacula.editor` and `monacula.view`.
+For a window in a few lines take [markdown-window](../markdown-window/README.md).
 
 ![The app on macOS with the same file, dark and light](page.png)
 
@@ -68,7 +68,10 @@ On Linux and Windows, use Ctrl instead of Command.
 | Lines that all start and end with `\|`. One line only if it has as many cells as the table, and two at least | New rows below this one. The line `\|---\|` of a whole table is left out |
 | `\\` right before a `\|` | Gets a blank behind it, so that the `\|` stays a mark. Is that blank deleted, the `\\` goes too |
 
-Each of them is one step of undo. Nothing else of a paste is ever lost. If one end of a selection is between a `\` and its `\|`, both of them go. Control and T on the Mac swaps letters only inside of the text of a cell. With many carets, or a selection over lines, Tab and Enter do what they do in code.
+- Each of them is one step of undo. Nothing else of a paste is ever lost.
+- If one end of a selection is between a `\` and its `\|`, both of them go.
+- Control and T on the Mac swaps letters only inside of the text of a cell.
+- With many carets, or a selection over lines, Tab and Enter do what they do in code.
 
 ## In your app
 
@@ -166,7 +169,7 @@ page.heard(code, mut pane, look, [])
 | `.Fails("There is no such file")` | The same, without a click |
 | `.Sized { w, h, image }` | The size in pixels. `image` comes from `Window.upload_image`, or is `ui.ImageId.none()` until you have it |
 
-The size may come late: the line at the top of the window stays, and so does the line of the caret. Give all sizes early, and pixels only for what is near. [The app](../app/README.md#images) does it in [app/gallery.blood](../app/gallery.blood).
+The size may come late: the line at the top of the window and the line of the caret stay. Give all sizes early, and pixels only for what is near. [The app](../app/README.md#images) does it in [app/gallery.blood](../app/gallery.blood).
 
 In [chat answers](../examples/chat/README.md) an image is its words, as a link. Nothing loads it.
 

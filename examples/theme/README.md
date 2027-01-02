@@ -6,7 +6,7 @@ Shows a file, and the space bar switches to the next theme.
 blood build theme.main -o .deps/theme && .deps/theme docs/sample/queue.ts
 ```
 
-The whole program: [main.blood](main.blood). A theme is a value: give the page another one, and the next frame uses it.
+The whole program: [main.blood](main.blood). A theme is a value: give the page another one, and the next frame uses it. No line is lexed again.
 
 ## More to set
 
@@ -51,7 +51,7 @@ look.cell = window.measure_text("MMMMMMMMMM", look.size_pt, look.face, "") / 10.
 
 The other parts keep their colors when you change the ground. For a very different ground start with `Theme.plain(name, dark, ground, text)`, which mixes them from your two colors.
 
-Give the view another theme and the next frame shows it. No line is lexed again. After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
+After a change of the font or the spacing call `Pane.restyle`: the line at the top stays there.
 
 Where each theme comes from, and which were left out: [themes/NOTICE.md](../../themes/NOTICE.md).
 
@@ -62,8 +62,6 @@ let one = monacula.vscode_theme.read_with(file, { name =>
     .Some(std.sys.Fs.read(std.path.join(folder, name)) catch { _ => return .None })
 })?
 ```
-
-To make `themes/data.blood` again: `sh tools/pierre.sh && sh themes/tools/gen.sh`.
 
 ## A style for one language
 
@@ -97,8 +95,6 @@ theme.wear(rust, monacula.colors.Style { select: .Some(select) })
 theme.select_ink = .Some(.hex(0xffffff))
 ```
 
-The next frame shows it, and no line is lexed again. It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`. Both `wear` and `refit` keep the contrast that `theme.sharpen` asked for.
+It works in the view, the editor, a diff with files of many languages, blocks of a chat, fences in Markdown and copied code. An ink that is weaker on your ground than on its own one gets lighter, or darker. After you change the ground or an ink by hand, call `theme.refit()`. Both `wear` and `refit` keep the contrast that `theme.sharpen` asked for.
 
 The signs and comments of the website are grey on purpose: contrast 3.5 on your ground, 2.1 or more on a match. On its selection all letters are white, with 4.9. For more, choose another style or call `theme.sharpen`.
-
-`sh colors/tools/roles.sh` compares the kinds with the compiler's own highlighter on 6,416 files of the Blood repository, and fails if a difference or its count is not in [differences.txt](../../colors/tools/roles/differences.txt).

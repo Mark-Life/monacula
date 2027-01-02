@@ -16,10 +16,10 @@ monacula --version       # also shows the commit
 ```
 
 - `--wait` ends with 1 if you quit without saving.
-- `--theme` takes `dark`, `light`, or an id from `themes/data.blood`. It is for trying a theme: see below.
+- `--theme` takes `dark`, `light`, or an id from `themes/data.blood`. It is for a try: it works only when the app is not running yet, and the terminal waits until that app ends. To keep a theme, put it into the [settings](#settings).
 - `--shot` saves a picture of the file and opens no window. `--page-shot` does the same for a Markdown file as a page.
 
-The app runs once for each user: if you start it again, the files open in the app that is already running. `--theme` works only when the app is not running yet, and the terminal waits until that app ends. To keep a theme, put it into the [settings](#settings).
+The app runs once for each user: if you start it again, the files open in the app that is already running.
 
 ## Get it
 
@@ -187,18 +187,7 @@ sudo sh tools/wgpu.sh --static && sh app/linux/package.sh    # Linux
 bash app/windows/package.sh                                  # Windows
 ```
 
-`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it: [docs/release.md](../docs/release.md#the-app).
-
-| Check | |
-|---|---|
-| `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
-| `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With"; on macOS also tabs, a start right after the end, `kill`, settings |
-| `sh app/linux/keys.sh PROGRAM` | an input method of our own that is slow, hangs, goes or comes late: each letter once and in its place |
-| `bash app/update.sh` | builds 9.0.1 and 9.0.2, and updates one to the other over a server on this computer; then a 9.0.3 that does not start, and the way back |
-| `pwsh app/windows/setup.ps1 SETUP` | installs, installs again while it runs, removes |
-| `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
-
-On macOS `app/mac/check.sh` and `app/update.sh` type into the window in front, and the terminal needs the right to do so. With `HANDS=1` a copy of the app presses its own keys: no right is needed, and it also runs over `ssh`.
+`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three. [How the app is checked](../docs/checks.md#the-app), [how a release is made](../docs/release.md#the-app).
 
 ## How long the start takes
 
@@ -209,9 +198,3 @@ bun app/mac/times.ts .deps/app/Monacula.app FILE
 ```
 
 Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).
-
-## The name and the icon
-
-`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build. [NEWS.md](NEWS.md) says what is new in each version.
-
-The icon is drawn by `bun app/icon/draw.ts`.

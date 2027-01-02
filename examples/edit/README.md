@@ -73,7 +73,11 @@ e.options.close_quotes = false
 | Move lines; copy them with Shift | Command, Control, Up or Down | Alt, Up or Down |
 | Comment, join, delete lines | Command and `/`, J, Shift and K | Ctrl and `/`, J, Shift and K |
 
-`.TrimBlanks` and `.EndWithBreak` have no key. Bind any command with `pane.keys`. With 10,000 carets in 100,000 lines, typing a letter takes 0.6 ms on an M4, and the slowest command 12 ms. Some window managers on Linux use Alt and click themselves. More: [DESIGN.md](../../DESIGN.md#editor).
+- `.TrimBlanks` and `.EndWithBreak` have no key. Bind any command with `pane.keys`.
+- With 10,000 carets in 100,000 lines, a letter takes 0.6 ms on an M4, and the slowest command 12 ms.
+- Some window managers on Linux use Alt and click themselves.
+
+More: [DESIGN.md](../../DESIGN.md#editor).
 
 ## Input methods, screen readers, keys
 
@@ -112,4 +116,10 @@ pane.keys = [monacula.view.Bind {
 theme.sharpen(7.0)  // more contrast
 ```
 
-`edit` gives the focus to `monacula.view.focus_id(id)`, not to `id`. A menu can send `.Do { act: .Copy, extend: false }`. Keys are those of the platform; Control, Shift and M lets Tab leave the editor. On macOS switch the window with accents off for your app, as `host/native/user.m` does: `ui` 0.0.28 would type "e" and "é". Take its `CommandLetters` too: without it no key with Command works on a Russian or Greek keyboard. The demo asks macOS for a screen reader, less motion, more contrast and the times of the blink: [host/user.blood](../../host/user.blood). Limits: [DESIGN.md](../../DESIGN.md#for-everyone).
+- **Focus:** `edit` gives it to `monacula.view.focus_id(id)`, not to `id`.
+- **Menu:** it can send `.Do { act: .Copy, extend: false }`.
+- **Tab:** Control, Shift and M lets it leave the editor.
+- **Accents on macOS:** switch their window off for your app, as `host/native/user.m` does. Else `ui` 0.0.28 types "e" and "é".
+- **Russian or Greek keyboard on macOS:** take `CommandLetters` from the same file. Without it no key with Command works.
+- **Settings of the user on macOS,** such as a screen reader, less motion, more contrast and the blink: [host/user.blood](../../host/user.blood).
+- **Limits:** [DESIGN.md](../../DESIGN.md#for-everyone).
