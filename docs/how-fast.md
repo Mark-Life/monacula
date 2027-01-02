@@ -25,30 +25,30 @@ All on a MacBook Air M4 with a 60 Hz screen:
 
 ## Against other editors
 
-Monacula opens large files fastest. With a small file, Sublime Text starts sooner and shows a letter sooner.
+Monacula opens large files fastest. With a small file, Sublime Text and gedit start sooner, and Sublime Text shows a letter sooner.
 
 | A small file | Start | Memory | Type a letter |
 |---|---:|---:|---:|
-| **Monacula** | 268 ms | 109 MB | 16 ms |
-| VSCodium | 1,860 ms | 1,150 MB | 27 ms |
-| Sublime Text | 209 ms | 130 MB | 11 ms |
-| gedit | 270 ms | 22 MB | 19 ms |
-| CodeMirror 6 | 429 ms | 376 MB | 21 ms |
-| Monaco | 942 ms | 532 MB | 22 ms |
+| **Monacula** | 306 ms | 111 MB | 18 ms |
+| VSCodium | 2,420 ms | 1,140 MB | 26 ms |
+| Sublime Text | 224 ms | 136 MB | 11 ms |
+| gedit | 278 ms | 25 MB | 21 ms |
+| CodeMirror 6 | 537 ms | 375 MB | 23 ms |
+| Monaco | 864 ms | 525 MB | 23 ms |
 
 | A file of 100 MB | Open | Type a letter |
 |---|---:|---:|
-| **Monacula** | 384 ms | 14 ms |
-| VSCodium | 2,180 ms | 16 ms |
-| Sublime Text | 3,790 ms | 10 ms |
-| gedit | 2,750 ms | 81 ms |
-| CodeMirror 6 | 903 ms | 25 ms |
-| Monaco | 1,400 ms | 15 ms |
+| **Monacula** | 411 ms | 16 ms |
+| VSCodium | 2,600 ms | 17 ms |
+| Sublime Text | 4,020 ms | 11 ms |
+| gedit | 2,870 ms | 81 ms |
+| CodeMirror 6 | 931 ms | 25 ms |
+| Monaco | 1,420 ms | 16 ms |
 
 - Measured on a Linux server **without a graphics card**. Monacula is made to draw with one, so here the processor does that work. We have not compared editors on a computer with a card.
 - VSCodium is VS Code without Microsoft's additions. It does much more than Monacula.
 - CodeMirror and Monaco run in Chromium, and the browser counts in their start and memory.
-- The very first start took Monacula 1,030 ms. Only VSCodium was slower.
+- The very first start took Monacula 842 ms. Only VSCodium was slower.
 
 [All rows](speed.md#against-whole-editors), also for a line of 10 MB.
 

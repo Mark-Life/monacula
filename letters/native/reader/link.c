@@ -8,7 +8,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
-enum { PATIENCE_MS = 2000, WAITING = 32 };
+enum { PATIENCE_MS = 2000, WAITING = 32, HAS_ASKED = 1, HAS_MOVED = 2 };
 
 static BusConnection *opened; // by the thread, for `line`
 static _Atomic bool ready, news, lost;
@@ -19,7 +19,8 @@ static bool on;
 static struct { BusMessage *m; Question q; uint64_t node, host, turn; } waiting[WAITING];
 static size_t waits;
 static BusMessage *asked;
-static bool handled;
+static int64_t asked_kind;
+static uint64_t had; // HAS_ASKED, HAS_MOVED
 
 // The address of the other bus, that only readers and programs are on. Null: there is none.
 static char *address(void) {
@@ -138,7 +139,7 @@ static void drain(void) {
     if (!bus->connection_read_write(line, 0)) { atomic_store(&lost, true); return; }
     for (BusMessage *m; (m = bus->connection_pop_message(line));) {
         Question q = { 0 };
-        handled |= bus->message_get_type(m) == CALL;
+        if (bus->message_get_type(m) == CALL) had |= HAS_ASKED;
         if (bus->message_get_type(m) == CALL && answer(m, &q)) {
             Place p = place_of(bus->message_get_path(m));
             if (waits < WAITING) { waiting[waits].m = m, waiting[waits].q = q, waiting[waits].node = p.node->id, waiting[waits].host = p.win->host, waiting[waits++].turn = turn; hooks.wake(); continue; }
@@ -158,7 +159,7 @@ static void pump(void) {
     flush();
 }
 
-// Once in each turn, after the windows were told: those that were not are gone. What nobody has answered since the last turn gets a no. Was there a question since the last time?
+// Once in each turn, after the windows were told: those that were not are gone. What nobody has answered since the last turn gets a no. What was since the last time?
 uint64_t reader_turn(void) {
     if (!line) return 0;
     for (size_t i = win_count; i-- > 0;) if (wins[i].turn != turn) drop_win(i);
@@ -167,9 +168,9 @@ uint64_t reader_turn(void) {
     for (size_t i = 0; i < waits; i++) if (waiting[i].turn + 2 < turn) { refuse(waiting[i].m); bus->message_unref(waiting[i].m); } else waiting[kept++] = waiting[i];
     waits = kept;
     pump();
-    bool had = handled;
-    handled = false;
-    return had;
+    uint64_t out = had;
+    had = 0;
+    return out;
 }
 
 // The next question for a text of the app, 0 for none. `into`: kind, a, b, c. `at`: a point, in points from the corner of the window.
@@ -178,7 +179,7 @@ uint64_t reader_next(uint64_t host, uint64_t node, int64_t *into, size_t n, floa
     for (int look = 0; look < 2; look++) {
         for (size_t i = 0; i < waits; i++) if (waiting[i].host == host && waiting[i].node == node) {
             Question q = waiting[i].q;
-            asked = waiting[i].m;
+            asked = waiting[i].m, asked_kind = q.kind;
             memmove(&waiting[i], &waiting[i + 1], (--waits - i) * sizeof *waiting);
             into[0] = q.kind, into[1] = q.a, into[2] = q.b, into[3] = q.c;
             at[0] = (float)q.x, at[1] = (float)q.y;
@@ -195,6 +196,7 @@ void reader_answer(int64_t from, int64_t to, float x, float y, float w, float h,
     char *s = copied((const char *)text, n);
     if (s) answer_text(asked, (int32_t)from, (int32_t)to, (float[4]){ x, y, w, h }, s); else refuse(asked);
     free(s);
+    if (asked_kind == GO) { had |= HAS_MOVED; hooks.wake(); }
     bus->message_unref(asked);
     asked = NULL;
     flush();

@@ -118,6 +118,7 @@ try:
         text.ask("Text", method, *takes)
         return heard()
     want("the reader sets the caret", [("caret", 3)], [x for x in go("SetCaretOffset", 3) if x[0] == "caret"])
+    want("and that is drawn", True, until(lambda: frame().find("button", "Line 1, column 4") is not None))
     want("and selects", ([("caret", 8), ("selection",)], (3, 8)), (go("SetSelection", 0, 3, 8), text.selection))
     go("SetCaretOffset", 0)
     (x, y, w, h), (x2, y2, _, _) = text.box(0, 1), text.box(15, 16)
