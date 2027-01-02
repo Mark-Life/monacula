@@ -15,8 +15,9 @@ pub struct Page {
     priv sheets: Vec<Sheet> = []
     priv setter: Setter = Setter {}
     priv shape: Shape = Shape {}
-    /// The heights of all lines before this one are counted.
-    priv counted: u64 = 0
+    /// The heights of these lines are not counted yet. The end is counted from below, so an edit above does not move it.
+    priv uncounted: u64 = 0
+    priv counted_below: u64 = 0
     priv room: f32 = 0.0
     /// The first line that had a draft in it since the heights were counted: they can be others without it.
     priv drafted: Option<u64> = .None
@@ -45,7 +46,7 @@ pub fn Page.of(c: monacula.code.Code, t: Type, host: u64) -> Page needs { Letter
 pub fn Page.set_type(mut p: Page, t: Type, host: u64) needs { Letters } {
     p.t = t
     p.w = Words.new(t, host)
-    p.counted = 0
+    p.recount_all()
     p.tables.clear()
 }
 
@@ -121,9 +122,10 @@ fn Page.read(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
         let first = p.book.around(t, r.from).from
         pane.lay_again(c, look, monacula.text.Range { from: first, to: p.book.around(t, r.to - 1).to })
         pane.tell(c, look, r.from, heights)
-        p.counted = std.num.min(p.counted, p.reread(c.text(), monacula.text.Range { from: first, to: r.to }))
+        let again = p.reread(t, monacula.text.Range { from: first, to: r.to })
+        p.recount(t, again)
     }
-    if p.book.round != p.round { p.round = p.book.round; p.counted = 0; p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }) }
+    if p.book.round != p.round { p.round = p.book.round; p.recount_all(); p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }) }
     r.to - r.from
 }
 
@@ -170,11 +172,11 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
         p.sheets.clear()
         p.tables.clear()
         p.pictures.spots.clear()
-        p.counted = 0
+        p.recount_all()
         pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
     }
     let room = pane.room(c, look)
-    if room != p.room { p.room = room; p.counted = 0 }
+    if room != p.room { p.room = room; p.recount_all() }
     // After an edit at many carets there are many places to read, each with few lines.
     let left: u64 = 500
     while left > 0 && p.book.unread().is_some() { left = left.saturating_sub(4 + p.read(c, mut pane, look, STEP)) }
@@ -209,23 +211,35 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
 pub fn Page.work(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> bool needs { Letters } {
     let t = c.text()
     if p.book.unread().is_some() { let _ = p.read(c, mut pane, look, 4 * bytes); p.fill(c, mut pane, look); return false }
-    if p.drafted is .Some(n) && pane.composes() is .None { p.counted = std.num.min(p.counted, n); p.drafted = .None }
-    if pane.uncounted(0) is .Some(n) { p.counted = std.num.min(p.counted, n) }
-    let (from, left, heights) = (p.counted, bytes, Vec.new<u64>())
-    while p.counted < t.lines() && left > 0 && heights.len() < 1024 {
-        let l = t.line(p.counted)
+    if p.drafted is .Some(n) && pane.composes() is .None { p.recount(t, monacula.text.Range { from: n, to: t.lines() }); p.drafted = .None }
+    let known = t.lines().saturating_sub(p.counted_below)
+    for at in [0u64, known] { if pane.uncounted(at) is .Some(n) && (n < p.uncounted || n >= known) { p.recount(t, monacula.text.Range { from: n, to: t.lines() }) } }
+    let (from, end, left, heights) = (p.uncounted, t.lines().saturating_sub(p.counted_below), bytes, Vec.new<u64>())
+    while p.uncounted < end && left > 0 && heights.len() < 1024 {
+        let l = t.line(p.uncounted)
         let b: Vec<u8> = Vec.with_capacity(l.to - l.from)
         t.read(monacula.text.Range { from: l.from, to: l.to }, mut b)
         left = left.saturating_sub(b.len() + 32)
         let text = monacula.view.lossy(move b)
-        p.book.shape(t, p.counted, std.bytes.of_str(text), false, mut p.shape)
-        heights.push(p.count(p.counted, text))
-        p.counted += 1
+        p.book.shape(t, p.uncounted, std.bytes.of_str(text), false, mut p.shape)
+        heights.push(p.count(p.uncounted, text))
+        p.uncounted += 1
     }
     pane.tell(c, look, from, heights)
     p.fill(c, mut pane, look)
-    p.counted >= t.lines()
+    if p.uncounted < end { return false }
+    p.uncounted = std.u64.MAX
+    p.counted_below = std.u64.MAX
+    true
 }
+
+/// The heights of these lines are to be counted again, in spare time.
+fn Page.recount(mut p: Page, t: monacula.text.Text, r: monacula.text.Range) {
+    p.uncounted = std.num.min(p.uncounted, r.from)
+    p.counted_below = std.num.min(p.counted_below, t.lines().saturating_sub(r.to))
+}
+
+priv fn Page.recount_all(mut p: Page) { p.uncounted = 0; p.counted_below = 0 }
 
 /// Bytes that the page keeps, without the text and its colors.
 pub fn Page.memory(p: Page) -> u64 {
