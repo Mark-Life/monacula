@@ -28,19 +28,32 @@ const blocksOf = (md: string): Block[] => [...md.matchAll(/^```(\w*)[^\n]*\n([\s
 const isProgram = (b: Block) => b.kind === 'blood' && /^namespace \w+$/m.test(b.text)
 const sizeText = (n: number) => `${(n / 1e6).toFixed(2)} MB`
 
+/** Our own packages that come with this one. */
+const withAll = (p: string, seen = new Set<string>()): Set<string> => {
+  if (seen.has(p)) return seen
+  seen.add(p)
+  for (const m of read(`${p}/package.blood`).split('test_deps')[0]!.matchAll(/"monacula\.(\w+)"/g)) withAll(m[1]!.replaceAll('_', '-'), seen)
+  return seen
+}
+const brings = (p: string, dep: string) => [...withAll(p)].some((q) => read(`${q}/package.blood`).includes(`name: "${dep}"`))
 /** What `package.blood` has to allow, as our own packages and Blood 0.0.28 want it. */
 const rightsOf = (p: string) => [
-  ...(new RegExp(`name: "monacula\\.${nameOf(p)}", allow_ffi: true`).test(specs) ? ['allow_ffi: true'] : []),
+  ...(brings(p, 'ui.app') || new RegExp(`name: "monacula\\.${nameOf(p)}", allow_ffi: true`).test(specs) ? ['allow_ffi: true'] : []),
   ...(read(`${p}/package.blood`).match(/^ {4}caps: \[\..*\]/m) ?? []).map((c) => c.trim()),
 ]
 const usedBy = (code: string) => packages.filter((p) => new RegExp(`\\bmonacula\\.${nameOf(p)}\\.`).test(code))
+/** Those that the code names, and those that come along and need a right: Blood wants to hear of each from the program itself. */
+const neededBy = (code: string) => {
+  const [used, all] = [usedBy(code), new Set(usedBy(code).flatMap((p) => [...withAll(p)]))]
+  return packages.filter((p) => used.includes(p) || (all.has(p) && rightsOf(p).length > 0))
+}
 const depsOf = (code: string, git: boolean) => [
-  ...usedBy(code).map((p) => {
+  ...neededBy(code).map((p) => {
     const source = git ? [`source: .Git {\n            url: "${URL}"\n            branch: "main", path: "${p}"\n        }`] : []
     return `Dep { ${[`name: "monacula.${nameOf(p)}"`, ...source, ...rightsOf(p)].join(', ')} }`
   }),
-  ...(/\bui\.|monacula\.(window|view|editor|host)\./.test(code) ? ['Dep {\n            name: "ui", source: .Blood, allow_ffi: true\n            allow_callbacks: ["blood_ui_live_relayout_cb"]\n        }'] : []),
-  ...(/\bui\.app\./.test(code) || /monacula\.\w*window\.|monacula\.host\./.test(code) ? ['Dep { name: "ui.app", source: .Blood, allow_ffi: true }'] : []),
+  ...(/\bui\./.test(code) || neededBy(code).some((p) => brings(p, 'ui') && rightsOf(p).length > 0) ? ['Dep {\n            name: "ui", source: .Blood, allow_ffi: true\n            allow_callbacks: ["blood_ui_live_relayout_cb"]\n        }'] : []),
+  ...(/\bui\.app\./.test(code) || neededBy(code).some((p) => brings(p, 'ui.app')) ? ['Dep { name: "ui.app", source: .Blood, allow_ffi: true }'] : []),
 ]
 const spec = (name: string, entry: string, deps: string[]) => `Package {\n    name: "${name}"\n    entry: "${entry}.main"\n    deps: [\n${deps.map((d) => `        ${d}\n`).join('')}    ]\n}\n`
 
@@ -74,15 +87,6 @@ const put = (p: Program, id: string, deps: string[], code = p.code) => {
   writeFileSync(join(room, id, 'package.blood'), spec(id, id, deps))
 }
 for (const p of programs) put(p, p.id, depsOf(p.code, false))
-/** Our own packages that come with this one. */
-const withAll = (p: string, seen = new Set<string>()): Set<string> => {
-  if (seen.has(p)) return seen
-  seen.add(p)
-  for (const m of read(`${p}/package.blood`).split('test_deps')[0]!.matchAll(/"monacula\.(\w+)"/g)) withAll(m[1]!.replaceAll('_', '-'), seen)
-  return seen
-}
-const brings = (p: string, dep: string) => [...withAll(p)].some((q) => read(`${q}/package.blood`).includes(`name: "${dep}"`))
-
 // The same with every package in `package.blood`: what is not used must not come along.
 // Except `ui`: Blood 0.0.28 links the window libraries of the system for it, used or not.
 const heavy = programs.filter((p) => p.first === 'text' || p.first === 'window').map((p) => ({ ...p, id: `${p.id}_all` }))
@@ -133,7 +137,7 @@ const rowOf = (p: string) => new RegExp(`^(\\| ${ROWS[p] ?? `.* \\| \\[\`${p}\`\
 const ROWS: Record<string, string> = { empty: 'An empty program \\|', bare: 'A window of `ui` with one letter \\|' }
 
 // Without the headers Blood builds a program that opens no window, and a far smaller one.
-if (process.platform === 'linux' && (sizes.get(bare.id) ?? 0) < 5e6) { console.error('no headers for a window: docs/demo.md#linux'); process.exit(1) }
+if (process.platform === 'linux' && !readFileSync(join(out, bare.id)).includes('libwayland-client.so')) { console.error('no headers for a window: docs/demo.md#linux'); process.exit(1) }
 const weighs = process.platform === 'linux' && process.arch === 'x64'
 
 let page = read(PAGE)

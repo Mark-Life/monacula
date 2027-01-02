@@ -50,6 +50,14 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "hints"
         } }
+        Dep { name: "monacula.view", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "view"
+        }, allow_ffi: true }
+        Dep {
+            name: "ui", source: .Blood, allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        }
     ]
 }
 ```

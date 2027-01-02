@@ -22,7 +22,7 @@ pub fn main() {
 
 When `put` gives false, copy the plain text `r.text` with your window: `window.clipboard_write(r.text)`.
 
-**Costs:** the program above is 1.54 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `notes`, `rich`, `text`.
+**Costs:** the program above is 1.54 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `notes`, `rich`, `text`.
 
 **Limits**
 

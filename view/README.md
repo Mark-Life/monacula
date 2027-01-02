@@ -45,7 +45,7 @@ pub fn main() -> u8 {
 - A view that scrolls by itself: `read` in place of `block`, and `.Size` as the first event.
 - Fonts: [set a theme and a font](../examples/theme/README.md#more-to-set).
 
-**Costs:** the program above is 10.26 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `notes`, `text`, and `ui` of Blood.
+**Costs:** the program above is 3.07 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `notes`, `text`, and `ui` of Blood.
 
 **Limits**
 

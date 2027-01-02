@@ -57,7 +57,7 @@ pub fn main() -> u8 {
 
 What else a good editor needs of its window, such as input methods and a blinking caret: [the editor alone](../examples/edit/README.md#the-editor-alone).
 
-**Costs:** the program above is 11.06 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.88 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 

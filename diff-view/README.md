@@ -46,7 +46,7 @@ pub fn main() -> u8 {
 
 With `review.edits = true` give events to `on`, not to `apply`: it returns what was changed, accepted or rejected. [All calls](../examples/changes/README.md#the-parts).
 
-**Costs:** the program above is 10.66 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `diff`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.48 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 

@@ -24,7 +24,7 @@ pub fn main() -> u8 {
 
 `show` ends when the window is closed. To hear of changes, save, or show more than one thing, call `run` with your own state: [how an app is built](../examples/edit/README.md#how-an-app-is-built).
 
-**Costs:** the program above is 11.08 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.90 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -47,6 +47,10 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "code"
         } }
+        Dep { name: "monacula.view", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "view"
+        }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "host"

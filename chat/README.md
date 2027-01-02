@@ -43,7 +43,7 @@ pub fn main() -> u8 {
 
 Send each piece of a real answer as a message and `push` it in `on`: [chat](../examples/chat/README.md).
 
-**Costs:** the program above is 10.93 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `markdown`, `notes`, `rich`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 3.75 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `markdown`, `notes`, `rich`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 
@@ -62,9 +62,17 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "colors"
         } }
+        Dep { name: "monacula.view", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "view"
+        }, allow_ffi: true }
         Dep { name: "monacula.markdown", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown"
+        }, allow_ffi: true }
+        Dep { name: "monacula.diff_view", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "diff-view"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

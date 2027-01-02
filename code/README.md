@@ -39,7 +39,7 @@ comment
 - In a window do not call `color_all`: `Pane.work` of [view](../view/README.md) colors what is on screen first, in small steps.
 - As HTML: [rich](../rich/README.md). In a terminal: [print](../examples/print/README.md).
 
-**Costs:** the program above is 1.48 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `colors`, `notes`, `text`.
+**Costs:** the program above is 1.48 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `colors`, `notes`, `text`.
 
 **Limits**
 

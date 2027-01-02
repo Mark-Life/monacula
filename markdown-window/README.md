@@ -33,7 +33,7 @@ For changes, links and saving, put the `Page` into the `run` of `monacula.window
 
 ![The window with the text of the program](../docs/markdown-window.png)
 
-**Costs:** the program above is 11.41 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 4.25 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 
@@ -52,6 +52,10 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "colors"
         } }
+        Dep { name: "monacula.view", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "view"
+        }, allow_ffi: true }
         Dep { name: "monacula.markdown", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown"
@@ -60,10 +64,14 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "host"
         }, allow_ffi: true }
+        Dep { name: "monacula.window", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "window"
+        }, allow_ffi: true }
         Dep { name: "monacula.markdown_window", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown-window"
-        } }
+        }, allow_ffi: true }
         Dep {
             name: "ui", source: .Blood, allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]

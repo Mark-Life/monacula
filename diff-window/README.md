@@ -46,7 +46,7 @@ pub fn main() -> u8 {
 
 To let the user work on them: `changes.review.edits = true` and `buttons = true`. `on` then says what was accepted: [changes](../examples/changes/README.md).
 
-**Costs:** the program above is 11.32 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 4.14 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 

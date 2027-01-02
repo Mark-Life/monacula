@@ -63,7 +63,7 @@ pub fn main() fails { std.sys.IoError } {
 
 The names of the lexers are in [gen/dispatch.blood](gen/dispatch.blood).
 
-**Costs:** the program above is 2.61 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `colors`.
+**Costs:** the program above is 2.61 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `colors`.
 
 **Limits**
 
