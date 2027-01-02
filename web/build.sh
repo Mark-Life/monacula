@@ -47,10 +47,6 @@ for f in queue.ts weather.ts reply.md page.md; do cp "$root/docs/sample/$f" "$ou
 for f in queue weather; do cp "$root/docs/sample/before/$f.ts" "$out/$f.before.ts.txt"; done
 # The colors of Blood have styles of their own, so the text that streams in has some.
 { cat "$root/docs/sample/answer.md"; printf '\n## In Blood\n\n```blood\n'; cat "$root/docs/sample/note.blood"; echo '```'; } >"$out/answer.md.txt"
-cp "$root/web/licenses.html" "$out"
-for f in LICENSE NOTICE themes/NOTICE.md licenses/Apache-2.0.txt licenses/Blood-MIT.txt licenses/VSCode-MIT.txt app/licenses/Blood-THIRD-PARTY-NOTICES.txt app/licenses/UNICODE-LICENSE.txt; do
-  name=$(echo "$f" | sed 's|^themes/NOTICE|NOTICE-themes|; s|.*/||; s|\.md$||; s|\.txt$||')
-  cp "$root/$f" "$out/$name.txt"
-done
+sh web/licenses.sh "$root" "$out"
 cd "$out"
 for f in *.wasm page.js; do echo "$f: $(wc -c <"$f" | tr -d ' ') bytes, with gzip $(gzip -9 -c "$f" | wc -c | tr -d ' ')"; done

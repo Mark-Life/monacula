@@ -21,6 +21,8 @@ monacula --version       # also shows the commit
 
 The app runs once for each user: if you start it again, the files open in the app that is already running. `--theme` works only when the app is not running yet, and the terminal waits until that app ends. To keep a theme, put it into the [settings](#settings).
 
+The same app also runs [in a browser](../docs/browser.md). That one is not published, and cannot save into files yet.
+
 ## Get it
 
 There is no release yet. You can [build it yourself](#build-it), or take a test build: sign in to GitHub, open [a run of this job](https://github.com/Mark-Life/monacula/actions/workflows/app.yml) with a green mark, and take "downloads". `SHA256SUMS` is in it too. The files are not signed, so your system asks before the first start:

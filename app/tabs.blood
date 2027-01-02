@@ -115,6 +115,8 @@ fn State.number(mut s: State) -> u64 { let n = s.next; s.next += 1; n }
 fn State.make_ready(mut s: State, mut d: Doc) {
     d.pane.read_aloud = s.wants.read_aloud
     d.pane.focused = true
+    d.pane.platform = s.platform
+    for f in mut d.fields { f.pane.platform = s.platform }
     d.wraps = s.settings.wraps(d.code.lang())
     d.as_page = s.settings.markdown == PAGE
     d.shown_indent = d.indent()
@@ -150,8 +152,8 @@ fn State.show(mut s: State, doc: u64) {
     let (.Some(w), .Some(new)) = (s.home_of(doc), s.place(doc)) else { return }
     let old = s.wins[w].shown
     if old != doc && s.place(old) is .Some(i) {
-        let look = s.look_at(i)
-        let (lively, same) = leave(mut s.docs[i], look, s.docs[new].target())
+        let (look, now) = (s.look_at(i), s.now())
+        let (lively, same) = leave(mut s.docs[i], look, s.docs[new].target(), now)
         s.docs[new].keyed = same
         s.docs[new].pane.focused = lively
         // News of the app is for the one who looks.
@@ -165,8 +167,8 @@ fn State.show(mut s: State, doc: u64) {
 }
 
 /// Ends what the mouse and an input method have begun. Gives whether it had the focus, and whether that is already where the next text needs it.
-priv fn leave(mut d: Doc, look: monacula.view.Look, next: ui.Id) -> (bool, bool) {
-    settle(mut d, look, d.aimed, .Focus(false))
+priv fn leave(mut d: Doc, look: monacula.view.Look, next: ui.Id, now: u64) -> (bool, bool) {
+    settle(mut d, look, d.aimed, .Focus(false), now)
     if d.compare.is_empty() { d.pane.apply(d.code, look, .Up) } else { d.compare[0].apply(.Up) }
     let out = (d.pane.focused || d.aimed != .Text, d.keyed && d.target() == next)
     d.pane.focused = false
@@ -283,7 +285,7 @@ fn State.on_tabs(mut s: State, doc: u64, a: Do) -> bool {
         .Used | .UsedBack => {
             let to = ((s.wins[w].walk ?? 0) + (if a == .Used { 1 } else { n - 1 })) % n
             s.wins[w].walk = .Some(to)
-            s.wins[w].walked = std.perf.now_ns()
+            s.wins[w].walked = s.now()
             s.show(s.wins[w].used[to])
         }
         .TabLeft => if at > 0 { s.move_to(doc, w, at - 1) }
@@ -335,7 +337,7 @@ fn State.ask_to_close(mut s: State, i: u64) {
     // Saved a moment ago: it closes when the disk has it. Asked twice, the disk may hang.
     if s.docs[i].saving is .Some(_) && !s.docs[i].closing { s.docs[i].closing = true; return }
     s.show(id)
-    s.docs[i].box = [ask_close(s.docs[i].title())]
+    s.docs[i].box = [if s.browser is .Some(_) { ask_drop(s.docs[i]) } else { ask_close(s.docs[i].title()) }]
     aim(mut s.docs[i], .Box)
 }
 
@@ -441,10 +443,10 @@ priv fn folders(path: str, deep: u64) -> str {
 /// The list of tabs, to pick one by a few letters.
 fn State.pick_tab(s: State, w: u64) -> Box {
     let b = Box { title: "Tabs", label: "Name" }
-    let (tabs, p) = (s.wins[w].tabs.clone(), monacula.view.Platform.here())
+    let (tabs, p) = (s.wins[w].tabs.clone(), s.platform)
     let names = s.labels(tabs, 0, tabs.len())
     for n in 0..tabs.len() {
-        let key = if n < 8 { Do.Tab(n + 1).key(p) } else if n + 1 == tabs.len() { Do.Tab(9).key(p) } else { Option<(ui.KeyIn, ui.Mods)>.None }
+        let key = if n < 8 { s.key_of(.Tab(n + 1)) } else if n + 1 == tabs.len() { s.key_of(.Tab(9)) } else { Option<(ui.KeyIn, ui.Mods)>.None }
         b.picks.push(Pick { label: names[n].0.clone(), more: "${names[n].1}${if key is .Some(k) { "  ${key_name(k, p)}" } else { "" }}", does: .ToTab(tabs[n]) })
     }
     b.at = place_in(tabs, s.wins[w].shown) ?? 0

@@ -799,6 +799,27 @@ Drafts of a text of 100 MB, the same runs:
 
 Run it: `sh files/tools/check.sh .deps/files-check && .deps/files-check times`.
 
+### The app in a browser
+
+All of the app over the line: 2.19 MB with gzip, of it 2.11 MB the program and 0.06 MB the worker for drafts. EPYC 9645, Linux, no window, browsers of Playwright 1.66, folder on the same machine, 1100 x 700, 2 Jan 2027, `bun web/app/check.ts`:
+
+| | Chromium 161 | Firefox 162 | WebKit 27.2 |
+|---|---:|---:|---:|
+| First picture, first visit, one run | 125 ms | 173 ms | 178 ms |
+| First picture after that, median of 7 | 58 ms | 118 ms | 76 ms |
+| A letter, the program and the drawing | 0.9 + 0.4 ms | 1 + 1 ms | 1 + 1 ms |
+| A file of 50 MB is there after | 308 ms | 239 ms | 524 ms |
+| Opening it, the page does not answer for | 205 ms | 109 ms | 253 ms |
+| To its end, ten letters, until the draft is written | 36 ms | under 30 ms | 36 ms |
+| The first letter after it came back, as all of it goes into a new draft | 52 ms | under 30 ms | 50 ms |
+| The oldest letter lost in 5 kills was typed | 3.9 s before | 3.2 s before | 2.7 s before |
+
+- Firefox and WebKit give whole milliseconds only. WebKit of Playwright is not Safari.
+- "Does not answer" is the longest time in which the page took no other event. The file goes once more in whole to the worker, for its draft.
+- Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium, without a cache: first picture after 573 ms, median of 7.
+- The demo draws as before, main and the branch in turns, 4 rounds of 100 letters and 100 turns of the wheel on one core. A letter: 3.9 to 4.2 and 3.8 to 5.0 ms in Chromium, 8 to 10 and 8 to 9 ms in Firefox. The wheel: 3.1 to 3.2 and 3.0 to 3.8 ms, 9 to 10 and 8 to 11 ms.
+- The desktop app of Linux grew by 19 KB, to 8.74 MB.
+
 ### Drafts in a browser
 
 From the change until the text is flushed in the private store, and how long the page itself is busy, for it draws in the same thread. EPYC 9645, Linux, no window, all of the browser on one core, median of 7, ms, 2 Jan 2027:
