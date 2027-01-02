@@ -31,6 +31,8 @@ pub fn main() -> u8 {
 
 For changes, links and saving, put the `Page` into the `run` of `monacula.window`: it has the calls of `window.Page`, and the window needs `fonts: monacula.markdown.faces()`. After `on`, `page.take_link()` is the address the user wants to open, and `page.bytes()` is the text for the file. [What the page can do](../docs/markdown.md).
 
+![The window with the text of the program](../docs/markdown-window.png)
+
 **Costs:** the program above is 11.41 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
