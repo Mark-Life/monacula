@@ -2,15 +2,20 @@
 #include "bus.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
-enum { STILL = 2, CONTRAST = 4, LIGHT = 8, ARRAY = 'a', ENTRY = 'e', VARIANT = 'v', STRING = 's', UINT = 'u', INT = 'i', BOOL = 'b', END = 0 };
+enum { PATIENCE_MS = 100, STILL = 2, CONTRAST = 4, LIGHT = 8, ARRAY = 'a', ENTRY = 'e', VARIANT = 'v', STRING = 's', UINT = 'u', INT = 'i', BOOL = 'b', END = 0 };
 #define DESK "org.freedesktop.portal.Desktop"
 #define SETTINGS "org.freedesktop.portal.Settings"
 
 static void (*ring)(void);
 static _Atomic uint64_t wants, blink;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t done = PTHREAD_COND_INITIALIZER;
+static bool there;
 
 static void turn(uint64_t bit, int on) { if (on) atomic_fetch_or(&wants, bit); else atomic_fetch_and(&wants, ~bit); }
 
@@ -49,19 +54,22 @@ static void learn_all(const Bus *b, BusMessage *m) {
     }
 }
 
-static void *listen(void *none) {
+static void answered(void) { pthread_mutex_lock(&lock); there = true; pthread_cond_signal(&done); pthread_mutex_unlock(&lock); }
+
+static void listen(void) {
     const Bus *b = letters_bus();
     BusConnection *c = b ? letters_session(b) : NULL;
-    if (!c) return none;
+    if (!c) return;
     b->bus_add_match(c, "type='signal',interface='" SETTINGS "',member='SettingChanged'", NULL);
     BusMessage *m = b->message_new_method_call(DESK, "/org/freedesktop/portal/desktop", SETTINGS, "ReadAll");
     const char *spaces[] = { "org.freedesktop.appearance", "org.gnome.desktop.interface" }, **all = spaces;
     b->message_append_args(m, ARRAY, STRING, &all, 2, END);
     BusMessage *r = b->connection_send_with_reply_and_block(c, m, 25000, NULL);
     b->message_unref(m);
-    if (!r) return none;
+    if (!r) return;
     learn_all(b, r);
     b->message_unref(r);
+    answered();
     ring();
     while (b->connection_read_write(c, -1)) while ((m = b->connection_pop_message(c))) {
         BusIter at;
@@ -78,10 +86,24 @@ static void *listen(void *none) {
         }
         b->message_unref(m);
     }
-    return none;
+    return;
 }
 
-static void start(void) { pthread_t t; if (!pthread_create(&t, NULL, listen, NULL)) pthread_detach(t); }
+static void *run(void *none) { listen(); answered(); return none; }
+
+// The first window shall have the right look at once, so this waits for the answer, but not for a desktop that is slow.
+static void start(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, run, NULL)) return;
+    pthread_detach(t);
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += PATIENCE_MS * 1000000;
+    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&lock);
+    while (!there && !pthread_cond_timedwait(&done, &lock, &until)) {}
+    pthread_mutex_unlock(&lock);
+}
 
 // The bits of `user_wants` in host. Nothing until the desktop has answered: a dark look. `changed` is called from another thread.
 uint64_t letters_desk_wants(void (*changed)(void)) {

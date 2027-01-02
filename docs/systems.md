@@ -38,12 +38,17 @@ Tried by script on Debian 13 (EPYC 9645): X11 in Xvfb with openbox. Wayland in M
 
 - **What was copied is gone when the app ends,** unless the desktop keeps it. So it is with most programs there.
 - **Input methods under Wayland** need two files of the protocol when a program is built: `sudo sh tools/wgpu.sh` puts them there. The app that we build has them.
+- **An input method that is slow, hangs or starts anew** loses no letter and doubles none: keys wait behind the one that it has. After 3 s without an answer they go into the text as they are, and the app asks it again a little later.
 - **The box of the input method** comes up in all editors. In a few boxes for one line, such as the search, the word is typed too.
 
 ### Letters under Linux
 
 Nothing is in the app: the letters come from the fonts of the system. Ubuntu 24.04, Debian 13 and Fedora 43 with their usual desktop have all of these: emoji, Chinese, Japanese, Korean, Arabic, Hebrew, Hindi, Bengali, Tamil, Thai, Georgian, Armenian, Amharic, and the usual signs. Where a box stays, the system has no font for that letter: `sudo apt install fonts-noto` brings most.
 
-In code a letter keeps its cells, so columns stay right: an emoji or a Chinese letter takes two. A word of a script that is wider than its cells, such as Hindi, gets a little smaller.
+In code a letter keeps its cells, so columns stay right: an emoji or a Chinese letter takes two. In scripts of India, Burma, Cambodia and Ethiopia each letter takes as many cells as it is about wide, and words have nine tenths of the size of the text. The few that are still too wide get smaller. So does a rare sign that only a font for Chinese or for formulas has, such as ⅷ.
+
+The caret and the edge of a selection go by these cells. In a word of Hindi or Arabic they stand near a letter, and can cut through it.
+
+One sign can have a Chinese, a Japanese and a Korean form. The language of your system says which one you see, `LANG`: without one of the three it is the Chinese one.
 
 Words of Arabic and Hebrew are right, but the order of several words in a line of a page is not.

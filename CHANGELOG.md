@@ -29,6 +29,7 @@ Not released yet. For Blood 0.0.28.
 - Drafts in a browser, kept by a worker in the private store of the site: `files.Keeper.by_post`, `letter`, `heard`, `unheard`, `files.Desk`, `files.Drawer`. [What a browser can promise](docs/browser.md). A `match` over `files.News` needs cases for `Lost` and `Elsewhere`, which come only there. No app in the browser yet.
 - The app looks for new versions, asks, and replaces itself, with the way back if the new one does not start: [docs/updates.md](docs/updates.md). An installer for Windows. Its own list of what is new: [app/NEWS.md](app/NEWS.md).
 - Linux: letters of all languages and emoji in color from the fonts of the system, the wheel to the side, input methods under X11, the middle button, dropped files, light or dark as the desktop has it, and a title bar under GNOME: [docs/systems.md](docs/systems.md#linux). It comes with the new package `monacula.letters`, and these change:
+  - On Linux `view` counts the cells of Hindi, Tamil and their neighbors by their width, and an emoji always has two.
   - `main` provides `monacula.letters.Fonts` beside `monacula.host.Refresh`. `Pane.tell_host`, `Review.tell_host`, `host.faces` and `markdown.faces` need it.
   - `host.faces` and `markdown.faces` give a `Vec<ui.app.FontSpec>`, and `window.Spec.fonts` takes one.
   - `Look.wide_face` and `markdown.Type.far` are gone: nobody has to name a font for Chinese any more.

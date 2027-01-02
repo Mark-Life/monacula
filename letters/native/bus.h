@@ -22,6 +22,8 @@ typedef struct { void *room[16]; } BusIter;
     X(uint32_t, message_append_args, (BusMessage *, int first, ...)) \
     X(uint32_t, message_get_args, (BusMessage *, void *error, int first, ...)) \
     X(uint32_t, message_is_signal, (BusMessage *, const char *interface, const char *name)) \
+    X(uint32_t, message_has_path, (BusMessage *, const char *path)) \
+    X(const char *, message_get_sender, (BusMessage *)) \
     X(uint32_t, message_iter_init, (BusMessage *, BusIter *)) \
     X(int, message_iter_get_arg_type, (BusIter *)) \
     X(void, message_iter_get_basic, (BusIter *, void *)) \

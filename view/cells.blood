@@ -60,7 +60,7 @@ fn cell_end(b: [u8], at: u64) -> u64 {
 }
 
 @inline
-priv fn width_of(s: str, at: u64, end: u64) -> u64 { if end <= at + 2 { 1 } else { std.num.max(std.text.grapheme_width(s[at..end]), 1) } }
+priv fn width_of(s: str, at: u64, end: u64) -> u64 { if end <= at + 2 { 1 } else { monacula.letters.cells(s[at..end]) } }
 
 @inline
 fn next_stop(column: u64, tab: u64) -> u64 { column + tab - column % tab }
@@ -89,10 +89,6 @@ pub fn width(s: str) -> u64 {
     n
 }
 
-/// Scripts of India and their neighbors: some hang on a line, and their letters are of many widths. So on Linux a word is one piece, made to fit its cells.
-@inline
-priv fn is_hung(lead: u8) -> bool { lead == 0xE0u8 }
-
 /// A piece of one line that `paint_text` draws in one call: one color, one direction, starting at a column.
 @derive(Copy, Eq)
 pub struct Run { pub from: u64 = 0, pub to: u64 = 0, pub column: u64 = 0, pub cells: u64 = 0, pub kind: monacula.colors.Kind = monacula.colors.NONE }
@@ -109,7 +105,7 @@ pub fn runs(s: str, start: Spot, tokens: [monacula.colors.Token], first: u64, th
     let inks = theme.inks_in(lang)
     let ink = inks[monacula.colors.NONE.number()]
     let shown = monacula.colors.NONE
-    let (alone, hung) = (false, false)
+    let (alone, hung) = (false, 0u32)
     cells(s, start, tab) { c =>
         if c.column >= last { return false }
         let lead = b[c.at - start.at]
@@ -118,8 +114,8 @@ pub fn runs(s: str, start: Spot, tokens: [monacula.colors.Token], first: u64, th
         let kind = if k < tokens.len && c.at < plain { tokens[k].kind() } else { monacula.colors.NONE }
         let same = kind == shown
         let new = if same { ink } else { inks[kind.number()] }
-        let word = monacula.letters.LINUX && is_hung(lead)
-        let near = r.to > r.from && (if word { hung && r.to == c.at } else { c.joins && !alone && !hung }) && (same || new == ink) && c.column - r.column - r.cells == c.at - r.to
+        let word = if lead >= 0xE0u8 { monacula.letters.hung(b[c.at - start.at..b.len]) } else { 0u32 }
+        let near = r.to > r.from && (if word != 0 { hung == word && r.to == c.at } else { c.joins && !alone && hung == 0 }) && (same || new == ink) && c.column - r.column - r.cells == c.at - r.to
         if near {
             r.cells = c.column + c.width - r.column
             r.to = c.at + c.len

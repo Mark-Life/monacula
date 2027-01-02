@@ -88,12 +88,16 @@ static void sideways(const Window *w, int64_t by, uint64_t how) { if (w && w->ho
 #if __has_include(<xcb/xcb.h>)
 #include <xcb/xcb.h>
 
-int letters_key(xcb_connection_t *, const xcb_generic_event_t *);
+int letters_key(xcb_connection_t *, xcb_generic_event_t *);
+xcb_generic_event_t *letters_next(xcb_connection_t *, int *gave);
+void letters_closed(uint64_t host, xcb_connection_t *);
 void linux_caret(uint64_t host, float x, float y, float w, float h, float wide);
 void idle_wake(void);
 
 void xcb_disconnect(xcb_connection_t *c) {
     static void (*real)(xcb_connection_t *);
+    const Window *w = of(c);
+    letters_closed(w ? w->host : 0, c);
     drop(c, NULL);
     if (real || (real = real_one("xcb_disconnect"))) real(c);
 }
@@ -103,18 +107,23 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *c) {
     static xcb_generic_event_t *(*real)(xcb_connection_t *);
     if (!real && !(real = real_one("xcb_poll_for_event"))) return NULL;
     if (!of(c)) add(c, NULL);
-    xcb_generic_event_t *e = real(c);
-    if (!e) return e;
-    int kind = e->response_type & 0x7f, button = ((xcb_button_press_event_t *)e)->detail;
-    const xcb_focus_in_event_t *f = (const void *)e;
-    if (kind == XCB_BUTTON_PRESS && (button == 6 || button == 7)) sideways(of(c), button == 6 ? NOTCH : -NOTCH, WHEEL_NOTCH);
-    if ((kind == XCB_FOCUS_IN || kind == XCB_FOCUS_OUT) && f->mode != XCB_NOTIFY_MODE_GRAB && f->mode != XCB_NOTIFY_MODE_UNGRAB && f->detail != XCB_NOTIFY_DETAIL_POINTER) {
-        Window *w = of(c);
-        if (w) w->xwin = kind == XCB_FOCUS_IN ? f->event : 0;
-        if (w && !w->xwin) linux_caret(w->host, 0, 0, 0, 0, 0);
+    static int gave;
+    for (;;) {
+        xcb_generic_event_t *e = letters_next(c, &gave);
+        if (e) { gave = 1; return e; }
+        if (gave == 2 || !(e = real(c))) { gave = 0; return NULL; }
+        int kind = e->response_type & 0x7f, button = ((xcb_button_press_event_t *)e)->detail;
+        const xcb_focus_in_event_t *f = (const void *)e;
+        if (kind == XCB_BUTTON_PRESS && (button == 6 || button == 7)) sideways(of(c), button == 6 ? NOTCH : -NOTCH, WHEEL_NOTCH);
+        if ((kind == XCB_FOCUS_IN || kind == XCB_FOCUS_OUT) && f->mode != XCB_NOTIFY_MODE_GRAB && f->mode != XCB_NOTIFY_MODE_UNGRAB && f->detail != XCB_NOTIFY_DETAIL_POINTER) {
+            Window *w = of(c);
+            if (w) w->xwin = kind == XCB_FOCUS_IN ? f->event : 0;
+            if (w && !w->xwin) linux_caret(w->host, 0, 0, 0, 0, 0);
+        }
+        if (letters_key(c, e)) continue;
+        if (!drop_x11(c, e)) { gave = 1; return e; }
+        free(e);
     }
-    if (letters_key(c, e) || drop_x11(c, e)) { free(e); return xcb_poll_for_event(c); }
-    return e;
 }
 
 // The caret of a field of `ui` in points, and how wide the window is. A height of 0: no such field, but then maybe an editor.

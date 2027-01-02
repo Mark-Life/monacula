@@ -5,7 +5,7 @@ namespace monacula.letters
 /// The fonts of the system. `main` provides it.
 pub shareable extern service Fonts {
     fn face(window: u64, face: u64, text: [u8]) -> u64 = "letters_face";
-    fn picture(window: u64, text: [u8], pixels: u64) -> u64 = "letters_picture";
+    fn picture(window: u64, text: [u8], at: [u32], pixels: u64) -> u64 = "letters_picture";
     fn known(face: u64, name: [u8], weight: u64, mut into: [u8]) -> u64 = "letters_known";
     fn frame(window: u64) = "letters_frame";
     fn kept(window: u64, text: [u8], form: u64, size_pt: f32, w: f32, mut into: [f32]) -> u64 = "letters_kept";
@@ -24,11 +24,18 @@ priv const END: u8 = 2
 
 /// How wide an emoji is in text, for its size.
 const WIDE: f32 = 1.25
-/// An image with this bit waits for its picture: the rest is the number of its text.
+/// An image with this bit waits for its picture. 27 bits are the number of its first text, three say how many more there are.
 priv const WAITS: u32 = 0x4000_0000
+priv const FIRST: u32 = 0x07FF_FFFF
+priv const MOST: u64 = 8
+/// Words of scripts such as Hindi have this size in code, so that most of them fit into their cells.
+priv const HUNG: f32 = 0.9
 
 /// Signs in the plane of emoji that are none.
 priv const PLAIN: [(u32, u32); 4] = [(0x1F100, 0x1F18E), (0x1F650, 0x1F680), (0x1F700, 0x1F7E0), (0x1F800, 0x1F900)]
+
+/// Signs from U+2300 on that are emoji without U+FE0F behind them, a bit for each: `Emoji_Presentation` of Unicode 16.
+priv const SIGNS: [u64; 34] = [0xc000000, 0, 0, 0x91e0000000000, 0, 0, 0, 0, 0, 0, 0, 0x6000000000000000, 0x300000, 0x80000000000fff00, 0x60000c0200080000, 0x242c040000104030, 0x10000000c20, 0xb85000, 0x8001000000e00000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x18000000, 0x210000]
 
 /// Fonts that a program gives numbers, for `ui.app.FontSet` or `ui.Window.font`. One that a Linux system does not have becomes its usual font in the same style.
 /// The number says the style, as in `monacula.host.faces`: odd ones are bold, 2 and 3 of four are italic.
@@ -51,12 +58,52 @@ priv fn has_picture(b: [u8]) -> bool {
         let c = (b[1] & 63u8).to_u32() << 12 | (b[2] & 63u8).to_u32() << 6 | (b[3] & 63u8).to_u32()
         return c >= 0x1F000 && c < 0x1FB00 && !(std.slice.any(PLAIN) { r => c >= r.0 && c < r.1 })
     }
-    b[0] == 0xE2u8 && std.text.grapheme_width(std.text.from_utf8_lossy(b)) == 2
+    if b[0] != 0xE2u8 || b.len < 3 { return false }
+    let c = (b[1] & 63u8).to_u32() << 6 | (b[2] & 63u8).to_u32()
+    c >= 0x300 && c < 0xB80 && SIGNS[((c - 0x300) >> 6).to_u64()] >> (c & 63) & 1 != 0
 }
 
-/// Can there be one in this text? Quick, and right when it says no.
+/// Scripts of India, Thailand, Tibet, Burma, Cambodia and Ethiopia. Some hang on a line, and their letters are of many widths. So on Linux a word of code in them is one piece, made to fit its cells.
+/// Gives a number for the script, 0 for all others.
 @inline
-pub fn has_pictures(s: [u8]) -> bool { LINUX && !std.bytes.is_ascii(s) && std.slice.any(s) { c => c == 0xE2u8 || c >= 0xEFu8 } }
+pub fn hung(s: [u8]) -> u32 {
+    if !LINUX || s.len < 3 || s[0] < 0xE0u8 || s[0] > 0xE1u8 { return 0 }
+    if s[0] == 0xE0u8 { return (s[1] >> 1).to_u32() }
+    if s[1] <= 0x82u8 || s[1] >= 0x88u8 && s[1] <= 0x8Eu8 || s[1] == 0x9Eu8 || s[1] == 0x9Fu8 { 1 } else { 0 }
+}
+
+/// The cells that one letter takes in code, with all the signs on it.
+pub fn cells(s: str) -> u64 {
+    let b: [u8] = s
+    if b.len < 3 { return 1 }
+    if LINUX && has_picture(b) { return 2 }
+    if hung(b) == 0 { return std.num.max(std.text.grapheme_width(s), 1) }
+    let (n, i) = (0u64, 0u64)
+    while i < b.len {
+        let d = std.text.decode_char(s, i)
+        n += hung_cells(d.c)
+        i += d.len
+    }
+    std.num.max(n, 1)
+}
+
+/// About as wide as the fonts have them: each letter and each sign beside one is a cell, but the wide letters of Tamil, Malayalam and Sinhala are two.
+priv fn hung_cells(c: u32) -> u64 {
+    let part = c & 0x7F
+    if c >= 0x900 && c < 0xE00 && part == 0x4D || c == 0xDCA { return 0 }
+    if c >= 0xB80 && c < 0xC00 || c >= 0xD00 && c < 0xD80 { return if part < 0x3E || part >= 0x54 { 2 } else { 1 } }
+    if c >= 0xD80 && c < 0xE00 { return if part < 0x4A { 2 } else { 1 } }
+    if c >= 0xC3E && c < 0xC57 || c >= 0xCBE && c < 0xCD7 { return 1 }
+    std.text.char_width(std.text.Char(c))
+}
+
+/// Is there one in this text?
+@inline
+pub fn has_pictures(s: [u8]) -> bool {
+    if !LINUX || std.bytes.is_ascii(s) { return false }
+    for i in 0..s.len { if (s[i] == 0xE2u8 || s[i] >= 0xEFu8) && (s[i] == 0xEFu8 || has_picture(s[i..s.len])) { return true } }
+    false
+}
 
 /// The width of a word. Call it instead of `measure_text`, which does not know the letters of other fonts.
 pub fn width(window: u64, s: [u8], size_pt: f32, face: u8) -> f32 needs { Fonts, ui.WindowHost } {
@@ -73,23 +120,31 @@ pub fn pictures<Msg>(mut v: ui.View<Msg>) {
     let n = v.decl.paint_texts.len()
     if n == 0 { return }
     let node = v.decl.paint_texts[n - 1].node
-    let first = n
-    while first > 0 && v.decl.paint_texts[first - 1].node == node { first -= 1 }
-    for i in first..n {
-        let t = v.decl.paint_texts[i]
-        if !is_picture(v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]) { continue }
+    let i = n
+    while i > 0 && v.decl.paint_texts[i - 1].node == node { i -= 1 }
+    while i < n {
+        let (from, t) = (i, v.decl.paint_texts[i])
+        i += 1
         let side = t.size_pt * WIDE
-        let (right, foot) = (t.x + side, t.y + (t.h + side) / 2.0)
-        if right <= 0.0 || foot <= 0.0 { continue }
+        if !is_one(v.decl, t) || t.x + side <= 0.0 || t.y + (t.h + side) / 2.0 <= 0.0 { continue }
+        let right = t.x + side
+        while i < n && i - from < MOST {
+            let next = v.decl.paint_texts[i]
+            if next.y != t.y || next.size_pt != t.size_pt || next.x < right - side / 2.0 || next.x > right + side || !is_one(v.decl, next) { break }
+            right = next.x + side
+            i += 1
+        }
         // What stands left of the node or above it has no place of its own there, but the end of a row may have a wider child.
-        v.row("emoji$i", ui.Box { w: .Fixed(right), h: .Fixed(foot), align: .End, justify: .End }) { mut v => v.image("picture", ui.Size { w: side, h: side }, ui.ImageId { raw: WAITS | i.to_u32() }) }
+        v.row("emoji$from", ui.Box { w: .Fixed(right), h: .Fixed(t.y + (t.h + side) / 2.0), align: .End, justify: .End }) { mut v => v.image("picture", ui.Size { w: right - t.x, h: side }, ui.ImageId { raw: WAITS | ((i - from - 1) << 27).to_u32() | from.to_u32() }) }
     }
 }
 
-/// `View.text` with its emoji as pictures. For one line, such as the name of a file, in a style without free space.
+priv fn is_one(d: ui.engine.Decl, t: ui.engine.PaintTextAt) -> bool { is_picture(d.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()]) }
+
+/// `View.text` with its emoji as pictures, and each script in a font of its own. For one line, such as the name of a file, in a style without free space.
 pub fn text<Msg>(mut v: ui.View<Msg>, key: str, s: str, style: ui.StyleId) {
-    let all = if has_pictures(s) { parts(s) } else { [] }
-    if !(std.slice.any(all.view_of()) { x => is_picture(s[x.0..x.1]) }) { v.text(key, s, style); return }
+    let all = if LINUX && !std.bytes.is_ascii(s) { parts(s) } else { [] }
+    if all.len() == 0 || all.len() == 1 && !is_picture(s) { v.text(key, s, style); return }
     v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style }) { mut v =>
         let look = v.decl.styles[v.decl.style[v.decl.style.len() - 1].to_u64()]
         let (size, ink) = (look.font.size_pt, look.color ?? ui.Color.srgb(128u8, 128u8, 128u8, 1.0))
@@ -103,21 +158,27 @@ pub fn text<Msg>(mut v: ui.View<Msg>, key: str, s: str, style: ui.StyleId) {
     }
 }
 
-/// Each emoji, and what stands between them.
+/// Each emoji, and what stands between them: a new part where another script begins, as one font seldom has two of them.
 priv fn parts(s: str) -> Vec<(u64, u64)> {
     let b: [u8] = s
-    let (out, from, i): (Vec<(u64, u64)>, u64, u64) = ([], 0, 0)
+    let (out, from, i, script): (Vec<(u64, u64)>, u64, u64, u32) = ([], 0, 0, 0)
     while i < b.len {
         let end = i + std.num.max(std.text.next_grapheme_bytes(b[i..b.len], 0), 1)
-        if is_picture(b[i..end]) {
-            if i > from { out.push((from, i)) }
-            out.push((i, end))
-            from = end
-        }
+        let picture = is_picture(b[i..end])
+        let its = if picture { 0u32 } else { script_of(s, i) }
+        if i > from && (picture || its != 0 && script != 0 && its != script) { out.push((from, i)); from = i; script = 0 }
+        if picture { out.push((i, end)); from = end; script = 0 } else if its != 0 { script = its }
         i = end
     }
     if b.len > from { out.push((from, b.len)) }
     out
+}
+
+/// A number for the script of the letter at `at`, 0 for those that nearly all fonts have: Latin, Greek, Cyrillic and their signs.
+priv fn script_of(s: str, at: u64) -> u32 {
+    if s.byte(at) < 0xD4u8 { return 0 }
+    let c: u32 = std.text.decode_char(s, at).c
+    if c < 0x530 || c >= 0x1E00 && c < 0x2190 { 0 } else if c >= 0x2E80 && c < 0xA000 || c >= 0xAC00 && c < 0xD800 || c >= 0xF900 && c < 0xFB00 || c >= 0xFF00 && c < 0xFFF0 || c >= 0x20000 { 1 } else { c >> 7 }
 }
 
 /// `View.measure_text` for a short text that may have wide letters of another font: those count as one size each.
@@ -141,15 +202,25 @@ pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost
     if !LINUX || std.bytes.is_ascii(v.decl.bytes) { return }
     Fonts.frame(window)
     let none: [u8] = []
+    let (names, at): (std.bytes.Bytes, Vec<u32>) = (std.bytes.Bytes.new(), [])
     for i in 0..v.decl.images.len() {
         let raw = v.decl.images[i].image.raw
         if raw & WAITS == 0 || raw >= 0x8000_0000 { continue }
-        let k = (raw & ~WAITS).to_u64()
+        let k = (raw & FIRST).to_u64()
+        let end = k + ((raw & ~WAITS) >> 27).to_u64() + 1
         let t = v.decl.paint_texts[k]
-        let image = Fonts.picture(window, v.decl.bytes.view_of()[t.byte_off.to_u64()..(t.byte_off + t.byte_len).to_u64()], std.f32.round(t.size_pt * WIDE * 2.0).to_u64())
-        if image == 0 { continue }
-        v.decl.images[i].image = ui.ImageId { raw: image.to_u32() }
-        v.decl.paint_texts[k].byte_len = 0
+        names.clear()
+        at.clear()
+        for j in k..end {
+            let x = v.decl.paint_texts[j]
+            names.push_bytes(v.decl.bytes.view_of()[x.byte_off.to_u64()..(x.byte_off + x.byte_len).to_u64()])
+            names.push_byte(0u8)
+            at.push(std.f32.round((x.x - t.x) * 2.0).to_u32())
+        }
+        let got = Fonts.picture(window, names, at, std.f32.round(t.size_pt * WIDE * 2.0).to_u64())
+        if got == 0 { continue }
+        v.decl.images[i].image = ui.ImageId { raw: (got & 0xFFFF_FFFF).to_u32() }
+        for j in k..end { if got >> (32 + j - k) & 1 != 0 { v.decl.paint_texts[j].byte_len = 0 } }
     }
     for i in 0..v.decl.paint_texts.len() {
         let t = v.decl.paint_texts[i]
@@ -165,7 +236,9 @@ pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost
             fit = [size, y]
             face
         }
-        v.decl.paint_texts[i].h = t.h * fit[0] / t.size_pt
+        if fit[0] == t.size_pt && v.decl.paint_texts[i].face == t.face { continue }
+        // Letters with signs above and below stand higher, and `ui` cuts them off at their box. A box of 2.2 sizes or more would have several lines.
+        v.decl.paint_texts[i].h = if s[0] < 0xE2u8 { fit[0] * 2.15 } else { t.h * fit[0] / t.size_pt }
         v.decl.paint_texts[i].size_pt = fit[0]
         // The middle of the box: `ui` puts the middle of a font there.
         v.decl.paint_texts[i].y = t.y + (t.h - v.decl.paint_texts[i].h) / 2.0 + fit[1]
@@ -182,23 +255,27 @@ pub fn dress<Msg>(mut v: ui.View<Msg>, window: u64) needs { Fonts, ui.WindowHost
 /// The face that has the letters of a painted text, its size in the same cells, and how far it goes down to stand on the same line.
 priv fn fitted(window: u64, s: [u8], t: ui.engine.PaintTextAt) -> (u8, f32, f32) needs { Fonts, ui.WindowHost } {
     let face = face_of(window, s, t.face)
-    // A word of India is made to fit its cells also when no font has it.
-    if face == t.face && s[0] != 0xE0u8 { return (face, t.size_pt, 0.0) }
+    let hung = hung(s) != 0
+    if face == t.face && !hung { return (face, t.size_pt, 0.0) }
     let none: [u8] = []
-    let (room, wide) = (if t.align == END { t.w } else { room_of(s, t.w) }, ui.WindowHost.measure_text(window, s, t.size_pt, face.to_u64(), none))
-    let size = t.size_pt * (if wide > room { room / wide } else { 1.0 })
-    (face, size, middle(window, t.size_pt, t.face) - middle(window, size, face))
+    let wide = ui.WindowHost.measure_text(window, s, t.size_pt, face.to_u64(), none)
+    // A box of code is two cells wider than its letters. One of a page is made for the real width.
+    let n = cells_of(s).to_f32()
+    let cell = t.w / (n + 2.0)
+    let room = if t.align == END { t.w } else { cell * n }
+    let most = if wide > room { room / wide } else { 1.0 }
+    let share = if hung && cell < t.size_pt * 0.75 { std.num.min((room + 0.4 * cell) / wide, HUNG) } else { most }
+    (face, t.size_pt * share, middle(window, t.size_pt, t.face) - middle(window, t.size_pt * share, face))
 }
 
-/// The room of letters in cells. A box of code is two cells wider than they are.
-priv fn room_of(s: [u8], box: f32) -> f32 {
-    let (i, cells) = (0u64, 0u64)
+priv fn cells_of(s: [u8]) -> u64 {
+    let (i, n) = (0u64, 0u64)
     while i < s.len {
         let end = i + std.num.max(std.text.next_grapheme_bytes(s[i..s.len], 0), 1)
-        cells += std.num.max(std.text.grapheme_width(std.text.from_utf8_lossy(s[i..end])), 1)
+        n += cells(std.text.from_utf8_lossy(s[i..end]))
         i = end
     }
-    box * cells.to_f32() / (cells + 2).to_f32()
+    n
 }
 
 /// How far the foot of the letters is below the middle of the line: `ui` puts the middle of a font there.
