@@ -1,0 +1,157 @@
+/// A Markdown text as a page to write on, with all that a window has to do for it: the same calls as `monacula.window.Page`.
+namespace monacula.markdown_window
+
+/// `theme` and `editor.options` can be changed as you like, the size and the font of the letters with `set_type`.
+pub struct Page {
+    pub code: monacula.code.Code
+    pub pane: monacula.view.Pane
+    pub editor: monacula.editor.Editor = monacula.editor.Editor.new()
+    pub theme: monacula.colors.Theme = monacula.colors.Theme.dark()
+    priv page: monacula.markdown.Page
+    /// The type that the next turn measures, and whether it has to.
+    priv kind: monacula.markdown.Type
+    priv measured: bool = false
+    priv place: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// What the clipboard has to do in the next `turn`, and the events that came after that wish.
+    priv need: monacula.editor.Need = .Nothing
+    priv later: Vec<monacula.view.Event> = []
+    priv held: u64 = 0
+    priv done: bool = false
+    priv blinks: u64 = std.u64.MAX
+}
+
+/// How long the work for a frame may take, in nanoseconds, and the bytes of one step.
+priv const PATIENCE: u64 = 4_000_000
+priv const STEP: u64 = 65_536
+
+/// A page for the bytes of a Markdown file. The window needs its fonts: `Spec.fonts: monacula.markdown.faces()`.
+pub fn Page.new(move bytes: Vec<u8>) -> Page needs { monacula.markdown.Letters } {
+    let code = monacula.code.Code.of(monacula.colors.Lang.named("markdown") ?? monacula.colors.PLAIN, move bytes)
+    let kind = monacula.markdown.Type { code: monacula.host.expected(monacula.view.Look { size_pt: 13.0 }) }
+    let pane = monacula.view.Pane.page()
+    pane.hovers = true
+    let page = monacula.markdown.Page.of(code, kind, 0)
+    Page { code: move code, pane: move pane, page: move page, kind }
+}
+
+/// The text as it is now, for a file.
+pub fn Page.bytes(p: Page) -> Vec<u8> { let out: Vec<u8> = []; p.code.text().read(monacula.text.Range { from: 0, to: p.code.text().len() }, mut out); out }
+
+/// The size and the fonts now.
+pub fn Page.kind(p: Page) -> monacula.markdown.Type { p.kind }
+
+/// Another size, other fonts: the next `turn` lays the page out again. The font of code stays that of `monacula.host.faces`.
+pub fn Page.set_type(mut p: Page, t: monacula.markdown.Type) { p.kind = t; p.measured = false }
+
+priv fn Page.look(p: Page) -> monacula.view.Look { p.page.look(p.place.w) }
+
+/// Where the page is in the window: call it when that changes, also at the start.
+pub fn Page.put<E: monacula.colors.Lexer>(mut p: Page, mut e: E, place: ui.Rect) needs { monacula.markdown.Letters } {
+    p.place = place
+    let look = p.look()
+    p.pane.apply(p.code, look, .Size(ui.Size { w: place.w, h: place.h }))
+    p.page.heard(p.code, mut p.pane, look, [])
+    p.work(mut e)
+}
+
+/// Draws it. `send` makes your message from its events.
+pub fn Page.draw<Msg>(p: Page, mut v: ui.View<Msg>, key: str, send: |move monacula.view.Event| -> Msg) {
+    monacula.markdown.edit(mut v, key, p.code, p.page, p.pane, p.look(), p.theme, monacula.markdown.Inks.of(p.theme), send)
+}
+
+/// See `monacula.window.Page.focus`.
+pub fn Page.focus(_p: Page, key: str) -> Option<ui.Id> { .Some(monacula.view.focus_id(monacula.window.id_of(key))) }
+
+/// Takes an event of `draw`. Gives the changes of the text, in their order. What comes after a copy or a paste waits for `turn`, which gives its changes.
+pub fn Page.on<E: monacula.colors.Lexer>(mut p: Page, mut e: E, x: monacula.view.Event) -> Vec<monacula.text.Change> needs { monacula.markdown.Letters } {
+    if p.need != .Nothing { p.later.push(x.clone()); return [] }
+    let changes = p.take(x)
+    p.work(mut e)
+    changes
+}
+
+/// The address of a link that the user wants to see, as it stands in the text, once. Your app decides what to do with it: nothing is opened here.
+pub fn Page.take_link(mut p: Page) -> Option<str> { p.page.take_open() }
+
+priv fn Page.take(mut p: Page, x: monacula.view.Event) -> Vec<monacula.text.Change> needs { monacula.markdown.Letters } {
+    let look = p.look()
+    let r = p.page.on(mut p.editor, mut p.code, mut p.pane, look, x, std.perf.now_ns())
+    p.need = r.need.clone()
+    r.changes.clone()
+}
+
+/// The clipboard, then the events that waited for it, in their order.
+fn Page.settle(mut p: Page, board: |monacula.editor.Need| -> monacula.editor.Got) -> Vec<monacula.text.Change> needs { monacula.markdown.Letters } {
+    let (look, changes, i): (monacula.view.Look, Vec<monacula.text.Change>, u64) = (p.look(), [], 0)
+    let later = std.mem.take(mut p.later)
+    loop {
+        let need = std.mem.replace(mut p.need, .Nothing)
+        if need != .Nothing {
+            let r = match board(need) {
+                .Text(s) => p.page.paste(mut p.editor, mut p.code, mut p.pane, look, s)
+                .Cut => p.page.cut(mut p.editor, mut p.code, mut p.pane, look)
+                _ => continue
+            }
+            p.page.heard(p.code, mut p.pane, look, r.changes)
+            for x in r.changes { changes.push(x.clone()) }
+        } else if i < later.len() {
+            for x in p.take(later[i]) { changes.push(x.clone()) }
+            i += 1
+        } else { return changes }
+    }
+}
+
+/// Colors and heights, what is on screen first.
+priv fn Page.work<E: monacula.colors.Lexer>(mut p: Page, mut e: E) needs { monacula.markdown.Letters } {
+    let (look, end) = (p.look(), std.perf.now_ns() + PATIENCE)
+    loop {
+        p.done = p.pane.work(mut p.code, look, mut e, STEP)
+        p.done = p.page.work(p.code, mut p.pane, look, STEP) && p.done
+        if p.done || std.perf.now_ns() > end { return }
+    }
+}
+
+priv fn Page.measure(mut p: Page, w: ui.Window) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let was = p.look()
+    p.kind.code = monacula.host.with_faces(p.kind.code, w)
+    p.page.set_type(p.kind, w.host_handle())
+    let now = p.look()
+    p.pane.restyle(p.code, was, now)
+    p.page.heard(p.code, mut p.pane, now, [])
+    p.measured = true
+}
+
+/// Once a turn, as `monacula.window.Page.turn`. The second part is the changes of a paste and of what was typed right after it, in their order.
+pub fn Page.turn<E: monacula.colors.Lexer>(mut p: Page, mut e: E, mut w: ui.Window, wants: monacula.host.Wants) -> (monacula.window.Next, Vec<monacula.text.Change>) needs { ui.WindowHost, monacula.markdown.Letters } {
+    let next = monacula.window.Next { draw: p.need == .Paste || !p.later.is_empty() }
+    if !p.measured { p.measure(w); next.draw = true }
+    let look = p.look()
+    let board = monacula.host.Board.of(w.host_handle())
+    let changes = p.settle() { need => board.ask(need) }
+    let pulls = p.pane.pulls(p.code, look)
+    let seconds = monacula.window.held(mut p.held, pulls)
+    if pulls {
+        p.pane.pull(p.code, look, seconds)
+        p.page.heard(p.code, mut p.pane, look, [])
+        next = next.with(monacula.window.Next { draw: true, after: 16_000_000 })
+    }
+    if !p.done || next.draw { p.work(mut e); next.draw = true }
+    if !p.done { next.after = 0 }
+    p.pane.tell_host(p.code, look, p.place, mut w)
+    next = next.with(monacula.window.Next.blink(mut p.blinks, p.pane.beat(std.perf.now_ns(), wants.beat)))
+    p.pane.read_aloud = wants.read_aloud
+    monacula.host.announce(w, p.pane.take_words())
+    (next, move changes)
+}
+
+priv enum Msg { Placed(ui.Rect), At(monacula.view.Event) }
+
+/// A window with one page in it, until it is closed.
+pub fn show<E: monacula.colors.Lexer + std.Storable>(title: str, move page: Page, move engine: E) -> u8 needs { ui.WindowHost, monacula.host.Screen, monacula.host.User, monacula.markdown.Letters } {
+    monacula.window.run((move page, move engine),
+        { s => monacula.window.Spec { focus: s.0.focus("page"), fonts: monacula.markdown.faces(), ..monacula.window.Spec.of(title, s.0.theme) } },
+        { place => Msg.Placed(place) },
+        { s, mut v => s.0.draw(mut v, "page") { move e => .At(move e) } },
+        { mut s, move m, mut _c => match move m { .Placed(r) => s.0.put(mut s.1, r), .At(e) => { let _ = s.0.on(mut s.1, e) } } },
+        { mut s, mut w, wants => s.0.turn(mut s.1, mut w, wants).0 })
+}
