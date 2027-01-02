@@ -11,5 +11,5 @@ while [ -z "$run" ]; do
     sleep 5
     run=$(find_run)
 done
-gh run watch "$run" --compact --exit-status >&2 || { printf '\n%s is not green. If a job is red, start it again, then run the same command again:\n  gh run rerun --failed %s\n' "$workflow" "$run" >&2; exit 1; }
+gh run watch "$run" --interval 30 --compact --exit-status >&2 || { printf '\n%s is not green. If a job is red, start it again, then run the same command again:\n  gh run rerun --failed %s\n' "$workflow" "$run" >&2; exit 1; }
 echo "$run"

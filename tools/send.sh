@@ -41,7 +41,7 @@ until n=$(checks) && [ "${n:-0}" -gt 0 ]; do
     [ "$left" -gt 0 ] || stop 'GitHub has started no checks. The same command again. If its page says that the branch has conflicts, somebody has changed the same lines.'
     sleep 5
 done
-gh pr checks "$name" --watch || stop "Not all checks are green. If one is red: gh run list --branch $name, then gh run rerun --failed NUMBER. Then the same command again."
+gh pr checks "$name" --watch --interval 30 || stop "Not all checks are green. If one is red: gh run list --branch $name, then gh run rerun --failed NUMBER. Then the same command again."
 gh pr merge "$name" --merge --delete-branch --match-head-commit "$(git rev-parse HEAD)"
 to_main
 echo "Merged. You are on main."
