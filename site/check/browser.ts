@@ -22,6 +22,20 @@ const grounds = (h: Hands) => h.run<[number[], number[]]>(`(() => {
 })()`)
 const themeOf = (h: Hands) => h.page.frameLocator('#demo-frame').locator('#theme').evaluate(x => (x as HTMLSelectElement).selectedOptions[0]!.text)
 
+/** The logo, the name and the links of the bar have one size and one place on all pages. */
+async function sameBar(open: (path: string, options?: object) => Promise<Hands>) {
+  for (const width of [1920, 1440, 390]) {
+    const h = await open('/', { viewport: { width, height: 900 } }), found = new Set<string>()
+    for (const path of PAGES) {
+      await h.page.goto(new URL(path, h.page.url()).href)
+      found.add(await h.run(`JSON.stringify([...document.querySelectorAll('.brand, .brand-mark')].map(e => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) }))`))
+    }
+    want(`${width}: the logo has one size and place on all pages`, 1, found.size)
+    if (found.size > 1) console.log([...found].join('\n'))
+    await h.close()
+  }
+}
+
 export async function checkBrowser(folder: string, kind: Kind, pictures?: string) {
   const server = serve(folder), url = `http://127.0.0.1:${server.port}`
   const browser = await launch(kind)
@@ -126,6 +140,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     }
     for (const width of [1440, 1024, 390]) await wide(open, width)
     await framed(open, kind)
+    await sameBar(open)
     await films(open)
     await sounds(open, kind)
     await release(open)

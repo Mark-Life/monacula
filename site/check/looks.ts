@@ -14,7 +14,7 @@ const seen = (h: Hands) => h.run<string[]>(`[...document.querySelectorAll('.file
 export async function release(open: Open) {
   const h = await open('/')
   const files = await h.run<string[]>(`[...new Set([...document.querySelectorAll('a')].map(a => a.href).filter(x => x.includes('/releases/download/')))]`)
-  const says = await h.run<string>('document.body.innerText'), bar = await h.run<string>(`document.querySelector('.over').innerText`)
+  const says = await h.run<string>('document.body.innerText'), bar = await h.run<string>(`document.querySelector('.bar').innerText`)
   await h.close()
   if (files.length === 0) {
     want('without a release the bar has no download', false, /download/i.test(bar))

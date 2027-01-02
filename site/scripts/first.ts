@@ -1,14 +1,9 @@
 // The script of the first page: old films in two inks, their sound, and the editor when its place comes into view.
-import { films } from './film.ts'
+import { run } from './pause.ts'
 import { sounds } from './sound.ts'
 import { arrows, tabs } from './tabs.ts'
 
-const pause = document.querySelector<HTMLButtonElement>('#pause')!
-const { follow } = sounds(['projector', 'stairs', 'ship', 'coffin', 'stare'])
-const { stop } = films(matchMedia('(prefers-reduced-motion: reduce)').matches, '.hero canvas', follow)
-const say = (stopped: boolean) => { pause.textContent = stopped ? 'Play' : 'Pause' }
-say(stop())
-pause.addEventListener('click', () => say(stop(pause.textContent === 'Pause')))
+run('.hero canvas', sounds(['projector', 'stairs', 'ship', 'coffin', 'stare']).follow)
 
 const versus = document.querySelector<HTMLElement>('#versus')!
 tabs(versus)
