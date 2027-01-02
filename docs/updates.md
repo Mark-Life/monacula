@@ -1,6 +1,6 @@
 # How the app updates itself
 
-The app can look for a new version, ask you, and replace itself. This is not online yet: there is no release, and the key in the app is empty. Such an app sends no request and installs nothing. What has to happen first: [release.md](release.md#the-app).
+The app can look for a new version, ask you, and replace itself. It does so from the first [release](https://github.com/Mark-Life/monacula/releases) on. A build without the key of the owner, such as a test build from before, sends no request and installs nothing. How a release is made: [release.md](release.md#the-app).
 
 ```text
 3 s after the start, or "Look for a New Version" in the menu

@@ -25,11 +25,11 @@ The same app also runs [in a browser](../docs/browser.md). That one is not publi
 
 ## Get it
 
-There is no release yet. You can [build it yourself](#build-it), or take a test build: sign in to GitHub, open [a run of this job](https://github.com/Mark-Life/monacula/actions/workflows/app.yml) with a green mark, and take "downloads". `SHA256SUMS` is in it too. The files are not signed, so your system asks before the first start:
+Take your file from the [releases](https://github.com/Mark-Life/monacula/releases). Is that page still empty? Then [build it yourself](#build-it), or take a test build: sign in to GitHub, open [a run of this job](https://github.com/Mark-Life/monacula/actions/workflows/app.yml) with a green mark, and take "downloads". `SHA256SUMS` is there too. The files have no signature of Apple or Microsoft, so your system asks before the first start:
 
 | System and file | First start |
 |---|---|
-| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this once for each version. Control and click no longer works for this. If you download without a browser, macOS may not ask: `gh run download -n downloads -R Mark-Life/monacula` (we have not tried it) |
+| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, and open it. macOS refuses: click **Done**. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this once: new versions that the app installs itself do not ask again |
 | **Windows** 10 or 11. `Monacula-Setup.exe` installs it for your user only, adds it to the Start menu, and lets it update itself. `Monacula-windows-x64.zip` is a folder: nothing is installed | Windows says "Windows protected your PC". Click **More info**, then **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
 | **Linux**, x86-64, Debian 13, Ubuntu 24.04, Fedora 43 or newer. `Monacula-linux-x64.tar.gz` | Linux does not ask. Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you which one and how to install it |
 
@@ -189,7 +189,7 @@ sudo sh tools/wgpu.sh --static && sh app/linux/package.sh    # Linux
 bash app/windows/package.sh                                  # Windows
 ```
 
-`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag `app-v0.1.0` makes a draft of a release from them; a person publishes it: [docs/release.md](../docs/release.md#the-app).
+`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three, unpacks each file, types into it, saves and compares the bytes. A tag such as `app-v0.1.0` makes a draft of a release from them; a person publishes it: [docs/release.md](../docs/release.md#the-app).
 
 | Check | |
 |---|---|
@@ -214,6 +214,6 @@ Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).
 
 ## The name and the icon
 
-`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build. [NEWS.md](NEWS.md) says what is new in each version.
+`name.blood` holds the name, the command, the id and the version. The scripts read them from there. `built.sh` puts the commit into the next build. `package.blood` has the version a second time: `bun tools/app-release.ts version 0.2.0` writes both. [NEWS.md](NEWS.md) says what is new in each version.
 
 The icon is drawn by `bun app/icon/draw.ts`.

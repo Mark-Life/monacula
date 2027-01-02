@@ -72,6 +72,8 @@ jobs:
           name: pictures-windows
           path: try/a folder/*.png
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
         if: always()
       - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
         if: always()
@@ -133,6 +135,8 @@ jobs:
             try/*.png
             .deps/app/*.png
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
         if: always()
       - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
         if: always()
@@ -177,6 +181,8 @@ jobs:
           name: pictures-macos
           path: try/a folder/*.png
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
         if: always()
       - name: "It updates itself: 9.0.1 to 9.0.2, and back from a broken 9.0.3"
         if: always()
@@ -201,6 +207,8 @@ jobs:
           persist-credentials: false
           path: source
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
       - name: The list for updates, signed with a key that is thrown away
         run: bun source/tools/app-release.ts dry .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -225,9 +233,20 @@ jobs:
         with:
           name: downloads
           path: .deps/release
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
       - name: A draft, never a release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          grep -qx "pub const VERSION: str = \"${GITHUB_REF_NAME#app-v}\"" app/name.blood || { echo "app/name.blood has another version than $GITHUB_REF_NAME"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Monacula ${GITHUB_REF_NAME#app-v}" --notes "First start without signing: app/README.md" .deps/release/*
+          version=${GITHUB_REF_NAME#app-v}
+          grep -qx "pub const VERSION: str = \"$version\"" app/name.blood || { echo "app/name.blood has another version than $GITHUB_REF_NAME"; exit 1; }
+          bun tools/app-release.ts check
+          bun tools/app-release.ts notes >.deps/notes.md
+          # When this job runs again, the draft of before goes. A release that is out stays.
+          case $(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null) in
+            true) gh release delete "$GITHUB_REF_NAME" --yes ;;
+            false) echo "$GITHUB_REF_NAME is out already: a mistake gets a new version"; exit 1 ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Monacula $version" --notes-file .deps/notes.md .deps/release/*

@@ -1,19 +1,24 @@
 // bun tools/app-release.ts key              once in a life: makes the key that signs new versions, on this computer, and writes its public half into app/name.blood
 // bun tools/app-release.ts version 0.2.0    writes the version into the app, and a title for it into app/NEWS.md
-// bun tools/app-release.ts make FOLDER      FOLDER has the files of the draft: checks them, writes notes.md and the signed latest.json beside them
-// bun tools/app-release.ts dry FOLDER       the same with a key that it throws away. The files are the "downloads" of a run of app.yml for this commit.
-// It sends nothing anywhere. What the owner does with the results: docs/release.md. What the app reads: app/feed.blood.
+// bun tools/app-release.ts make FOLDER      FOLDER has the files of the draft: checks them, and writes the signed latest.json beside them
+// bun tools/app-release.ts dry FOLDER       the same with a key that it throws away. The files are the "downloads" of a run of app.yml for this commit
+// bun tools/app-release.ts site FOLDER      puts that latest.json and its version into site/, when the files in it can be downloaded
+// bun tools/app-release.ts notes            prints the words for the release on GitHub
+// bun tools/app-release.ts check            do all places have the same version, and does the list of the site fit the key?
+// It sends nothing anywhere, and only `site` asks the net. What the owner does: docs/release.md. What the app reads: app/feed.blood.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { changesOf, partOf } from './notes.ts'
 
 // The same words as in app/feed.blood.
 const PURPOSE = 'monacula release 1\n'
 const CHANNEL = 'stable'
 const ROOT = resolve(import.meta.dirname, '..')
 const NAMES = join(ROOT, 'app/name.blood'), SPEC = join(ROOT, 'app/package.blood'), NEWS = join(ROOT, 'app/NEWS.md')
+const SITE_LIST = join(ROOT, 'site/public/releases/latest.json'), SITE_PAGE = join(ROOT, 'site/pages/release.blood')
 const KEY_FILE = join(homedir(), '.config/monacula-release/key.pem')
 const DOWNLOADS = 'https://github.com/Mark-Life/monacula/releases/download'
 
@@ -46,15 +51,21 @@ export const seal = (release: Release, key: KeyObject) => {
   return `${JSON.stringify({ signature: sign(null, Buffer.from(PURPOSE + text), key).toString('hex'), release: text })}\n`
 }
 
-const isSealed = (list: string, key: KeyObject) => {
+const publicKey = (hex: string) => createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hex, 'hex').toString('base64url') }, format: 'jwk' })
+
+// What the list says, if the key with this public half has signed it.
+export const unseal = (list: string, hex: string): Release => {
   const { signature, release } = JSON.parse(list)
-  return verify(null, Buffer.from(PURPOSE + release), createPublicKey(key), Buffer.from(signature, 'hex'))
+  if (!/^[0-9a-f]{64}$/.test(hex) || !verify(null, Buffer.from(PURPOSE + release), publicKey(hex), Buffer.from(signature, 'hex'))) fail('This list is not signed with the key of app/name.blood')
+  return JSON.parse(release)
 }
 
 export const notesOf = (version: string, news = read(NEWS)) => {
-  const notes = news.split(/^## /m).find((part) => part.startsWith(`${version}\n`))?.slice(version.length).trim() ?? ''
+  const notes = partOf(news, version)
   return /\p{L}/u.test(notes) ? notes : fail(`app/NEWS.md has no words under "## ${version}"`)
 }
+
+const pageNotes = (version: string) => changesOf(`The editor, ${version}`, `app-v${version}`) || notesOf(version)
 
 const makeKey = () => {
   const old = word('UPDATE_KEY')
@@ -64,7 +75,7 @@ const makeKey = () => {
   mkdirSync(dirname(KEY_FILE), { recursive: true, mode: 0o700 })
   writeFileSync(KEY_FILE, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' })
   writeFileSync(NAMES, read(NAMES).replace(/^(pub const UPDATE_KEY: str = ").*"$/m, `$1${publicHex(key)}"`))
-  console.log(`The key:          ${KEY_FILE}\nIts public half:  app/name.blood, commit this file\n\nPut a copy of the key into your password manager now. Without it no installed app takes a new version ever again.\nWhoever has it can put a program on the computer of each user: no chat, no mail, no CI, no repository.`)
+  console.log(`The key:          ${KEY_FILE}\nIts public half:  ${publicHex(key)}, in app/name.blood: commit this file\n\nPut a copy of the key into your password manager now. Without it no installed app takes a new version ever again.\nWhoever has it can put a program on the computer of each user: no chat, no mail, no CI, no repository.`)
 }
 
 const setVersion = (version = '') => {
@@ -114,8 +125,8 @@ const checkPrograms = (folder: string, key: string | null, commit: string) => {
 const make = (folder: string, dry: boolean) => {
   if (!folder || !existsSync(folder)) fail('Which folder has the files?')
   const version = word('VERSION'), tag = `app-v${version}`
-  const commit = git('rev-parse', '--short=7', dry ? 'HEAD' : `${tag}^{commit}`)
-  if (!commit) fail(`There is no tag ${tag}`)
+  const commit = git('rev-parse', '-q', '--verify', dry ? 'HEAD' : `refs/tags/${tag}^{commit}`).slice(0, 7)
+  if (!commit) fail(`There is no tag ${tag} here: git fetch --tags`)
   checkSums(folder)
   if (!dry && !existsSync(KEY_FILE)) fail(`There is no key: ${KEY_FILE}`)
   const key = dry ? newKey() : createPrivateKey(read(KEY_FILE))
@@ -132,13 +143,38 @@ const make = (folder: string, dry: boolean) => {
     files: SYSTEMS.map(({ system, file }) => parcelOf(system, `${DOWNLOADS}/${tag}/${file}`, readFileSync(join(folder, file)))),
   }
   const list = seal(release, key)
-  if (!isSealed(list, key)) fail('The signature is wrong')
-  writeFileSync(join(folder, 'notes.md'), `${notes}\n`)
+  unseal(list, publicHex(key))
   writeFileSync(join(folder, 'latest.json'), list)
   for (const f of release.files) console.log(`${f.system.padEnd(12)} ${String(f.size).padStart(10)} ${f.sha256}`)
   console.log(dry
     ? `\nA dry run: ${join(folder, 'latest.json')} is signed with a key that nobody has any more. No app takes it.`
-    : `\nNothing is online yet. Next, and in this order:\n  1. gh release edit ${tag} --notes-file ${join(folder, 'notes.md')} --draft=false\n  2. open one of the addresses in latest.json: the file has to come\n  3. put ${join(folder, 'latest.json')} at ${word('FEED')}\nFrom then on each app asks its user.`)
+    : `\nSigned: ${join(folder, 'latest.json')}\nNothing is online yet. Next: try the app, then publish the draft. See docs/release.md.`)
+}
+
+const versionOnSite = () => read(SITE_PAGE).match(/^pub const VERSION: str = "(.*)"$/m)?.[1] ?? fail('site/pages/release.blood has no VERSION')
+
+const toSite = async (folder: string) => {
+  const list = read(join(folder, 'latest.json')), { version, files } = unseal(list, word('UPDATE_KEY'))
+  for (const f of files) {
+    const answer = await fetch(f.url)
+    if (!answer.ok) fail(`${f.url}: ${answer.status}. Publish the release first.`)
+    if (sumOf(new Uint8Array(await answer.arrayBuffer())) !== f.sha256) fail(`${f.url} is another file than the one that was signed`)
+    console.log(`ok    ${f.url}`)
+  }
+  mkdirSync(dirname(SITE_LIST), { recursive: true })
+  writeFileSync(SITE_LIST, list)
+  writeFileSync(SITE_PAGE, read(SITE_PAGE).replace(/^(pub const VERSION: str = ").*"$/m, `$1${version}"`))
+  console.log(`The site now offers ${version}. Commit both files under site/.`)
+}
+
+const check = () => {
+  const version = word('VERSION'), onSite = versionOnSite()
+  if (!read(SPEC).includes(`    version: "${version}"\n`)) fail('app/package.blood and app/name.blood have two versions')
+  notesOf(version)
+  pageNotes(version)
+  const listed = existsSync(SITE_LIST) ? unseal(read(SITE_LIST), word('UPDATE_KEY')).version : ''
+  if (listed !== onSite) fail(`site/public/releases/latest.json is of "${listed}", and site/pages/release.blood says "${onSite}"`)
+  console.log(`The app: ${version}. The site offers: ${onSite || 'none'}. Key for updates: ${word('UPDATE_KEY') || 'none'}`)
 }
 
 if (import.meta.main) {
@@ -146,5 +182,8 @@ if (import.meta.main) {
   if (what === 'key') makeKey()
   else if (what === 'version') setVersion(arg)
   else if (what === 'make' || what === 'dry') make(arg ?? '', what === 'dry')
-  else fail(read(import.meta.path).split('\n').slice(0, 5).map((l) => l.slice(3)).join('\n'))
+  else if (what === 'site') await toSite(arg ?? '')
+  else if (what === 'notes') console.log(pageNotes(word('VERSION')))
+  else if (what === 'check') check()
+  else fail(read(import.meta.path).split('\n').slice(0, 8).map((l) => l.slice(3)).join('\n'))
 }

@@ -1,14 +1,68 @@
-# Changelog
+# What is new
 
-What is new in the packages. They all have the same version. Before 1.0, a new minor version may rename or remove public names: this page lists them.
+The editor and the packages each have their own numbers. Before 1.0, a new middle number of the packages may rename or remove public names: this page lists them.
 
-## 0.1.0
+## The editor, 0.1.0
 
-Not released yet. For Blood 0.0.28.
+The first release of Monacula, a light code editor for macOS, Windows and Linux. It is young: please keep a copy of what matters, and [tell us](https://github.com/Mark-Life/monacula/issues) what goes wrong.
+
+![Files in tabs](docs/app.png)
+
+**What it can do**
+
+- Opens files in tabs, up to 1 GB each. Colors for 192 languages, 73 themes, and your own font.
+- Keeps unsaved text. Quit without saving, or after a crash, start again: your tabs and your text are back.
+- Many carets, find and replace with patterns, quick open, and a list of all commands with their keys.
+- Shows Markdown as a page that you can write on, with tables, checkboxes and pictures.
+- `monacula FILE:12` in a terminal, and `monacula --wait` as the editor of git.
+- Looks for a new version, and asks before it installs one. It sends nothing about you: [how it works](docs/updates.md).
+
+[All keys and settings](app/README.md).
+
+**What it cannot do yet**
+
+- No list of the files in a folder, no git, no completion or errors from a language server, no extensions.
+- macOS only on Apple chips, from version 15. Windows and Linux only on Intel and AMD, with a processor from about 2013 or newer.
+- On Linux it does not talk to screen readers.
+- On Windows and Linux we have tested it only by script, on machines without a real screen. Do you have one? 15 minutes of your time help us: [Windows](docs/windows-test.md), [Linux](docs/linux-test.md).
+
+**The first start**
+
+The files have no signature of Apple or Microsoft. That costs money, and we do not have one yet. So your system warns you, once:
+
+| | File | What you do |
+|---|---|---|
+| **macOS** | `Monacula-macos-arm64.zip` | Move Monacula to Applications and open it. macOS says that it cannot check it: click **Done**. Then System Settings, Privacy & Security, at the bottom **Open Anyway** |
+| **Windows** | `Monacula-Setup.exe`, or the `.zip` to try it without installing | "Windows protected your PC": **More info**, then **Run anyway**. If that button is missing, Smart App Control blocks it, and there is no way around |
+| **Linux** | `Monacula-linux-x64.tar.gz` | No question. Unpack it and run `./monacula` |
+
+`SHA256SUMS` has the sum of each file. New versions that the app installs itself carry our own signature, and the app checks it.
+
+## The packages, 0.1.0
+
+The parts of the editor, for your own program in Blood 0.0.28: 26 packages that color, show and edit code, diffs, chat answers and Markdown.
+
+- **Start:** [five minutes to a window with code](README.md#five-minute-start), then [which package to take](docs/choose.md). The page of each package has a whole program to copy, with its size and limits.
+- **Take them** by this tag, in `package.blood`:
+
+```blood
+Dep { name: "monacula.code", source: .Git {
+    url: "https://github.com/Mark-Life/monacula.git"
+    tag: "v0.1.0", path: "code"
+} }
+```
+
+- **What we promise:** from 0.1.0 to 0.1.1 your program still builds. 0.2.0 may rename or remove names, and this page will say what to write instead. Names whose explanation starts with `Inner:` are not for you: [all of it](docs/release.md#what-a-version-promises).
+- **Licenses:** ours is MIT. The lexers come from Pierre Highlights, Apache 2.0. Each package brings the notices that it needs: hand them on with your program.
+- **Where it is slow, and how fast it is:** [docs/speed.md](docs/speed.md). **What works where:** [docs/systems.md](docs/systems.md).
+
+## Before 0.1.0
+
+Only for those who took a commit before the first release.
 
 ### Names that have changed
 
-For those who took a commit from before 2 January 2027:
+Since 2 January 2027:
 
 | Before | Now |
 |---|---|
@@ -21,7 +75,7 @@ For those who took a commit from before 2 January 2027:
 | `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
 | 180 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
 
-### What is in it
+### What has come
 
 - A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
 - `monacula.markdown_window`: a page of Markdown in a window, in a few lines.

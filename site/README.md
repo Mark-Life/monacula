@@ -1,6 +1,6 @@
 # The public site
 
-The start page, the docs and the demo of `monacula.mark-life.com`, as one folder of plain files. It is not online yet.
+The start page, the docs and the demo of `monacula.mark-life.com`, as one folder of plain files.
 
 ![The start page and the docs](../docs/site.png)
 
@@ -28,7 +28,7 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 
 | To change | Do this |
 |---|---|
-| The release | Write its number into `VERSION` in `pages/release.blood`. The pages then show the downloads. Without a number they say that there is no release |
+| The release | `bun tools/app-release.ts site FOLDER` writes `VERSION` in `pages/release.blood`, and the signed list for the updates into `public/releases`: [release.md](../docs/release.md#7-put-the-site-online). The pages then show the downloads. Without a number they say that there is no release |
 | The numbers on the start page | Edit `pages/facts.blood`. The build stops if [docs/speed.md](../docs/speed.md) has another number in that place |
 | The docs pages | Add a line to the table at the top of `pages/docs.blood` |
 | The cards for links, and the picture above | `bun site/pictures.ts .deps/site`, after a build |
@@ -45,7 +45,7 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 | `prod` | `monacula.mark-life.com` |
 | any other, such as `pr-12` | its own address on `workers.dev` |
 
-CI checks the types in this file, and that the commands below start. It has never been run against Cloudflare.
+CI checks the types in this file, and that the commands below start. It puts nothing online.
 
 ```sh
 cd site/infra
@@ -54,15 +54,19 @@ bun install --frozen-lockfile
 # Signs in. Or set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.
 bunx alchemy profile edit --add Cloudflare
 
-# Once for each account: the store where alchemy keeps what it has made.
-bunx alchemy state bootstrap
-
-# Makes a preview.
+# Makes a preview. It asks first: say no if it wants to make or change a "state
+# store", for other projects use the same one.
 bunx alchemy deploy --stage pr-12
 
 # Removes it again.
 bunx alchemy destroy --stage pr-12
-bunx alchemy deploy --stage prod
+```
+
+`prod` takes the files that CI has built and checked for `main`, so nothing has to be built here:
+
+```sh
+sh tools/online.sh
+cd site/infra && bunx alchemy deploy --stage prod
 ```
 
 alchemy sends usage data to its makers: `DO_NOT_TRACK=1` stops that.

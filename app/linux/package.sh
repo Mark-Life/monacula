@@ -19,5 +19,7 @@ cp LICENSE NOTICE "$to/licenses"
 cp licenses/*.txt app/licenses/*.txt "$to/licenses"
 cp themes/NOTICE.md "$to/licenses/NOTICE-themes.md"
 cp app/linux/wgpu-native.txt "$to/licenses"
+# The notices of these protocols of Wayland stand at the top of their sources.
+for f in host/native/third_party/*.c tools/wayland/*.c; do basename "$f" .c; sed -n '/^\/\*$/,/^ \*\/$/p' "$f"; echo; done >"$to/licenses/wayland-protocols.txt"
 tar --owner=0 --group=0 -C "$out" -czf "$out/Monacula-linux-x64.tar.gz" "$name"
 echo "$out/Monacula-linux-x64.tar.gz"

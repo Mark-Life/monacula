@@ -22,7 +22,7 @@ echo "$out/Monacula-windows-x64.zip"
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/name.blood)
 [ -z "${MONACULA_TEST:-}" ] || version=${MONACULA_TEST%% *}
 setup=$out/Monacula-Setup.exe
-llvm-rc -DVERSION_TEXT="\"$version\"" -FO "$out/setup.res" app/windows/setup.rc
+llvm-rc -DVERSION_TEXT="\"$version\"" "-DVERSION_NUMBERS=$(echo "$version" | tr . ,),0" -FO "$out/setup.res" app/windows/setup.rc
 clang -std=c2x -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -DUNICODE "-DVERSION=L\"$version\"" -fuse-ld=lld -Wl,/SUBSYSTEM:WINDOWS -o "$setup" app/windows/setup.c "$out/setup.res" -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lcomctl32
 only_windows "$setup"
 cat "$out/Monacula-windows-x64.zip" >>"$setup"

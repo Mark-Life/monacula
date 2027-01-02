@@ -100,7 +100,7 @@ A window opens with your file in it. You can scroll, select and copy. Next:
 | Find and replace; show errors and completion; open and save files | [find](docs/find.md); [hints](docs/hints.md); [files](docs/files.md) |
 | Edit Markdown as a page | [markdown-window](markdown-window/README.md), [what it can do](docs/markdown.md) |
 
-The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for each package whose names you use, also when another one brings it along. Before you build on it, name a commit: [how](docs/release.md#from-one-commit-to-the-next).
+The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for each package whose names you use, also when another one brings it along. Before you build on it, name a release or a commit in place of `branch`: [how](docs/release.md#from-one-commit-to-the-next).
 
 ## Packages
 
@@ -145,7 +145,7 @@ These folders are not packages for your app: [app](app/README.md) is the editor,
 - The core knows 42 languages, and `languages` adds 150. Any other language shows as plain text.
 - Where it is slow: [docs/speed.md](docs/speed.md#limits).
 
-More: [how it works](DESIGN.md), [how fast it is](docs/speed.md), [tests](docs/checks.md), [releases](docs/release.md).
+More: [how it works](DESIGN.md), [how fast it is](docs/speed.md), [tests](docs/checks.md), [what is new](CHANGELOG.md), [releases](docs/release.md), [security](SECURITY.md).
 
 ## License
 
