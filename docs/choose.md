@@ -63,7 +63,9 @@ The sizes above are those of the program on the page of each package, made by `b
 - **A window and the lexers are most of it:** 1.3 MB each. The 42 languages of the core come with each text that gets colors.
 - **On Linux a window also needs `libwgpu_native.so`,** which draws: 9.3 MB, one file beside the program or in the system. Built into the program with `tools/wgpu.sh --static` it is 7.2 MB.
 
-`bun tools/readmes.ts` builds all these programs, compares what they print, and fails when a size is off by more than 4%. It runs for each pull request.
+`bun tools/readmes.ts` builds all these programs, compares what they print, and fails when a size is off by more than 4%. It runs for each pull request. It builds them inside this repository.
+
+Built from GitHub, as your program is, they are up to 5% larger with the same compiler: `code` 1.54 MB, `languages` 2.75 MB, `view` 3.15 MB, `window` 3.98 MB. `sh tools/outside.sh main page:window` does that, and fails when a size is off by more than 8%.
 
 ## How they depend on each other
 

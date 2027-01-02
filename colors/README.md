@@ -49,6 +49,7 @@ Themes: `Theme.dark()`, `Theme.light()`, your own with `Theme.plain` and `paint`
 
 - 150 rarer languages are in [languages](../languages/README.md). `Lang.named("zig")` finds them here too, but this engine shows them plain: ask `lang.is_in_core()`.
 - It tells kinds of words, not what a name means: that knows only a language server.
+- `States` keeps each state until you say which ones your lines still need: make a list of `states.bound()` times `false`, set `id.index()` to `true` for each state you hold, and call `states.keep(list)`. Do it when `states.is_full()`, at 64 MB. If it is still full after that, leave the other lines plain.
 - A line over 16 MB stays plain.
 
 <details><summary>The <code>package.blood</code> for it</summary>

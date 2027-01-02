@@ -29,7 +29,7 @@ pub fn main() -> u8 {
 }
 ```
 
-For changes, links and saving, put the `Page` into the `run` of `monacula.window`: it has the calls of `window.Page`, and the window needs `fonts: monacula.markdown.faces()`. After `on`, `page.take_link()` is the address the user wants to open, and `page.bytes()` is the text for the file. [What the page can do](../docs/markdown.md).
+For changes, links and saving, put the `Page` into the `run` of `monacula.window`: it has the calls of `window.Page`, and the window needs `fonts: monacula.markdown.faces()`. After `on`, `page.take_link()` is the address the user wants to open, and `page.bytes()` is the text for the file. To change the text yourself, as after a reload, call `page.edit(range, bytes)`. [What the page can do](../docs/markdown.md).
 
 ![The window with the text of the program](../docs/markdown-window.png)
 

@@ -3,6 +3,7 @@ namespace monacula.window
 
 /// All parts are open: change `look`, `theme` or `editor.options` as you like. Only the faces and `cell` in `look` are its own: those of `monacula.host.faces`.
 pub struct Page {
+    /// To change the text yourself: `Page.edit`.
     pub code: monacula.code.Code
     pub pane: monacula.view.Pane = monacula.view.Pane.new()
     pub editor: monacula.editor.Editor = monacula.editor.Editor.new()
@@ -18,6 +19,8 @@ pub struct Page {
     /// Since when a drag pulls.
     priv held: u64 = 0
     priv colored: bool = false
+    /// The text that was colored.
+    priv rev: Option<monacula.text.Rev> = .None
     /// When the caret comes or goes next.
     priv blinks: u64 = std.u64.MAX
 }
@@ -79,6 +82,14 @@ fn Page.settle(mut p: Page, board: |monacula.editor.Need| -> monacula.editor.Got
     }
 }
 
+/// A change by your app, not by the user: a file that was written by another program, a formatter. Undo leaves it alone.
+/// Give only the part that differs, then the caret and the rows on screen stay. The next `turn` draws it.
+pub fn Page.edit(mut p: Page, at: monacula.text.Range, bytes: [u8]) -> monacula.text.Change {
+    let (x, look) = (p.code.edit(at, bytes).change, p.look)
+    p.editor.heard(p.code, mut p.pane, look, x)
+    x
+}
+
 /// More of a stream. The text must be a `Code.stream`.
 pub fn Page.push<E: monacula.colors.Lexer>(mut p: Page, mut e: E, bytes: [u8]) {
     let look = p.look
@@ -90,6 +101,7 @@ pub fn Page.push<E: monacula.colors.Lexer>(mut p: Page, mut e: E, bytes: [u8]) {
 /// What is on screen first, then the rest.
 priv fn Page.color<E: monacula.colors.Lexer>(mut p: Page, mut e: E) {
     let (look, end) = (p.look, std.perf.now_ns() + PATIENCE)
+    p.rev = .Some(p.code.text().rev())
     loop {
         p.colored = p.pane.work(mut p.code, look, mut e, STEP)
         if p.colored || std.perf.now_ns() > end { return }
@@ -107,7 +119,7 @@ pub fn Page.turn<E: monacula.colors.Lexer>(mut p: Page, mut e: E, mut w: ui.Wind
     let pulls = p.pane.pulls(p.code, look)
     let seconds = held(mut p.held, pulls)
     if pulls { p.pane.pull(p.code, look, seconds); next = next.with(Next { draw: true, after: 16_000_000 }) }
-    if !p.colored || next.draw { p.color(mut e); next.draw = true }
+    if !p.colored || next.draw || p.rev != .Some(p.code.text().rev()) { p.color(mut e); next.draw = true }
     if !p.colored { next.after = 0 }
     if !p.editor.read_only {
         p.pane.tell_host(p.code, look, p.place, mut w)

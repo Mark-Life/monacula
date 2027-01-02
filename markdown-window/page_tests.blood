@@ -48,3 +48,27 @@ test "cut, paste and letters of one moment keep their order" {
         assert changes.len() == 3 && board == "one " && text(p) == "one xtwo"
     }
 }
+
+test "a change by the app is laid out in the next turn, by `edit` or past it" {
+    provide { ui.WindowHost, monacula.markdown.Letters.Fake } {
+        let (e, w, wants) = (monacula.colors.Engine.new(), ui.Window.headless(ui.tokens.Theme.Dark), monacula.host.Wants {})
+        let now = "# a\n\n- one\n- two\n- three\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nend\n"
+        for whole in [true, false] {
+            let p = open("# a\n\nend\n", mut e)
+            let _ = p.turn(mut e, mut w, wants)
+            p.pane.go(6, 6)
+            let (at, more) = (monacula.text.Range { from: 5, to: 5 }, std.bytes.of_str(now[5..now.len() - 4]))
+            if whole { let x = p.edit(at, more); assert x.new_lines == 9 && p.pane.caret() == now.len() - 3 } else {
+                let (x, look) = (p.code.edit(at, more).change, p.look())
+                p.editor.heard(p.code, mut p.pane, look, x)
+            }
+            assert p.turn(mut e, mut w, wants).0.draw && text(p) == now
+            let (look, fresh) = (p.look(), open(now, mut e))
+            let _ = fresh.turn(mut e, mut w, wants)
+            assert p.pane.asks(p.code, look).is_empty() && !p.turn(mut e, mut w, wants).0.draw
+            fresh.pane.go(now.len() - 3, now.len() - 3)
+            let _ = fresh.on(mut e, .Hover(.None))
+            assert p.pane.height(p.code, look) == fresh.pane.height(fresh.code, look)
+        }
+    }
+}

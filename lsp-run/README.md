@@ -11,7 +11,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         std.sys.Host, std.sys.Threads.Live, monacula.lsp_run.Bell.Silent
     } {
         let args = std.os.args()
-        if args.len() < 2 || !args[0].starts_with("/") {
+        if args.len() < 2 || !args[0].starts_with("/")
+            || args[0].contains("/../") {
             std.sys.Stdio.eprintln("first /FULL/PATH/a.ts SERVER [ARGUMENTS]")
             return 2
         }
@@ -28,6 +29,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             move spec, monacula.lsp_run.Options {}, now
         )
 
+        let late = now + 30_000_000_000
         let (out, waits) = ("", true)
         while waits {
             // Once in each turn of your app. None of these calls waits.
@@ -39,6 +41,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 }
                 .Fine => ()
             }
+            if now > late { out.push("no answer in 30 seconds\n"); waits = false }
             client.sync(doc, text, now)
             for n in client.take_news() {
                 if n is .Notes { notes, .. } {
@@ -65,6 +68,7 @@ In an app with a window provide a `Bell` of your own: it is called when there is
 
 **Limits**
 
+- The full path of a file must have no `..` in it, or the client misses what the server says about it.
 - It brings no server, and looks for none: you name the program.
 - A server can read and run what lies in the project. Ask before you start one for a folder that the user does not trust.
 - It must be closed: `server.close()`. Blood refuses a program that forgets it.

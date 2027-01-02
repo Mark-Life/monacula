@@ -3,6 +3,7 @@ namespace monacula.markdown_window
 
 /// `theme` and `editor.options` can be changed as you like, the size and the font of the letters with `set_type`.
 pub struct Page {
+    /// To change the text yourself: `Page.edit`.
     pub code: monacula.code.Code
     pub pane: monacula.view.Pane
     pub editor: monacula.editor.Editor = monacula.editor.Editor.new()
@@ -17,6 +18,8 @@ pub struct Page {
     priv later: Vec<monacula.view.Event> = []
     priv held: u64 = 0
     priv done: bool = false
+    /// The text that was laid out.
+    priv rev: Option<monacula.text.Rev> = .None
     priv blinks: u64 = std.u64.MAX
 }
 
@@ -43,7 +46,7 @@ pub fn Page.kind(p: Page) -> monacula.markdown.Type { p.kind }
 /// Another size, other fonts: the next `turn` lays the page out again. The font of code stays that of `monacula.host.faces`.
 pub fn Page.set_type(mut p: Page, t: monacula.markdown.Type) { p.kind = t; p.measured = false }
 
-priv fn Page.look(p: Page) -> monacula.view.Look { p.page.look(p.place.w) }
+fn Page.look(p: Page) -> monacula.view.Look { p.page.look(p.place.w) }
 
 /// Where the page is in the window: call it when that changes, also at the start.
 pub fn Page.put<E: monacula.colors.Lexer>(mut p: Page, mut e: E, place: ui.Rect) needs { monacula.markdown.Letters } {
@@ -68,6 +71,14 @@ pub fn Page.on<E: monacula.colors.Lexer>(mut p: Page, mut e: E, x: monacula.view
     let changes = p.take(x)
     p.work(mut e)
     changes
+}
+
+/// A change by your app, not by the user: see `monacula.window.Page.edit`.
+pub fn Page.edit(mut p: Page, at: monacula.text.Range, bytes: [u8]) -> monacula.text.Change needs { monacula.markdown.Letters } {
+    let (x, look) = (p.code.edit(at, bytes).change, p.look())
+    p.editor.heard(p.code, mut p.pane, look, x)
+    p.page.heard(p.code, mut p.pane, look, [x])
+    x
 }
 
 /// The address of a link that the user wants to see, as it stands in the text, once. Your app decides what to do with it: nothing is opened here.
@@ -104,6 +115,7 @@ fn Page.settle(mut p: Page, board: |monacula.editor.Need| -> monacula.editor.Got
 /// Colors and heights, what is on screen first.
 priv fn Page.work<E: monacula.colors.Lexer>(mut p: Page, mut e: E) needs { monacula.markdown.Letters } {
     let (look, end) = (p.look(), std.perf.now_ns() + PATIENCE)
+    p.rev = .Some(p.code.text().rev())
     loop {
         p.done = p.pane.work(mut p.code, look, mut e, STEP)
         p.done = p.page.work(p.code, mut p.pane, look, STEP) && p.done
@@ -135,7 +147,7 @@ pub fn Page.turn<E: monacula.colors.Lexer>(mut p: Page, mut e: E, mut w: ui.Wind
         p.page.heard(p.code, mut p.pane, look, [])
         next = next.with(monacula.window.Next { draw: true, after: 16_000_000 })
     }
-    if !p.done || next.draw { p.work(mut e); next.draw = true }
+    if !p.done || next.draw || p.rev != .Some(p.code.text().rev()) { p.work(mut e); next.draw = true }
     if !p.done { next.after = 0 }
     p.pane.tell_host(p.code, look, p.place, mut w)
     next = next.with(monacula.window.Next.blink(mut p.blinks, p.pane.beat(std.perf.now_ns(), wants.beat)))

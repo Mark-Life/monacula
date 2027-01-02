@@ -22,7 +22,7 @@ pub fn main() -> u8 {
 }
 ```
 
-`show` ends when the window is closed. To hear of changes, save, or show more than one thing, call `run` with your own state: [how an app is built](../examples/edit/README.md#how-an-app-is-built).
+`show` ends when the window is closed. To hear of changes, save, or show more than one thing, call `run` with your own state. `page.edit(range, bytes)` is for changes by your app, as after a reload: [how an app is built](../examples/edit/README.md#how-an-app-is-built).
 
 **Costs:** the program above is 3.90 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `notes`, `text`, `view`, and `ui` of Blood.
 
