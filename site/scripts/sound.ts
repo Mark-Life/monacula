@@ -66,6 +66,11 @@ export function sounds(early: string[] = []) {
     if (on) { void wake(); once('tab') } else for (const name of [...voices.keys()]) end(name)
   }
   for (const b of buttons) b.addEventListener('click', () => turn(!ready()))
+  // By its place on the keyboard: it is the same with Cyrillic letters.
+  addEventListener('keydown', e => {
+    if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.('textarea, input, select, [contenteditable]')) return
+    turn(!ready())
+  })
   show()
 
   const presses = ['click', 'keydown'] as const

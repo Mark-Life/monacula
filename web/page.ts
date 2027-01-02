@@ -61,6 +61,8 @@ export function start({ place, files, menu, inside, app }: Of) {
     let byFinger = false
     /** The last picture of a text that runs out: with the same one again it stands at its end. */
     let trace = 0
+    /** The text has scrolled since the last picture. */
+    let turned = false
     let wheel: [number, number] = [0, 0], moved: [number, number] | undefined
     /** The part on screen, and the size its letters were measured at. */
     let now: Program | undefined
@@ -71,7 +73,7 @@ export function start({ place, files, menu, inside, app }: Of) {
     const timed = <T>(f: () => T): T => { const from = performance.now(); try { return f() } finally { log.work += performance.now() - from } }
 
     const point = (x: number) => Math.round(x * 16)
-    /** In a frame, the wheel and a finger move the page around it, until somebody presses into the demo and for as long as they stay. */
+    /** In a frame, the wheel and a finger move the page around it, until somebody presses into the demo and for as long as they stay. Then the page gets what the text does not take. */
     const framed = inside || self !== top
     let scrolls = true
     const own = (yes: boolean) => { scrolls = yes || !framed; canvas.style.touchAction = scrolls ? '' : 'auto' }
@@ -96,7 +98,8 @@ export function start({ place, files, menu, inside, app }: Of) {
 
     /** Moves and turns of the wheel wait for the next picture. */
     function waiting() {
-      const scrolled = !!(wheel[0] || wheel[1])
+      const scrolled = turned || !!(wheel[0] || wheel[1])
+      turned = false
       if (moved) { const [x, y] = moved; moved = undefined; step(EV.move, 0, x, y) }
       if (wheel[0] || wheel[1]) { const [x, y] = wheel; wheel = [0, 0]; step(EV.scroll, 0, x, y) }
       return scrolled
@@ -116,7 +119,7 @@ export function start({ place, files, menu, inside, app }: Of) {
       const from = performance.now()
       const planes = now.planes()
       const caret = paint(ink, now.memory(), planes, width, height, scale)
-      if (scrolled) { const all = finger.flies() ? traceOf(now.memory(), planes) : 0; if (all && all === trace) finger.rest(); trace = all }
+      if (scrolled && !framed) { const all = finger.flies() ? traceOf(now.memory(), planes) : 0; if (all && all === trace) finger.rest(); trace = all }
       if (caret) typed.style.transform = draft.style.transform = `translate(${caret[0]}px,${caret[1]}px)`
       if (scrolled) hand.scrolled()
       hand.at(caret)
@@ -256,17 +259,37 @@ export function start({ place, files, menu, inside, app }: Of) {
     canvas.addEventListener('pointermove', ev => { if (mouse(ev)) { moved = [point(ev.offsetX), point(ev.offsetY)]; draw() } })
     canvas.addEventListener('pointerup', ev => { if (mouse(ev)) act(EV.up, 0, point(ev.offsetX), point(ev.offsetY)) })
     canvas.addEventListener('pointercancel', ev => { if (mouse(ev)) act(EV.blur) })
+    /** Scrolls at once, and says whether the text had room for it. */
+    const takes = (x: number, y: number, dx: number, dy: number) => {
+      const look = () => now ? traceOf(now.memory(), now.planes()) : 0
+      moved = undefined
+      step(EV.move, 0, point(x), point(y))
+      const was = look()
+      step(EV.scroll, 0, point(dx), point(dy))
+      turned = true
+      return was !== look()
+    }
+    /** Gives how far the page around it has moved instead. */
     const scroll = (x: number, y: number, dx: number, dy: number) => {
-      if (!scrolls) return
+      if (!scrolls) return 0
+      if (framed) {
+        if (takes(x, y, dx, dy)) return 0
+        const page = inside ? window : parent, was = page.scrollY
+        page.scrollBy({ top: -dy, behavior: 'instant' })
+        if (page.scrollY === was) finger.rest()
+        return was - page.scrollY
+      }
       moved = [point(x), point(y)]
       wheel = [wheel[0] + point(dx), wheel[1] + point(dy)]
       draw()
+      return 0
     }
     canvas.addEventListener('wheel', ev => {
       if (ev.ctrlKey || !scrolls) return
-      ev.preventDefault()
       const unit = ev.deltaMode === 1 ? 18 : ev.deltaMode === 2 ? height : 1
-      scroll(ev.offsetX, ev.offsetY, -ev.deltaX * unit, -ev.deltaY * unit)
+      const turn = [ev.offsetX, ev.offsetY, -ev.deltaX * unit, -ev.deltaY * unit] as const
+      if (!framed) scroll(...turn)
+      if (!framed || takes(...turn)) ev.preventDefault()
     }, { passive: false })
 
     const hand = handOf(place, {
