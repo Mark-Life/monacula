@@ -19,6 +19,10 @@ Package {
     name: "show"
     entry: "show.main"
     deps: [
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
+        }, allow_ffi: true }
         Dep { name: "monacula.colors", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "colors"
@@ -34,10 +38,6 @@ Package {
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "host"
-        }, allow_ffi: true }
-        Dep { name: "monacula.letters", source: .Git {
-            url: "https://github.com/Mark-Life/monacula.git"
-            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.window", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
@@ -120,6 +120,7 @@ The folder `diff-view` holds the package `monacula.diff_view`, and so on. A pack
 | `find` | Finds words or a pattern in small steps, and keeps the hits right while you edit |
 | `notes` | Marks on a text, such as errors or changes, that move along when you edit |
 | `host` | Draws one frame for each screen refresh, finds fonts for code, and reads the user's system settings |
+| `letters` | On Linux: letters of all languages and emoji in color, from the fonts of the system. Elsewhere it does nothing |
 | `languages` | Colors for 152 rarer languages |
 | `themes` | 71 well-known themes, such as Dracula |
 | `zed-theme` | Reads Zed theme files |
