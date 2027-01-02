@@ -1,36 +1,62 @@
 # Find and replace
 
-`monacula.find` finds the hits, and the view paints them. Searching a million lines for a word takes 6 to 50 ms, in steps of about 2 ms at most. What is on the screen is searched first.
+`monacula.find` searches in small steps, so your window does not freeze. What is on the screen comes first. Finding a word in a million lines takes about 8 ms on an M4 Mac.
+
+You need its [`package.blood`](../find/README.md). `code`, `pane`, `editor` and `look` are those of [the editor alone](../examples/edit/README.md#the-editor-alone), or the fields of a `monacula.window.Page`. `text` is `code.text()`.
 
 ```blood
 let f = monacula.find.Find.new()
+let query = monacula.find.Query { text: "return", whole_words: true }
+if !f.set(text, query) { show(f.error()) }
 
-// There is also same_case and regex. False means an error: see f.error().
-let ok = f.set(text, monacula.find.Query { text: "return", whole_words: true })
-
-// The next hit. With true: the previous one.
+// Go to the next hit.
 f.go(pane.caret(), false)
 
-// Before each frame.
-let done = f.work(text, pane.seen_bytes(code, look), 1_048_576)
+// Before each frame: search about 1 MB more.
+let seen = pane.seen_bytes(code, look)
+let done = f.work(text, seen, 1_048_576)
 if f.take() is .Hit { at, .. } { pane.show_range(code, look, at) }
 
-// The marks are made from f.hits(range).
+// Mark the hits on the screen.
+let marks: Vec<monacula.view.Mark> = []
+for r in seen { for h in f.hits(r) { marks.push(monacula.view.Mark { at: h }) } }
 pane.set_marks(marks)
 
-f.moved(text, change)  // after each edit or piece of a stream
+// After each edit. Without it the hits are in the wrong places.
+f.moved_all(code.text(), reply.changes)
 ```
 
-Replace all, as one undo step:
+| You want | Use |
+|---|---|
+| The previous hit | `f.go(pane.select.from, true)` |
+| `Return` and `return` to be different words | `same_case: true` in `Query` |
+| Search with a regular expression | `regex: true` in `Query` |
+| The number of hits so far | `f.count()` |
+| The 3 in "3 of 12" | `f.number(at)` plus 1, where `at` is the start of the hit |
+
+Full example: [demo/search.blood](../demo/search.blood).
+
+## Replace all
+
+One undo takes it all back:
 
 ```blood
-// There is also keep_case. Give ranges instead of [] to replace in a selection.
-let r = f.replacing(monacula.find.Swap { with: "$1()", groups: true }, [])
+let swap = monacula.find.Swap { with: "yield", keep_case: true }
+let r = f.replacing(swap, [])
 
-// Each step takes about 1 ms. You can also do one step per frame.
+// For a large text, do one step per frame instead.
 while !r.work(mut f, text, 1_048_576) {}
 let (cuts, bytes) = (std.mem.take(mut r.cuts), std.mem.take(mut r.bytes))
-let reply = e.replace(mut code, mut pane, look, move cuts, move bytes)
+let reply = editor.replace(mut code, mut pane, look, move cuts, move bytes)
+f.moved_all(code.text(), reply.changes)
 ```
 
-`f.count()` is the number of hits so far, `f.is_done()` says whether the search is finished, and `f.number(at)` gives the 3 in "3 of 12". The full example: [demo/search.blood](../demo/search.blood).
+- `keep_case: true` turns `Return` into `Yield` and `RETURN` into `YIELD`.
+- `groups: true` fills in `$1` or `$name` from a regular expression.
+- To replace only in a selection, give its ranges instead of `[]`.
+
+## Limits
+
+- A regular expression cannot match across lines. Plain text can.
+- Look-around and back references do not work in a regular expression.
+- The search text can be 1,000 bytes long at most.

@@ -1,11 +1,15 @@
-// The script of the first page: old films in two inks, and the editor when its place comes into view.
-import { films } from './film.ts'
+// The script of the first page: old films in two inks, their sound, and the editor when its place comes into view.
+import { ahead } from './ahead.ts'
+import { run } from './pause.ts'
+import { sounds } from './sound.ts'
+import { arrows, tabs } from './tabs.ts'
 
-const pause = document.querySelector<HTMLButtonElement>('#pause')!
-const { stop } = films(matchMedia('(prefers-reduced-motion: reduce)').matches)
-const say = (stopped: boolean) => { pause.textContent = stopped ? 'Play' : 'Pause' }
-say(stop())
-pause.addEventListener('click', () => say(stop(pause.textContent === 'Pause')))
+ahead()
+run('.hero canvas', sounds(['projector', 'stairs', 'ship', 'coffin', 'stare']).follow)
+
+const versus = document.querySelector<HTMLElement>('#versus')!
+tabs(versus)
+arrows([document.querySelector<HTMLElement>('#try')!, versus])
 
 const EDITOR = '/demo/stage/page.js'
 const stage = document.querySelector<HTMLElement>('#stage')!
