@@ -34,6 +34,7 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 | How a docs page looks | `pages/guide.blood` draws it, with `styles/docs.css`. `docs.ts` runs the film on the start page |
 | The cards for links, and the picture above | `bun site/pictures.ts .deps/site`, after a build |
 | The films | Put a short `.mp4` without sound into `public/films`, and name it in `data-films`: `scripts/film.ts` says what can stand there. The page draws it in two colors |
+| The sounds | `sounds.ts` mixes them from [blood-sound](https://github.com/anomalyco/blood-sound) and writes `public/sounds`. A film on the first page has the sound of its name. `scripts/sound.ts` plays them, after a press on "Sound" |
 | The editor on the first page | `stage/`: its script, its colors, and the texts in it. The program is that of [examples/show](../examples/show/README.md), and `stage/after` has the same after a change |
 | Notices for the code of others | `public/NOTICE.txt`. The demo brings its own |
 

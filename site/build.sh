@@ -20,6 +20,7 @@ for f in main package; do cp "examples/show/$f.blood" "$stage/$f.blood.txt"; don
 cp docs/sample/page.md "$stage/page.md.txt"
 bun build site/scripts/first.ts --minify --outfile "$work/public/first.js"
 bun build site/docs.ts --minify --outfile "$work/public/docs.js"
+bun build site/scripts/other.ts --minify --outfile "$work/public/other.js"
 
 # Members of a workspace lie in its folder, so the highlighter comes as a copy.
 src="$work/src"

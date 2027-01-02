@@ -7,6 +7,8 @@ const ORDER = [0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 
 const DOT = 2, MELT = 0.9, AHEAD = 2.5, BEAT = 80
 
 type Scene = { name: string, y: number, x: number, flip: boolean, level: Float32Array, video?: Promise<HTMLVideoElement> }
+/** Hears which scenes run, and where they are. */
+type Follow = (scenes: { name: string, time: number }[]) => void
 type Film = { draw: () => void, go: () => void }
 
 /** From a grey of the film to a place in `ORDER`. */
@@ -28,7 +30,7 @@ async function fetched(name: string, canvas: HTMLCanvasElement) {
 }
 
 /** What changes while a film runs. */
-async function film(canvas: HTMLCanvasElement, paused: () => boolean): Promise<Film> {
+async function film(canvas: HTMLCanvasElement, paused: () => boolean, follow: Follow = () => {}): Promise<Film> {
   const scenes = canvas.dataset.films!.split(' ').map(sceneOf), pen = canvas.getContext('2d', { willReadFrequently: true })!
   const video = (i: number) => scenes[i]!.video ??= fetched(scenes[i]!.name, canvas)
   const after = (i: number) => (i + 1) % scenes.length
@@ -54,7 +56,11 @@ async function film(canvas: HTMLCanvasElement, paused: () => boolean): Promise<F
     }
     pen.putImageData(picture, 0, 0)
   }
-  const go = () => { for (const v of [now, next]) if (v) { if (seen && !paused()) v.play().catch(() => {}); else v.pause() } }
+  const tell = () => follow(seen && !paused() ? [{ name: scenes[at]!.name, time: now.currentTime }, ...next ? [{ name: scenes[after(at)]!.name, time: next.currentTime }] : []] : [])
+  const go = () => {
+    for (const v of [now, next]) if (v) { if (seen && !paused()) v.play().catch(() => {}); else v.pause() }
+    tell()
+  }
 
   /** Fetches, starts and takes over the next scene at its time. */
   async function turn() {
@@ -68,6 +74,7 @@ async function film(canvas: HTMLCanvasElement, paused: () => boolean): Promise<F
     last = now.currentTime
     if (!busy) { busy = true; await turn().catch(() => {}); busy = false }
     draw()
+    tell()
   }
   new IntersectionObserver(all => { seen = all.at(-1)!.isIntersecting; go() }).observe(canvas)
   new ResizeObserver(draw).observe(canvas)
@@ -75,13 +82,13 @@ async function film(canvas: HTMLCanvasElement, paused: () => boolean): Promise<F
   return { draw, go }
 }
 
-/** Starts each film when it comes near. `stop` pauses or plays all of them and says whether they stand. */
-export function films(still: boolean) {
+/** Starts each film when it comes near. `heard` are those that `follow` is told of. `stop` pauses or plays all of them and says whether they stand. */
+export function films(still: boolean, heard = '', follow?: Follow) {
   const all: Film[] = []
   let paused = still
   const near = new IntersectionObserver(seen => { for (const e of seen) if (e.isIntersecting) {
     near.unobserve(e.target)
-    film(e.target as HTMLCanvasElement, () => paused).then(f => { all.push(f) }, e => console.warn(`no film: ${e}`))
+    film(e.target as HTMLCanvasElement, () => paused, heard && e.target.matches(heard) ? follow : undefined).then(f => { all.push(f) }, e => console.warn(`no film: ${e}`))
   } }, { rootMargin: '600px' })
   document.querySelectorAll<HTMLCanvasElement>('canvas[data-films]').forEach(c => near.observe(c))
   return {

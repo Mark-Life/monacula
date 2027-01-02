@@ -2,6 +2,7 @@
 import { launch, score, wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 import { weakTexts } from './contrast.ts'
 import { films } from './films.ts'
+import { sounds } from './sounds.ts'
 import { framed, toEditor } from './framed.ts'
 import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
@@ -126,6 +127,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     for (const width of [1440, 1024, 390]) await wide(open, width)
     await framed(open, kind)
     await films(open)
+    await sounds(open, kind)
     await release(open)
 
     const menu = await open('/docs/find/', small)
