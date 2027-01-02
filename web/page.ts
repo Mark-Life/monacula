@@ -39,7 +39,7 @@ export function start({ place, files, menu, inside }: Of) {
     let wheel: [number, number] = [0, 0], moved: [number, number] | undefined
     /** The part on screen, and the size its letters were measured at. */
     let now: Program | undefined
-    const parts = new Map<Name, Promise<Program>>(), sizes = new Map<Program, number>()
+    const parts = new Map<Name, Promise<Program>>(), ready = new Set<Name>(), sizes = new Map<Program, number>()
     /** For `check.ts`: when each picture was ready, and how long the work of its events and the drawing took. */
     const log = { ready: 0, first: 0, frames: [] as { at: number, step: number, paint: number, tell: number }[], work: 0, undrawn: 0, part: '' }
     ;(globalThis as any).monacula = log
@@ -275,16 +275,34 @@ export function start({ place, files, menu, inside }: Of) {
     seen?.addEventListener('resize', fit)
     seen?.addEventListener('scroll', fit)
 
+    /** A part that still loads: the old one goes at once, so that a press shows. */
+    function empty() {
+      now = undefined
+      log.part = ''
+      again = false
+      clearTimeout(due)
+      hand.hide()
+      finger.rest()
+      field.put(undefined)
+      words.replaceChildren()
+      canvas.style.visibility = 'hidden'
+      place.ariaBusy = 'true'
+    }
+
     const choice = menu({
       themes: () => now?.themes() ?? '',
       worn: () => now?.worn(),
       wear(theme, style) { now?.wear(theme, style); step() },
       toDemo: () => typed.focus({ preventScroll: inside }),
       async show(name) {
+        if (!ready.has(name)) empty()
         const made = parts.get(name) ?? program(name, files[name], width, height, SIZE)
         parts.set(name, made)
         const p = await made.catch(e => { parts.delete(name); if (choice.is(name)) throw e })
+        if (p) ready.add(name)
         if (!p || !choice.is(name)) return
+        canvas.style.visibility = ''
+        place.ariaBusy = null
         if (message.textContent !== LOST) message.hidden = true
         log.ready ||= p.ready
         if (!sizes.has(p)) sizes.set(p, SIZE)

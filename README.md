@@ -55,7 +55,7 @@ Package {
 `main.blood`:
 
 ```blood
-/// Shows a file: scroll, select, copy.     show FILE
+/// Shows a file: scroll, select, copy.
 namespace show
 
 pub fn main() -> u8 {
