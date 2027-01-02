@@ -7,7 +7,7 @@ import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
 
 const DARK = 'rgb(13, 9, 8)'
-const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
+const PAGES = ['/', '/docs/', '/docs/edit/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
 const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
 /** What came over the line: path and bytes. */
 const fetched = (h: Hands) => h.run<[string, number][]>(`[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map(x => [new URL(x.name).pathname, x.transferSize])`)
@@ -86,13 +86,13 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.getByPlaceholder(/search/i).waitFor({ state: 'hidden' })
     await h.page.keyboard.press('ControlOrMeta+KeyK')
     await h.page.getByPlaceholder(/search/i).waitFor({ state: 'visible' })
-    await h.page.keyboard.type('many carets')
-    want('a second search takes the place of the first', 'many carets', await h.page.getByPlaceholder(/search/i).inputValue())
+    await h.page.keyboard.type('input methods')
+    want('a second search takes the place of the first', 'input methods', await h.page.getByPlaceholder(/search/i).inputValue())
     await h.until(`document.querySelector('.hit')`)
     await h.page.keyboard.press('Enter')
-    await h.page.waitForURL('**/docs/design/#many-carets')
-    want('the search finds a place', '/docs/design/#many-carets', await h.run('location.pathname + location.hash'))
-    await h.until(`(top => top > 0 && top < innerHeight)(document.querySelector('#many-carets').getBoundingClientRect().top)`)
+    await h.page.waitForURL('**/docs/edit/#input-methods-screen-readers-keys')
+    want('the search finds a place', '/docs/edit/#input-methods-screen-readers-keys', await h.run('location.pathname + location.hash'))
+    await h.until(`(top => top > 0 && top < innerHeight)(document.querySelector('#input-methods-screen-readers-keys').getBoundingClientRect().top)`)
     want('no errors in the docs', '', h.errors.join('\n'))
     await h.close()
 

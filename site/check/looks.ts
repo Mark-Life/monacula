@@ -39,7 +39,7 @@ export async function release(open: Open) {
   await phone.close()
 }
 
-const WIDE = ['/', '/docs/', '/docs/show/', '/docs/edit/', '/docs/changes/', '/docs/chat/', '/docs/theme/', '/docs/print/', '/docs/find/', '/docs/hints/', '/docs/files/', '/docs/markdown/', '/docs/app/', '/docs/demo/']
+const WIDE = ['/', '/docs/', '/docs/edit/', '/docs/changes/', '/docs/chat/', '/docs/theme/', '/docs/print/', '/docs/find/', '/docs/hints/', '/docs/files/', '/docs/markdown/', '/docs/app/', '/docs/speed/', '/docs/changelog/']
 /** On a phone lines are longer than the screen. There the box has to scroll, and a shadow says so. */
 export async function wide(open: Open, width: number) {
   const h = await open('/', { viewport: { width, height: 900 } })
