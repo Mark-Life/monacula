@@ -1,202 +1,236 @@
 # Monacula, the editor
 
-A fast, light text editor for macOS, Windows and Linux. It opens each file in a tab, brings back your tabs and unsaved text when you start it again, and can show Markdown as a page you can write on.
+A small, fast text editor for macOS, Windows and Linux. It has tabs, brings back unsaved text after a restart, and can show Markdown as a page you can edit.
 
 ![A file in the app](../docs/app.png)
 
-```sh
-monacula FILE...         # without a file: the tabs you had open last time
-monacula FILE:12:5       # opens the file at line 12, column 5
-monacula -               # opens what a pipe sends
-monacula --wait FILE     # ends when the tab closes
-monacula --theme dracula FILE
-monacula --shot PNG FILE
-monacula --page-shot PNG FILE
-monacula --version       # also shows the commit
-```
-
-- `--wait` ends with 1 if you quit without saving.
-- `--theme` takes `dark`, `light`, or an id from `themes/data.blood`. It is for a try: it works only when the app is not running yet, and the terminal waits until that app ends. To keep a theme, put it into the [settings](#settings).
-- `--shot` saves a picture of the file and opens no window. `--page-shot` does the same for a Markdown file as a page.
-
-The app runs once for each user: if you start it again, the files open in the app that is already running.
-
-The same app also runs [in a browser](../docs/browser.md). That one is not published, and cannot save into files yet.
-
 ## Get it
 
-There is no release yet. You can [build it yourself](#build-it), or take a test build: sign in to GitHub, open [a run of this job](https://github.com/Mark-Life/monacula/actions/workflows/app.yml) with a green mark, and take "downloads". `SHA256SUMS` is in it too. The files are not signed, so your system asks before the first start:
+There is no release yet. Take a test build, or [build it yourself](#build-it).
+
+1. Sign in to GitHub.
+2. Open [a run with a green mark](https://github.com/Mark-Life/monacula/actions/workflows/app.yml).
+3. Download "downloads" and pick the file for your system.
+
+The files are not signed, so macOS and Windows warn you at the first start.
 
 | System and file | First start |
 |---|---|
-| **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this once for each version. Control and click no longer works for this. If you download without a browser, macOS may not ask: `gh run download -n downloads -R Mark-Life/monacula` (we have not tried it) |
-| **Windows** 10 or 11. `Monacula-Setup.exe` installs it for your user only, adds it to the Start menu, and lets it update itself. `Monacula-windows-x64.zip` is a folder: nothing is installed | Windows says "Windows protected your PC". Click **More info**, then **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
-| **Linux**, x86-64, Debian 13, Ubuntu 24.04, Fedora 43 or newer. `Monacula-linux-x64.tar.gz` | Linux does not ask. Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you which one and how to install it |
+| **macOS** 15 or newer, Apple chip: `Monacula-macos-arm64.zip` | Move Monacula to Applications and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this again for each version you download |
+| **Windows** 10 or 11: `Monacula-Setup.exe`, or `Monacula-windows-x64.zip` to run it without installing | On "Windows protected your PC", click **More info**, then **Run anyway**. Smart App Control, if it is on, blocks the app |
+| **Linux** x86-64, Debian 13, Ubuntu 24.04, Fedora 43 or newer: `Monacula-linux-x64.tar.gz` | Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you how to install it |
 
-On Windows and Linux you need a processor with AVX2: most have it since about 2013. On an older one, the app shows a message.
+Windows and Linux need a processor with AVX2. Most made since 2013 have it.
 
-- **New versions.** A few seconds after the start, the app looks for a new version and asks: **Update** or **Later**. It installs nothing without asking, and the request contains nothing about you. [How it works, and how to go back](../docs/updates.md).
-- **You can quit without saving.** Your tabs and unsaved text come back the next time, with the caret and the scroll position. After a crash, you lose at most the last 5 seconds of typing, and the positions. If you start the app with a file, only the unsaved texts come back beside it. Files that cannot be read, for example because a disk is not connected, stay in a list until you choose "Forget them".
-- **Tabs.** With one file there is no row of tabs. A dot means the file is not saved, and "!" means it has a question for you. Two files with the same name show their folders. Drag a tab to move it, or click it with the middle button to close it. When you close a window, it asks once about all its files.
-- **If another program changes the file,** the app loads the new version. If you have unsaved text, you choose: keep yours, load theirs, or compare both.
-- **Cut never loses text.** It deletes only what the clipboard has taken. On Linux the clipboard takes 4 MB at most. With more, [the text stays and the status bar says so](../docs/app-cut.png).
-- **Quick open** finds recent files, then all files in the git repository, or in the folder if there is none.
-- **The list of commands** has everything the app can do, each with its key.
-- **The status bar** shows line, language, encoding, line breaks and indent. A click changes them.
-- **Large files** open up to 1 GB, if three times their size is free in memory. Devices do not open.
+Once there are releases, the app will ask before it installs a new one. [How updates work](../docs/updates.md).
+
+## Open files
+
+- **Open Quickly** (Command and P, or Ctrl and P) finds recent files, and files in the same git repository or folder.
+- **Drop a file** on the window.
+- **Type a command** [in the terminal](#from-the-terminal).
+
+Files can be up to 1 GB. Opening one takes about three times its size in free memory.
+
+## Keys
+
+The list of commands shows everything the app can do, with the keys.
 
 | | macOS | Linux, Windows |
 |---|---|---|
-| New, open, save, save as | Command and N, O, S, Shift and S | Ctrl and N, O, S, Shift and S |
-| Quick open, all commands | Command and P, Shift and P | Ctrl and P, Shift and P |
-| New tab, new window | Command and T, Shift and N | Ctrl and T, Shift and N |
+| **List of commands** | Command, Shift and P | Ctrl, Shift and P |
+| Open Quickly | Command and P | Ctrl and P |
+| New file | Command and N | Ctrl and N |
+| Open a file | Command and O | Ctrl and O |
+| Save | Command and S | Ctrl and S |
+| Save as | Command, Shift and S | Ctrl, Shift and S |
+| New tab | Command and T | Ctrl and T |
+| New window | Command, Shift and N | Ctrl, Shift and N |
+| Close the tab | Command and W | Ctrl and W |
+| Close the window | Command, Shift and W | Ctrl, Shift and W |
+| Quit | Command and Q | Ctrl and Q. On Linux it closes one window |
+| Reopen the closed tab | Command, Shift and T | Ctrl, Shift and T |
 | Last used tab | Control and Tab | Ctrl and Tab |
 | Next tab, previous tab | Command, Shift and ], [ | Ctrl and Page Down, Page Up |
-| Move the tab right, left | Control, Shift and Page Down, Page Up | Ctrl, Shift and Page Down, Page Up |
 | Tab 1 to 8, the last one | Command and 1 to 8, 9 | Ctrl and 1 to 8, 9 |
+| Move the tab right, left | Control, Shift and Page Down, Page Up | Ctrl, Shift and Page Down, Page Up |
 | Move the tab to its own window | Command, Shift and O | Ctrl, Shift and O |
-| Reopen the closed tab | Command, Shift and T | Ctrl, Shift and T |
-| Close the tab, the window, quit | Command and W, Shift and W, Q | Ctrl and W, Shift and W, Q (on Linux Q closes one window) |
-| Find, next, previous | Command and F, G, Shift and G | Ctrl and F, F3, Shift and F3 |
+| Find | Command and F | Ctrl and F |
+| Next result, previous result | Command and G; Command, Shift and G | F3; Shift and F3 |
 | Replace | Command, Option and F | Ctrl and H |
-| Go to line | Command and L | Ctrl and G, or L |
-| Undo, redo | Command and Z, Shift and Z | Ctrl and Z, Shift and Z |
+| Go to line | Command and L | Ctrl and G, or Ctrl and L |
+| Undo, redo | Command and Z; Command, Shift and Z | Ctrl and Z; Ctrl, Shift and Z |
+| Comment lines | Command and / | Ctrl and / |
+| Move lines up, down | Control, Command and Up, Down | Alt and Up, Down |
+| Add a caret at the next same word | Command and D | Ctrl and D |
+| Add a caret above, below | Command, Option and Up, Down | Ctrl, Alt and Up, Down |
 | Larger, smaller, normal size | Command and =, -, 0 | Ctrl and =, -, 0 |
 | Wrap lines | Control, Command and W | Alt and Z |
 | Markdown as a page, and back | Command and E | Ctrl and E |
 | Settings | Command and , | Ctrl and , |
 
+Click the status bar to change the language, encoding, line breaks or indent.
+
+On Linux, cut and copy work up to 4 MB at a time. If a cut is too large, [the text stays and the status bar says so](../docs/app-cut.png).
+
+## Tabs and unsaved text
+
+- **You can quit without saving.** Tabs and unsaved text come back at the next start. If you start the app with a file, only unsaved texts come back with it.
+- **After a crash,** you lose at most the last 5 seconds of typing.
+- **Marks on a tab:** a dot means unsaved changes, "!" means the app has a question about the file.
+- **If another program changes a file,** the app loads the new version. If you have unsaved changes, you choose: keep yours, load theirs, or compare.
+
 ## Markdown
 
 ![A Markdown file as a page, dark and light](../docs/page.png)
 
-Command and E switches a Markdown file between the page and the source. Your place, carets and undo stay the same. The next Markdown file opens the way you left the last one. "Page" in the status bar does the same.
+Command and E (Ctrl and E) switches between the page and the source. So does a click on "Page" or "Source" in the status bar.
 
 | On the page | |
 |---|---|
-| Marks such as `**` and `#` | hidden, except where your caret is |
-| Checkbox | click to check it, or press Command and Enter in its line |
-| Table | the columns line up. Tab goes to the next cell, and Enter to the cell below. At the end, both add a row |
-| Link | the status bar shows its address. Open it with Command and a click, or Command and Enter |
+| Marks such as `**` and `#` | Hidden, except where your caret is |
 | Bold, italic, link | Command and B, I or K, also in the source |
+| Checkbox | Click it, or press Command and Enter in its line |
+| Table | Tab goes to the next cell, Enter to the cell below. At the end, both add a row |
+| Link | Open it with Command and a click, or Command and Enter |
 
-**Where a link may go.** `http`, `https` and `mailto` to the system; `#part` to that heading; a path such as `notes/a.md` or `../README.md` into a tab, as text. All else, such as `file:` or a path from the root, is refused with a line that says so. Nothing is ever run.
+On Linux and Windows, use Ctrl for Command.
+
+Links open web and mail addresses, headings (`#part`), and files with a relative path such as `../README.md`. Other links, such as `file:` or `/path`, do not open.
 
 ### Images
 
 ![A page with a picture of the folder, and one from the web that waits](../docs/pictures.png)
 
-An image on a line of its own is a picture: PNG, JPEG, GIF, WebP, BMP, TIFF, QOI, PPM or TGA. A GIF shows its first picture. No SVG.
+An image shows as a picture if it stands on its own line. SVG does not work, and a GIF shows only its first frame.
 
-| Where it is | What happens |
+| Where the image is | What happens |
 |---|---|
-| In the folder of the text, or below it | It is there by itself. A changed file shows anew within about 2 seconds |
-| Elsewhere, as `../a.png`, also behind a link in the folder | A box. A click shows it |
-| On the web, `https` only | A box with the address. **Nothing is asked before you click**, so opening a file tells nobody. A click loads this one |
-| `http`, `file:`, a path from the root | Not loaded. The box says so |
+| In the folder of the Markdown file, or below it | It shows at once |
+| In another folder, such as `../a.png` | Click the box to show it |
+| On the web, with `https` | Click the box to load it. Nothing is sent before that |
+| `http`, `file:` or `/path` | It does not load |
 
-`"web_images": "always"` loads those of the web without a click. The server then sees that somebody reads this text, and from where.
+To load web images without a click, set `"web_images": "always"`. Their servers can then see when you open the file, and your IP address.
 
-A picture can have 32 MB (from the web 16 MB) and 32 million pixels. A broken one is a box with words. Pictures far from the screen give their memory back.
+An image can have up to 32 MB (16 MB from the web) and 32 million pixels.
 
-More: [docs/markdown.md](../docs/markdown.md).
+To use this page in your own program, see [docs/markdown.md](../docs/markdown.md).
 
 ## Settings
 
-The settings are one JSON file, which opens in the app. They take effect when you save it. If something in it is wrong, the app tells you what, and keeps the old settings. The file can be a link to another file, and stays a link.
+Command and , (Ctrl and ,) opens the settings, a JSON file. Changes apply when you save it. If there is a mistake in the file, the app tells you and keeps the old settings.
 
-| Name | Default | Meaning |
-|---|---|---|
-| `theme` | `"system"` | light or dark as the system, or `"light"`, `"dark"` |
-| `light`, `dark` | `"light"`, `"dark"` | the theme for each: also an id from `themes/data.blood` |
-| `blood` | `"website"` | the style of Blood code: also `"vs-code"`, `"compiler"`, `"theme"` |
-| `font` | `""` | a font of this computer; empty: the usual one for code |
-| `open` | `"tab"` | a file is a tab of the window in front, or `"window"`: each in its own |
-| `size` | `12` | 6 to 72 |
-| `wrap` | `"text"` | only Markdown and plain text, or `"always"`, `"never"` |
-| `tab` | `4` | 1 to 16 |
-| `markdown` | `"source"` | how Markdown files open: also `"page"`. Command and E changes it |
-| `page_width` | `70` | a row of the page ends after about so many letters, 20 to 400; 0: the whole window |
-| `page_font` | `""` | a font of this computer for the page; empty: Verdana, on Linux DejaVu Sans |
-| `web_images` | `"click"` | a picture from the web on a page waits for a click; or `"always"` |
-| `updates` | `true` | look for a new version after each start. `false`: only when you ask, in the menu |
+For a theme, you do not need the file: pick "Choose a Theme" in the list of commands.
 
 ![Dark and light](../docs/app-themes.png)
 
-Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
+| Name | Default | Meaning |
+|---|---|---|
+| `theme` | `"system"` | `"light"`, `"dark"`, or `"system"` to follow your system |
+| `light`, `dark` | `"light"`, `"dark"` | the theme for each, such as `"github-light"` or `"dracula"` |
+| `blood` | `"website"` | the colors of Blood code: also `"vs-code"`, `"compiler"`, or `"theme"` for those of the theme |
+| `font` | `""` | the name of an installed font. Empty: the default code font |
+| `size` | `12` | the font size, 6 to 72 |
+| `wrap` | `"text"` | wrap long lines in Markdown and plain text only, or `"always"`, `"never"` |
+| `tab` | `4` | the width of a tab, 1 to 16 |
+| `open` | `"tab"` | open files in tabs, or each in its own `"window"` |
+| `markdown` | `"source"` | how Markdown files open: also `"page"`. Switching the view changes it |
+| `page_width` | `70` | the length of a line on the page, 20 to 400 letters. 0: the whole window |
+| `page_font` | `""` | the font of the page. Empty: Verdana, on Linux DejaVu Sans |
+| `web_images` | `"click"` | web images wait for a click, or load `"always"` |
+| `updates` | `true` | look for a new version at each start. `false`: only when you ask |
 
-## macOS
+Where the app keeps its files:
 
-macOS 15 or newer, arm64. It needs Blood 0.0.28 and Clang.
+| | Settings | Unsaved text, recent files |
+|---|---|---|
+| macOS | `~/Library/Application Support/Monacula` | the same folder |
+| Windows | `%LOCALAPPDATA%\Monacula` | the same folder |
+| Linux | `~/.config/monacula` | `~/.local/state/monacula` |
+
+To use another folder for all of it, set `MONACULA_STATE=FOLDER`.
+
+## From the terminal
+
+First get the command `monacula`:
+
+- **macOS:** choose "Install the Terminal Command" in the menu Monacula.
+- **Linux:** it is in the unpacked folder. Link it into a folder of your `PATH`.
+- **Windows:** use `bin\monacula.exe`. If you used the installer, it is in `%LOCALAPPDATA%\Programs\Monacula\current`.
 
 ```sh
-sh app/mac/bundle.sh              # Monacula.app in .deps/app
-sh app/mac/bundle.sh --zip        # a file for others
-sh app/mac/bundle.sh --install    # puts it into /Applications instead
+monacula FILE...              # without a file: your last tabs
+monacula FILE:12:5            # line 12, column 5
+git diff | monacula -         # text from a pipe
+monacula --wait FILE          # waits until you close the tab
+monacula --theme dracula FILE # tries a theme, only if the app is not running
+monacula --shot PNG FILE      # saves a picture of the file, opens no window
+monacula --page-shot PNG FILE # the same, with Markdown as a page
+monacula --version
 ```
 
-"About Monacula" shows the commit it was built from, and in brackets the count of commits. The signature is made on your Mac and holds only there. For others the app needs a real one.
-
-**From the terminal.** "Install the Terminal Command" in the menu Monacula puts `monacula` into the first of `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` that you may write to. It never does so by itself. `--install-command FOLDER` takes another folder.
+To write git commit messages in Monacula:
 
 ```sh
-# into the app that runs
-monacula FILE:12
-git diff | monacula -
-
-# git goes on when the tab closes, and stops if you quit without a save
 git config --global core.editor "monacula --wait"
+
+# Windows, with your path
+git config --global core.editor "'C:/path/to/Monacula/bin/monacula.exe' --wait"
 ```
 
-**Which app opens a file.** Drop any file on the window or on the Dock icon. "Open With" has Monacula for all that macOS knows as text or source code, such as `.py`, `.json`, `.md`, but not `.ts`, `.go`, `.rs`. It never makes itself the default. You can, for the endings you name:
+Git continues when you close the tab. It stops if you quit without saving.
+
+## Open With
+
+**macOS.** "Open With" in Finder lists Monacula for most text and code files, but not for `.ts`, `.go` or `.rs`. To make it the default for some of them:
 
 ```sh
 app=/Applications/Monacula.app/Contents/MacOS/monacula
-$app --defaults                   # which app opens .md, .txt and others now
-$app --default-for .md .json      # this app from now on
-$app --default-back               # the apps of before again
+$app --default-for .md .json      # open these with Monacula
+$app --defaults                   # show which app opens .md, .txt and others
+$app --default-back               # undo
 ```
 
-macOS sets this by kind, not by ending: `.ts` is a kind of video there too.
+macOS counts `.ts` as a video type. If you choose Monacula for it, such videos open in Monacula too.
 
-The app stays when its last window closes, so the next file is there sooner. Command and Q ends it.
-
-## Linux and Windows
-
-The folder of the archive can lie anywhere, and nothing is installed. The app ends with its last window.
+**Linux and Windows.** Choose "Add to Open With" in the list of commands, or run `monacula --register`. `--unregister` takes it out. Your default apps stay the same. On Linux, look for Monacula under "Other application".
 
 ![The app on Windows, with the dialog to open a file](../docs/app-windows.png)
 
-**Open With.** `monacula --register`, or "Add to Open With" in the list of commands, puts it there for you alone. `--unregister` takes it out. No default changes. On Linux it is an entry among your apps without kinds of files, because a desktop could take the app as the default for a kind that has no other: you find it behind "Other application".
+## Known limits on Linux
 
-**From the terminal.** On Windows the command is `bin\monacula.exe`, after the installer `%LOCALAPPDATA%\Programs\Monacula\current\bin\monacula.exe`, on Linux `monacula` in the folder. A link to it in a folder of your `PATH` works too.
+- Screen readers do not work yet.
+- Under Wayland, the window does not come to the front when you open a file that is already open.
 
-```sh
-git config --global core.editor "monacula --wait"
-```
-
-**Dialogs.** On Linux those of the desktop, through its portal. Without one a box asks for the path.
-
-**Not there yet.** Linux: screen readers. And under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for it. Do you have a real Linux desktop? [Please try it](../docs/linux-test.md).
+If you have a Linux desktop, [please help us test](../docs/linux-test.md).
 
 ## Build it
 
-It needs Blood 0.0.28 and Clang. For Linux also [these packages](../docs/demo.md#linux); for Windows Git Bash and the Windows SDK.
+You need Blood 0.0.28 and Clang. Linux also needs [these packages](../docs/demo.md#linux), Windows needs Git Bash and the Windows SDK.
 
 ```sh
-sh app/mac/bundle.sh --zip                                   # macOS
-sudo sh tools/wgpu.sh --static && sh app/linux/package.sh    # Linux
-bash app/windows/package.sh                                  # Windows
+# macOS: builds the app and puts it into /Applications
+sh app/mac/bundle.sh --install
+
+# Linux
+sudo sh tools/wgpu.sh --static && sh app/linux/package.sh
+
+# Windows
+bash app/windows/package.sh
 ```
 
-`wgpu-native` is inside of the program on Linux, with its notices in `licenses`. [app.yml](../.github/workflows/app.yml) does all three. [How the app is checked](../docs/checks.md#the-app), [how a release is made](../docs/release.md#the-app).
+On Linux and Windows, the result is in `.deps/app`.
 
-## How long the start takes
+You can also build a version that runs [in a browser](../docs/browser.md). It cannot save to files yet.
 
-With `MONACULA_TIMES=FILE` the app writes when each step was done. This starts it 20 times in each way, opens a second file each time, as a tab and as a window in turns, and prints a table; leave the Mac alone for some minutes:
+If you change the app: [how to check it](../docs/checks.md#the-app), [how to release it](../docs/release.md#the-app).
+
+### How long the start takes
+
+To measure it on your Mac, run this and leave the Mac alone for some minutes. It starts the app many times and prints a table. [Our numbers](../docs/speed.md#start-of-the-app).
 
 ```sh
+sh app/mac/bundle.sh
 bun app/mac/times.ts .deps/app/Monacula.app FILE
 ```
-
-Numbers: [docs/speed.md](../docs/speed.md#start-of-the-app).

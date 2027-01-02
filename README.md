@@ -1,16 +1,19 @@
 # Monacula
 
-A fast, light code editor for macOS, Windows and Linux, and the packages it is made of.
-With the packages you can color, show and edit code, diffs, chat answers and Markdown in your own app, written in the [Blood](https://github.com/anomalyco/blood) language. It is a young project, made with the help of AI.
+A code editor for macOS, Windows and Linux, and the packages it is made of. Use them to show, color and edit code, diffs, chat answers and Markdown in your own app. The packages are for apps written in [Blood](https://github.com/anomalyco/blood), a programming language.
 
-- **To use the editor:** [what it can do, and how to get it](app/README.md).
-- **To use the packages:** start below.
+- **Want the editor?** [What it can do, and how to get it](app/README.md).
+- **Building an app?** Start below.
 
-![The demo: a file, a text that is still arriving, and an editor](docs/demo.png)
+This is a young project, made with the help of AI.
+
+![The demo: a file, an answer that is still arriving, and an editor](docs/demo.png)
 
 ## Five-minute start
 
-You need Blood 0.0.28 and Clang 16 or newer. To open a window, [Linux](docs/demo.md#linux) also needs four commands first, and [Windows](docs/demo.md#windows) needs its SDK. Make two files in a new folder.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or newer. On [Linux](docs/demo.md#linux), first install the libraries that open a window. On [Windows](docs/demo.md#windows) you also need the Windows SDK.
+
+Make a new folder with these two files.
 
 `package.blood`:
 
@@ -79,82 +82,82 @@ pub fn main() -> u8 {
 }
 ```
 
-Then:
+Build it and open a file:
 
 ```sh
-blood pkg lock          # finds the newest commit and writes it to package.lock
+blood pkg lock          # fetches the packages: about 20 seconds the first time
 blood build -o show
 ./show main.blood
 ```
 
-Your file opens in a window. Next:
+A window opens with your code in color. You can scroll, select and copy.
 
-| I want to | Guide |
-|---|---|
-| Show a file | [show](examples/show/README.md) |
-| Show chat answers as they arrive, with text, code and diffs | [chat](examples/chat/README.md) |
-| Show a diff, and accept or reject changes | [changes](examples/changes/README.md) |
-| Edit text and react to changes | [edit](examples/edit/README.md) |
-| Set a theme and switch it | [theme](examples/theme/README.md) |
-| Color code without a window | [print](examples/print/README.md) |
-| Find and replace; show errors and completion; open and save files | [find](docs/find.md); [hints](docs/hints.md); [files](docs/files.md) |
-| Edit Markdown as a page | [markdown-window](markdown-window/README.md), [what it can do](docs/markdown.md) |
-
-- The first `pkg lock` takes some 20 seconds.
-- Write a `Dep` for each package whose names you use, also when another one brings it along.
-- Before you build on it, name a commit: [how](docs/release.md#from-one-commit-to-the-next).
+- **Want to type in it?** Write `Page.new` in place of `Page.to_read`. Next: [get each change](examples/edit/README.md), [save the file](docs/files.md).
+- **Using another package?** Add a `Dep` for each package you name in your code, even if another package already brings it in.
+- **Keep `package.lock` in git.** It holds the exact version you built with. [How to update, or pin one commit](docs/release.md#from-one-commit-to-the-next).
 
 ## Packages
 
-**[Which one to take](docs/choose.md)**: by what you want to do, with the size of the smallest program. The folder `diff-view` holds the package `monacula.diff_view`, and so on. The page of each package has a program to copy.
+Each package page has a small program to copy. The folder `diff-view` holds the package `monacula.diff_view`, and so on. [Compare their sizes](docs/choose.md), or [try them all in one program](docs/demo.md).
 
-| Folder | What it does |
+### A whole window
+
+| I want to | Take |
 |---|---|
-| [`window`](window/README.md) | Opens a window with code in it, in a few lines |
-| [`diff-window`](diff-window/README.md) | The same for a diff |
-| [`markdown-window`](markdown-window/README.md) | The same for a Markdown page |
-| [`chat`](chat/README.md) | Shows a model's answers as they arrive: formatted text, code and diffs in one list |
-| [`text`](text/README.md) | Stores the text, with edits and undo |
-| [`colors`](colors/README.md) | Splits code into tokens and gives them colors |
-| [`code`](code/README.md) | Keeps a text together with its colors and notes while it changes |
-| [`view`](view/README.md) | Draws code in a Blood `ui` window |
-| [`editor`](editor/README.md) | Edits at every caret, with undo, brackets, indent and comments |
-| [`markdown`](markdown/README.md) | Markdown as a page to write on, with its pictures, as fast as code: [how](docs/markdown.md) |
-| [`diff`](diff/README.md) | Compares texts by line and word, and reads and writes patches |
-| [`diff-view`](diff-view/README.md) | Shows changes in many files, in one column or side by side: edit, accept, reject, find |
-| [`find`](find/README.md) | Finds words or a pattern in small steps, and keeps the hits right while you edit |
-| [`notes`](notes/README.md) | Marks on a text, such as errors or changes, that move along when you edit |
-| [`host`](host/README.md) | Draws one frame for each screen refresh, finds fonts for code, and reads the user's system settings |
-| [`letters`](letters/README.md) | On Linux: letters of all languages and emoji in color, from the fonts of the system. Elsewhere it does nothing |
-| [`languages`](languages/README.md) | Colors for 150 rarer languages |
-| [`themes`](themes/README.md) | 71 well-known themes, such as Dracula |
-| [`zed-theme`](zed-theme/README.md) | Reads Zed theme files |
-| [`vscode-theme`](vscode-theme/README.md) | Reads VS Code theme files |
-| [`hints`](hints/README.md) | A completion list and a box for messages |
-| [`lsp`](lsp/README.md) | Speaks the protocol of language servers; bytes in, bytes out |
-| [`lsp-run`](lsp-run/README.md) | Runs a language server on its own thread |
-| [`files`](files/README.md) | Opens and saves files safely, and keeps drafts of unsaved text |
-| [`rich`](rich/README.md) | Turns colored code into HTML and RTF |
-| [`rich-copy`](rich-copy/README.md) | Puts that on the clipboard, on macOS and Windows |
+| Show a file ([guide](examples/show/README.md)), or edit it ([guide](examples/edit/README.md)) | [`window`](window/README.md) |
+| Show a diff, and accept or reject changes ([guide](examples/changes/README.md)) | [`diff-window`](diff-window/README.md) |
+| Edit Markdown as a formatted page ([guide](docs/markdown.md)) | [`markdown-window`](markdown-window/README.md) |
+| Show chat answers as they arrive ([guide](examples/chat/README.md)) | [`chat`](chat/README.md) |
 
-These folders are not packages for your app: [app](app/README.md) is the editor, `demo` has all parts in one program ([how to run it](docs/demo.md)), `web` is the demo for a browser, [site](site/README.md) is the public site, and `bench` measures speed.
+### Inside a window you already have
+
+These draw with `ui`, Blood's own window package.
+
+| I want to | Take |
+|---|---|
+| Show code | [`view`](view/README.md) |
+| Let the user edit it | [`editor`](editor/README.md) |
+| Show changes in one or many files | [`diff-view`](diff-view/README.md) |
+| Show or edit Markdown | [`markdown`](markdown/README.md) |
+| Show a completion list or an error message ([guide](docs/hints.md)) | [`hints`](hints/README.md) |
+| Draw in step with the screen, find code fonts, read the user's system settings | [`host`](host/README.md) |
+| Show emoji and the letters of all languages on Linux | [`letters`](letters/README.md) |
+
+### Without a window
+
+| I want to | Take |
+|---|---|
+| Color a whole text, and keep the colors right as it changes ([guide](examples/print/README.md)) | [`code`](code/README.md) |
+| Color text I store myself, line by line | [`colors`](colors/README.md) |
+| Turn colored code into HTML or RTF | [`rich`](rich/README.md) |
+| Copy code with its colors, on macOS and Windows | [`rich-copy`](rich-copy/README.md) |
+| Compare texts, read and write patches | [`diff`](diff/README.md) |
+| Find and replace ([guide](docs/find.md)) | [`find`](find/README.md) |
+| Store and edit text, with undo | [`text`](text/README.md) |
+| Mark errors or changes, and keep the marks in place during edits | [`notes`](notes/README.md) |
+| Open and save files safely, and keep drafts ([guide](docs/files.md)) | [`files`](files/README.md) |
+| Run a language server, for errors and completion | [`lsp-run`](lsp-run/README.md) |
+| Talk to a language server I start myself | [`lsp`](lsp/README.md) |
+
+### More languages and themes
+
+| I want | Take |
+|---|---|
+| 150 more languages. Without it, all but the 42 built-in ones show as plain text | [`languages`](languages/README.md) |
+| 71 well-known themes, such as Dracula ([guide](examples/theme/README.md)) | [`themes`](themes/README.md) |
+| To read Zed theme files | [`zed-theme`](zed-theme/README.md) |
+| To read VS Code theme files | [`vscode-theme`](vscode-theme/README.md) |
 
 ## Limits
 
-- We work with it every day on macOS, arm64. Linux, Windows and Chrome are checked by scripts, without a real screen: [what works where](docs/systems.md).
-- We have only tried Blood 0.0.28. Names may still change before 1.0: [what we promise](docs/release.md#what-a-version-promises).
-- `monacula.window` opens one window. In a browser, or in your own event loop, use `view` and `editor` directly, as the demo does.
-- The core knows 42 languages, and `languages` adds 150. Any other language shows as plain text.
-- Where it is slow: [docs/speed.md](docs/speed.md#limits).
+- **Systems:** we use it daily on Macs with an Apple chip. Linux, Windows and the browser are tested only by scripts so far: [what works where](docs/systems.md).
+- **Versions:** it is tested only with Blood 0.0.28. Names may change before 1.0: [what we promise](docs/release.md#what-a-version-promises).
+- **More than one window, or a browser:** `monacula.window` opens a single desktop window. For anything else, use `view` and `editor`.
 
-More: [how it works](DESIGN.md), [how fast it is](docs/speed.md), [tests](docs/checks.md), [releases](docs/release.md).
+More: [speed](docs/how-fast.md), [how it works](DESIGN.md), [tests](docs/checks.md), [releases](docs/release.md).
 
 ## License
 
-Our own code is under MIT: see [LICENSE](LICENSE).
+Our own code is [MIT](LICENSE). Parts of `colors`, `languages` and `themes` come from others, under MIT or Apache 2.0. If you ship a program with one of these packages, include its `LICENSE`, its `NOTICE` and its `licenses/` folder.
 
-The lexers are translated to Blood from [Pierre Highlights](https://github.com/pierrecomputer/pierre) (`@pierre/highlights`), Copyright 2025 Pierre Computer Company, Apache 2.0.
-A script translated some of them. AI agents wrote the others from the same sources, and checks make sure that they give the same colors.
-The rules for Blood and two of its styles come from the [Blood](https://github.com/anomalyco/blood) repository, Copyright (c) 2026 Anomaly, MIT. The third style has the colors of VS Code, Copyright (c) Microsoft Corporation, MIT.
-The themes of the add-on are by other authors, under MIT or Apache 2.0: [themes/NOTICE.md](themes/NOTICE.md).
-Details: [NOTICE](NOTICE) and [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+The lexers (the code that splits text into colored parts) are based on [Pierre Highlights](https://github.com/pierrecomputer/pierre), Copyright 2025 Pierre Computer Company, Apache 2.0. All sources: [NOTICE](NOTICE) and [themes/NOTICE.md](themes/NOTICE.md).

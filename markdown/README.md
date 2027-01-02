@@ -72,7 +72,7 @@ pub fn main() -> u8 {
 - It loads no pictures. Ask for the addresses and give them to the page: [pictures](../docs/markdown.md#images).
 - It opens no links: `Page.take_open` and `Flow.link` give you the address.
 - A `Flow` needs its blocks of code from you, as [chat](../chat/README.md) does it: alone it shows them as text.
-- No text from right to left.
+- Several Arabic or Hebrew words in one line are shown in the wrong order.
 
 <details><summary>The <code>package.blood</code> for it</summary>
 
