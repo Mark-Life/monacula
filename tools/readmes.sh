@@ -26,10 +26,14 @@ for p in view editor diff_view markdown letters window diff_window markdown_wind
         window=$(xdotool search --onlyvisible --pid $app 2>/dev/null | head -1) || true
     done
     if [ -z "$window" ]; then echo "WRONG $p: no window"; bad=1; head -3 "$work/$p.log"; wait $app || true; app=; continue; fi
-    sleep 1
-    ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -window_id "$window" -i "$DISPLAY" -frames:v 1 "$out/$p.png"
-    # Thin letters reach their full color in few dots.
-    dots=$(ffmpeg -loglevel error -i "$out/$p.png" -f rawvideo -pix_fmt rgb24 - | od -An -v -tu1 -w3 | awk -v ink="$ink" 'BEGIN { split(ink, a) } { for (i = 1; i <= 3; i++) if ($i - a[i] > 40 || a[i] - $i > 40) next; n++ } END { print n + 0 }')
+    # The first picture of a fresh machine can take seconds: the driver has no shaders yet.
+    dots=0 tries=0
+    until [ "$dots" -ge 5 ] || [ $((tries += 1)) -gt 60 ]; do
+        sleep 0.5
+        ffmpeg -loglevel error -y -f x11grab -draw_mouse 0 -window_id "$window" -i "$DISPLAY" -frames:v 1 "$out/$p.png"
+        # Thin letters reach their full color in few dots.
+        dots=$(ffmpeg -loglevel error -i "$out/$p.png" -f rawvideo -pix_fmt rgb24 - | od -An -v -tu1 -w3 | awk -v ink="$ink" 'BEGIN { split(ink, a) } { for (i = 1; i <= 3; i++) if ($i - a[i] > 40 || a[i] - $i > 40) next; n++ } END { print n + 0 }')
+    done
     if [ "$dots" -ge 5 ]; then echo "ok    $p: $dots dots in the color of its text"; else echo "WRONG $p: its text is not there, $dots dots in the color $ink"; bad=1; fi
     kill $app; wait $app 2>/dev/null || true
     app=
