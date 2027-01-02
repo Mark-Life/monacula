@@ -16,7 +16,7 @@ if [ "${1:-}" != --built ]; then
   (
     cd "$dir"
     # One cache for each copy, outside the checkout.
-    export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}"
+    export BLOOD_DB="${BLOOD_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/monacula/$(pwd | cksum | cut -d' ' -f1)}-work"
     blood pkg lock >/dev/null
     blood build monacula.bench.work.main -o "$out"
   )
