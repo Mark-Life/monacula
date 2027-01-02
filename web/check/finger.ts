@@ -10,7 +10,7 @@ const title = async (h: Hands) => (await h.words()).split('\n')[0]
 const box = (h: Hands, what = 'canvas') => h.run<{ x: number, y: number, width: number, height: number }>(`document.querySelector('${what}').getBoundingClientRect().toJSON()`)
 
 /** Goes through the points, 16 ms each, after `still` ms at the first. */
-async function fingerOf(h: Hands, kind: Kind) {
+export async function fingerOf(h: Hands, kind: Kind) {
   const port = kind === 'chromium' ? await h.page.context().newCDPSession(h.page) : undefined
   const send = (type: 'down' | 'move' | 'up', [x, y]: Point, on: string) => port
     ? port.send('Input.dispatchTouchEvent', { type: ({ down: 'touchStart', move: 'touchMove', up: 'touchEnd' } as const)[type], touchPoints: type === 'up' ? [] : [{ x, y }] })

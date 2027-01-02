@@ -47,7 +47,7 @@ export async function launch(kind: Kind) {
 }
 export type Hands = Awaited<ReturnType<Awaited<ReturnType<typeof launch>>['open']>>
 
-function hands(page: Page) {
+export function hands(page: Page) {
   const run = <T = any>(code: string): Promise<T> => page.evaluate(code)
   const until = async (test: string) => { for (let i = 0; i < 200; i++) { if (await run(test)) return; await wait(50) } throw new Error(`never: ${test}`) }
   /** The page has drawn what it knows. */
