@@ -106,6 +106,10 @@ sh bench/times.sh .deps/times
 .deps/times .deps/texts changes
 ```
 
+## Work, counted
+
+`sh bench/work.sh` counts the instructions of a letter and of opening a file under Valgrind, and fails when one is over its limit. A busy machine gives the same numbers, so the job for Linux runs it on each change. Cases: a letter at the end and in the middle of one line of 4 MB, at one place and far apart in 108,000 lines; a frame; opening these lines up to the first picture; all colors of 400 KB. A limit stands about a fifth above its count. If a change costs more on purpose, set it anew there.
+
 ## Times in a real window
 
 On macOS. A window opens, takes the focus and gets keys and scrolling from the program itself. Each run stops after 60 s at most.

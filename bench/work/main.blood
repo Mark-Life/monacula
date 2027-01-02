@@ -1,0 +1,109 @@
+/// usage: work CASE TIMES FILE      See `bench/work.sh`. FILE is some TypeScript, which is put together to larger texts.
+namespace monacula.bench.work
+
+@derive(Copy)
+struct Msg {}
+
+const LOOK: monacula.view.Look = monacula.view.Look {}
+const STEP: u64 = 65_536
+/// Keys before the ones that count: the first ones make room.
+const WARM: u64 = 8
+const LONG: u64 = 4_000_000
+const LINES: u64 = 108_000
+
+struct Sheet { c: monacula.code.Code, p: monacula.view.Pane }
+
+struct Window { s: Sheet, e: monacula.editor.Editor, lexer: monacula.colors.Engine, scene: ui.Scene<Msg>, host: ui.Window, at: u64 = 0 }
+
+fn Window.of(move b: Vec<u8>) -> Window needs { ui.WindowHost } {
+    let c = monacula.code.Code.of(monacula.colors.Lang.named("typescript") ?? monacula.colors.PLAIN, move b)
+    let p = monacula.view.Pane.new()
+    p.apply(c, LOOK, .Size(ui.Size { w: 800.0, h: 900.0 }))
+    p.focused = true
+    Window { s: Sheet { c: move c, p: move p }, e: monacula.editor.Editor.new(), lexer: monacula.colors.Engine.new(), scene: ui.Scene.new<Msg>(800.0, 900.0), host: ui.Window.headless(ui.tokens.Theme.Dark) }
+}
+
+fn Window.frame(mut w: Window) needs { ui.WindowHost } {
+    w.scene.invalidate()
+    let _ = w.scene.step_host_with(w.s, mut w.host, { s, mut v => monacula.view.edit(mut v, "code", s.c, s.p, LOOK, monacula.colors.Theme.dark(), { move _ => Msg {} }) })
+}
+
+fn Window.color(mut w: Window) { while !w.s.p.work(mut w.s.c, LOOK, mut w.lexer, STEP) {} }
+
+/// A letter with all its colors.
+fn Window.letter(mut w: Window) {
+    w.at += 30_000_000
+    let _ = w.e.on(mut w.s.c, mut w.s.p, LOOK, .Type("x"), w.at)
+    w.color()
+}
+
+@overflow(wrap)
+fn next(mut seed: u64, n: u64) -> u64 { seed = seed * 6364136223846793005 + 1442695040888963407; (seed >> 33) % n }
+
+fn times(part: [u8], size: u64) -> Vec<u8> {
+    let r: Vec<u8> = Vec.with_capacity(size + part.len)
+    while r.len() < size { r.push_bytes(part) }
+    r
+}
+
+fn many_lines(part: [u8]) -> Vec<u8> {
+    let n: u64 = 0
+    for x in part { if x == '\n' { n += 1 } }
+    times(part, part.len * (LINES / n))
+}
+
+/// Where the letters go: one place, or a far one each time.
+fn typing(move b: Vec<u8>, at: u64, far: bool, n: u64) needs { ui.WindowHost } {
+    let w = Window.of(move b)
+    w.color()
+    let seed: u64 = 1
+    w.s.p.go(at, at)
+    w.s.p.reveal(w.s.c, LOOK)
+    w.frame()
+    for i in 0..WARM + n {
+        if far {
+            let to = w.s.c.text().line(next(mut seed, w.s.c.text().lines())).to
+            w.s.p.go(to, to)
+            w.s.p.reveal(w.s.c, LOOK)
+        }
+        // Each letter is part of the same word; a pause now and then ends the step of undo.
+        if i % 64 == 63 { w.at += 2_000_000_000 }
+        w.letter()
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() != 3 { std.sys.Stdio.eprintln("usage: work CASE TIMES FILE"); return 2 }
+        let n = std.num.parse_u64(args[1]) catch { _ => 1 }
+        let part = std.sys.Fs.read(args[2])?
+        let one: Vec<u8> = []
+        for l in std.text.from_utf8_lossy(part).lines() { if !l.contains("//") { one.push_str(l); one.push(' ') } }
+        match args[0] {
+            "line-end" => { let b = times(one, LONG); typing(move b, std.u64.MAX, false, n) }
+            "line-middle" => typing(times(one, LONG), LONG / 2 + 3, false, n)
+            "file-one-place" => typing(many_lines(part), 1_500_000, false, n)
+            "file-anywhere" => typing(many_lines(part), 0, true, n)
+            "frame" => {
+                let w = Window.of(many_lines(part))
+                w.color()
+                for i in 0..WARM + n { w.s.p.go(i, i); w.frame() }
+            }
+            "open" => {
+                let b = many_lines(part)
+                for _ in 0..1 + n {
+                    let w = Window.of(b.clone())
+                    let _ = w.s.p.work(mut w.s.c, LOOK, mut w.lexer, STEP)
+                    w.frame()
+                }
+            }
+            "all-colors" => {
+                let b = times(part, 400_000)
+                for _ in 0..1 + n { let w = Window.of(b.clone()); w.color() }
+            }
+            _ => return 2
+        }
+        0
+    }
+}
