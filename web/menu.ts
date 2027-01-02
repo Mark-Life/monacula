@@ -1,7 +1,10 @@
 // The bar above the demo: which part is on screen, and what it wears.
 import type { Name, Worn } from './program.ts'
 
-type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
+export type Of = { themes: () => string, worn: () => Worn | undefined, wear: (theme: number, style: number) => void, show: (name: Name) => Promise<void>, toDemo: () => void }
+
+/** `dress`: a part has come up. `look`: it may wear something else now. */
+export type Menu = (of: Of) => { start: () => Promise<void>, look: () => void, dress: () => void, is: (name: Name) => boolean }
 
 const ABOUT: Record<Name, string> = {
   code: 'A file, a streaming text, and an editor: type on the right.',
@@ -13,7 +16,7 @@ const isName = (s: string): s is Name => s in ABOUT
 const here = (): Name => { const s = location.hash.slice(1); return isName(s) ? s : 'code' }
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
 
-export function menu({ themes, worn, wear, show, toDemo }: Of) {
+export const menu: Menu = ({ themes, worn, wear, show, toDemo }) => {
   const theme = document.querySelector<HTMLSelectElement>('#theme')!, style = document.querySelector<HTMLSelectElement>('#style')!
   const about = document.querySelector<HTMLElement>('#about')!
   let chosen: [number, number] | undefined, last = ''
@@ -43,12 +46,11 @@ export function menu({ themes, worn, wear, show, toDemo }: Of) {
     root.setProperty('--ink', hex(w.ink))
     root.colorScheme = w.dark ? 'dark' : 'light'
   }
-  /** A part that comes up wears what was chosen before it. The first one: the first light theme, where the page is light. */
+  /** A part that comes up wears what was chosen before it. */
   const dress = () => {
     const w = worn()
     if (!w) return
-    const light = document.documentElement.classList.contains('light') ? themes().split('\n').findIndex(line => line.startsWith('light\t')) : -1
-    chosen ??= [light < 0 ? w.theme : light, w.style]
+    chosen ??= [w.theme, w.style]
     if (w.theme !== chosen[0] || w.style !== chosen[1]) wear(...chosen)
   }
   let pressed = false

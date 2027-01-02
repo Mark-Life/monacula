@@ -27,20 +27,15 @@ priv fn build(root: str, public: str, search: str, to: str, version: str) -> str
     out.public_dir = public.clone()
 
     let (tokens, colors) = (std.sys.Fs.read_text("${root}/site/styles/tokens.css")?, site.paint.css())
-    let style = out.add_asset_bytes("site.css", std.bytes.of_str("${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/landing.css")?}"))
+    let style = out.add_asset_bytes("site.css", std.bytes.of_str("${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/common.css")?}${std.sys.Fs.read_text("${root}/site/styles/landing.css")?}"))
     let docs_style = out.add_asset_bytes("docs.css", std.bytes.of_str("${web.docs.stylesheet()}${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/docs.css")?}"))
 
     if site.facts.stale(std.sys.Fs.read_text("${root}/docs/speed.md")?) is .Some(line) { fail site.docs.Wrong { why: "the landing page says what docs/speed.md does not: ${line}" } }
-    let shots = site.landing.Shots {
-        app: pair(root, "app", 1440, 1140, mut out)?
-        demo: pair(root, "demo", 1420, 800, mut out)?
-        changes: pair(root, "changes", 1088, 544, mut out)?
-        chat: pair(root, "chat", 768, 544, mut out)?
-        markdown: pair(root, "markdown", 768, 544, mut out)?
-        themes: one(root, "themes", 1095, 544, mut out)?
-    }
-    let parts = site.landing.Parts { shots: move shots, sample: std.sys.Fs.read_text("${root}/examples/show/main.blood")?, version: version.clone() }
-    site.frame.with_head(site.frame.About { title: "Monacula: a fast, light code editor", text: "A native editor for code and Markdown on macOS, Windows and Linux, and the packages it is made of, for apps in the Blood language.", path: "/", style: style.clone(), more: if version.is_empty() { [] } else { [site.frame.script(site.frame.SYSTEM)] } }) { head =>
+    let first = out.add_asset("first.js", "${public}/first.js")?
+    let parts = site.landing.Parts { sample: std.sys.Fs.read_text("${root}/examples/show/main.blood")?, version: version.clone() }
+    let more: Vec<web.Head.Tag> = [web.Head.Tag.script(first)]
+    if !version.is_empty() { more.push(site.frame.script(site.frame.SYSTEM)) }
+    site.frame.with_head(site.frame.About { title: "Monacula: the undead code editor", text: "Like Monaco, Pierre Diffs and Streamdown in one toolkit, for native apps. Code, diffs, AI chat and Markdown as packages for the Blood language.", path: "/", style: style.clone(), says: "The Monacula logo beside a shadow on a stair", more: move more }) { head =>
         out.add_page("/", head) { v => site.landing.draw(parts, mut v) }
     }
     site.frame.with_head(site.frame.About { title: "Demo: Monacula", text: "Use the Monacula editor in your browser: code, changes, a chat and a Markdown page. Nothing to install.", path: "/demo/", style: style.clone(), card: "card-demo.jpg", says: "Two versions of a file in Monacula, with the buttons Accept and Reject" }) { head =>
@@ -54,22 +49,11 @@ priv fn build(root: str, public: str, search: str, to: str, version: str) -> str
 
     out.header("/*", "Content-Security-Policy", policy(std.sys.Fs.read_text("${public}/demo/demo.html")?)?)
     out.header("/*", "X-Frame-Options", "SAMEORIGIN")
+    for path in ["/fonts/*", "/films/*"] { out.header(path, "Cache-Control", "public, max-age=604800") }
     let report = out.build()?
     if !report.warnings.is_empty() { fail site.docs.Wrong { why: std.text.join(report.warnings, "\n") } }
     report.format_table()
 }
-
-priv fn pair(root: str, name: str, width: u64, height: u64, mut out: web.build.Site) -> site.frame.Pair needs { std.sys.Fs } fails { std.sys.IoError } {
-    let (dark, light) = (add(root, "${name}-dark.webp", mut out)?, add(root, "${name}-light.webp", mut out)?)
-    site.frame.Pair { dark, light, width, height }
-}
-
-priv fn one(root: str, name: str, width: u64, height: u64, mut out: web.build.Site) -> site.frame.Pair needs { std.sys.Fs } fails { std.sys.IoError } {
-    let url = add(root, "${name}.webp", mut out)?
-    site.frame.Pair { dark: url.clone(), light: url, width, height }
-}
-
-priv fn add(root: str, file: str, mut out: web.build.Site) -> str needs { std.sys.Fs } fails { std.sys.IoError } { out.add_asset(file, "${root}/site/pictures/${file}")? }
 
 priv fn add_docs(root: str, search: str, style: str, version: str, mut out: web.build.Site) needs { std.sys.Fs } fails { site.docs.Wrong, std.sys.IoError } {
     let pages = site.docs.load(root, mut out)?
@@ -107,7 +91,7 @@ priv fn palette(s: web.docs.Site, mut v: web.View<()>) { v.mount(web.docs.search
 priv fn policy(demo: str) -> str fails { site.docs.Wrong } {
     let early = between(demo, "<script>", "</script>")?
     let failed = between(demo, "onerror=\"", "\"></script>")?
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-hashes' ${hash(site.frame.THEME)} ${hash(site.frame.SEARCH)} ${hash(site.frame.SYSTEM)} ${hash(early)} ${hash(failed)}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-hashes' ${hash(site.frame.SEARCH)} ${hash(site.frame.SYSTEM)} ${hash(early)} ${hash(failed)}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 }
 
 priv fn between(text: str, open: str, close: str) -> str fails { site.docs.Wrong } {
