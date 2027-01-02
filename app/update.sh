@@ -14,7 +14,7 @@ case $(uname) in
 esac
 # macOS would go on to know the apps of the test, and could take one for the app.
 forget() {
-    find "$PWD/$all" -name Monacula.app -type d -prune -exec /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u {} \;
+    find "$PWD/$all" -name Monacula.app -type d -prune -exec /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u {} \; 2>/dev/null
 }
 [ "$(uname)" != Darwin ] || trap 'forget || true' EXIT
 # Puts the folder $1/$name into the archive $1/$file, as the package scripts do.
