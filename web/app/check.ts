@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { room, serve } from '../../files/web/rig.ts'
 import { score, type Kind } from '../check/rig.ts'
 import { kills, returns, tabs, unkept } from './check/drafts.ts'
-import { asked, cuts, downloads, full, others, saves, speed } from './check/files.ts'
+import { asked, cuts, downloads, failed, full, others, saves, speed } from './check/files.ts'
 import { early, large, start } from './check/times.ts'
 import { commands, copies, keyboards, leaves, macKeys, phones, systems, writes } from './check/work.ts'
 
@@ -16,7 +16,7 @@ try {
   await writes(of)
   await commands(of)
   await copies(of)
-  if (kind === 'chromium') { await saves(of); await others(of); await asked(of); await full(of) } else await downloads(of)
+  if (kind === 'chromium') { await saves(of); await others(of); await asked(of); await failed(of); await full(of) } else await downloads(of)
   await macKeys(of)
   await keyboards(of)
   await leaves(of)

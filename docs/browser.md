@@ -19,14 +19,14 @@ Not there yet: folders, several windows, pictures in Markdown, the settings file
 This is for Chrome and its family.
 
 - **A save writes the whole file or leaves the old one.** The browser writes a new file beside it, which then takes the name. Encoding, line breaks and the end of the last line stay, as on the desktop.
-- **When others change the file,** the page sees it within 2 s in the tab that you look at, when you come back to a tab, and before each save. Without own text the new one comes in. With own text it asks: keep mine, load theirs, or compare. Nothing is written over without that question.
+- **When others change the file,** the page sees it within 2 s in the tab that you look at, when you come back to a tab, and before each save. Without own text the new one comes in. With own text it asks: keep mine, load theirs, or compare. Nothing is written over without that question. A file that is suddenly empty is not loaded: your text stays, and the page asks.
 - **The same file in two tabs** is the same case: the second save asks.
 - **After a reload the browser may want to ask you again** before the page gets the file. Then a line says "Until you allow it again, this file is not read and not saved", with one button. The browser shows one question or two. Chrome also offers "Allow on every visit".
 - **A file that is gone, renamed or without the right to write,** and a full disk: the page says it, your text stays, and you can save it again or as another file.
 
 What the browser does, and we cannot change:
 
-- **"Save as" on a file that is there already empties it at the moment you pick it.** Then the app writes your text. If that fails, as on a full disk, the old text of that file is gone. The page says so.
+- **"Save as" on a file that is there already empties it at the moment you pick it.** Then the app writes your text. If that fails, as on a full disk, the old text of that file is gone. The page says so. A letter that the encoding of the text cannot hold is told before you pick a file, so nothing is emptied then.
 - Others who write in the few milliseconds between our last look and the new file are not seen. The same is so on the desktop.
 - A file with a second name (a hard link) gets cut off from it: the other name keeps the old text. The app on the desktop keeps both together.
 - A kill in the middle of a save can leave `NAME.crswap` beside your file. You can delete it.

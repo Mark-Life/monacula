@@ -29,6 +29,8 @@ async function start(of: Of, name: string) {
 const save = async (h: App) => { await h.key('s', CTRL); await wait(250); await h.calm() }
 const bytes = (path: string) => readFileSync(path, 'latin1')
 const press = (h: App, name: string) => h.page.evaluate(name => { [...document.querySelectorAll<HTMLElement>('#words button')].find(b => b.textContent === name)!.click() }, name)
+/** After a reload the tabs can stand in another order. */
+const tab = async (h: App, name: string) => { for (const n of ['Digit1', 'Digit2', 'Digit3']) { await h.key(n, ALT); await h.calm(); if ((await h.title()).includes(name)) return } }
 const first = async (h: App, s: string) => { await h.key('Home', CTRL); await h.type(s) }
 
 export async function saves(of: Of) {
@@ -123,6 +125,32 @@ export async function others(of: Of) {
   await b.close()
 }
 
+/** A save as that cannot work: the browser empties the file when it is picked, so what can be known before is told before. */
+export async function failed(of: Of) {
+  const at = room(of, 'failed'), b = await start(of, 'failed'), a = `${at}/a.txt`, c = `${at}/c.txt`
+  const h = await b.open(`(() => { const real = FileSystemFileHandle.prototype.createWritable; FileSystemFileHandle.prototype.createWritable = function (...x) { if (globalThis.noRoom) throw new DOMException('no room', 'QuotaExceededError'); return real.apply(this, x) } })()`)
+  const saveAs = async (path: string) => { h.give(path); await h.key('s', CTRL | SHIFT); await wait(300); await h.calm() }
+  writeFileSync(a, 'caf\xe9\n', 'latin1'); writeFileSync(c, 'precious'); await h.pull(a)
+  await h.key('F1'); await h.type('encoding'); await h.key('Enter'); await h.calm(); await h.key('Enter'); await wait(300); await h.calm()
+  await first(h, '日'); await saveAs(c)
+  want('Save As with a letter that the encoding cannot hold: told before a file is picked', 'true precious', `${await h.shows('The encoding of the file cannot hold 日.')} ${bytes(c)}`); await h.shot('letter')
+  await press(h, 'Save as UTF-8'); await wait(300); await h.calm()
+  want('as UTF-8 it goes into the picked file, and the first one keeps its bytes', 'true caf\xe9\n c.txt | Monacula', `${readFileSync(c, 'utf8') === '日café\n'} ${bytes(a)} ${await h.title()}`)
+
+  await h.run('globalThis.noRoom = true'); writeFileSync(a, 'old'); await saveAs(a)
+  want('no room for Save As: the page says that the file was emptied', 'true false', `${await h.shows('"a.txt" is not saved. The disk is full. The browser has emptied the file that you picked.')} ${await h.shows('as it was')}`)
+  await press(h, 'Cancel'); await saveAs(c)
+  want('also for the file of this text', 'true ', `${await h.shows('"c.txt" is not saved. The disk is full. The browser has emptied the file that you picked.')} ${bytes(c)}`)
+  await press(h, 'Cancel'); await wait(2500); want('and it does not blame others', false, await h.shows('The file is empty now'))
+  await h.run('globalThis.noRoom = false'); await save(h); want('with room again it is saved', '日café\n', readFileSync(c, 'utf8'))
+  await h.key('Home', CTRL); await h.type('x'); await wait(2500); await h.key('z', CTRL); await h.calm()
+  const gone = h.page.waitForEvent('close'); await h.page.close({ runBeforeUnload: true }); await gone
+  const g = await b.open(); await g.back(); await wait(300)
+  want('undo, and the tab closed at once: the letter does not come back', '日café\n c.txt | Monacula', `${await g.all()} ${await g.title()}`)
+  want('errors in the page', '', [...h.errors, ...g.errors].join('\n'))
+  await b.close()
+}
+
 /** What Chromium does with a window after a reload, as its source has it: it asks, but only behind a click. */
 const ASKS = `(() => { globalThis.rights = { now: sessionStorage.rights ?? 'granted', answer: 'denied', asked: 0 }
   FileSystemHandle.prototype.queryPermission = async () => rights.now
@@ -134,12 +162,15 @@ export async function asked(of: Of) {
   await h.run(`sessionStorage.rights = 'prompt'`); await h.page.reload(); await h.back(); await wait(300)
   want('after a reload the browser wants to ask: the page says that the file is not reached', true, await h.shows('Until you allow it again, this file is not read and not saved.') && await h.shows('File not reached')); await h.shot('allow')
   want('it has asked nobody by itself', 0, await h.run('rights.asked'))
-  await h.key('s', CTRL); await wait(300)
+  await tab(h, 'b.txt'); await h.key('s', CTRL); await wait(300)
   want('the user says no: nothing is saved, the text stays', 'true two xtwo', `${await h.shows('is not saved. The browser has not let this page at the file.')} ${bytes(`${at}/b.txt`)} ${await h.all()}`)
   await h.run(`rights.answer = 'granted'`); await h.key('s', CTRL); await wait(300)
   want('the user says yes: one key, and it is saved', 'xtwo', bytes(`${at}/b.txt`))
-  await wait(300); await h.key('Digit1', ALT); await wait(300)
+  await wait(300); await tab(h, 'a.txt'); await wait(300)
   want('one answer is enough for the other file', true, await h.shows('In your file') && await h.run('rights.asked') === 2)
+  await h.run(`sessionStorage.rights = 'prompt'`); await h.page.reload(); await h.back(); await wait(300)
+  await h.key('t', ALT); await h.type('new'); await h.run(`rights.now = 'granted'`); h.give(a); await save(h); await tab(h, '• a.txt'); await wait(2500)
+  want('a text that lost its file to another one is not told to allow it', 'new true false', `${bytes(a)} ${await h.shows('In no file')} ${await h.shows('Until you allow it again')}`)
   want('errors in the page', '', h.errors.join('\n'))
   await b.close()
 }

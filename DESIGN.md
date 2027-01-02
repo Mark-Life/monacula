@@ -1100,7 +1100,8 @@ open   Ask ─> See ─> Read          look   See ─> Read          download   
 - **A path is `/NUMBER/NAME`.** The page gives the number, the same one in all tabs, for it compares the handles (`isSameEntry`) and keeps them in IndexedDB. A path without a number is a copy or a download. A browser never tells the folder.
 - **A job starts in the key or the click that means it,** or the browser would not ask the user. So `Site.tell` sends a save out at once.
 - **`Gate`** is whether the browser lets the page at the file of a text. A look never asks, only a save or the button does.
-- **"Save as" empties a file before we have it.** So that save goes ahead whatever it finds, no text looks at its file while the dialog is open, and a text whose file is suddenly empty counts as the last one: it asks, and does not load the empty file.
+- **"Save as" empties a file before we have it.** So that save goes ahead whatever it finds, no text looks at its file while the dialog is open, and a text whose file is suddenly empty counts as the last one: it asks, and does not load the empty file. `Doc.emptied` is the file that was picked for this text and has nothing yet: the words of a failed save say so, and the empty file is no news of others.
+- **A letter that does not fit** is looked for before that dialog. "Save as UTF-8" belongs to the order of the save (`Todo.Save.utf8`), not to the text: the encoding of the text changes when the save has worked, and its first file is not touched. The same on the desktop.
 - **A download is not sure** (`Saved.sure`), as a save on the desktop that the disk did not confirm: the draft stays. Its `was` is not touched, so after a reload the text is unsaved again.
 - **One window, one tab at least.** Behind the last tab comes an empty one.
 

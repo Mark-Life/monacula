@@ -71,7 +71,7 @@ fn State.keep_drafts(mut s: State, k: monacula.files.Keeper, now: u64, all: bool
     for n in k.news() { if s.learn(k, n, now) { changed = true } }
     for i in 0..s.docs.len() {
         let new = s.docs[i].guard.is_empty()
-        guard(mut s.docs[i], k, now, all)
+        guard(mut s.docs[i], k, now, all, here)
         // A copy of a file is nowhere else.
         if here && new && !s.docs[i].path.is_empty() { s.docs[i].retell(now) }
         if waits(mut s.docs[i], now) { changed = true }
@@ -80,10 +80,11 @@ fn State.keep_drafts(mut s: State, k: monacula.files.Keeper, now: u64, all: bool
     changed
 }
 
-priv fn guard(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool) needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+/// `here`: in a browser a saved text comes back with its draft, so an older one must not stay.
+priv fn guard(mut d: Doc, k: monacula.files.Keeper, now: u64, all: bool, here: bool) needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
     if d.loading { return }
     if d.guard.is_empty() { d.give_guard(k.guard(d.header(), d.code.text()), now); d.unkept = "" }
-    k.keep(mut d.guard[0], d.code.text(), now, all && (d.changed || d.unsure))
+    k.keep(mut d.guard[0], d.code.text(), now, all && (here || d.changed || d.unsure))
 }
 
 /// Does the disk answer? Saves go one after the other, so one that hangs holds up those behind it. The drafts do not wait for it.
@@ -119,21 +120,22 @@ fn next_look(mut d: Doc, now: u64, each: u64) -> Option<Ask> {
 }
 
 /// The save goes to its thread, with the text of now.
-pub fn State.start_save(mut s: State, x: Store, id: u64, path: str, over: bool, now: u64) needs { std.sys.Fs } {
+pub fn State.start_save(mut s: State, x: Store, id: u64, path: str, over: bool, utf8: bool, now: u64) needs { std.sys.Fs } {
     s.stirred = now
     let .Some(i) = s.place(id) else { return }
-    if x.keeper is .Some(k) { send_save(mut s.docs[i], k, path, over, now) } else {
+    if x.keeper is .Some(k) { send_save(mut s.docs[i], k, path, over, utf8, now) } else {
         s.docs[i].closing = false
         s.docs[i].strip = [notice("Not saved: the system gives no thread for it. Close some programs and try again.")]
     }
 }
 
-fn send_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, now: u64) needs { std.sys.Fs } {
+fn send_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, utf8: bool, now: u64) needs { std.sys.Fs } {
     if d.guard.is_empty() { return }
     if d.saving is .Some(x) { if x.path == path { d.again = true } else { d.note = "Still saving. Ask again in a moment" }; return }
     let was = if path != d.path || d.theirs is .Gone { Option<monacula.files.Was>.None } else { d.was.clone() }
-    k.save(mut d.guard[0], d.code.text(), monacula.files.Order { path: path.clone(), form: d.form, was, over }, now)
-    d.saving = .Some(Saving { path: path.clone(), clean: d.as_now(), since: now })
+    let form = monacula.files.Form { encoding: if utf8 { .Utf8 } else { d.form.encoding }, ending: d.form.ending }
+    k.save(mut d.guard[0], d.code.text(), monacula.files.Order { path: path.clone(), form, was, over }, now)
+    d.saving = .Some(Saving { path: path.clone(), clean: d.as_now(), since: now, over, utf8 })
     d.note = "Saving"
 }
 
@@ -171,7 +173,7 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
             if again && s.docs[i].changed && (all || !s.docs[i].closing) { s.save(i) } else if s.docs[i].closing { s.docs[i].closing = false; if !all { s.ask_to_close(i) } }
         }
         .NotSaved { trouble, .. } => {
-            let path = match std.mem.replace(mut s.docs[i].saving, .None) { .Some(x) => x.path.clone(), .None => "" }
+            let (path, over, utf8) = match std.mem.replace(mut s.docs[i].saving, .None) { .Some(x) => (x.path.clone(), x.over, x.utf8), .None => ("", false, false) }
             s.docs[i].closing = false
             s.docs[i].again = false
             s.docs[i].looked = 0
@@ -180,13 +182,8 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
             s.docs[i].strip = match trouble {
                 // The look that comes now tells what it has become.
                 .Changed => []
-                .Exists => [ask_over(path)]
-                _ => [cannot_save(trouble, if path.is_empty() { s.docs[i].title() } else { name_in(path) })]
-            }
-            if s.browser is .Some(_) && path != s.docs[i].path && has_way(path) && !s.docs[i].strip.is_empty() {
-                let b = s.docs[i].strip[0].clone()
-                b.title = "${b.title} If there was a file with this name, the browser has emptied it."
-                s.docs[i].strip = [move b]
+                .Exists => [ask_over(path, utf8)]
+                _ => [cannot_save(trouble, if path.is_empty() { s.docs[i].title() } else { name_in(path) }, path, over, !path.is_empty() && path == s.docs[i].emptied)]
             }
         }
         _ => ()
@@ -212,6 +209,7 @@ priv fn Doc.saved(mut d: Doc, s: monacula.files.Saved, path: str, form: monacula
     }
     if s.way != .Handed { d.was = .Some(s.was.clone()) }
     d.unsure = !s.sure
+    d.emptied = ""
     d.theirs = .Same
     d.compare = []
     d.strip = []
@@ -300,7 +298,15 @@ priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula
             // The user was told that this text stays.
             if d.theirs is .Gone { d.clean = .None; d.was = .None }
             // A browser empties a file when the user picks it to save there. If the text does not follow, this one is the last.
-            if here && o.text.is_empty() && d.code.text().len() > 0 { d.clean = .None; d.was = .None; d.retell(now) }
+            if here && o.text.is_empty() && d.code.text().len() > 0 {
+                d.clean = .None
+                // The user wanted this text there, so it needs no question.
+                let mine = d.emptied == d.path
+                d.was = if mine { .Some(o.was.clone()) } else { .None }
+                if mine { d.theirs = .Same; d.compare = [] }
+                d.retell(now)
+                if mine { return true }
+            }
             if o.form == d.form && o.text == d.bytes() { d.now_is(o.form, o.was.clone()); d.retell(now) } else if !d.has_own() { d.load(look, move o, now); d.retell(now) } else {
                 d.theirs = .Changed(move o)
                 d.compare = []

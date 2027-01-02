@@ -111,6 +111,19 @@ test "a file that rests is not read again, one that has just changed is, and onl
     assert p.goes(Reach.open("/1/a.txt", Wish { most: 2 }), { _, _ => () }) is .Opened(.Err(.TooBig { .. }))
 }
 
+test "another program writes as many bytes in the same moment: a look sees it, and a save runs over nothing" {
+    for saves in [false, true] {
+        let p = OnPage { file: .Some(b"one".to_vec()), modified: 2_000_000_000, now: 2_000_000_000 }
+        let was = p.opens().was.clone()
+        p.file = .Some(b"two".to_vec())
+        p.now = 20_000_000_000
+        if saves {
+            let end = p.goes(a_save("mine", Order { path: "/1/a.txt", was: .Some(was) }), { _, _ => () })
+            assert said(end) == .Some(.Changed) && p.file == .Some(b"two".to_vec())
+        } else { assert p.goes(Reach.look("/1/a.txt", .Some(was), Wish {}, false), { _, _ => () }) is .Looked { now: .Ok(.Some(o)), .. } && o.text == b"two".to_vec() }
+    }
+}
+
 test "what the page cannot do ends the job, and nothing is written" {
     for (at, t) in [(0u64, Trouble.Unasked), (1, .Denied), (2, .Full), (3, .Disk { code: 5 }), (4, .Full)] {
         let p = OnPage { file: .Some(b"old".to_vec()), now: 9_000_000_000 }

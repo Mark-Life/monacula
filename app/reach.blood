@@ -34,9 +34,9 @@ fn State.send_out(mut s: State, mut k: monacula.files.Keeper, now: u64) needs { 
     }
     let rest: Vec<Todo> = []
     std.mem.take(mut s.todo).drain_with() { move t => match move t {
-        .Save { id, path, over } => if s.place(id) is .Some(i) {
+        .Save { id, path, over, utf8 } => if s.place(id) is .Some(i) {
             // A file that was picked is empty until it is written.
-            if over && s.docs[i].saving is .Some(_) { rest.push(.Save { id, path: path.clone(), over }) } else { send_save(mut s.docs[i], k, path, over, now); if !has_way(path) { s.docs[i].note = "" } }
+            if over && s.docs[i].saving is .Some(_) { rest.push(.Save { id, path: path.clone(), over, utf8 }) } else { send_save(mut s.docs[i], k, path, over, utf8, now); if !has_way(path) { s.docs[i].note = "" } }
         }
         t => rest.push(move t)
     } }
@@ -98,7 +98,7 @@ priv fn State.ended(mut s: State, k: monacula.files.Keeper, goal: Goal, path: st
         .Looked { was, now: seen } => {
             let .Look { id, turn, asks } = goal else { return false }
             if s.asking is .Some(_) { if s.place(id) is .Some(i) { s.docs[i].looking = false; s.docs[i].looked = 0 }; return false }
-            let shows = s.judge(id, seen is .Err(.Unasked), asks, now)
+            let shows = s.judge(id, path, seen is .Err(.Unasked), asks, now)
             let seen: Result<Seen, monacula.files.Trouble> = match move seen { .Ok(.None) => .Ok(.Same), .Ok(.Some(o)) => .Ok(.Changed(move o)), .Err(.Missing) => .Ok(.Gone), .Err(.Unasked) => return shows, .Err(t) => .Err(move t) }
             s.hear(.Looked { id, turn, was: move was, now: move seen }, now) || shows
         }
@@ -108,8 +108,10 @@ priv fn State.ended(mut s: State, k: monacula.files.Keeper, goal: Goal, path: st
 priv fn State.opens_gate(mut s: State, key: str) { for d in mut s.docs { if d.guard.len() > 0 && d.guard[0].key == key { d.gate = .Open } } }
 
 /// Is the browser between the page and this file? True when that is news.
-priv fn State.judge(mut s: State, id: u64, shut: bool, asked: bool, now: u64) -> bool {
+priv fn State.judge(mut s: State, id: u64, path: str, shut: bool, asked: bool, now: u64) -> bool {
     let .Some(i) = s.place(id) else { return false }
+    // Meanwhile this text has lost its file, or has another one.
+    if s.docs[i].path != path { s.docs[i].looking = false; return false }
     let was = s.docs[i].gate
     s.docs[i].gate = if !shut { .Open } else if asked || was == .Refused { .Refused } else { .Shut }
     if shut { s.docs[i].looking = false; s.docs[i].looked = now }
@@ -134,9 +136,10 @@ pub fn State.picked_for(mut s: State, id: u64, path: str) {
     s.asking = .None
     let .Some(i) = s.place(id) else { return }
     if path.is_empty() { s.docs[i].closing = false; return }
-    let now = s.now()
+    let (now, utf8) = (s.now(), s.browser is .Some(b) && b.utf8)
+    s.docs[i].emptied = path.clone()
     for d in mut s.docs { if d.id != id && d.path == path { loses_file(mut d, now) } }
-    s.todo.push(.Save { id, path: path.clone(), over: true })
+    s.todo.push(.Save { id, path: path.clone(), over: true, utf8 })
 }
 
 /// The user saves another text there.
@@ -147,16 +150,27 @@ priv fn loses_file(mut d: Doc, now: u64) {
     d.theirs = .Same
     d.compare = []
     d.turn += 1
+    d.gate = .Open
+    d.emptied = ""
     d.retell(now)
     d.note = "Its file gets another text now, so this one is in no file"
 }
 
+/// A letter that its encoding cannot hold.
+priv fn Doc.misfit(d: Doc) -> Option<monacula.files.Misfit> { if d.form.encoding is .Utf8 | .Utf8Bom { return .None }; match monacula.files.write(d.bytes(), d.form) { .Ok(_) => .None, .Err(m) => .Some(m) } }
+
 /// A new name is wanted: from the browser, or for a download from a box of our own.
-fn State.ask_name(mut s: State, id: u64) -> Option<Favor> {
+fn State.ask_name(mut s: State, id: u64, utf8: bool) -> Option<Favor> {
     let i = s.place(id)?
     let name = if s.docs[i].path.is_empty() { "Untitled.txt" } else { s.docs[i].title() }
     if s.docs[i].saving is .Some(_) { s.docs[i].closing = false; s.docs[i].note = "Still saving. Ask again in a moment"; return .None }
-    if s.reaches() { s.asking = .Some((id, true)); return .Some(.Name { id, name: move name }) }
+    if s.browser is .Some(b) && b.grants.reaches {
+        // Before the browser shows its box: that empties the file already.
+        if !utf8 && s.docs[i].misfit() is .Some(misfit) { s.docs[i].closing = false; s.docs[i].strip = [cannot_save(.Letter { misfit }, name, "", false, false)]; return .None }
+        s.browser = .Some(Browser { utf8, ..b })
+        s.asking = .Some((id, true))
+        return .Some(.Name { id, name: move name })
+    }
     s.docs[i].box = [Box { title: "Download as a new file", label: "Name of the file", words: move name, enter: .SaveWords }]
     aim(mut s.docs[i], .Box)
     .None

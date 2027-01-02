@@ -101,6 +101,8 @@ test "in a browser with files: open, type, save, save as, and after a reload the
         p.acts(.SaveAs)
         let _ = p.s.favors()
         f.put("/1/a.txt", .Some([]))
+        p.passes(11 * SECOND, 20, false)
+        assert p.s.chores().is_empty()
         p.settles(mut f)
         assert text_of(p.s.docs[0]) == "xone\ntwo"
         p.s.picked_for(p.s.docs[1].id, "/1/a.txt")
@@ -131,7 +133,7 @@ test "in a browser with files: changed outside, gone, no room, and a file that w
         // The save looks for itself.
         p.acts(.Save)
         p.settles(mut f)
-        assert f.text("/1/a.txt") == "theirs, later" && p.said() == outside(false).title
+        assert f.text("/1/a.txt") == "theirs, later" && p.said() == outside(false, false).title
         p.acts(.Compare)
         assert p.s.docs[0].compare.len() == 1
         p.acts(.KeepMine)
@@ -147,14 +149,14 @@ test "in a browser with files: changed outside, gone, no room, and a file that w
         f.full = false
         f.put("/1/a.txt", .None)
         p.settles(mut f)
-        assert p.said() == outside(true).title
+        assert p.said() == outside(true, false).title
         p.sees(.PickStrip(p.s.front, .Act(.Save)))
         p.settles(mut f)
         assert f.text("/1/a.txt") == text_of(p.s.docs[0]) && p.said() == "Saved"
         let mine = text_of(p.s.docs[0])
         f.put("/1/a.txt", .Some([]))
         p.settles(mut f)
-        assert text_of(p.s.docs[0]) == mine && p.s.docs[0].changed && p.said() == outside(false).title
+        assert text_of(p.s.docs[0]) == mine && p.s.docs[0].changed && p.said() == outside(false, true).title
         p.end()
     }
 }
@@ -186,6 +188,134 @@ test "in a browser with files: after a new start one click gives the files back,
         for i in 0..2 { f.sheets[i].allowed = true }
         q.settles(mut f)
         assert f.text("/2/b.txt") == "mine one" && q.s.docs.all({ d => d.gate == .Open && !d.changed && d.news() is .None })
+        q.end()
+    }
+}
+
+/// The user picks this file in the box of the browser, which empties it.
+priv fn Leaf.picks(mut p: Leaf, mut f: Folder, path: str) needs { std.sys.Random, std.sys.Clock, std.sys.Fs, monacula.files.Drawer, std.test.Asserts } {
+    let id = p.s.docs[p.front()].id
+    assert p.s.favors().any({ x => x is .Name { id: n, .. } && n == id })
+    f.put(path, .Some([]))
+    p.s.picked_for(id, path)
+    p.settles(mut f)
+}
+
+test "in a browser with files: save as with a letter that the encoding cannot hold empties no file, and the first file keeps its bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        f.put("/1/a.txt", .Some(b"cafe\n".to_vec()))
+        f.put("/2/b.txt", .Some(b"precious".to_vec()))
+        p.s.ask_open("/1/a.txt")
+        p.settles(mut f)
+        p.s.docs[0].form.encoding = .Latin1
+        p.types("日")
+        let misfit = monacula.files.Misfit { at: 0, letter: .Some(0x65E5) }
+        p.acts(.SaveAs)
+        assert p.s.favors().is_empty() && p.said() == cannot_save(.Letter { misfit }, "a.txt", "", false, false).title
+        p.sees(.PickStrip(p.s.front, .AsUtf8(false)))
+        // The box is closed without an answer: nothing has changed.
+        assert p.s.favors().len() == 1
+        p.s.picked_for(p.s.docs[0].id, "")
+        assert p.s.docs[0].form.encoding == .Latin1
+        p.acts(.SaveAs)
+        let _ = p.s.favors()
+        p.sees(.PickStrip(p.s.front, .AsUtf8(false)))
+        p.picks(mut f, "/2/b.txt")
+        assert f.text("/2/b.txt") == text_of(p.s.docs[0]) && f.sheets[0].bytes == .Some(b"cafe\n".to_vec())
+        assert p.s.docs[0].path == "/2/b.txt" && p.s.docs[0].form.encoding == .Utf8 && !p.s.docs[0].changed
+        p.end()
+    }
+}
+
+test "in a browser with files: a letter that comes while the box for save as is open, and UTF-8 goes into the file that was picked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        f.put("/1/a.txt", .Some(b"one".to_vec()))
+        f.put("/2/b.txt", .Some(b"precious".to_vec()))
+        p.s.ask_open("/1/a.txt")
+        p.settles(mut f)
+        p.s.docs[0].form.encoding = .Latin1
+        p.acts(.SaveAs)
+        let _ = p.s.favors()
+        p.types("日")
+        f.put("/2/b.txt", .Some([]))
+        p.s.picked_for(p.s.docs[0].id, "/2/b.txt")
+        p.settles(mut f)
+        assert p.said().ends_with("The browser has emptied the file that you picked.")
+        p.sees(.PickStrip(p.s.front, .AsUtf8(true)))
+        p.settles(mut f)
+        assert f.text("/2/b.txt") == "日one" && f.text("/1/a.txt") == "one" && p.s.docs[0].path == "/2/b.txt"
+        p.end()
+    }
+}
+
+test "in a browser with files: save as on a full disk says that the file was emptied, also for the file of this text" {
+    for path in ["/1/a.txt", "/2/b.txt"] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+            let (p, f) = (open_here(), Folder { full: true })
+            f.put("/1/a.txt", .Some(b"one".to_vec()))
+            p.s.ask_open("/1/a.txt")
+            p.settles(mut f)
+            p.acts(.SaveAs)
+            p.picks(mut f, path)
+            assert p.said() == "\"${name_in(path)}\" is not saved. The disk is full. The browser has emptied the file that you picked."
+            p.sees(.PickStrip(p.s.front, .Nothing))
+            if path == "/1/a.txt" {
+                // Nobody else did that, so there is no question.
+                assert p.s.docs[0].changed && p.s.docs[0].news() is .None && p.safe().starts_with("Not in your file yet.")
+                f.full = false
+                p.acts(.Save)
+                p.settles(mut f)
+                assert f.text(path) == "one" && p.said() == "Saved"
+            } else { assert f.text("/1/a.txt") == "one" && p.safe() == "In your file" }
+            p.end()
+        }
+    }
+}
+
+test "in a browser with files: a text that loses its file is not told to allow it, also when a look is still on its way" {
+    for late in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+            let (p, f, due) = (open_here(), Folder {}, Vec.new<Chore>())
+            f.put("/1/a.txt", .Some(b"one".to_vec()))
+            p.s.ask_open("/1/a.txt")
+            p.settles(mut f)
+            f.sheets[0].allowed = false
+            f.sheets[0].asks = false
+            if !late { p.settles(mut f); assert p.s.docs[0].gate == .Shut }
+            p.acts(.NewTab)
+            p.types("new")
+            if late { p.passes(11 * SECOND, 20, false); p.s.chores().drain_with() { move c => due.push(move c) }; assert due.len() > 0 }
+            p.acts(.SaveAs)
+            let id = p.s.docs[1].id
+            let _ = p.s.favors()
+            p.s.picked_for(id, "/1/a.txt")
+            p.serves(mut f, 1, mut due, 100)
+            f.sheets[0].allowed = true
+            p.settles(mut f)
+            assert f.text("/1/a.txt") == "new" && p.s.docs[0].path == "a.txt" && p.s.docs[0].gate == .Open && p.s.docs[0].news() is .None
+            p.end()
+        }
+    }
+}
+
+test "in a browser with files: after undo the page closes at once, and the undone letters do not come back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        f.put("/1/a.txt", .Some(b"one".to_vec()))
+        p.s.ask_open("/1/a.txt")
+        p.settles(mut f)
+        p.types("x")
+        p.rests()
+        p.acts(.Text(.Undo))
+        assert !p.s.docs[0].changed && !p.s.is_unkept()
+        p.passes(1, 20, true)
+        p.end()
+        let q = open_here()
+        q.passes(1, 20, false)
+        q.settles(mut f)
+        assert q.s.docs.len() == 1 && text_of(q.s.docs[0]) == "one" && !q.s.docs[0].changed
         q.end()
     }
 }

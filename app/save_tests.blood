@@ -190,8 +190,31 @@ test "save as: never over a file unasked, never over another window" {
         s.docs[1].strip = []
         does(mut s, .Act(s.docs[1].id, .Save))
         assert until(mut s, mut x, { s => !s.docs[1].strip.is_empty() }) && file_of(a) == "a" && said(s.docs[1]).contains("漢")
-        does(mut s, .PickStrip(s.docs[1].id, .AsUtf8))
+        does(mut s, .PickStrip(s.docs[1].id, .AsUtf8(false)))
         assert until(mut s, mut x, { s => !s.docs[1].changed }) && file_of(a) == "漢a"
+        assert quit(mut s, move x)
+    }
+}
+
+test "save as with a letter that does not fit, and then as UTF-8: it goes into the new file, the old one keeps its bytes" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (a, b) = (t.join("a.txt")?, std.path.join_in(std.path.host_flavor(), std.sys.Fs.resolve(t.path())?, "b.txt"))
+        put_file(a, "a")
+        put_file(b, "b")
+        let (s, x) = start([a.clone()], t.join("drafts")?)
+        does(mut s, .Act(FIRST, .Encoding))
+        does(mut s, .Pick(FIRST, .Write(.Latin1)))
+        kind(mut s, FIRST, "漢")
+        s.docs[0].box = [ask_path(true, b)]
+        does(mut s, .Enter(FIRST))
+        assert until(mut s, mut x, { s => !s.docs[0].strip.is_empty() }) && said(s.docs[0]).contains("漢")
+        does(mut s, .PickStrip(FIRST, .AsUtf8(false)))
+        // There is a file already: it asks, and remembers the encoding.
+        assert until(mut s, mut x, { s => !s.docs[0].strip.is_empty() }) && file_of(b) == "b"
+        does(mut s, .PickStrip(FIRST, s.docs[0].strip[0].picks[1].does))
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(b) == "漢a" && file_of(a) == "a" && s.docs[0].title() == "b.txt"
         assert quit(mut s, move x)
     }
 }
