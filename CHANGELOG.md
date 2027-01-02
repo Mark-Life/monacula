@@ -76,6 +76,7 @@ Since 2 January 2027:
 | `colors.Lexer.more(mut m, mut g, lang: u32)` | `lang: monacula.colors.Lang`, so `lang.name()` says which |
 | `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
 | `markdown.read`, `HTML_TAG`, `IMAGE`, `MONO`, `STRIKE` | no longer public: nothing outside used them |
+| An id in a window built by hand, `ui.key("window").child(key)` | `window.id_of(key)`. The path has one more part, and the old one finds nothing, without an error |
 | 190 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
 
 ### What has come
@@ -83,6 +84,7 @@ Since 2 January 2027:
 - A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
 - `monacula.markdown_window`: a page of Markdown in a window, in a few lines.
 - `window.Page.edit` and `markdown_window.Page.edit`: a change by your app, such as a file that was written by another program.
+- `view.Look.ground`: off where the app has painted the ground already. Without a graphics card each layer costs time. A page that fills a window of `window.run` in the same theme does not need it.
 - `colors.Lang.is_in_core`: whether the core has colors for a language, or only `monacula.languages`.
 
 - Colors for 42 languages in the core and 150 more in an add-on, equal for whole, streamed and edited text.

@@ -58,6 +58,9 @@ export async function framed(open: Open, kind: Kind) {
   want('after a tap the page stands', 0, await swipe())
   await wait(1500)
   want('and the finger scrolls the demo', true, was !== await first(phone.h))
+  // How far the swipe went hangs on the time it took, and not each place has a word.
+  await phone.h.page.keyboard.press('Control+Home')
+  await wait(300)
   await finger('touchStart', 40)
   await wait(700)
   await finger('touchEnd')
