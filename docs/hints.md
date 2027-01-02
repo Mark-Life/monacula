@@ -41,7 +41,7 @@ To use a language server:
 
 ```blood
 let server = monacula.lsp_run.Server.new(monacula.lsp_run.Spec {
-    program: "typescript-language-server", args: ["--stdio"], folder
+    program: "typescript-language-server", args: ["--stdio"], folder: folder.clone()
 }, monacula.lsp_run.Options {}, now)
 let client = monacula.lsp.Client.new(monacula.lsp.Options {
     root: monacula.lsp.uri_of(folder)
@@ -55,7 +55,11 @@ client.changed_all(doc, reply.changes, now)
 let ticket = client.ask(doc, code.text(), .Hover { at }, now)
 
 // Once per turn of the app. It never waits.
-let _ = server.turn(mut client, now)
+match server.turn(mut client, now) {
+    // No such program, or it has stopped: say so, or you wait for nothing.
+    .Ended { why, .. } => say(why)
+    .Fine => ()
+}
 client.sync(doc, code.text(), now)
 for n in client.take_news() { match n {
     .Notes { notes, .. } => code.set_notes("server", style, notes),

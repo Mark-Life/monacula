@@ -29,7 +29,7 @@ const inPackage = (p: string): string[] => {
     !spec.includes(`name: "${nameOf(p)}"`) && `its name is not ${nameOf(p)}`,
     !spec.includes(`version: "${version}"`) && `its version is not ${version}, the newest in CHANGELOG.md`,
     spec.includes('.Path') && 'a .Path dependency: nobody can fetch it',
-    !readme.includes(`| \`${p}\` |`) && 'not in the README',
+    !readme.includes(`| [\`${p}\`](${p}/README.md) |`) && 'not in the README',
     ...deps.filter((d) => !packages.some((q) => nameOf(q) === d)).map((d) => `needs ${d}, which is not for others`),
   ].filter((x) => typeof x === 'string').map((x) => `${p}: ${x}`)
 }

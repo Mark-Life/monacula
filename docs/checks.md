@@ -11,7 +11,7 @@ sh tools/test.sh
 # Compares colors with Pierre, Blood with its compiler, and patches with git.
 sh tools/gate.sh
 
-# Compares the lexers written by hand with the translated ones: a short run with
+# Compares our own lexers with the translated ones: a short run with
 # seed 1. The gate does a longer one, with other texts for each commit.
 sh tools/colors.sh 1 3000 1500 10000
 
@@ -22,6 +22,11 @@ sh tools/layers.sh
 # Builds the examples and uses each one in a window, on Linux with Xvfb. On other
 # systems only `print`.
 sh tools/examples.sh
+
+# Builds and runs the program on the page of each package, and compares its size
+# with the table in docs/choose.md. Then opens those with a window, on Linux.
+bun tools/readmes.ts
+sh tools/readmes.sh .deps/readmes
 
 # Makes new projects outside the repo that take the packages from GitHub.
 sh tools/outside.sh main
@@ -40,7 +45,7 @@ sh tools/random.sh .deps/random && .deps/random 60
 blood test app -k 'random work' --seeds 1000:100
 ```
 
-[This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `outside.sh`, `surface.ts`, `release.ts` and the last line on a fresh Ubuntu 24.04. The examples there:
+[This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `readmes.ts`, `readmes.sh`, `outside.sh`, `surface.ts`, `release.ts`, a minute of `random.sh` with other texts for each commit, and the last line on a fresh Ubuntu 24.04. The examples there:
 
 ![Four of the examples in windows under Linux](examples.png)
 
@@ -55,7 +60,7 @@ The gate fetches [Pierre](https://github.com/pierrecomputer/pierre) and [Blood](
 | Checker | Compares |
 |---|---|
 | `code/tools/gate` | Whole, streamed, edited and undone text |
-| `colors/tools/checker` | Colors with Pierre's own WebAssembly, and the lexers written by hand with the translated ones |
+| `colors/tools/checker` | Colors with Pierre's own WebAssembly, and our own lexers with the translated ones |
 | `colors/tools/roles` | Colors of Blood with the highlighter of its compiler |
 | `diff/tools/gate` | Our patches with `git apply`, and git's patches with the real files |
 

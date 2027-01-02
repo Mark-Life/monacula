@@ -94,47 +94,50 @@ A window opens with your file in it. You can scroll, select and copy. Next:
 | Set a theme and switch it | [theme](examples/theme/README.md) |
 | Color code without a window | [print](examples/print/README.md) |
 | Find and replace; show errors and completion; open and save files | [find](docs/find.md); [hints](docs/hints.md); [files](docs/files.md) |
-| Edit Markdown as a page | [markdown](docs/markdown.md) |
+| Edit Markdown as a page | [markdown-window](markdown-window/README.md), [what it can do](docs/markdown.md) |
+
+The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for each package whose names you use, also when another one brings it along. Before you build on it, name a commit: [how](docs/release.md#from-one-commit-to-the-next).
 
 ## Packages
 
-The folder `diff-view` holds the package `monacula.diff_view`, and so on. A package you do not use adds nothing to your program: [measured](docs/speed.md#program-size).
+**[Which one to take](docs/choose.md)**: by what you want to do, with the size of the smallest program. The folder `diff-view` holds the package `monacula.diff_view`, and so on. The page of each package has a program to copy.
 
 | Folder | What it does |
 |---|---|
-| `window` | Opens a window with code in it, in a few lines |
-| `diff-window` | The same for a diff |
-| `chat` | Shows a model's answers as they arrive: formatted text, code and diffs in one list |
-| `text` | Stores the text, with edits and undo |
-| `colors` | Splits code into tokens and gives them colors |
-| `code` | Keeps a text together with its colors and notes while it changes |
-| `view` | Draws code in a Blood `ui` window |
-| `editor` | Edits at every caret, with undo, brackets, indent and comments |
-| `markdown` | Markdown as a page to write on, as fast as code: [how](docs/markdown.md) |
-| `diff` | Compares texts by line and word, and reads and writes patches |
-| `diff-view` | Shows changes in many files, in one column or side by side: edit, accept, reject, find |
-| `find` | Finds words or a pattern in small steps, and keeps the hits right while you edit |
-| `notes` | Marks on a text, such as errors or changes, that move along when you edit |
-| `host` | Draws one frame for each screen refresh, finds fonts for code, and reads the user's system settings |
-| `languages` | Colors for 152 rarer languages |
-| `themes` | 71 well-known themes, such as Dracula |
-| `zed-theme` | Reads Zed theme files |
-| `vscode-theme` | Reads VS Code theme files |
-| `hints` | A completion list and a box for messages |
-| `lsp` | Speaks the protocol of language servers; bytes in, bytes out |
-| `lsp-run` | Runs a language server on its own thread |
-| `files` | Opens and saves files safely, and keeps drafts of unsaved text |
-| `rich` | Turns colored code into HTML and RTF |
-| `rich-copy` | Puts that on the clipboard, on macOS and Windows |
+| [`window`](window/README.md) | Opens a window with code in it, in a few lines |
+| [`diff-window`](diff-window/README.md) | The same for a diff |
+| [`markdown-window`](markdown-window/README.md) | The same for a Markdown page |
+| [`chat`](chat/README.md) | Shows a model's answers as they arrive: formatted text, code and diffs in one list |
+| [`text`](text/README.md) | Stores the text, with edits and undo |
+| [`colors`](colors/README.md) | Splits code into tokens and gives them colors |
+| [`code`](code/README.md) | Keeps a text together with its colors and notes while it changes |
+| [`view`](view/README.md) | Draws code in a Blood `ui` window |
+| [`editor`](editor/README.md) | Edits at every caret, with undo, brackets, indent and comments |
+| [`markdown`](markdown/README.md) | Markdown as a page to write on, as fast as code: [how](docs/markdown.md) |
+| [`diff`](diff/README.md) | Compares texts by line and word, and reads and writes patches |
+| [`diff-view`](diff-view/README.md) | Shows changes in many files, in one column or side by side: edit, accept, reject, find |
+| [`find`](find/README.md) | Finds words or a pattern in small steps, and keeps the hits right while you edit |
+| [`notes`](notes/README.md) | Marks on a text, such as errors or changes, that move along when you edit |
+| [`host`](host/README.md) | Draws one frame for each screen refresh, finds fonts for code, and reads the user's system settings |
+| [`languages`](languages/README.md) | Colors for 150 rarer languages |
+| [`themes`](themes/README.md) | 71 well-known themes, such as Dracula |
+| [`zed-theme`](zed-theme/README.md) | Reads Zed theme files |
+| [`vscode-theme`](vscode-theme/README.md) | Reads VS Code theme files |
+| [`hints`](hints/README.md) | A completion list and a box for messages |
+| [`lsp`](lsp/README.md) | Speaks the protocol of language servers; bytes in, bytes out |
+| [`lsp-run`](lsp-run/README.md) | Runs a language server on its own thread |
+| [`files`](files/README.md) | Opens and saves files safely, and keeps drafts of unsaved text |
+| [`rich`](rich/README.md) | Turns colored code into HTML and RTF |
+| [`rich-copy`](rich-copy/README.md) | Puts that on the clipboard, on macOS and Windows |
 
 These folders are not packages for your app: [app](app/README.md) is the editor, `demo` has all parts in one program ([how to run it](docs/demo.md)), `web` is the demo for a browser, [site](site/README.md) is the public site, and `bench` measures speed.
 
 ## Limits
 
 - We work with it every day on macOS, arm64. Linux, Windows and Chrome are checked by scripts, without a real screen: [what works where](docs/systems.md).
-- We have only tried Blood 0.0.28. Names may still change before 1.0: see the [changelog](CHANGELOG.md).
+- We have only tried Blood 0.0.28. Names may still change before 1.0: [what we promise](docs/release.md#what-a-version-promises).
 - `monacula.window` opens one window. In a browser, or in your own event loop, use `view` and `editor` directly, as the demo does.
-- The core knows 40 languages, and `languages` adds 152. Any other language shows as plain text.
+- The core knows 42 languages, and `languages` adds 150. Any other language shows as plain text.
 - Where it is slow: [docs/speed.md](docs/speed.md#limits).
 
 More: [how it works](DESIGN.md), [how fast it is](docs/speed.md), [tests](docs/checks.md), [releases](docs/release.md).

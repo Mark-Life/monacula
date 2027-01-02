@@ -6,7 +6,27 @@ What is new in the packages. They all have the same version. Before 1.0, a new m
 
 Not released yet. For Blood 0.0.28.
 
-- Colors for 40 languages in the core and 152 more in an add-on, equal for whole, streamed and edited text.
+### Names that have changed
+
+For those who took a commit from before 2 January 2027:
+
+| Before | Now |
+|---|---|
+| `diff_view.Review.command` | `Review.run`, as in `editor.Editor` |
+| `diff.Diff.relayout` | `set_layout` |
+| `view.Pane.seen` | `seen_lines` |
+| `diff.Reader.into_files` | `take` |
+| `colors.Lexer.more(mut m, mut g, lang: u32)` | `lang: monacula.colors.Lang`, so `lang.name()` says which |
+| `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
+| 183 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
+
+### What is in it
+
+- A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
+- `monacula.markdown_window`: a page of Markdown in a window, in a few lines.
+- `colors.Lang.is_in_core`: whether the core has colors for a language, or only `monacula.languages`.
+
+- Colors for 42 languages in the core and 150 more in an add-on, equal for whole, streamed and edited text.
 - A view, an editor and a view of changes for Blood's `ui`, with find, notes, completion, language servers, themes, files and copy with colors as packages of their own.
 - Names colored by a language server, off by default: `lsp.Options.names`, `Client.names`, `Code.name`.
 - A cut deletes only what the clipboard has taken: `editor.Need.Cut`, then `Editor.cut` or `Review.cut`.
