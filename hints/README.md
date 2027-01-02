@@ -49,7 +49,7 @@ Package {
         Dep { name: "monacula.hints", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "hints"
-        }, allow_ffi: true }
+        } }
         Dep { name: "monacula.view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"

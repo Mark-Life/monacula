@@ -88,7 +88,7 @@ Package {
         Dep { name: "monacula.editor", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "editor"
-        }, allow_ffi: true }
+        } }
         Dep { name: "monacula.letters", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "letters"

@@ -16,7 +16,7 @@ cp docs/sample/answer.md "$work/a.md"
 for p in view editor diff_view markdown letters window diff_window markdown_window chat; do
     [ -x "$out/${p}_readme_md_0" ] || continue
     # Of colors/theme.blood: the word `let`, a call, words of a page. Carets and buttons have other colors.
-    case $p in markdown) ink='35 38 45' ;; markdown_window) ink='217 221 230' ;; chat) ink='127 180 255' ;; *) ink='199 155 242' ;; esac
+    case $p in markdown) ink='35 38 45' ;; letters) ink='235 235 236' ;; markdown_window) ink='217 221 230' ;; chat) ink='127 180 255' ;; *) ink='199 155 242' ;; esac
     case $p in window) set -- "$work/a.ts" ;; markdown_window) set -- "$work/a.md" ;; *) set -- ;; esac
     "$out/${p}_readme_md_0" "$@" >"$work/$p.log" 2>&1 &
     app=$!

@@ -37,8 +37,11 @@ const withAll = (p: string, seen = new Set<string>()): Set<string> => {
 }
 const brings = (p: string, dep: string) => [...withAll(p)].some((q) => read(`${q}/package.blood`).includes(`name: "${dep}"`))
 /** What `package.blood` has to allow, as our own packages and Blood 0.0.28 want it. */
+// More than another package of ours gives it is a mistake for Blood, as less is.
+const mentions = (p: string) => [...specs.matchAll(new RegExp(`Dep \\{ name: "monacula\\.${nameOf(p)}"(, allow_ffi: true)?`, 'g'))]
+const hasCode = (p: string) => (mentions(p).length > 0 ? mentions(p).some((m) => m[1]) : brings(p, 'ui.app'))
 const rightsOf = (p: string) => [
-  ...(brings(p, 'ui.app') || new RegExp(`name: "monacula\\.${nameOf(p)}", allow_ffi: true`).test(specs) ? ['allow_ffi: true'] : []),
+  ...(hasCode(p) ? ['allow_ffi: true'] : []),
   ...(read(`${p}/package.blood`).match(/^ {4}caps: \[\..*\]/m) ?? []).map((c) => c.trim()),
 ]
 const usedBy = (code: string) => packages.filter((p) => new RegExp(`\\bmonacula\\.${nameOf(p)}\\.`).test(code))

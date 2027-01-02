@@ -51,7 +51,7 @@ pub fn main() -> u8 {
 
 - It changes no text and touches no clipboard: `Pane.wish` says what the user wants. [editor](../editor/README.md) does it.
 - Text from right to left works in code, not on a page.
-- On Linux, letters that your font lacks and colored emoji need one more call in each frame: [letters](../letters/README.md).
+- On Linux, letters that your font lacks and colored emoji need the window loop of [host](../host/README.md), and come from [letters](../letters/README.md).
 - A line over 16 MB has no colors.
 
 <details><summary>The <code>package.blood</code> for it</summary>

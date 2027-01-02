@@ -57,10 +57,6 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"
         }, allow_ffi: true }
-        Dep { name: "monacula.editor", source: .Git {
-            url: "https://github.com/Mark-Life/monacula.git"
-            branch: "main", path: "editor"
-        }, allow_ffi: true }
         Dep { name: "monacula.markdown", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown"
