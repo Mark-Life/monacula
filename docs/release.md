@@ -158,7 +158,7 @@ If there is no draft yet, the first line says `release not found`: that is fine.
 
 ### If a release is bad
 
-**First the site,** for then no more apps take it:
+**First the site,** for then no more apps take it. With its checks this takes about an hour:
 
 ```sh
 git switch main && git pull --ff-only &&

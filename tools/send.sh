@@ -34,10 +34,11 @@ git --no-pager diff --stat origin/main...HEAD
 git push -q --force-with-lease -u origin "$name"
 [ "$(gh pr view "$name" --json state --jq .state 2>/dev/null)" = OPEN ] || gh pr create --base main --head "$name" --title "$words" --body ''
 left=${TRIES:-36}
-checks() { gh pr checks "$name" --json name --jq length 2>/dev/null || true; }
+# Of this commit: right after a push GitHub may still show the green checks of the one before.
+checks() { gh pr view "$name" --json headRefOid,statusCheckRollup --jq "select(.headRefOid == \"$(git rev-parse HEAD)\") | .statusCheckRollup | length" || true; }
 until n=$(checks) && [ "${n:-0}" -gt 0 ]; do
     left=$((left - 1))
-    [ "$left" -gt 0 ] || stop 'GitHub has started no checks. The same command again.'
+    [ "$left" -gt 0 ] || stop 'GitHub has started no checks. The same command again. If its page says that the branch has conflicts, somebody has changed the same lines.'
     sleep 5
 done
 gh pr checks "$name" --watch || stop "Not all checks are green. If one is red: gh run list --branch $name, then gh run rerun --failed NUMBER. Then the same command again."
