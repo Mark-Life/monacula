@@ -37,16 +37,21 @@ fn Page.move_tables(mut p: Page, x: monacula.text.Change) {
     }
 }
 
-/// Lines were read again. Gives the first line that can have another height by that: a table that gets too large changes as a whole.
-fn Page.reread(mut p: Page, t: monacula.text.Text, r: monacula.text.Range) -> u64 {
+/// Lines were read again. Gives those that can have another height by that: a paragraph or a table can change as a whole.
+fn Page.reread(mut p: Page, t: monacula.text.Text, r: monacula.text.Range) -> monacula.text.Range {
     for y in mut p.tables {
         if y.at.from > r.to || y.at.to < r.from { continue }
         y.stale = true
         if y.rows.is_empty() { continue }
         for n in std.num.max(r.from, y.at.from)..std.num.min(r.to, y.at.to) { y.rows[n - y.at.from].clear() }
     }
-    if p.book.state(r.from).leaf() != TABLE { return r.from }
-    std.num.min(p.book.table(t, r.from, Line { goes_on: true, rule: p.book.state(r.from).more() == 1 }).from, r.from)
+    let end = p.book.around(t, r.to - 1).to
+    monacula.text.Range { from: std.num.min(p.table_of(t, r.from).from, r.from), to: std.num.max(p.table_of(t, std.num.min(r.to, t.lines() - 1)).to, end) }
+}
+
+priv fn Page.table_of(p: Page, t: monacula.text.Text, n: u64) -> monacula.text.Range {
+    if p.book.state(n).leaf() != TABLE { return monacula.text.Range { from: n, to: n } }
+    p.book.table(t, n, Line { goes_on: true, rule: p.book.state(n).more() == 1 })
 }
 
 /// Brings the columns of all tables in line with the text, and lays out again those that have changed.
@@ -93,7 +98,7 @@ priv fn Page.freshen(mut p: Page, k: u64, c: monacula.code.Code, mut pane: monac
     x.stale = false
     // Of a new one no row is laid out yet, and the place of the page must not hang on it.
     if (!was.wide.is_empty() || x.raw) && (was != x.columns || raw != x.raw) {
-        if raw != x.raw { p.counted = std.num.min(p.counted, at.from) }
+        if raw != x.raw { p.recount(t, at) }
         pane.lay_again(c, look, at)
     }
     x.raw = raw

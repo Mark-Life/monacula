@@ -21,11 +21,11 @@ export async function torn(kind: Kind, server: Server, profiles: string) {
   const put = (bytes: number[]) => inStore(b.context, server.url, `for (const n of names) await dir.removeEntry(n)
     await dir.getFileHandle('torn-0.draft', { create: true }); const f = await open('torn-0.draft'); f.write(new Uint8Array(${JSON.stringify(bytes)}), { at: 0 }); f.close(); return 1`)
   let wrong = 0
-  const at = () => 1 + Math.floor(Math.random() * (whole.length - 1)), cuts = [whole.length - 1, 70, at(), at(), at(), at()]
+  const at = () => 1 + Math.floor(Math.random() * (whole.length - 1)), cuts = [whole.length - 2, 70, at(), at(), at(), at()]
   for (const n of cuts) {
     await put(Math.random() < 0.5 ? whole.slice(0, n) : whole.map((x, i) => i < n ? x : 0))
     const got = await comesBack(b.context, server.url)
-    if (!states.includes(got) || (n === whole.length - 1 && got !== states[5])) { wrong++; console.log(`cut at ${n} of ${whole.length}: ${JSON.stringify(got)}`) }
+    if (!states.includes(got) || (n === whole.length - 2 && got !== states[5])) { wrong++; console.log(`cut at ${n} of ${whole.length}: ${JSON.stringify(got)}`) }
   }
   want(`a draft cut off at ${cuts.join(', ')} of ${whole.length} bytes gives all up to a whole change`, 0, wrong)
   await put(whole.map((x, i) => i === whole.length - 3 ? x ^ 1 : x))

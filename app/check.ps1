@@ -12,6 +12,8 @@ New-Item -ItemType Directory -Force "$work\state" | Out-Null; [IO.File]::WriteAl
 $file = "$work\a.txt"
 [IO.File]::WriteAllText($file, "one`r`ntwo`r`n")
 $script:steps = 0; $script:bad = 0
+# An error here leaves no app behind: the next check counts them.
+trap { if ($app -and !$app.HasExited) { $app.Kill() }; break }
 
 function Want([string]$name, [string]$expected, [string]$found) {
   $script:steps++

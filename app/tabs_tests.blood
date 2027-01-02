@@ -258,6 +258,55 @@ test "a draft that takes the place of its file keeps the place among the tabs" {
     assert draft.old == .Some((1, 2))
 }
 
+test "a Markdown text of before comes back as a page, and its file waits in the tab meanwhile" {
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, file) = (t.join("drafts")?, t.join("recent.json")?, t.join("a.md")?)
+        put_file(file, "# one")
+        let (s, x) = start_as([file.clone()], drafts, recent, "tab")
+        kind(mut s, s.front, "mine ")
+        assert quit(mut s, move x)
+        for page in [true, false] {
+            let (s, x) = (State.new(monacula.colors.Theme.dark()), Store.new())
+            s.settings.markdown = if page { PAGE } else { SOURCE }
+            s.recent = recent.clone()
+            let _ = s.open_all(mut x, [file.clone()], std.u64.MAX, true)
+            assert s.docs.len() == 1 && !s.docs[0].changed && s.docs[0].as_page == page
+            x.start(drafts)
+            assert until(mut s, mut x, { s => s.docs[0].changed }) && s.docs.len() == 1 && text_of(s.docs[0]) == "mine # one"
+            assert s.docs[0].as_page == page
+            assert quit(mut s, move x)
+        }
+    }
+}
+
+test "saved through a link and changed again: it comes back in one tab" {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
+        let t = std.r#test.TempDir.with_prefix("app")?
+        defer t.close()?
+        let (drafts, recent, file, link) = (t.join("drafts")?, t.join("recent.json")?, t.join("a.txt")?, t.join("link.txt")?)
+        put_file(file, "old")
+        std.sys.Fs.symlink(file, link)?
+        let whole = std.sys.Fs.resolve(file)?
+        let (s, x) = start_as([], drafts, recent, "tab")
+        kind(mut s, s.front, "new")
+        s.save_as(0, link, true)
+        assert until(mut s, mut x, { s => !s.docs[0].changed }) && file_of(file) == "new"
+        assert s.docs[0].path == whole
+        // The same file again, under each name: the tab that is there.
+        for p in [file.clone(), link.clone()] { s.ask_open(p); assert until(mut s, mut x, { s => s.awaited.is_empty() }) && s.docs.len() == 1 }
+        kind(mut s, s.front, " words")
+        assert quit(mut s, move x)
+        let (s2, x2) = start_as([], drafts, recent, "tab")
+        assert until(mut s2, mut x2, { s => s.past.whole && s.docs.any({ d => d.changed }) })
+        for _ in 0..100 { turn(mut s2, mut x2) }
+        assert s2.docs.len() == 1 && text_of(s2.docs[0]) == "new words"
+        assert quit(mut s2, move x2)
+    }
+}
+
 test "--wait ends with its tab, and a file that is open comes to the front as a tab" {
     provide { std.sys.Host, std.sys.Threads.Live, MayWrite, monacula.files.ExtrasC, monacula.files.Extras.Real } {
         let t = std.r#test.TempDir.with_prefix("app")?

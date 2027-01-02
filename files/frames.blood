@@ -2,12 +2,17 @@
 /// They only grow at the end. So whatever cuts one off, all records before the cut are whole.
 namespace monacula.files
 
-const MARK: str = "monacula 1: text that was not saved yet\n"
+const MARK: str = "monacula 2: text that was not saved yet\n"
+/// Of 0.1.0 before its release: the same without the sum of the head, so a wrong length cannot be told from a cut there.
+const MARK1: str = "monacula 1: text that was not saved yet\n"
 
-/// Length, sum, kind.
-const HEAD: u64 = 17
+/// Length, sum, kind, and the sum of these three.
+const HEAD: u64 = 25
+const HEAD1: u64 = 17
+/// Behind each record, so a file ends with a zero only if its end was never written. Nobody needs it to be right.
+const LAST: [u8; 1] = ['\n']
 
-/// What stands before `b` in record number `n`. The number is in the sum, so a record is only good in its place.
+/// What stands before `b` in record number `n`. The number is in both sums, so a record is only good in its place.
 fn head_of(n: u64, kind: u8, a: [u8], b: [u8]) -> Vec<u8> {
     let sum = std.hash.Xxh64.new(n * 256 + kind.to_u64())
     sum.update(a)
@@ -16,6 +21,7 @@ fn head_of(n: u64, kind: u8, a: [u8], b: [u8]) -> Vec<u8> {
     head.push_u64_le(a.len + b.len)
     head.push_u64_le(sum.finish())
     head.push_byte(kind)
+    head.push_u64_le(std.hash.xxh64(head.view_of(), n))
     head.push_bytes(a)
     head.into_vec()
 }
@@ -23,6 +29,7 @@ fn head_of(n: u64, kind: u8, a: [u8], b: [u8]) -> Vec<u8> {
 fn record(fd: std.os.Fd, n: u64, kind: u8, a: [u8], b: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write_all(fd, head_of(n, kind, a, b))?
     if b.len > 0 { std.sys.Fs.write_all(fd, b)? }
+    std.sys.Fs.write_all(fd, LAST)?
 }
 
 @derive(Copy, Eq)
@@ -33,22 +40,33 @@ struct Frame { kind: u8, from: u64, to: u64 }
 @derive(Copy, Eq)
 enum End { Clean, Cut, Bad, Odd }
 
+/// A record is not right, and its end would stand at `end`. What stands there is zero only if that was never written.
+priv fn unwritten(b: [u8], end: u64) -> End { if std.slice.all(b[end..], { x => x == 0 }) { .Cut } else { .Bad } }
+
 /// The records that are whole.
 fn frames(b: [u8]) -> (Vec<Frame>, End) {
     let out: Vec<Frame> = []
-    let mark = std.bytes.of_str(MARK)
-    let wrong = if b.len > 0 && b[b.len - 1] == 0 { End.Cut } else { End.Bad }
-    if !std.bytes.starts_with(b, mark) { return (out, if std.bytes.starts_with(mark, b) { End.Cut } else { wrong }) }
-    let at = MARK.len()
+    let (mark, before) = (std.bytes.of_str(MARK), std.bytes.of_str(MARK1))
+    let old = std.bytes.starts_with(b, before)
+    if !old && !std.bytes.starts_with(b, mark) {
+        let n = b.len
+        while n > 0 && b[n - 1] == 0 { n -= 1 }
+        return (out, if std.bytes.starts_with(mark, b[0..n]) || std.bytes.starts_with(before, b[0..n]) { End.Cut } else { .Bad })
+    }
+    let (at, size, last) = (MARK.len(), if old { HEAD1 } else { HEAD }, if old { 0u64 } else { LAST.len })
     while at < b.len {
-        if b.len - at < HEAD { return (out, .Cut) }
-        let len = std.bytes.load_u64_le(b, at)
-        let from = at + HEAD
-        if len > b.len - from { return (out, .Cut) }
-        let kind = b[at + 16]
-        if std.hash.xxh64(b[from..from + len], out.len() * 256 + kind.to_u64()) != std.bytes.load_u64_le(b, at + 8) { return (out, wrong) }
-        out.push(Frame { kind, from, to: from + len })
-        at = from + len
+        let n = out.len()
+        if b.len - at < size { return (out, .Cut) }
+        let (len, kind, from) = (std.bytes.load_u64_le(b, at), b[at + 16], at + size)
+        if !old && std.hash.xxh64(b[at..at + 17], n) != std.bytes.load_u64_le(b, at + 17) { return (out, unwritten(b, from)) }
+        if len > (b.len - from).saturating_sub(last) { return (out, if old { .Bad } else { .Cut }) }
+        let to = from + len
+        if std.hash.xxh64(b[from..to], n * 256 + kind.to_u64()) != std.bytes.load_u64_le(b, at + 8) {
+            // In the old format the zeros may be text.
+            return (out, if old { .Bad } else { unwritten(b, to) })
+        }
+        out.push(Frame { kind, from, to })
+        at = to + last
     }
     (out, .Clean)
 }
