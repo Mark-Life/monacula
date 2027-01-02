@@ -73,7 +73,8 @@ Since 2 January 2027:
 | `diff.Reader.into_files` | `take` |
 | `colors.Lexer.more(mut m, mut g, lang: u32)` | `lang: monacula.colors.Lang`, so `lang.name()` says which |
 | `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
-| 180 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
+| `markdown.read`, `HTML_TAG`, `IMAGE`, `MONO`, `STRIKE` | no longer public: nothing outside used them |
+| 190 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
 
 ### What has come
 

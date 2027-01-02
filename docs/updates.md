@@ -30,7 +30,7 @@ the new version starts, with the same tabs, texts and positions
 
 ![The question, and below it the message after a new version failed to start](updates.png)
 
-- **It asks first, and installs nothing until you press "Update".** The question is a line above the text. It does not take the keyboard, so you can go on writing.
+- **It asks first, and installs nothing until you press "Update".** The question is a line above the text. It does not take the keyboard, so you can go on writing. If you have looked from the menu, it is a box, as in the picture.
 - **"Later" skips this version.** The app does not ask again until there is a newer one. You can still find this one from the menu.
 - **If you go on writing during the download,** it asks once more before it restarts.
 - **If a command in a terminal is waiting for a file**, as `git commit` does, the app does not restart, and says so.
