@@ -1,4 +1,4 @@
-// Tabs whose panels are all in the page: by press, by the arrow keys, and by the two arrows beside them.
+// Tabs whose panels are all in the page: by press and by the arrow keys.
 export function tabs(all: HTMLElement) {
   const list = all.querySelector<HTMLElement>('[role=tablist]')!, buttons = [...list.querySelectorAll<HTMLButtonElement>('[role=tab]')]
   const at = () => buttons.findIndex(b => b.ariaSelected === 'true')
@@ -19,5 +19,4 @@ export function tabs(all: HTMLElement) {
     ev.preventDefault()
     pick(to).focus({ preventScroll: true })
   })
-  for (const b of all.querySelectorAll<HTMLButtonElement>('[data-by]')) b.addEventListener('click', () => pick(at() + Number(b.dataset.by)))
 }
