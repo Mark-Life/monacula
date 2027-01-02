@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools/colors.sh SEED TWIN REAL DENSE: the lexers written by hand against the translated ones, with so many rounds of each kind.
+# tools/colors.sh SEED TWIN REAL DENSE: our own lexers against the translated ones, with so many rounds of each kind.
 # CI runs it short, always with one seed, so that only a change makes it fail. tools/gate.sh runs it long, with other texts for each commit.
 set -eu
 cd "$(dirname "$0")/.."

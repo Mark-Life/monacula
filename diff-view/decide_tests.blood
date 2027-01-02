@@ -12,22 +12,22 @@ test "reject puts the old lines back, accept takes the new ones over, and undo g
     for l in [monacula.diff.Layout.One, monacula.diff.Layout.Two] {
         let r = reading(l)
         let _ = r.go(false)
-        let x = r.command(.Reject, 1)
+        let x = r.run(.Reject, 1)
         assert x.decisions.len() == 1 && x.decisions[0].applied && !x.decisions[0].accept && x.changes.len() == 1
         assert x.decisions[0].change == (monacula.diff.Block { old: 3, old_len: 1, new: 3, new_len: 2 })
         assert std.text.starts_with(new_text(r), "import a\n\nfn one() {\n  let x = 1\n}\n") && r.sheet(0).diff().blocks().len() == 1
         // The next change is the current one now.
-        let y = r.command(.Accept, 1)
+        let y = r.run(.Accept, 1)
         assert y.decisions.len() == 1 && y.decisions[0].accept && y.changes.is_empty()
         assert old_text(r) == new_text(r) && r.sheet(0).diff().blocks().is_empty()
-        assert r.command(.Accept, 1).decisions.is_empty()
-        let _ = r.command(.Undo, 1)
+        assert r.run(.Accept, 1).decisions.is_empty()
+        let _ = r.run(.Undo, 1)
         assert old_text(r) == OLD && r.sheet(0).diff().blocks().len() == 1
-        let _ = r.command(.Undo, 1)
+        let _ = r.run(.Undo, 1)
         assert new_text(r) == NEW && r.sheet(0).diff().blocks().len() == 2
         monacula.diff_view.writes.right(r)
-        let _ = r.command(.Redo, 1)
-        let _ = r.command(.Redo, 1)
+        let _ = r.run(.Redo, 1)
+        let _ = r.run(.Redo, 1)
         assert old_text(r) == new_text(r) && r.sheet(0).diff().blocks().is_empty()
     }
 }
@@ -36,14 +36,14 @@ test "a whole file in one step, with the folds as they were" {
     for accept in [true, false] {
         let r = reading(.Two)
         let was = r.lines(0.0).len()
-        let x = r.command(if accept { .AcceptFile } else { .RejectFile }, 1)
+        let x = r.run(if accept { .AcceptFile } else { .RejectFile }, 1)
         assert x.decisions.len() == 2
         assert old_text(r) == (if accept { NEW } else { OLD }) && new_text(r) == old_text(r)
         assert monacula.diff_view.tests.shape(r) == (if accept { "========f8=====" } else { "=======f8=====" })
         let _ = was
-        let _ = r.command(.Undo, 1)
+        let _ = r.run(.Undo, 1)
         assert old_text(r) == OLD && new_text(r) == NEW && r.sheet(0).diff().blocks().len() == 2
-        let _ = r.command(.Redo, 1)
+        let _ = r.run(.Redo, 1)
         assert new_text(r) == old_text(r) && r.sheet(0).diff().blocks().is_empty()
     }
 }
@@ -71,7 +71,7 @@ test "lines at the end of the file, with and without a break there" {
             r.edits = true
             r.add(monacula.diff_view.tests.sheet(x.0, x.1, .One))
             r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
-            for _ in 0..5u64 { let _ = r.go(false); let _ = r.command(if accept { .Accept } else { .Reject }, 1) }
+            for _ in 0..5u64 { let _ = r.go(false); let _ = r.run(if accept { .Accept } else { .Reject }, 1) }
             assert old_text(r) == (if accept { x.1 } else { x.0 }) && new_text(r) == old_text(r)
         }
     }
@@ -113,13 +113,13 @@ test "a file that was deleted comes back with its text and its colors, and an un
     r.add(monacula.diff_view.Sheet.of(monacula.diff.Head { change: .Delete, old_path: std.bytes.of_str("a.ts") }, std.bytes.of_str(OLD), [], monacula.diff.Options {}))
     r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
     assert !r.sheet(0).can_edit() && !r.edit_at(0, 0, 0) && r.word(0) == "deleted, read only"
-    let x = r.command(.RejectFile, 1)
+    let x = r.run(.RejectFile, 1)
     assert x.decisions.len() == 1 && x.decisions[0].applied && x.changes.len() == 1
     assert new_text(r) == OLD && r.sheet(0).diff().blocks().is_empty() && r.word(0) == "put back"
     assert r.sheet(0).code(.New).lang() == r.sheet(0).code(.Old).lang() && r.edit_at(0, 0, 0)
-    let _ = r.command(.Undo, 1)
+    let _ = r.run(.Undo, 1)
     assert new_text(r) == "" && !r.sheet(0).can_edit()
-    let _ = r.command(.AcceptFile, 1)
+    let _ = r.run(.AcceptFile, 1)
     assert old_text(r) == "" && new_text(r) == ""
 }
 
@@ -130,9 +130,9 @@ test "the last lines of a file with CR LF go with the break before them, and com
         r.add(monacula.diff_view.tests.sheet("a\r\nb", "a\r\nc", l))
         r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
         r.select = monacula.diff_view.Select { file: 0, side: .Old, anchor: 3, caret: 4 }
-        let _ = r.command(.Accept, 1)
+        let _ = r.run(.Accept, 1)
         assert old_text(r) == (if l is .One { "a" } else { "a\r\nc" })
-        let _ = r.command(.AcceptFile, 1)
+        let _ = r.run(.AcceptFile, 1)
         assert old_text(r) == "a\r\nc"
     } }
 }
@@ -144,9 +144,9 @@ test "selected lines at the end of a file come with their own breaks, also when 
         r.add(monacula.diff_view.tests.sheet(x.0, x.1, .Two))
         r.apply(.Size(ui.Size { w: 800.0, h: 360.0 }))
         r.select = monacula.diff_view.Select { file: 0, side: .New, anchor: x.2, caret: x.3 }
-        let _ = r.command(.Accept, 1)
+        let _ = r.run(.Accept, 1)
         assert old_text(r) == x.4 && new_text(r) == x.1
-        let _ = r.command(.Undo, 1)
+        let _ = r.run(.Undo, 1)
         assert old_text(r) == x.0
     }
 }

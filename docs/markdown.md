@@ -1,5 +1,7 @@
 # Markdown as a page
 
+For a window in a few lines take [markdown-window](../markdown-window/README.md). This page is about what it can do, and about `monacula.markdown` inside an app of your own.
+
 `monacula.markdown` shows Markdown as a formatted page that you can write on. Marks such as `#` and `**` are hidden, except where a caret is. The file stays plain Markdown, byte for byte. Carets, undo, search, clipboard and input methods work as in code: they come from `monacula.editor` and `monacula.view`.
 
 ![The app on macOS with the same file, dark and light](page.png)

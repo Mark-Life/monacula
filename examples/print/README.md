@@ -11,9 +11,9 @@ The whole program: [main.blood](main.blood). It does not need `ui` or graphics.
 
 ## Languages
 
-The core knows 40 languages: TypeScript, JavaScript, TSX, JSX, JSON, JSON5, JSON lines, Markdown, MDX, HTML, CSS, SCSS, Less, Vue, Svelte, Python, Blood, Rust, Go, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, Lua, shell, SQL, YAML, TOML, XML, diff, Docker, regular expressions, CoffeeScript, HLSL, Sass and Stylus. Any other language shows as plain text, also in a code block in Markdown.
+The core knows 42 languages: TypeScript, JavaScript, TSX, JSX, TSRX, JSON, JSON5, JSON lines, Markdown, MDX, HTML, CSS, SCSS, Less, Vue, Svelte, Astro, Python, Blood, Rust, Go, Java, Kotlin, Swift, C, C++, C#, PHP, Ruby, Lua, shell, SQL, YAML, TOML, XML, diff, Docker, regular expressions, CoffeeScript, HLSL, Sass and Stylus. Any other language shows as plain text, also in a code block in Markdown.
 
-The add-on `monacula.languages` knows 152 more. Use its engine instead of `monacula.colors.Engine`:
+The add-on `monacula.languages` knows 150 more. Use its engine instead of `monacula.colors.Engine`:
 
 ```blood
 let engine = monacula.languages.Engine.new()
