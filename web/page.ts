@@ -345,7 +345,7 @@ export function start({ place, files, menu, inside, app }: Of) {
       wear(theme, style) { now?.wear(theme, style); step() },
       toDemo: () => typed.focus({ preventScroll: inside }),
       async show(name) {
-        if (!ready.has(name)) empty()
+        if (now && !ready.has(name)) empty()
         const made = parts.get(name) ?? program(name, files[name]!, width, height, SIZE, edge?.imports)
         parts.set(name, made)
         const p = await made.catch(e => { parts.delete(name); if (choice.is(name)) throw e })
@@ -355,10 +355,10 @@ export function start({ place, files, menu, inside, app }: Of) {
         place.ariaBusy = null
         if (message.textContent !== LOST) message.hidden = true
         log.ready ||= p.ready
+        const first = !sizes.size
         if (!sizes.has(p)) sizes.set(p, SIZE)
         hand.hide()
         finger.rest()
-        const first = !now
         now = p
         edge?.started(p)
         log.part = place.dataset.part = name
