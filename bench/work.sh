@@ -40,6 +40,7 @@ line-middle 0 200 280000
 file-one-place 0 200 60000
 file-anywhere 0 200 76000
 bare-key 0 1000 14500
+many-carets 0 5 95000000
 frame 0 20 2600000
 open 0 3 9700000
 all-colors 0 2 64000000
