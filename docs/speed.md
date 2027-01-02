@@ -13,7 +13,7 @@ You need Blood 0.0.28, Clang, git and curl. The script downloads the test texts,
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. It is a shared server with other work on it, so a single row can differ by a factor of 3 between runs |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers by hand. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
+All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
 
 Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
 
@@ -43,9 +43,9 @@ Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More i
 | Markdown chat with code | 323 | 334 | 150 | 202 |
 | HTML, translated at that time | 437 | 1,216 | 262 | 774 |
 
-"Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are written by hand. The Markdown is an answer of a chat with four fences of code, 100 times.
+"Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are our own, written by AI agents. The Markdown is an answer of a chat with four fences of code, 100 times.
 
-Lexers by hand against the translated ones they replace, EPYC, line by line, old and new in turns, nine rounds, the fastest pass:
+Our own lexers against the translated ones they replace, EPYC, line by line, old and new in turns, nine rounds, the fastest pass:
 
 | Real files | Times as fast |
 |---|---:|
@@ -89,7 +89,7 @@ Twelve more, both machines. EPYC: four builds each, three rounds, the middle bui
 | XML: 29 KB | 329 | 532 | 1.6 | 460 | 783 | 1.7 |
 | A patch: 21 KB | 480 | 720 | 1.5 | 773 | 1,305 | 1.7 |
 
-In Vue and Svelte the scripts and styles were by hand before, so a file that is mostly script gains least: a Vue file with 1,860 lines of script in 2,200 is 1.04 to 1.06 times as fast. The older lexers did not change: 0.95 to 1.01 on the EPYC, 0.96 to 1.02 on the M4. Without `@inline(never)` on `long_space_end` the M4 takes the same time, also for Blood: middle ones of 20 rounds differ by at most 1 µs in 44.
+In Vue and Svelte the scripts and styles had our own lexers before, so a file that is mostly script gains least: a Vue file with 1,860 lines of script in 2,200 is 1.04 to 1.06 times as fast. The older lexers did not change: 0.95 to 1.01 on the EPYC, 0.96 to 1.02 on the M4. Without `@inline(never)` on `long_space_end` the M4 takes the same time, also for Blood: middle ones of 20 rounds differ by at most 1 µs in 44.
 
 A piece of 20 bytes more of that answer, text and colors: 1.38 µs, before 1.60. In a document of plain Markdown: 0.81 µs, before 1.07. Medians of 6 rounds.
 
@@ -685,11 +685,11 @@ An app that only colors a file, M4, build from an empty cache, 3 runs, median:
 | App | Program | Build | CPU time of the build |
 |---|---:|---:|---:|
 | No highlighter | 0.19 MB | 0.3 s | 0.5 s |
-| Core, 40 languages | 0.96 MB | 2.3 s | 10.0 s |
+| Core, 42 languages | 0.96 MB | 2.3 s | 10.0 s |
 | Core and add-on, 192 languages | 1.87 MB | 3.6 s | 21.0 s |
 
 The seven lexers of HTML, C, C++, Java, C#, YAML and SQL came later. They add 174 KB to a program with the whole core (one checker with the old and the new `colors`, Linux x86-64: 2,197,208 to 2,370,840 bytes). 
-Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML, Lua, Dockerfile, XML, patches). In the same change a program with only the core lost the translated lexers that one by hand stands in for. Linux x86-64, built on the EPYC without the headers for a window:
+Twelve more came after them (Vue, Svelte, Astro, PHP, Kotlin, Swift, Ruby, TOML, Lua, Dockerfile, XML, patches). In the same change a program with only the core lost the translated lexers that one of our own stands in for. Linux x86-64, built on the EPYC without the headers for a window:
 
 | Program | Before | Now | More |
 |---|---:|---:|---:|
@@ -730,9 +730,9 @@ On an Apple M4, macOS 27, 31 Dec 2026, in the same order: 3,609,877, 3,609,879, 
 ## Limits
 
 - One MacBook and one server. No Intel Mac, no Windows, no Linux with a screen, no 120 Hz.
-- **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#lexers-written-by-hand). Through `Code` we tried a fix. On the EPYC Python was 5% faster, shell 4% slower, the others the same. On the M4 all were 0.4 to 1.2% faster (5 languages, 8 rounds in turns). That is too little, so it is not in.
+- **The order of the code in the program matters.** With 97 functions more in `colors`, one build of an earlier version was 8% slower in TypeScript and up to 20% in JSON through `Code`, though the lexers alone were as fast. For the lexers alone the cause is known and mostly gone: [DESIGN.md](../DESIGN.md#our-own-lexers). Through `Code` we tried a fix. On the EPYC Python was 5% faster, shell 4% slower, the others the same. On the M4 all were 0.4 to 1.2% faster (5 languages, 8 rounds in turns). That is too little, so it is not in.
 - **One and the same program file, copied, can be up to 20% faster or slower** on the EPYC (JSON). So a smaller difference in one table row says nothing. New copies in each round help.
 - **On the EPYC, HTML can take 16% longer in one build than in the next, without a change to its lexer.** The cause is the place of its functions in the program file. A file of 11,328 lines took 1.38, 1.61, 1.62, 1.40 and 1.45 ms in five builds of this project, one after the other in its history (9 rounds in turns): it comes and goes. One program with the same functions in 8 other orders took 1.38 to 1.54 ms, the machine code the same each time. On the M4 there is none of it: 0.93 to 0.94 ms in four of these builds. Blood 0.0.28 gives no say in the order, so we left it.
 - **Patterns made to be slow,** such as `a.*?z|a` in 200 KB of `a`: a step of the search takes up to 1.3 ms on the M4 and 2.1 ms on the EPYC (slowest 1%), single ones up to 3 and 12 ms. Run it: `.deps/times .deps/texts hard`.
 - **Some runs are one refresh slower as a whole,** 16.7 ms for each delay. A second program, a few lines of Metal without our code, was slower in the same 3 of 6 runs and no other, and alone on the screen in 2 of 6. So it is macOS that shows all programs later then; we do not know why. The goals table counts such runs and says so. The other tables leave them out: the delay of each frame is compared with the refreshes, so they can be told apart.
-- **Languages without a lexer by hand** use translated ones: MDX, patterns and the 152 of the add-on. In Markdown the tags of HTML, front matter and the marks of a quote with a fence use them too.
+- **Languages without a lexer of our own** use translated ones: MDX, patterns and the 150 of the add-on. In Markdown the tags of HTML, front matter and the marks of a quote with a fence use them too.

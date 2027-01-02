@@ -6,7 +6,29 @@ What is new in the packages. They all have the same version. Before 1.0, a new m
 
 Not released yet. For Blood 0.0.28.
 
-- Colors for 40 languages in the core and 152 more in an add-on, equal for whole, streamed and edited text.
+### Names that have changed
+
+For those who took a commit from before 2 January 2027:
+
+| Before | Now |
+|---|---|
+| `diff_view.Review.command` | `Review.run`, as in `editor.Editor` |
+| `diff_view.Review.run(act)`, for a menu or a button | `run(act, now)`, which gives a `Reply`: it does what `command` did, and all of the old `run` |
+| `diff.Diff.relayout` | `set_layout` |
+| `view.Pane.seen` | `seen_lines` |
+| `diff.Reader.into_files` | `take` |
+| `colors.Lexer.more(mut m, mut g, lang: u32)` | `lang: monacula.colors.Lang`, so `lang.name()` says which |
+| `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
+| 180 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
+
+### What is in it
+
+- A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
+- `monacula.markdown_window`: a page of Markdown in a window, in a few lines.
+- `window.Page.edit` and `markdown_window.Page.edit`: a change by your app, such as a file that was written by another program.
+- `colors.Lang.is_in_core`: whether the core has colors for a language, or only `monacula.languages`.
+
+- Colors for 42 languages in the core and 150 more in an add-on, equal for whole, streamed and edited text.
 - A view, an editor and a view of changes for Blood's `ui`, with find, notes, completion, language servers, themes, files and copy with colors as packages of their own.
 - Names colored by a language server, off by default: `lsp.Options.names`, `Client.names`, `Code.name`.
 - A cut deletes only what the clipboard has taken: `editor.Need.Cut`, then `Editor.cut` or `Review.cut`.
@@ -17,9 +39,9 @@ Not released yet. For Blood 0.0.28.
 - For a host of your own that talks to a screen reader: `view.Pane.field_text`, `diff_view.Review.field_text`, and `chat.Chat.read_aloud` is public.
 - The demo for a browser has changes, a chat, a Markdown page, themes, touch and words for a screen reader. A finger selects, copies and pastes.
 - `diff_view.Review` below 600 points has its buttons in a bar below the changes, so they cover no code. With it: undo over all files, and the change before or after. Undo and redo without a caret go through all files too.
-- For a finger, which has to know what it touches before the press: `view.Pane.is_text`, `view.on_copy_button`, `diff_view.Review.under`, `markdown.Page.is_text`, `chat.Chat.is_text`. `editor.Editor.steps` counts the steps of undo and redo.
+- For a finger, which has to know what it touches before the press: `view.Pane.is_text`, `diff_view.Review.under`, `markdown.Page.is_text`, `chat.Chat.is_text`. `editor.Editor.steps` counts the steps of undo and redo.
 - `text.Text.line_start`: the first byte of a line, without its end.
-- On that page signs hide where no caret is, links and checkboxes can be clicked, and keys make text bold, italic or a link: `Type.signs`, `Page.act`, `take_open`, `pointed`, `is_over`, `heading`, `Book.link`, `Book.style`. For it `view` has `Event.Visit`, `Pane.edges`, `letter_at`, `pointer`, `pin_caret`, `drags_words` and `Laid.home`, and `editor` has `Editor.rewrite`, `takes` and `erase`. A `match` over `view.Event` needs a case for `Visit`.
+- On that page signs hide where no caret is, links and checkboxes can be clicked, and keys make text bold, italic or a link: `Type.signs`, `Page.act`, `take_open`, `pointed`, `is_over`, `heading`, `Book.link`, `Book.style`. For it `view` has `Event.Visit`, `Pane.edges`, `letter_at`, `pointer`, `pin_caret`, `drags_words` and `Laid.home`. A `match` over `view.Event` needs a case for `Visit`.
 - Tables on that page stand in columns, and keys go from cell to cell. An app pastes and cuts with `Page.paste` and `Page.cut`, in place of those of `Editor`. `Editor.killed_text` is what `Act.Yank` puts in.
 - The app shows Markdown files as a page: Command and E, settings `markdown`, `page_width`, `page_font`.
 - Images on that page: alone in a line they are pictures. `Page.show_pictures`, `new_pictures`, `near_pictures`, `take_picture`, `give_picture`, `Picture` and `Want`. The app loads those beside the file; those of the web only after a click, or with `web_images`. `files.fetch` and `files.head` read files that are no text, and `Page.settle` ends the text of an input method on a page.
