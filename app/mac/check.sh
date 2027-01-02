@@ -4,7 +4,7 @@
 # HANDS=1: into a copy of it that presses its own keys, see hands.sh. That needs no right, so it also runs over ssh.
 # With an app of your own open: that one has another name for its door, but the same id. Use a Mac where Monacula is not in use.
 set -eu
-app=$(cd "$1" && pwd)
+app=$(cd "$1" && pwd) shots=$(cd "$1/.." && pwd)
 command=$app/Contents/Helpers/monacula
 work=$app/../check.$$
 mkdir -p "$work" && work=$(cd "$work" && pwd -P)
@@ -32,7 +32,7 @@ bad=0 steps=0
 trap 'pkill -9 -f "^$app/Contents/MacOS/monacula" || true' EXIT
 cd "$work"
 
-want() { steps=$((steps + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$2', found '$3'"; bad=$((bad + 1)); picture "$app/../wrong-$steps.png"; fi; }
+want() { steps=$((steps + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$2', found '$3'"; bad=$((bad + 1)); picture "$shots/wrong-$steps.png"; fi; }
 soon() { tries=0; until eval "$1"; do [ $((tries += 1)) -le 100 ] || { echo "      not so: $1"; return 1; }; sleep 0.1; done; }
 count() { pgrep -f "^$app/Contents/MacOS/monacula" | wc -l | tr -d ' '; }
 ended() { to=end$1; shift; if "$@"; then echo 0 >$to; else echo $? >$to; fi; }
@@ -43,7 +43,7 @@ printf 'one\r\ntwo\r\n' >a.txt
 "$command" a.txt; soon 'titles | grep -q a.txt' || true; sleep 1
 type 'typed '; key s; soon 'grep -q typed a.txt' || true
 want 'typed and saved: just these bytes' "$(printf 'typed one\r\ntwo\r\n' | shasum)" "$(shasum <a.txt)"
-picture "$app/../app.png"
+picture "$shots/app.png"
 i=1; while [ $i -le 5 ]; do echo $i >b$i.txt; "$command" b$i.txt & i=$((i + 1)); done
 soon '[ "$(titles | tr , "\n" | wc -l | tr -d " ")" = 6 ]' || true
 want 'five starts at once: one app' 1 "$(count)"
@@ -88,9 +88,11 @@ key a; type '{ "size": 20, "open": "window" '; key s; soon 'grep -q window state
 want 'the settings are saved' '{ "size": 20, "open": "window" }' "$(cat state/settings.json)"
 sleep 1; "$command" a.txt; soon 'titles | grep -q a.txt' || true
 want 'and used: the next file has its own window' 2 "$(titles | tr , '\n' | wc -l | tr -d ' ')"
-picture "$app/../tabs.png"
+picture "$shots/tabs.png"
 key q; soon '[ "$(count)" = 0 ]' || true
 want 'and it ends' 0 "$(count)"
 echo "$((steps - bad)) of $steps right"
 [ $bad = 0 ]
-cd /; rm -rf "${work:?}"
+cd /
+[ "${HANDS:-}" != 1 ] || /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app"
+rm -rf "${work:?}"
