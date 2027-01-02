@@ -1,6 +1,6 @@
 // The script of the first page: old films in two inks, and the editor when its place comes into view.
 import { films } from './film.ts'
-import { tabs } from './tabs.ts'
+import { arrows, tabs } from './tabs.ts'
 
 const pause = document.querySelector<HTMLButtonElement>('#pause')!
 const { stop } = films(matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -8,7 +8,9 @@ const say = (stopped: boolean) => { pause.textContent = stopped ? 'Play' : 'Paus
 say(stop())
 pause.addEventListener('click', () => say(stop(pause.textContent === 'Pause')))
 
-tabs(document.querySelector<HTMLElement>('#versus')!)
+const versus = document.querySelector<HTMLElement>('#versus')!
+tabs(versus)
+arrows([document.querySelector<HTMLElement>('#try')!, versus])
 
 const EDITOR = '/demo/stage/page.js'
 const stage = document.querySelector<HTMLElement>('#stage')!

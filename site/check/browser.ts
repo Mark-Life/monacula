@@ -77,6 +77,17 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.keyboard.press('ArrowRight')
     want('the arrow keys go round', first, await bench())
     want('with the focus on the tab', 'Color', await h.run('document.activeElement.textContent'))
+    const middle = async (of: string) => { await h.run(`document.documentElement.style.scrollBehavior = 'auto', document.querySelector('${of}').scrollIntoView({ block: 'center' })`); await wait(100) }
+    await h.page.locator('.editor canvas').click({ position: { x: 700, y: 120 } })
+    await h.page.keyboard.press('ArrowRight')
+    want('the arrow keys stay in the editor while one writes there', 'code', await h.run('monacula.part'))
+    await middle('#versus')
+    await h.page.keyboard.press('ArrowRight')
+    want('without a press the arrow keys turn the comparisons on the screen', 'Find 1,000 changes in a million lines', await bench())
+    await h.run('document.activeElement.blur()'); await middle('#try')
+    await h.page.keyboard.press('ArrowRight')
+    await h.until(`monacula.part === 'changes'`)
+    want('and the parts of the editor, when those are on the screen', 'Find 1,000 changes in a million lines', await bench())
     want('no errors there', '', h.errors.join('\n'))
 
     await h.page.goto(`${url}/demo/`)
