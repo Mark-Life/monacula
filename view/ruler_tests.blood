@@ -133,6 +133,32 @@ test "rulers follow every edit of a long line" {
     }
 }
 
+test "the sums of a ruler follow edits like those made anew, also in a line of many blocks" {
+    for start in 1..5u64 {
+        let seed = start
+        let look = monacula.view.Look { tab: 1 + start }
+        let b: Vec<u8> = []
+        while b.len() < 1_400_000 { for _ in 0..next(mut seed, 9000) { b.push('a') }; bit(mut seed, true, mut b) }
+        let c = monacula.code.Code.of(monacula.colors.PLAIN, move b)
+        let p = monacula.view.Pane.new()
+        p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+        for _ in 0..150u64 {
+            let from = next(mut seed, c.text().len() + 1)
+            let gone = [0u64, 1, 3, 9000, 300_000][next(mut seed, 200) / 49]
+            let new: Vec<u8> = if next(mut seed, 12) == 0 { random(mut seed, 60_000) } else { let one: Vec<u8> = []; bit(mut seed, true, mut one); one }
+            let x = c.edit(monacula.text.Range { from, to: from + gone }, new)
+            p.moved(c, look, x.change)
+            let r = p.rulers[0]
+            let whole = monacula.view.Ruler { line: 0, rev: r.rev, tab: r.tab, parts: r.parts.clone() }
+            whole.add_up(0, r.parts.len())
+            assert whole.stops.len() > 1 && std.slice.eq(r.blocks.view_of(), whole.blocks.view_of()) && std.slice.eq(r.stops.view_of(), whole.stops.view_of())
+            let (sum, at) = (monacula.view.Spot {}, next(mut seed, c.text().len()))
+            for g in r.parts { if sum.at + g.bytes > at { break }; sum = monacula.view.Spot { at: sum.at + g.bytes, column: g.end(sum.column, r.tab) } }
+            assert r.near(at, END) == sum && r.near(END, sum.column).column == sum.column
+        }
+    }
+}
+
 /// What stands right behind a border decides if it is one.
 test "a ruler follows joining characters typed at the border of two parts" {
     let look = monacula.view.Look {}
@@ -155,6 +181,25 @@ test "a ruler follows joining characters typed at the border of two parts" {
                 assert is_like_new(p, c, look, mut seed)
             }
         }
+    }
+}
+
+test "a ruler follows joining characters typed at the border of two blocks" {
+    let look = monacula.view.Look {}
+    let seed: u64 = 1
+    let b: Vec<u8> = []
+    while b.len() < 300_000 { b.push_str("\u{1f469}") }
+    let c = monacula.code.Code.of(monacula.colors.PLAIN, move b)
+    let p = monacula.view.Pane.new()
+    p.apply(c, look, .Size(ui.Size { w: 400.0, h: 180.0 }))
+    let border = p.rulers[0].stops[1].at
+    for off in 0..5u64 {
+        let at = border + off - 2
+        let x = c.edit(monacula.text.Range { from: at, to: at }, std.bytes.of_str("\u{200d}\u{1f4bb}"))
+        p.moved(c, look, x.change)
+        assert is_like_new(p, c, look, mut seed)
+        let y = c.undo(move x.undo)
+        p.moved(c, look, y.change)
     }
 }
 
