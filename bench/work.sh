@@ -21,9 +21,12 @@ if [ "${1:-}" != --built ]; then
     blood build monacula.bench.work.main -o "$out"
   )
 fi
+# Nothing counted is no pass: a program that fails, or no count, stops here.
 count() {
-  valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$out" "$1" "$2" docs/sample/queue.ts 2>&1 |
-    sed -n 's/,//g; s/.*I *refs: *//p'
+  log=$(valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$out" "$1" "$2" docs/sample/queue.ts 2>&1) &&
+    refs=$(printf '%s\n' "$log" | sed -n 's/,//g; s/.*I *refs: *//p') && [ "${refs:-0}" -gt 0 ] && echo "$refs" && return
+  printf '%s\nnot counted: %s %s\n' "$log" "$1" "$2" >&2
+  return 1
 }
 bad=0
 echo "case            instructions      limit"
@@ -33,11 +36,12 @@ while read -r name few many limit; do
   each=$(((b - a) / (many - few)))
   note=
   [ "$each" -le "$limit" ] || { note='  too many'; bad=1; }
+  [ "$each" -gt 0 ] || { note='  the keys did nothing'; bad=1; }
   printf '%-15s %12d %10d%s\n' "$name" "$each" "$limit" "$note"
 done <<'LIMITS'
-line-end 0 200 150000
-line-middle 0 200 280000
-file-one-place 0 200 60000
+line-end 0 200 138000
+line-middle 0 200 272000
+file-one-place 0 200 54000
 file-anywhere 0 200 76000
 bare-key 0 1000 14500
 many-carets 0 5 95000000

@@ -28,10 +28,13 @@ priv const BODY_TITLE: u8 = 61
 /// The value of a `lang` or `type` comes next.
 const WAITS: u8 = 64
 
-/// Blanks, quotes and `/<=>`, one bit each.
-const NAME_ENDS: u64 = VALUE_ENDS | 1 << '/' | 1 << '='
-/// Blanks, quotes and `<>`.
-const VALUE_ENDS: u64 = 0x1f << 9 | 1 << ' ' | 1 << '"' | 1 << '\'' | 1 << '<' | 1 << '>'
+/// Blanks, quotes and `<>`, one bit each.
+priv const VALUES: u64 = 0x1f << 9 | 1 << ' ' | 1 << '"' | 1 << '\'' | 1 << '<' | 1 << '>'
+priv const NAMES: u64 = VALUES | 1 << '/' | 1 << '='
+/// The same for `one_of`.
+priv const NAME_ENDS: [u8; 16] = low_halves(NAMES)
+const VALUE_ENDS: [u8; 16] = low_halves(VALUES)
+priv const HIGH: [u8; 16] = [1, 2, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 /// A search from `from` on in the line at hand ended at `at`. Many tags ask for the same place.
 @derive(Copy)
@@ -208,7 +211,7 @@ priv fn Html.text(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token
         _ => if !starts_css_name(c) { return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out) }
     }
     pen.emit(b, monacula.colors.kind.PUNCTUATION_BRACKET_HTML, name, mut out)
-    s.at = one_of(b, n, name, NAME_ENDS)
+    s.at = html_name_end(b, n, name)
     s.mode = IN_START_TAG
     s.body = if c == '/' { 0 } else { body_of(b, name, s.at) }
     pen.emit_some(b, monacula.colors.kind.TAG, name, s.at, mut out)
@@ -269,7 +272,7 @@ fn Html.attribute(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Token
         if b[from + 1] == '>' && from + 1 < n { return s.end_tag(b, n, 2, mut pen, mut out) }
         return s.sign(b, 1, monacula.colors.kind.NONE, mut pen, mut out)
     }
-    s.at = one_of(b, n, from, NAME_ENDS)
+    s.at = html_name_end(b, n, from)
     if s.body != 0 { s.body = waits_for(s.body, b, from, s.at) }
     pen.emit(b, monacula.colors.kind.ATTRIBUTE, s.at, mut out)
     let to = s.at + 1
@@ -442,10 +445,36 @@ fn Html.instruction(mut s: Html, b: [u8], n: u64, mut pen: Pen, mut out: Vec<Tok
     pen.emit(b, monacula.colors.kind.COMMENT, s.at, mut out)
 }
 
-/// The next byte of the set, or `n`. Names are short: this is faster than 16 bytes at a time.
+/// The end of the name of a tag or an attribute. Most are short, so the first 16 bytes are read one at a time.
 @inline(always)
-fn one_of(b: [u8], n: u64, from: u64, set: u64) -> u64 {
+fn html_name_end(b: [u8], n: u64, from: u64) -> u64 {
+    let near = std.num.min(from + 16, n)
     let at = from
-    while at < n && (b[at] >= 64 || set >> b[at] & 1 == 0) { at += 1 }
-    at
+    while at < near && (b[at] >= 64 || NAMES >> b[at] & 1 == 0) { at += 1 }
+    if at == near { long_name_end(b, n, at) } else { at }
+}
+
+@inline(never)
+priv fn long_name_end(b: [u8], n: u64, from: u64) -> u64 { one_of(b, n, from, NAME_ENDS) }
+
+/// Of a set: for each low half of a byte, the bits in `HIGH` of the high halves it goes with.
+fn low_halves(set: u64) -> [u8; 16] {
+    let low: [u8; 16] = [0; 16]
+    for i in 0..64u64 { if set >> i & 1 != 0 { low[i % 16] = low[i % 16] | HIGH[i / 16] } }
+    low
+}
+
+/// The next byte of the set, or `n`.
+@inline(always)
+fn one_of(b: [u8], n: u64, from: u64, set: [u8; 16]) -> u64 {
+    let high = std.simd.u8x16.from_array(HIGH)
+    let low = std.simd.u8x16.from_array(set)
+    let at = from
+    while at < n {
+        let v = std.simd.u8x16.load(b, at)
+        let hit = ((std.simd.u8x16.swizzle(low, v & 15u8) & std.simd.u8x16.swizzle(high, v >> 4u8)) != 0u8).bitmask()
+        if hit != 0 { return std.num.min(at + hit.trailing_zeros().to_u64(), n) }
+        at += 16
+    }
+    n
 }
