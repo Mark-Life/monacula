@@ -44,7 +44,9 @@ const mine = groupOf(process.pid)
 
 export async function launch(kind: Kind, profile: string, options: object = {}) {
   mkdirSync(profile, { recursive: true })
-  const context: BrowserContext = await playwright[kind].launchPersistentContext(profile, { headless: true, ...options })
+  // On macOS WebKit keeps the files of all profiles in one folder of the user. With another home each profile has its own.
+  const own = kind === 'webkit' && process.platform === 'darwin' ? { env: { ...process.env, CFFIXED_USER_HOME: resolve(profile) } } : {}
+  const context: BrowserContext = await playwright[kind].launchPersistentContext(profile, { headless: true, ...own, ...options })
   const gone = new Promise(done => context.once('close', done))
   /** As `kill -9` of the whole browser. */
   const kill = async () => {

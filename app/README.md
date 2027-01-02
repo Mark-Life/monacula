@@ -121,6 +121,8 @@ The settings are one JSON file, which opens in the app. They take effect when yo
 | `web_images` | `"click"` | a picture from the web on a page waits for a click; or `"always"` |
 | `updates` | `true` | look for a new version after each start. `false`: only when you ask, in the menu |
 
+![Dark and light](../docs/app-themes.png)
+
 Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
 
 ## macOS
@@ -192,11 +194,13 @@ bash app/windows/package.sh                                  # Windows
 | Check | |
 |---|---|
 | `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
-| `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With" |
+| `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With"; on macOS also tabs, a start right after the end, `kill`, settings |
 | `sh app/linux/keys.sh PROGRAM` | an input method of our own that is slow, hangs, goes or comes late: each letter once and in its place |
 | `bash app/update.sh` | builds 9.0.1 and 9.0.2, and updates one to the other over a server on this computer; then a 9.0.3 that does not start, and the way back |
 | `pwsh app/windows/setup.ps1 SETUP` | installs, installs again while it runs, removes |
 | `sh app/linux/clean.sh FILE` | in a Debian 13 with nothing installed: first the messages, then a window |
+
+On macOS `app/mac/check.sh` and `app/update.sh` type into the window in front, and the terminal needs the right to do so. With `HANDS=1` a copy of the app presses its own keys: no right is needed, and it also runs over `ssh`.
 
 ## How long the start takes
 

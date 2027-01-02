@@ -4,6 +4,8 @@ import { to } from './parts.ts'
 
 type Point = [x: number, y: number]
 const PHONE = { hasTouch: true, deviceScaleFactor: 2, viewport: { width: 390, height: 780 } }
+/** In the answer of the chat: a blank beside a word, and a link. The letters of a Mac are wider, so its lines break elsewhere. */
+const [blank, link]: [Point, Point] = process.platform === 'darwin' ? [[56, 484], [250, 111]] : [[120, 508], [115, 135]]
 /** What the browser gives to a page that reads the clipboard: a text, or nothing at all. */
 const BOARD = `Object.defineProperty(navigator, 'clipboard', { value: { readText: () => globalThis.board === undefined ? Promise.reject(new Error('no')) : Promise.resolve(globalThis.board) } })`
 const title = async (h: Hands) => (await h.words()).split('\n')[0]
@@ -110,11 +112,11 @@ export async function phone(browser: Awaited<ReturnType<typeof launch>>, url: st
 
   await to(h, 'chat')
   await h.until(`document.querySelector('#words').textContent.includes('throw at once')`)
-  await finger([[120, 508]], 600); want('finger: in an answer there is only Copy', 'Copy,All', await shown())
+  await finger([blank], 600); want('finger: in an answer there is only Copy', 'Copy,All', await shown())
   await press('copy'); want('finger: a word of an answer, and not the blank beside it', true, /^\w+$/.test(await h.board()))
 
   await h.run(`void (globalThis.opened = 0, globalThis.open = () => { opened++; return null })`)
-  await finger([[115, 135]], 700); want('finger: a hold on a link opens it once', 1, await h.run('opened'))
+  await finger([link], 700); want('finger: a hold on a link opens it once', 1, await h.run('opened'))
 
   await to(h, 'changes')
   const all = await box(h), knob = (part: number): Point => [390 * part / 13, all.y + all.height - 22]
@@ -130,10 +132,11 @@ export async function phone(browser: Awaited<ReturnType<typeof launch>>, url: st
   // A word is selected, and then another change is on screen.
   await h.wheel(200, 400, -5000)
   await finger([[150, all.y + 75]], 600); want('changes: a word is selected', true, (await shown()).startsWith('Copy'))
-  await h.wheel(200, 400, 5000)
-  const files = async () => (await h.words()).split('\n').filter(x => /^\w+\.ts, /.test(x)), [queue, weather] = await files()
-  await finger([knob(8.5)]); const [same, other] = await files()
-  want('changes: Accept leaves the word out of sight alone', queue, same); want('changes: and takes the change on screen', true, other !== weather)
+  // Only what is on screen and near it is there as words.
+  const file = async (name: string) => (await h.words()).split('\n').find(x => x.startsWith(`${name}, `)), queue = await file('queue.ts')
+  await h.wheel(200, 400, 5000); const weather = await file('weather.ts')
+  await finger([knob(8.5)])
+  want('changes: Accept leaves the word out of sight alone', queue, await file('queue.ts')); want('changes: and takes the change on screen', true, await file('weather.ts') !== weather)
   // A scroll that reaches the end, and then a tap.
   await finger(line([200, 700], [200, 300], 6)); await wait(500)
   const before = await title(h)
