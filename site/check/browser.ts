@@ -73,6 +73,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     const first = await bench()
     await h.page.getByRole('tab', { name: 'Memory' }).click()
     want('a tab shows its comparison, and no other', 'Memory with a small file', await bench())
+    want('and leaves the editor as it is', 'code', await h.run('monacula.part'))
     await h.page.keyboard.press('ArrowRight')
     want('the arrow keys go round', first, await bench())
     want('with the focus on the tab', 'Color', await h.run('document.activeElement.textContent'))
