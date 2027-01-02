@@ -134,6 +134,7 @@ const make = (folder: string, dry: boolean) => {
     if ((statSync(KEY_FILE).mode & 0o077) !== 0) fail(`Others can read ${KEY_FILE}: chmod 600`)
     const inTag = word('UPDATE_KEY', git('show', `${tag}:app/name.blood`))
     if (word('VERSION', git('show', `${tag}:app/name.blood`)) !== version) fail(`The tag ${tag} has another version`)
+    if (!inTag) fail(`The tag ${tag} is older than the key: set it again`)
     if (publicHex(key) !== inTag) fail('The key in app/name.blood is not the public half of yours')
     checkPrograms(folder, inTag, commit)
   } else checkPrograms(folder, null, commit)

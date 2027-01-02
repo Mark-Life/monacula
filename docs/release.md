@@ -141,7 +141,7 @@ Write what is new under `## 0.2.0`. The first line stands in the question "Updat
 | "no checks reported" | GitHub needs half a minute after a push. The same command again |
 | A job is red, or "not acquired by Runner" (GitHub had no Mac free) | `gh run rerun --failed`, and take that run. The tag stays |
 | It is red again | The program has a fault. Nobody has the files yet, so you may set the tag again: see below |
-| "is no build for a release", "does not know the key" | The tag is older than step 2. Set it again |
+| "The tag … is older than the key", or App says "no release without a key" | Step 2 came after step 3. Set the tag again: see below |
 | "is not the public half of yours" | This computer has another key than the app. Take `key.pem` out of your password manager |
 | "Publish the release first" | Step 6 is missing |
 | `online.sh`: "No green run" | Wait for **Site** on `main`, then again |
