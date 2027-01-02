@@ -177,7 +177,7 @@ git config --global core.editor "monacula --wait"
 
 **Dialogs.** On Linux those of the desktop, through its portal. Without one a box asks for the path.
 
-**Not there yet.** Linux: screen readers. And under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for it. Do you have a real Linux desktop? [Please try it](../docs/linux-test.md).
+**Not there yet.** On Linux, under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for it. Do you have a real Linux desktop? [Please try it](../docs/linux-test.md).
 
 ## Build it
 
@@ -195,6 +195,7 @@ bash app/windows/package.sh                                  # Windows
 |---|---|
 | `sh app/check.sh PROGRAM`, `pwsh app/check.ps1 PROGRAM` | type, save, compare the bytes, kill the app, start again, settings, quick open, the list of commands; on Linux also tabs |
 | `sh app/linux/check.sh FOLDER`, `pwsh app/windows/check.ps1 FOLDER`, `sh app/mac/check.sh APP` | ten starts at once, `--wait`, `git commit`, a pipe, dialogs, "Open With"; on macOS also tabs, a start right after the end, `kill`, settings |
+| `sh app/linux/reader.sh PROGRAM` | what a screen reader such as Orca asks and hears, with a small one of our own: 59 steps |
 | `sh app/linux/keys.sh PROGRAM` | an input method of our own that is slow, hangs, goes or comes late: each letter once and in its place |
 | `bash app/update.sh` | builds 9.0.1 and 9.0.2, and updates one to the other over a server on this computer; then a 9.0.3 that does not start, and the way back |
 | `pwsh app/windows/setup.ps1 SETUP` | installs, installs again while it runs, removes |

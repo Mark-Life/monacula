@@ -20,10 +20,14 @@ For those who took a commit from before 2 January 2027:
 | `colors.Lexer.more(mut m, mut g, lang: u32)` | `lang: monacula.colors.Lang`, so `lang.name()` says which |
 | `view.seek_in`, `Pane.unfold_line`, `diff_view.word_ground`, `path_of`, `zed_theme.parts.one_ink`, `code.WIDE`, `hints.beside`, `rows`, `Row` | no longer public: nothing outside used them |
 | An id in a window built by hand, `ui.key("window").child(key)` | `window.id_of(key)`. The path has one more part, and the old one finds nothing, without an error |
+| `host.announce(w, words)` needs `ui.WindowHost` | and `monacula.letters.Fonts` |
+| `Pane.tell_host(...)` and `host.announce(w, pane.take_words())` in a window of your own | `host.tell(mut w, code, mut pane, look, place)`: without it no screen reader on Linux reads the text |
 | 180 more public names, mostly calls from package to package | their explanation starts with `Inner:`. They work as before, [without a promise](docs/release.md#what-a-version-promises) |
 
 ### What is in it
 
+- Linux: screen readers such as Orca read the editor, over AT-SPI2. `host.tell` does it, and `view.Pane.news`, `Pane.answer` and `diff_view.Review.writer` for a host of your own. Nobody has listened yet.
+- The app says the title and the chosen answer of a box to a screen reader, on all systems.
 - A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
 - `monacula.markdown_window`: a page of Markdown in a window, in a few lines.
 - `window.Page.edit` and `markdown_window.Page.edit`: a change by your app, such as a file that was written by another program.

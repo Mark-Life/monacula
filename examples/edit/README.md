@@ -106,6 +106,10 @@ pane.read_aloud = true
 // Once per turn: the letter, word or line the caret moved to.
 let _ = window.a11y_announce(pane.take_words(), false)
 
+// For both on Linux too, where a reader asks the text itself: this in place
+// of `tell_host` and `a11y_announce`.
+monacula.host.tell(mut window, code, mut pane, look, place)
+
 pane.keys = [monacula.view.Bind {
     key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true }, act: .DeleteWordRight
 }]
