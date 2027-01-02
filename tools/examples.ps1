@@ -15,9 +15,9 @@ function Front {
   for ($i = 0; $i -lt 50; $i++) { if ([Win.Top]::GetForegroundWindow() -eq $app.MainWindowHandle) { return }; [void][Win.Top]::SetForegroundWindow($app.MainWindowHandle); Start-Sleep -Milliseconds 100 }
   throw "$name does not come to the front"
 }
-# One string goes in without a pause.
+# One string goes in without a pause. Keys wait for the first picture, and the very first one on a machine can take seconds: so what follows has patience.
 function Keys([string[]]$all) { Front; foreach ($k in $all) { [Windows.Forms.SendKeys]::SendWait($k); Start-Sleep -Milliseconds 300 } }
-function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; for ($i = 0; $i -lt 20 -and (Get-Clipboard -Raw) -ceq 'nothing was copied'; $i++) { Start-Sleep -Milliseconds 100 }; (Get-Clipboard -Raw) -replace "`r", '' }
+function Copied { Set-Clipboard -Value 'nothing was copied'; Keys '^a', '^c'; for ($i = 0; $i -lt 300 -and (Get-Clipboard -Raw) -ceq 'nothing was copied'; $i++) { Start-Sleep -Milliseconds 100 }; (Get-Clipboard -Raw) -replace "`r", '' }
 function Text([string]$path) { [IO.File]::ReadAllText((Resolve-Path $path)) -replace "`r", '' }
 function Open([string]$name, [string[]]$with) {
   $script:name = $name
@@ -27,12 +27,12 @@ function Open([string]$name, [string[]]$with) {
   [void][Win.Top]::SetForegroundWindow($app.MainWindowHandle); Start-Sleep 1
 }
 function Title([string]$wanted) {
-  for ($i = 0; $i -lt 25; $i++) { $app.Refresh(); if ($app.MainWindowTitle -ceq $wanted) { break }; Start-Sleep -Milliseconds 200 }
+  for ($i = 0; $i -lt 150; $i++) { $app.Refresh(); if ($app.MainWindowTitle -ceq $wanted) { break }; Start-Sleep -Milliseconds 200 }
   $app.MainWindowTitle
 }
 function Shut {
   [void]$app.CloseMainWindow()
-  $end = if ($app.WaitForExit(10000)) { "ended with $($app.ExitCode)" } else { $app.Kill(); 'still running' }
+  $end = if ($app.WaitForExit(30000)) { "ended with $($app.ExitCode)" } else { $app.Kill(); 'still running' }
   Want "${name}: ends with its window" 'ended with 0' $end
 }
 

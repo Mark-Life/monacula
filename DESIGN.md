@@ -1011,7 +1011,8 @@ First a copy of the old and the new text goes to the folder of the drafts and is
 - A lock on the draft says that its process lives. So a second Monacula leaves it alone, and a kill sets it free.
 - A draft goes only after a save that the disk has confirmed, or by `drop`. If it has later text than the save, it stays.
 - When a draft cannot be kept, the next try copies the whole text again. So each one waits twice as long as the one before, 32 s at most. A change is tried after the usual time.
-- A draft cut off in the middle gives all up to its last whole change. One that cannot be read, or that a newer Monacula has written in a way we do not know, stays there, and the app is told.
+- A draft cut off in the middle gives all up to its last whole change. One that is damaged, or that a newer Monacula has written in a way we do not know, stays there, and the app is told.
+- **Cut off or damaged?** A draft that was cut off before its text was whole may go, as nobody was told that it is safe. So each length has a check sum of its own: a wrong one does not look like a file that ends too early. And a byte that is not zero stands behind each record: so zeros at the end were never written, and are not text. Files of the first format have neither: there each doubt counts as damaged.
 - The folder is open only to its user. The drafts are not encrypted.
 
 ### Drafts in a browser

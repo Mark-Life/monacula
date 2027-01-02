@@ -50,7 +50,7 @@ open() {
 shut() {
     if [ -n "${PICTURES:-}" ]; then mkdir -p "$PICTURES"; ffmpeg -loglevel error -y -f x11grab -video_size 1440x900 -i "$DISPLAY" -frames:v 1 "$PICTURES/$name.png"; fi
     keys alt+F4
-    tries=0; while kill -0 $app 2>/dev/null && [ $((tries += 1)) -lt 50 ]; do sleep 0.1; done; kill $app 2>/dev/null || true
+    tries=0; while kill -0 $app 2>/dev/null && [ $((tries += 1)) -lt $patience ]; do sleep 0.2; done; kill $app 2>/dev/null || true
     code=0; wait $app || code=$?
     want "$name: ends with its window" 0 $code
     app=
@@ -58,17 +58,19 @@ shut() {
 keys() { xdotool key --clearmodifiers --delay 40 "$@"; sleep 0.3; }
 # All in one moment: the app gets them together, as on a slow machine.
 burst() { xdotool key --clearmodifiers --delay 0 "$@"; sleep 0.5; }
-# titled TITLE: the title of the window, as soon as it is this one, or after 5 seconds.
+# The very first picture on a machine can take seconds: the driver of the screen prepares for it. Keys wait for that picture, and so must we.
+patience=300
+# titled TITLE: the title of the window, as soon as it is this one, or after a minute.
 titled() {
-    tries=0; until [ "$(xdotool getwindowname "$window")" = "$1" ] || [ $((tries += 1)) -gt 25 ]; do sleep 0.2; done
+    tries=0; until [ "$(xdotool getwindowname "$window")" = "$1" ] || [ $((tries += 1)) -gt $patience ]; do sleep 0.2; done
     xdotool getwindowname "$window"
 }
-# A slow machine needs a moment for it. The keys are pressed once: a lost key is a mistake.
+# The keys are pressed once: a lost key is a mistake.
 copied() {
     printf none | xclip -selection clipboard -i >/dev/null 2>&1
     tries=0; until [ "$(timeout 3 xclip -selection clipboard -o || true)" = none ] || [ $((tries += 1)) -gt 25 ]; do sleep 0.1; done
     keys ctrl+a ctrl+c
-    tries=0; while [ "$(timeout 3 xclip -selection clipboard -o || true)" = none ] && [ $((tries += 1)) -lt 25 ]; do sleep 0.2; done
+    tries=0; while [ "$(timeout 3 xclip -selection clipboard -o || true)" = none ] && [ $((tries += 1)) -lt $patience ]; do sleep 0.2; done
     timeout 3 xclip -selection clipboard -o || true
 }
 
