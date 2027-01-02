@@ -19,6 +19,10 @@ Package {
     name: "show"
     entry: "show.main"
     deps: [
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
+        }, allow_ffi: true }
         Dep { name: "monacula.colors", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "colors"
@@ -57,7 +61,7 @@ namespace show
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real
+        monacula.host.User, monacula.host.Screen.Real, monacula.letters.Fonts
     } {
         let .Some(path) = std.os.args().get_cloned(0) else {
             std.sys.Stdio.eprintln("show FILE")
@@ -119,6 +123,7 @@ The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for ea
 | [`find`](find/README.md) | Finds words or a pattern in small steps, and keeps the hits right while you edit |
 | [`notes`](notes/README.md) | Marks on a text, such as errors or changes, that move along when you edit |
 | [`host`](host/README.md) | Draws one frame for each screen refresh, finds fonts for code, and reads the user's system settings |
+| [`letters`](letters/README.md) | On Linux: letters of all languages and emoji in color, from the fonts of the system. Elsewhere it does nothing |
 | [`languages`](languages/README.md) | Colors for 150 rarer languages |
 | [`themes`](themes/README.md) | 71 well-known themes, such as Dracula |
 | [`zed-theme`](zed-theme/README.md) | Reads Zed theme files |

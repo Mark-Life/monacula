@@ -8,8 +8,8 @@ cd "$(dirname "$0")/.."
 dir=.deps/build/$(basename "$out")
 rm -rf "$dir"
 mkdir -p "$dir"
-cp -R text notes diff colors languages code themes zed-theme vscode-theme find view editor markdown diff-view hints lsp lsp-run rich rich-copy host window chat demo bench package.lock "$dir"
-members='"text", "notes", "diff", "colors", "languages", "code", "themes", "zed-theme", "vscode-theme", "find", "view", "editor", "markdown", "diff-view", "hints", "lsp", "lsp-run", "rich", "rich-copy", "host", "window", "chat", "demo", "bench"'
+cp -R text notes diff colors languages code themes zed-theme vscode-theme find view editor markdown diff-view hints lsp lsp-run rich rich-copy letters host window chat demo bench package.lock "$dir"
+members='"text", "notes", "diff", "colors", "languages", "code", "themes", "zed-theme", "vscode-theme", "find", "view", "editor", "markdown", "diff-view", "hints", "lsp", "lsp-run", "rich", "rich-copy", "letters", "host", "window", "chat", "demo", "bench"'
 if [ -n "$own" ]; then
     cp -R "$own" "$dir/pkg"
     members="$members, \"pkg/**\""

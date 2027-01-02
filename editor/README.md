@@ -32,7 +32,8 @@ fn State.hear(mut s: State, e: monacula.view.Event) {
             let text = s.clipboard.clone()
             let _ = s.editor.paste(mut s.code, mut s.pane, look, text)
         }
-        .Nothing => ()
+        // The words that the mouse has selected, for the middle button on Linux.
+        .Select(_) | .PasteSelected | .Nothing => ()
     }
     let _ = s.pane.work(mut s.code, look, mut s.engine, 65_536)
 }
@@ -57,7 +58,7 @@ pub fn main() -> u8 {
 
 What else a good editor needs of its window, such as input methods and a blinking caret: [the editor alone](../examples/edit/README.md#the-editor-alone).
 
-**Costs:** the program above is 3.88 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.88 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `find`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -88,6 +89,10 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "editor"
         } }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
+        }, allow_ffi: true }
         Dep {
             name: "ui", source: .Blood, allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]

@@ -3,7 +3,7 @@
 // `all` prints each name. Fails when one has no doc comment. Needs `blood` in the PATH.
 import { readFileSync } from 'node:fs'
 
-const LIBRARY = 'text notes find diff code colors languages view editor markdown diff-view window chat diff-window markdown-window hints lsp lsp-run files rich rich-copy host themes zed-theme vscode-theme'.split(' ')
+const LIBRARY = 'text notes find diff code colors languages view editor markdown diff-view window chat diff-window markdown-window hints lsp lsp-run files rich rich-copy host letters themes zed-theme vscode-theme'.split(' ')
 // Made by a program: their names say it all.
 const MADE = ['colors/gen/kinds.blood', 'themes/data.blood']
 type Name = { name: string; kind: string; file: string; sig?: string; doc?: string }

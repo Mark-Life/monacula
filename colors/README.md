@@ -43,7 +43,7 @@ a  : variable, red 217
 
 Themes: `Theme.dark()`, `Theme.light()`, your own with `Theme.plain` and `paint`. [More](../examples/theme/README.md#more-to-set).
 
-**Costs:** the program above is 1.40 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come no other packages of ours.
+**Costs:** the program above is 1.40 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come no other packages of ours.
 
 **Limits**
 
