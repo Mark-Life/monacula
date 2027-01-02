@@ -3,20 +3,18 @@ import { want, type Hands } from '../../web/check/rig.ts'
 
 type Open = (path: string, options?: object) => Promise<Hands>
 
-/** As each system names itself, and the button that its reader has to see. */
+/** As each system names itself, and the file that its reader has to see first. */
 const SYSTEMS = [
-  ['macOS', 'MacIntel', 0, 'Download for macOS', 'Monacula-macos-arm64.zip'],
-  ['Windows', 'Win32', 0, 'Download for Windows', 'Monacula-Setup.exe'],
-  ['Linux', 'Linux x86_64', 0, 'Download for Linux', 'Monacula-linux-x64.tar.gz'],
-  ['an iPad', 'MacIntel', 5, 'Download', '#get'],
-  ['a phone', 'Linux armv8l', 5, 'Download', '#get'],
+  ['macOS', 'MacIntel', 0, 'Monacula-macos-arm64.zip'],
+  ['Windows', 'Win32', 0, 'Monacula-Setup.exe'],
+  ['Linux', 'Linux x86_64', 0, 'Monacula-linux-x64.tar.gz'],
 ] as const
-const seen = (h: Hands) => h.run<[string, string][]>(`[...document.querySelectorAll('.ways a')].filter(a => a.checkVisibility()).map(a => [a.textContent, a.getAttribute('href').split('/').at(-1)])`)
+const seen = (h: Hands) => h.run<string[]>(`[...document.querySelectorAll('.files a.button')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(a => a.getAttribute('href').split('/').at(-1))`)
 
 export async function release(open: Open) {
   const h = await open('/')
   const files = await h.run<string[]>(`[...new Set([...document.querySelectorAll('a')].map(a => a.href).filter(x => x.includes('/releases/download/')))]`)
-  const says = await h.run<string>('document.body.innerText'), bar = await h.run<string>(`document.querySelector('.top').innerText`)
+  const says = await h.run<string>('document.body.innerText'), bar = await h.run<string>(`document.querySelector('.over').innerText`)
   await h.close()
   if (files.length === 0) {
     want('without a release the bar has no download', false, /download/i.test(bar))
@@ -26,17 +24,19 @@ export async function release(open: Open) {
   want('with a release the bar leads to it', true, /download/i.test(bar))
   want('three files and their sums', 4, files.length)
   want('and nothing says that there is none', false, /no release/.test(says))
-  for (const [name, platform, fingers, text, file] of SYSTEMS) {
+  for (const [name, platform, fingers, file] of SYSTEMS) {
     const p = await open('/nothing')
-    await p.page.addInitScript(({ platform, fingers, phone }) => {
+    await p.page.addInitScript(({ platform, fingers }) => {
       const put = (key: string, value: unknown) => Object.defineProperty(Navigator.prototype, key, { get: () => value })
-      put('platform', platform); put('maxTouchPoints', fingers); if (phone) put('userAgent', 'Android')
-    }, { platform, fingers, phone: name === 'a phone' })
+      put('platform', platform); put('maxTouchPoints', fingers)
+    }, { platform, fingers })
     await p.page.goto(new URL('/', p.page.url()).href)
-    want(`one button for ${name}`, [text, file].join(), (await seen(p))[0]?.join())
-    want('and only one', 2, (await seen(p)).length)
+    want(`the file for ${name} comes first`, file, (await seen(p))[0])
     await p.close()
   }
+  const phone = await open('/', { hasTouch: true, isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 15) Mobile', viewport: { width: 390, height: 844 } })
+  want('a phone gets no file of its own', '', await phone.run('document.documentElement.dataset.system'))
+  await phone.close()
 }
 
 const WIDE = ['/', '/docs/', '/docs/show/', '/docs/edit/', '/docs/changes/', '/docs/chat/', '/docs/theme/', '/docs/print/', '/docs/find/', '/docs/hints/', '/docs/files/', '/docs/markdown/', '/docs/app/', '/docs/demo/']
