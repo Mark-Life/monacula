@@ -61,6 +61,7 @@ What else a good editor needs of its window, such as input methods and a blinkin
 
 **Limits**
 
+- On macOS the window of `ui.app.run` has no bar of its own: its three buttons lie over the top of your content. Leave 32 points free there, or take [window](../window/README.md).
 - It asks for the clipboard with `Reply.need` and never touches it. A cut deletes nothing until you call `cut`.
 - A change that comes from elsewhere has to be told: `heard`. Else the next undo is wrong.
 - It saves no files: [files](../files/README.md).

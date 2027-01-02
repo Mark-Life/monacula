@@ -13,7 +13,7 @@ You need Blood 0.0.28, Clang, git and curl. The script downloads the test texts,
 | M4 | MacBook Air M4, macOS 27.0.1, on power, Low Power Mode off |
 | EPYC | AMD EPYC 9645, Linux, one core. It is a shared server with other work on it, so a single row can differ by a factor of 3 between runs |
 
-All numbers of Monacula: 31 Dec 2026, Blood 0.0.28. The M4 columns of the next two tables, and the notes: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. The table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
+All numbers of Monacula are with Blood 0.0.28. The M4, if no other date or commit stands there: 2 Jan 2027, commit `0bab8bd`. The EPYC: 31 Dec 2026. The notes on the M4: commit `df6b2f2`. The EPYC columns of the next two tables: commit `fad9e64`. All else on the EPYC: commit `3b98e8a`, before Markdown, Rust, Go and Blood had lexers of our own. There the table "Edits, wrap and find in a diff" is of commit `3fe1f5b`.
 
 Blood follows its compiler since `bf112fd`, and that costs a few percent. One call less in its loop has won a part of it back. Time for a file, in ms:
 
@@ -32,18 +32,18 @@ Lexers, millions of bytes a second, files of 0.1 to 0.5 MB (Blood 36 KB). More i
 
 | Lexer | M4, line by line | M4, whole text | EPYC, line by line | EPYC, whole text |
 |---|---:|---:|---:|---:|
-| TypeScript | 379 | 510 | 192 | 290 |
-| JSON with comments | 802 | 1,790 | 404 | 1,144 |
-| CSS | 352 | 605 | 201 | 416 |
-| Python | 597 | 1,108 | 334 | 642 |
-| Shell | 517 | 910 | 270 | 499 |
-| Rust | 489 | 786 | 266 | 463 |
-| Go | 502 | 867 | 275 | 489 |
-| Blood | 394 | 514 | 184 | 262 |
-| Markdown chat with code | 323 | 334 | 150 | 202 |
-| HTML, translated at that time | 437 | 1,216 | 262 | 774 |
+| TypeScript | 377 | 513 | 192 | 290 |
+| JSON with comments | 828 | 1,788 | 404 | 1,144 |
+| CSS | 343 | 605 | 201 | 416 |
+| Python | 584 | 1,089 | 334 | 642 |
+| Shell | 519 | 914 | 270 | 499 |
+| Rust | 467 | 769 | 266 | 463 |
+| Go | 500 | 872 | 275 | 489 |
+| Blood | 393 | 539 | 184 | 262 |
+| Markdown chat with code | 315 | 347 | 150 | 202 |
+| HTML | 874 | 1,800 | 262 | 774 |
 
-"Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. "Translated" means made by a program from the lexers of Pierre; the others are our own, written by AI agents. The Markdown is an answer of a chat with four fences of code, 100 times.
+"Line by line" keeps the state after each line, as an editor needs it. "Whole text" is one call without states. Our own lexers are written by AI agents; "translated" means made by a program from those of Pierre. On the EPYC the row HTML is still of the translated one. The Markdown is an answer of a chat with four fences of code, 100 times.
 
 Our own lexers against the translated ones they replace, EPYC, line by line, old and new in turns, nine rounds, the fastest pass:
 
@@ -97,30 +97,32 @@ All else, median / slowest 1%. Less is better:
 
 | What | M4 | EPYC |
 |---|---:|---:|
-| 1,000,000 lines: open, ready to draw | 1.5 ms / 1.5 ms | 1.9 ms / 2.4 ms |
-| The same: first colors of a far screen | 7.91 µs / 11.1 µs | 298 µs / 384 µs |
-| The same: all colors | 149 ms / 149 ms | 323 ms / 323 ms |
-| 100,000 lines: open and all colors | 15.5 ms / 15.9 ms | 32.5 ms / 38.0 ms |
-| A key at a random place, text and colors | 1.95 µs / 4.04 µs | 4.00 µs / 13.9 µs |
-| Typing at one place, text and colors | 0.66 µs / 1.45 µs | 1.21 µs / 2.55 µs |
-| A backtick in line 3: colors of the screen | 130 µs / 139 µs | 224 µs / 427 µs |
-| The same: colors of all lines below | 15.8 ms / 16.1 ms | 32.7 ms / 44.3 ms |
-| A piece of 20 bytes from a stream, text and colors | 0.58 µs / 1.29 µs | 1.23 µs / 3.25 µs |
-| 1 MB in one line: a key in the middle, text and colors | 37.9 µs / 43.3 µs | 79.2 µs / 141 µs |
-| 16 MB in one line: caret left at its end | 1.33 µs | 2.25 µs |
-| The same: describe and lay out a frame | 7.00 µs | 28.9 µs |
-| 1,000,000 lines: describe and lay out a frame | 55.1 µs / 71.1 µs | 93.3 µs / 183 µs |
-| The same, long lines wrapped | 64.9 µs / 86.8 µs | 129 µs / 247 µs |
-| A chat with 500 blocks of code: all heights and places after a piece | 90.9 µs / 97.1 µs | 191 µs / 478 µs |
+| 1,000,000 lines: open, ready to draw | 1.5 ms / 1.6 ms | 1.9 ms / 2.4 ms |
+| The same: first colors of a far screen | 8.50 µs / 12.9 µs | 298 µs / 384 µs |
+| The same: all colors | 150 ms / 150 ms | 323 ms / 323 ms |
+| 100,000 lines: open and all colors | 15.7 ms / 16.1 ms | 32.5 ms / 38.0 ms |
+| A key at a random place, text and colors | 1.25 µs / 3.50 µs | 4.00 µs / 13.9 µs |
+| Typing at one place, text and colors | 0.45 µs / 0.87 µs | 1.21 µs / 2.55 µs |
+| A backtick in line 3: colors of the screen | 132 µs / 141 µs | 224 µs / 427 µs |
+| The same: colors of all lines below | 16.1 ms / 16.3 ms | 32.7 ms / 44.3 ms |
+| A piece of 20 bytes from a stream, text and colors | 0.50 µs / 1.12 µs | 1.23 µs / 3.25 µs |
+| 1 MB in one line: a key in the middle, text and colors | 45.7 µs / 49.4 µs | 79.2 µs / 141 µs |
+| 16 MB in one line: caret left at its end | 1.45 µs | 2.25 µs |
+| The same: describe and lay out a frame | 8.75 µs | 28.9 µs |
+| 1,000,000 lines: describe and lay out a frame | 51.6 µs / 65.2 µs | 93.3 µs / 183 µs |
+| The same, long lines wrapped | 56.0 µs / 76.5 µs | 129 µs / 247 µs |
+| A chat with 500 blocks of code: all heights and places after a piece | 62.0 µs / 70.9 µs | 191 µs / 478 µs |
 | Find `return` in 1,000,000 lines, 116,161 hits | 7.5 ms / 8.0 ms | 15.9 ms / 16.9 ms |
-| The same with the pattern `\w+\(`, 415,548 hits | 93.1 ms / 93.5 ms | 178 ms / 186 ms |
-| One step of that | 199 µs / 214 µs | 349 µs / 497 µs |
+| The same with the pattern `\w+\(`, 415,548 hits | 91.8 ms / 96.3 ms | 178 ms / 186 ms |
+| One step of that | 196 µs / 221 µs | 349 µs / 497 µs |
 | Diff of 10,000 lines, all changed, side by side: two texts to the first picture | 1.0 ms / 1.1 ms | 2.2 ms / 2.6 ms |
-| Diff of 1,000,000 lines, one of 20 changed: compare | 97.9 ms / 101 ms | 248 ms / 293 ms |
-| A frame at a far place in it | 117 µs / 151 µs | 252 µs / 405 µs |
-| Patch of 1,000 files, 15 MB: first picture | 487 µs / 487 µs | 911 µs / 911 µs |
+| Diff of 1,000,000 lines, one of 20 changed: compare | 99.1 ms / 102 ms | 248 ms / 293 ms |
+| A frame at a far place in it | 111 µs / 146 µs | 252 µs / 405 µs |
+| Patch of 1,000 files, 15 MB: first picture | 518 µs / 518 µs | 911 µs / 911 µs |
 
-Since `bc9a542` a key costs less. EPYC, 100,000 lines, old and new in turns, four rounds: at a random place 4.0 to 4.4 µs before and 3.1 to 3.6 now, typing at one place 1.27 to 1.32 before and 0.88 to 1.0 now. Opening, all colors and the long lines take the same. Not run on the M4.
+Since `bc9a542` a key costs less. EPYC, 100,000 lines, old and new in turns, four rounds: at a random place 4.0 to 4.4 µs before and 3.1 to 3.6 now, typing at one place 1.27 to 1.32 before and 0.88 to 1.0 now. Opening, all colors and the long lines take the same. On the M4 a key at a random place took 1.95 µs on 31 Dec and takes 1.25 now, typing at one place 0.66 and 0.45.
+
+**Slower since then: one very long line.** A letter in the middle of 1 MB in one line took 37.9 µs on the M4 on 31 Dec and takes 45.7 now. In one line of 16 MB it took 55 to 56 µs until `10d1f1e`, 71.5 at `7bc1b6a`, 90 to 95 since `7615ef3`. Not fixed yet.
 
 Memory: a new lexer engine takes 133 KB, once for all texts. A million lines, 48.9 MB, need 39.7 MB more for their colors.
 
@@ -166,30 +168,30 @@ One caret, 10,000 lines, M4: a letter through `Editor`, with undo, 3.3 µs, a br
 
 ### Edits, wrap and find in a diff
 
-`times reviews`: two texts of 100,000 lines with 1,000 changes, side by side, then a patch of 1,000 files, 15 MB. Milliseconds, median / slowest 1%, the middle one of three runs, 31 Dec 2026:
+`times reviews`: two texts of 100,000 lines with 1,000 changes, side by side, then a patch of 1,000 files, 15 MB. Milliseconds, median / slowest 1%, the middle one of three runs, M4 2 Jan 2027, EPYC 31 Dec 2026:
 
 | What | M4 | EPYC |
 |---|---:|---:|
 | A letter, rows | 0.02 / 0.03 | 0.05 / 0.12 |
-| The same with colors and the frame | 0.14 / 0.24 | 0.33 / 0.67 |
-| The same, long lines wrapped | 0.18 / 0.28 | 0.42 / 0.76 |
-| The same, not wrapped, a search on, 11,745 hits | 0.17 / 0.25 | 0.33 / 0.60 |
-| 20,000 changes, with colors and the frame | 0.21 / 0.30 | 0.47 / 0.86 |
+| The same with colors and the frame | 0.13 / 0.25 | 0.33 / 0.67 |
+| The same, long lines wrapped | 0.18 / 0.30 | 0.42 / 0.76 |
+| The same, not wrapped, a search on, 11,745 hits | 0.16 / 0.23 | 0.33 / 0.60 |
+| 20,000 changes, with colors and the frame | 0.22 / 0.32 | 0.47 / 0.86 |
 | The same, a search on, 13,787 hits | 0.24 / 0.34 | 0.52 / 0.84 |
-| Reject all 1,000 changes, with the frame | 2.0 / 2.1 | 5.6 / 6.3 |
-| Undo of it, with the frame | 1.2 / 1.2 | 3.5 / 5.5 |
-| Reject all 20,000 changes, with the frame | 17.0 / 17.2 | 29.5 / 35.5 |
-| Undo of it, with the frame | 5.0 / 5.1 | 13.6 / 17.3 |
-| Paste 100,000 other lines: right rows, with the frame | 4.1 / 4.3 | 6.6 / 6.9 |
+| Reject all 1,000 changes, with the frame | 1.6 / 1.6 | 5.6 / 6.3 |
+| Undo of it, with the frame | 1.0 / 1.1 | 3.5 / 5.5 |
+| Reject all 20,000 changes, with the frame | 12.1 / 12.2 | 29.5 / 35.5 |
+| Undo of it, with the frame | 4.4 / 4.5 | 13.6 / 17.3 |
+| Paste 100,000 other lines: right rows, with the frame | 4.2 / 4.5 | 6.6 / 6.9 |
 | The comparison after it, in another thread | 25 / 25 | 52 / 57 |
 | Its result comes in, with the frame | 1.1 / 1.2 | 3.0 / 3.4 |
-| Patch of 1,000 files: wrap on, with the frame | 1.1 / 1.2 | 2.3 / 3.1 |
-| One step that counts the other rows, with the frame | 0.96 / 1.0 | 1.7 / 2.5 |
-| All of these steps | 119 / 122 | 235 / 252 |
-| The same, wrapped: a frame three lines on | 0.11 / 0.26 | 0.24 / 0.65 |
-| Find `return` in it, 26,900 hits, all steps with their frames | 41 / 147 | 107 / 404 |
-| One step of it, with the frame | 0.22 / 1.1 | 0.55 / 2.9 |
-| To the next hit, with the frame | 0.12 / 0.22 | 0.33 / 0.68 |
+| Patch of 1,000 files: wrap on, with the frame | 0.90 / 1.0 | 2.3 / 3.1 |
+| One step that counts the other rows, with the frame | 0.79 / 0.85 | 1.7 / 2.5 |
+| All of these steps | 98 / 101 | 235 / 252 |
+| The same, wrapped: a frame three lines on | 0.10 / 0.26 | 0.24 / 0.65 |
+| Find `return` in it, 26,900 hits, all steps with their frames | 34 / 123 | 107 / 404 |
+| One step of it, with the frame | 0.18 / 0.94 | 0.55 / 2.9 |
+| To the next hit, with the frame | 0.11 / 0.21 | 0.33 / 0.68 |
 
 Many carets where long lines wrap: 30,000 carets in 20 MB with lines of 31 KB, Down in one call, EPYC 9645, middle of 3: 0.10 s in code (0.30 s before), 0.18 s with Japanese in it (0.60 s), 0.50 s with joined emoji (5.4 s). End: 0.10 s (0.60 s). On the M4 Down takes 0.08, 0.15 and 0.31 s. `times FOLDER crowd`.
 
@@ -236,41 +238,41 @@ The same on the M4, on power, two runs each, 15 s. From `top`:
 
 ### A long chat
 
-The EPYC columns and the bytes were taken again after the last change, the M4 columns not.
-
-`times answers`: `monacula.chat` with 1,000 answers, each of text, two blocks of TypeScript with 24 lines, a diff of 12 lines, a heading, a list and a table. Median / slowest 1%, the middle one of three runs, 1 Jan 2027:
+`times answers`: `monacula.chat` with 1,000 answers, each of text, two blocks of TypeScript with 24 lines, a diff of 12 lines, a heading, a list and a table. Median / slowest 1%, the middle one of three runs, M4 2 Jan 2027, EPYC 1 Jan:
 
 | What | 1 answer, M4 | 1,000 answers, M4 | 1 answer, EPYC | 1,000 answers, EPYC |
 |---|---:|---:|---:|---:|
-| A piece of 4 or 12 bytes: text, colors, all places | 1.41 / 3.33 µs | 1.37 / 2.66 µs | 3.27 / 21.0 µs | 3.53 / 16.8 µs |
-| Describe a frame | 74.5 / 78.3 µs | 75.5 / 84.4 µs | 140 / 274 µs | 140 / 281 µs |
-| Scroll by 60 points | 0.45 / 1.91 µs | 1.50 / 7.75 µs | 0.97 / 11.2 µs | 3.34 / 21.7 µs |
-| Another width: the first frame | 17 µs | 1.0 ms | 94 µs | 1.0 ms |
-| The same: all heights | 22 µs | 6.4 ms | 98 µs | 18.1 ms |
-| Larger letters: all heights | 0.23 ms | 9.5 ms | 8.7 ms | 33.5 ms |
-| Read all answers in | 1.1 ms | 25.8 ms | 10.5 ms | 59.9 ms |
+| A piece of 4 or 12 bytes: text, colors, all places | 1.08 / 2.91 µs | 1.08 / 2.75 µs | 3.27 / 21.0 µs | 3.53 / 16.8 µs |
+| Describe a frame | 73.0 / 82.3 µs | 74.2 / 83.5 µs | 140 / 274 µs | 140 / 281 µs |
+| Scroll by 60 points | 0.45 / 1.75 µs | 1.45 / 7.91 µs | 0.97 / 11.2 µs | 3.34 / 21.7 µs |
+| Another width: the first frame | 12 µs | 1.0 ms | 94 µs | 1.0 ms |
+| The same: all heights | 17 µs | 6.2 ms | 98 µs | 18.1 ms |
+| Larger letters: all heights | 0.22 ms | 9.9 ms | 8.7 ms | 33.5 ms |
+| Read all answers in | 1.2 ms | 25.0 ms | 10.5 ms | 59.9 ms |
 
 The 1.0 ms is the limit for one turn: the heights of what is not on screen come in the turns after it. Most of the last two rows with one answer is the system that loads the fonts.
 
-| Memory | Bytes |
+| Memory, 1 Jan 2027 | Bytes |
 |---|---:|
 | A finished block of 24 lines, far from the screen | 3,381 |
 | A finished diff of 12 lines, far from the screen | 6,416 |
 | All 1,000 answers, 2,543,915 bytes of text | 22,015,496 |
 | The same when their text was shown as source, before it was a page | 19,751,912 |
 
+On 2 Jan 2027 the M4 counted 3,437, 6,528 and 22,407,496.
+
 One part that gets 8,000 pieces of 4 to 6 bytes, in the same runs. A piece costs the same at the end as at the start, medians:
 
 | The part | First 2,000, M4 | Last 2,000, M4 | First 2,000, EPYC | Last 2,000, EPYC |
 |---|---:|---:|---:|---:|
-| TypeScript | 1.00 µs | 1.04 µs | 2.14 µs | 2.69 µs |
-| TypeScript, lines wrap | 1.08 µs | 1.16 µs | 2.47 µs | 2.59 µs |
-| A diff with only added lines | 1.91 µs | 1.91 µs | 3.87 µs | 4.01 µs |
-| The same, lines wrap | 3.08 µs | 3.08 µs | 5.84 µs | 6.03 µs |
+| TypeScript | 0.66 µs | 0.66 µs | 2.14 µs | 2.69 µs |
+| TypeScript, lines wrap | 0.70 µs | 0.75 µs | 2.47 µs | 2.59 µs |
+| A diff with only added lines | 1.75 µs | 1.70 µs | 3.87 µs | 4.01 µs |
+| The same, lines wrap | 2.50 µs | 2.45 µs | 5.84 µs | 6.03 µs |
 | Text in short paragraphs | 0.87 µs | 0.91 µs | 2.21 µs | 2.30 µs |
-| A list with links | 0.79 µs | 0.83 µs | 1.98 µs | 1.79 µs |
+| A list with links | 0.75 µs | 0.79 µs | 1.98 µs | 1.79 µs |
 | A table | 0.37 µs | 0.37 µs | 0.86 µs | 0.94 µs |
-| One paragraph that never ends, 48 KB at last | 83 µs | 597 µs | 143 µs | 1,004 µs |
+| One paragraph that never ends, 48 KB at last | 80 µs | 582 µs | 143 µs | 1,004 µs |
 
 Describing a frame of that paragraph costs the same at any length, as only its rows on screen are drawn. EPYC, medians, the middle one of three runs, both builds in turns:
 
@@ -307,45 +309,55 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 
 ## A page of Markdown
 
-`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: MacBook Air, macOS 27.0.1, on power, Low Power Mode off, 1 Jan 2027, the middle one of three runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: one core, no graphics card, so only our part: events, layout and the list of what to draw. All of it is from before the review of the hidden signs. After it only the EPYC was measured, old and new in turns, 3 runs each: no clear difference.
+`.deps/demo --page-time FILE`, a window of 980 x 900 points, 2x, no window on screen. 1 MB is 143 documents of Blood in one file, 999,547 bytes. ms, median / slowest 1%. M4: on power, 2 Jan 2027, commit `0bab8bd`, the middle one of five runs; the 10 MB file, which is the same ten times, one run. EPYC 9645: 1 Jan 2027, one core, no graphics card, so only our part: events, layout and the list of what to draw.
 
 | What | M4, whole frame, 1 MB | M4, whole frame, 10 MB | EPYC, our part, 1 MB |
 |---|---:|---:|---:|
-| Scroll by 3 rows | 1.14 / 1.5 | 1.16 / 1.5 | 0.14 / 0.32 |
-| Scroll by a page | 1.30 / 2.0 | 1.34 / 3.0 | 0.15 / 0.81 |
-| A letter in a paragraph | 1.34 / 1.4 | | |
-| The caret a word to the right: signs come and go | 1.19 / 1.3 | | |
-| From source to page | 1.5 / 6.0 | | 0.73 / 2.7 |
-| First page, fonts known | 3.5 / 4.0 | 2.0 / 4.4 | 0.79 / 1.2 |
-| First page, the first time | 13 | 14 | 12 |
+| Scroll by 3 rows | 1.14 / 1.8 | 1.15 / 1.8 | 0.14 / 0.32 |
+| Scroll by a page | 1.36 / 2.8 | 1.40 / 3.3 | 0.15 / 0.81 |
+| A letter in a paragraph | 1.27 / 1.8 | | |
+| The caret a word to the right: signs come and go | 1.17 / 1.8 | | |
+| From source to page | 1.4 / 2.6 | | 0.73 / 2.7 |
+| First page, fonts known | 2.0 / 6.4 | 2.5 / 7.1 | 0.79 / 1.2 |
+| First page, the first time | 16 | 17 | 12 |
 
 "First page" leaves out reading the file and opening a window. It changes most from run to run: with known fonts 1.8 to 3.9 ms, the first time 13 to 22 ms. `judge long` of `markdown/tools` reads texts of 200 KB in which the same signs come again and again, 12,000 of them. The slowest took 97 to 152 ms on the EPYC, busy with other work, the same as before signs were hidden, and a quarter of it for a quarter of the text.
 
 | A key: text, reading and layout, without the frame | M4 | EPYC |
 |---|---:|---:|
-| In a paragraph of about 320 bytes | 0.14 / 0.16 | 0.18 / 0.37 |
-| In a heading | 0.13 / 0.13 | 0.18 / 0.37 |
-| The caret a word to the right | 0.058 / 0.10 | 0.036 / 0.15 |
-| In a paragraph of 10 KB | 0.28 / 0.30 | 0.44 / 0.75 |
-| In a paragraph of 100 KB | 2.1 / 2.2 | 5.2 / 7.8 |
-| In a table of 1,000 rows, a cell that is not the longest of its column | | 0.087 / 0.55 |
-| The same, a column gets wider with each key | | 0.36 / 0.60 |
-| Tab from cell to cell there | | 0.045 / 0.11 |
-| In a row of 4,000 cells | | 1.7 / 1.8 |
-| In a row of 64,000 cells | | 20 / 22 |
-| A fence that comes or goes: what is on screen | 0.15 / 0.63 | 0.44 / 1.9 |
-| The same, all lines below, in spare time | 7.7 | 17 |
+| In a paragraph of about 320 bytes | 0.11 / 0.14 | 0.18 / 0.37 |
+| In a heading | 0.12 / 0.13 | 0.18 / 0.37 |
+| The caret a word to the right | 0.054 / 0.10 | 0.036 / 0.15 |
+| In a paragraph of 10 KB | 0.26 / 0.28 | 0.44 / 0.75 |
+| In a paragraph of 100 KB | 2.2 / 2.3 | 5.2 / 7.8 |
+| In a table of 1,000 rows, a cell that is not the longest of its column | 0.082 / 0.22 | 0.087 / 0.55 |
+| The same, a column gets wider with each key | 0.20 / 0.23 | 0.36 / 0.60 |
+| Tab from cell to cell there | 0.062 / 0.070 | 0.045 / 0.11 |
+| In a row of 4,000 cells | 0.87 / 0.89 | 1.7 / 1.8 |
+| In a row of 64,000 cells | 9.2 / 9.4 | 20 / 22 |
+| A fence that comes or goes: what is on screen | 0.22 / 0.25 | 0.44 / 1.9 |
+| The same, all lines below, in spare time | 0.84 | 17 |
 | In the line of one of 20,000 names of links, made-up widths of letters | | 0.06 to 0.26 |
 
 | 1 MB | M4 | EPYC |
 |---|---:|---:|
-| All lines read, counted and colored, in spare time | 46 ms in 9 steps | 70 ms |
-| Memory of the page | 4.1 MB | 4.1 MB |
-| Memory of the text and its colors | 1.4 MB | 1.4 MB |
-| 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 27 |
+| All lines read, counted and colored, in spare time | 45 ms in 8 steps | 70 ms |
+| Memory of the page | 4.2 MB | 4.1 MB |
+| Memory of the text and its colors | 1.5 MB | 1.4 MB |
+| 40 far jumps and back by points, the same line at the top: before all is counted | 30 | 27 |
 | The same, after it | 40 | 40 |
 
-Tables were measured on the EPYC alone, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.19 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.2 ms, before 0.94 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.53 ms (one run): all its rows are measured once.
+**What tables and images cost on the M4,** 2 Jan 2027, three versions in turns, 5 runs each, the whole frame, ms, median / slowest 1%. Images cost nothing that can be seen; the first scroll over tables does:
+
+| 1 MB | Before tables, `507e517` | Before images, `c175b44` | Now |
+|---|---:|---:|---:|
+| First page, fonts known | 1.95 / 5.3 | 2.89 / 6.2 | 1.96 / 6.4 |
+| First page, the first time | 13.4 | 15.2 | 16.2 |
+| Scroll by 3 rows | 1.13 / 1.8 | 1.15 / 1.8 | 1.14 / 1.8 |
+| Scroll by a page | 1.30 / 2.1 | 1.37 / 2.9 | 1.36 / 2.8 |
+| A letter in a paragraph | 1.31 / 1.9 | 1.27 / 1.8 | 1.27 / 1.8 |
+
+Tables on the EPYC, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.19 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.2 ms, before 0.94 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.53 ms (one run): all its rows are measured once.
 
 | Scroll by a page over tables and text, without the frame: median / slowest 1% / mean | Before | Now |
 |---|---:|---:|
@@ -356,7 +368,7 @@ So the price is paid once: each new word in a cell is asked for at the font, let
 
 Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the M4, and 31 of 40 jumps. Of 2,010 steps of the caret a word to the right none changed the height of the page; in the file of 10 MB 4 of 2,010 did, where a line wrapped anew.
 
-**Images** were measured on the EPYC alone, 1 Jan 2027. A page without one: the version before images and this one in turns, 7 runs each, the 1 MB file of above. No clear difference: of 40 medians 24 are lower now and 16 higher, all within the noise of a busy server (from 26% less to 10% more). Memory of the page: the same. The app opens `docs/sample/page.md` and draws it without a window in 1,141 ms before and 1,130 ms now (41 starts each in turns, one core, and nearly all of it is the driver that stands in for a graphics card).
+**Images** on the EPYC, 1 Jan 2027. A page without one: the version before images and this one in turns, 7 runs each, the 1 MB file of above. No clear difference: of 40 medians 24 are lower now and 16 higher, all within the noise of a busy server (from 26% less to 10% more). Memory of the page: the same. The app opens `docs/sample/page.md` and draws it without a window in 1,141 ms before and 1,130 ms now (41 starts each in turns, one core, and nearly all of it is the driver that stands in for a graphics card).
 
 A page with 200 images, 1440 x 1140 pixels each (PNG, every fifth a JPEG, 32 MB in all), in a window of 960 x 760 points, 2x, drawn by software. One step for each refresh at 60 Hz, 1,200 steps, files in the cache of the disk, 4 cores. Made with a program that is not in this repository: the loop of the app without a window on screen. ms, the middle one of three runs:
 
@@ -369,30 +381,43 @@ A page with 200 images, 1440 x 1140 pixels each (PNG, every fifth a JPEG, 32 MB 
 | All 200 sizes known after | 71 | 73 |
 | Most pixels held | 62 MB | 62 MB |
 
-Decoding takes 1 to 12 ms an image and making it smaller up to 14, on other threads. After a fix in the size of the pixels, old and new in turns, 3 runs each on a busier server, 2 Jan 2027: no clear difference. The median is 0.5 ms in both, the slowest 1% take 4.3 to 10.2 ms before and 5.5 to 8.0 after. On the Mac nothing of this was measured yet.
+Decoding takes 1 to 12 ms an image and making it smaller up to 14, on other threads. After a fix in the size of the pixels, old and new in turns, 3 runs each on a busier server, 2 Jan 2027: no clear difference. The median is 0.5 ms in both, the slowest 1% take 4.3 to 10.2 ms before and 5.5 to 8.0 after. On the M4, 2 Jan 2027, in the window of the app with a page of 200 such images: 1 of 468 refreshes without a new picture in steady scroll, 0 of 1,404 in flings, 1.7 to 2.2 ms of CPU for a frame, 155 MB of memory in all. At rest, a caret that stands still, 15 s: 0.01 s of CPU, and the same with one PNG of 1920 x 1080 on the page.
 
 ## In a real window
 
-**Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 1 Jan 2027, on battery with Low Power Mode on, 108,251 lines, a window of 1440 x 840. "Before" is commit `445d3f8`. 4 runs of each build in turns, the lowest and the highest median:
+**Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 108,251 lines, a window of 1440 x 840, 4 runs, the lowest and the highest median. "Now" is commit `0bab8bd`, 2 Jan 2027, on power. "Before" is `445d3f8`, 1 Jan, on battery with Low Power Mode on; what became "Now" was measured that day in turns with it, and a single key took 27.4 to 29.3 ms:
 
 | Goal | The least that is possible | Now | Before |
 |---|---:|---:|---:|
-| From a single key to the screen | 25.0 ms | **27.4 to 29.3 ms** | 34.2 to 35.6 ms |
-| Keys 8 ms apart | 24.7 ms | **30.3 ms, in 2 of the 4 runs 47** | 43.8 to 53.9 ms |
+| From a single key to the screen | 25.0 ms | **25.8 to 27.6 ms** | 34.2 to 35.6 ms |
+| Keys 8 ms apart | 24.7 ms | **29.7 to 30.3 ms** | 43.8 to 53.9 ms |
 | Steady scroll | 32.8 ms | **32.8 ms** | 49.5 to 66.2 ms |
-| Flings | 32.3 ms | **32.3 to 32.4 ms** | 49.0 ms |
-| Refreshes without a new picture: keys, scroll and flings | 0 | **1 of 1,363** | 7 of 1,364 |
-| The same, another theme at each refresh, the demo | 0 | **47 of 2,608** | 49 of 113 |
+| Flings | 32.3 ms | **32.3 ms** | 49.0 ms |
+| Refreshes without a new picture: keys, scroll and flings | 0 | **0 of 1,364** | 7 of 1,364 |
+| The same, another theme at each refresh, the demo | 0 | **1 of 339** | 49 of 113 |
 
-**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; of the 16 parts of the 4 runs here 2, both with keys 8 ms apart. Some numbers of "before" may have it too: there it looks the same as pictures that wait in line. The goals are for the usual mode. [More](#limits).
+**macOS has a slow mode.** At times it shows the pictures of all programs one refresh later, 16.7 ms, for a part of a run or all of it. Nobody can tell before. Then a single key takes about 44 ms, and keys 8 ms apart 47. Of 12 runs at an earlier commit with this loop or the one before 6 were like that; in the 4 runs of "now" none. Some numbers of "before" may have it too: there it looks the same as pictures that wait in line. The goals are for the usual mode. [More](#limits).
 
 **Why 25 ms is the floor:** the screen takes a picture at a refresh, 60 times a second, and shows it at the next one. A key that comes between two refreshes waits 8.3 ms on average for the first and 16.7 ms more for the second. No program can be faster on this screen. Of the 2 to 4 ms above the floor our code takes 1.5, `ui` 0.4; the rest is the graphics card and a reserve. The way of each millisecond: [DESIGN.md](../DESIGN.md#in-a-real-window).
 
 Not in these numbers: the keyboard, the way of the key through the system, and the light of the screen. The program sends the keys to itself.
 
-One run is 40 single keys, 250 fast ones, 2 s each of steady scroll and flings. The floor of scroll is higher, as its events come at a fixed place between two refreshes. The row with themes is the demo with three panes, 13 runs of 2 to 4 s: in the median run 2 refreshes were empty, in the worst 16. "Before" is there one run of 2 s.
+One run is 40 single keys, 250 fast ones, 2 s each of steady scroll and flings. The floor of scroll is higher, as its events come at a fixed place between two refreshes. The row with themes is the demo with three panes, 3 runs of 2 s; on 1 Jan in 13 runs the worst had 16 empty ones. "Before" is there one run of 2 s.
 
-In a window of 800 x 500 a single key took 27.4 ms (before 29.2) and keys 8 ms apart 29.4 (35.2), one run each.
+In a window of 800 x 500 a single key took 26.9 ms (before 29.2) and keys 8 ms apart 29.6 (35.2), one run each.
+
+**All else on power,** 2 Jan 2027, commit `0bab8bd`, 1440 x 840 (the demo 1440 x 820). Medians of all runs in ms, then the refreshes without a new picture in all parts but the single keys:
+
+| What | Runs | Single keys | Keys 8 ms apart | Steady scroll | CPU for a frame, fast keys | Refreshes missed |
+|---|---:|---:|---:|---:|---:|---:|
+| The demo, three panes | 3 | 27.8 | 29.5 | 32.8 | 2.0 | 0 of 1,023 |
+| Diff of 108,251 lines, one of 20 changed | 3 | - | - | 32.8 | 2.0 | 0 of 1,023 |
+| Typing in that diff | 2 | 24.9, 28.7 | 30.8, 30.2 | 32.8 | not noted | 0 |
+| 10,000 carets, 10,000 lines | 3 | 36.3 | 47.2 | 41.2 | 7.3 | **9 of 679** |
+| A page of Markdown, 63 KB | 2 | 30.6 | 37.8 | 32.8 | 6.6 | **3 of 682** |
+| A page of Markdown, 1 MB | 2 | 40.3 | 45.6 | 32.8 | 13.4 | **35 of 682** |
+| 10 ms more CPU in each frame | 1 | - | 38.2 | 32.9 | 10.3 | 0 of 227 |
+| 12 ms more of the graphics card | 1 | - | 48.5 | 32.8 | 2.2 | 0 of 227 |
 
 Right after the start at most 2 pictures are made that no one sees. 100 keys, 8 ms apart, as the first thing the app gets, 3 runs of each: 145 pictures made and 4 not shown, before 141 and none.
 
@@ -428,24 +453,22 @@ Refreshes for which no new picture was ready:
 
 **Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest, with a caret that stands still, both together take 2 ms of CPU a second.
 
-Large diffs and patches, and text that streams in, were last measured on 31 Dec with the loop before: 0 to 2 of 113 to 468 refreshes without a new picture.
-
 A frame without a window, with the time of the graphics system, three panes of 1440 x 900 in all at double resolution: 2.2 ms when nothing changes, 2.2 for typing, 2.5 for a new page, 2.4 for another theme, slowest 1% up to 3.1 (the middle one of three runs). Our own part of it is 0.08 to 0.13 ms.
 
 How to run it: [checks.md](checks.md#times-in-a-real-window).
 
 ### Answers that arrive
 
-`monacula.chat` in a window of 900 x 760, 20 answers above, 10 s for each run, 3 runs each, 1 Jan 2027. The pieces are made by a program, not recorded from a model: 1 to 5 tokens of 1 to 7 bytes, and one in six is late and comes together with the next ones. From piece to screen on the M4, 60 Hz, milliseconds:
+`monacula.chat` in a window of 900 x 760, 20 answers above, 10 s for each run, 3 runs each, 2 Jan 2027, on power; the numbers of 2 of the runs, taken together. The pieces are made by a program, not recorded from a model: 1 to 5 tokens of 1 to 7 bytes, and one in six is late and comes together with the next ones. From piece to screen on the M4, 60 Hz, milliseconds:
 
 | Each answer, answers at once | Pieces | Median | Slowest 1% | Slowest | Frames | CPU for a frame, median / slowest 1% / slowest | Frames over 16 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 50 tokens a second, 1 | 426 | 33.2 | 43.8 | 58.3 | 426 | 1.7 / 3.0 / 3.7 | 0 |
-| 50 tokens a second, 8 | 3,258 | 26.9 | 37.9 | 60.9 | 1,371 | 1.5 / 2.5 / 3.6 | 0 |
-| 500 tokens a second, 1 | 1,500 | 27.2 | 43.3 | 56.3 | 672 | 1.6 / 3.0 / 3.6 | 0 |
-| 500 tokens a second, 8 | 12,303 | 27.2 | 43.7 | 60.6 | 1,769 | 1.6 / 2.7 / 3.6 | 0 |
+| 50 tokens a second, 1 | 284 | 27.2 | 33.3 | 37.2 | 284 | 1.7 / 3.2 / 3.4 | 0 |
+| 50 tokens a second, 8 | 2,172 | 20.8 | 33.2 | 36.3 | 914 | 1.5 / 2.4 / 3.1 | 0 |
+| 500 tokens a second, 1 | 1,000 | 21.0 | 33.2 | 34.0 | 442 | 1.7 / 2.9 / 3.5 | 0 |
+| 500 tokens a second, 8 | 8,203 | 20.7 | 22.2 | 37.2 | 1,179 | 1.6 / 2.5 / 3.2 | 0 |
 
-If a frame took no time at all, the median would be 25.9 to 28.6 ms: a frame is taken at one refresh and seen at the next.
+The third run was the same, but for 500 tokens and 8 answers: it fell into the slow mode of macOS, with 37.5 ms. A frame is taken at one refresh and seen at the next, so if it took no time at all the medians would be 20.7 to 26.8 ms.
 
 On the EPYC, under Xvfb without a graphics card, one run each, until the window system has the frame: median 0.7 to 1.2 ms, slowest 1% 1.6 to 5.3 ms, the slowest of 5,832 pieces 37.9 ms. No frame took the main thread over 16 ms, the slowest 2.7 ms.
 
@@ -464,40 +487,42 @@ How much of a text waits until it is clear: 101 real answers of a model with Mar
 
 ## Start of the app
 
-M4, 60 Hz, each way 20 starts in one go, the program and the file already in memory. Milliseconds until the window server has the window, with its text, on the screen; the light of the screen comes up to one refresh later:
+M4, 60 Hz, on power, 2 Jan 2027, commit `0bab8bd`, each way 20 starts in one go, 8 for the large file, the program and the file already in memory. Milliseconds until the window server has the window, with its text, on the screen; the light of the screen comes up to one refresh later:
 
 | Start | Median | Slowest |
 |---|---:|---:|
-| The program itself, small file | 146 to 162 | 173 to 186 |
-| The program itself, 113,300 lines, 2.7 MB | 155 | 173 |
-| Through `open`, small file | 215 to 216 | 233 to 236 |
-| Through `open`, 113,300 lines | 231 | 244 |
-| A second file through `open`, the app runs | 97 to 103 | 113 to 139 |
-| The same, from the moment when macOS asks the app | 40 to 46 | 47 to 58 |
+| The program itself, small file | 163 | 182 |
+| The program itself, 108,251 lines | 177 | 199 |
+| Through `open`, small file | 229 | 257 |
+| Through `open`, 108,251 lines | 232 | 237 |
+| A second file through `open`, the app runs: a tab | 99 | 110 |
+| The same, from the moment when macOS asks the app | 41 | 44 |
+| A second file as a window | 104 | 113 |
+| The same, from the moment when macOS asks the app | 49 | 52 |
 
-Small file: three runs of 20 on the same Mac, the lowest and the highest result. The program itself had medians of 149, 162 and 146 ms, so it is right at its goal of 150, not safely below.
+On 31 Dec the program itself took 146 to 162 ms and a start through `open` 215, with fewer parts in it. The goal of 150 ms is missed by 13.
 
-The page for Markdown did not make it slower: main and the page's branch in turns on the M4, 4 blocks of 5 starts each with a `.ts` file, 1 Jan 2027. Medians of the program itself 157 to 176 before, 154 to 174 after; through `open` 224 to 246 and 224 to 245. Fonts of the page are loaded with the first page. The program for macOS grew from 6.57 to 6.79 million bytes.
+The page for Markdown did not make it slower: main and the page's branch in turns, 1 Jan 2027, medians of the program itself 157 to 176 before and 154 to 174 after. Fonts of the page are loaded with the first page. The program for macOS has 8,039,184 bytes now, the download 4,074,015.
 
-Where the time goes, small file, first run:
+Where the time goes, small file:
 
 | Done after | The program itself | Through `open` |
 |---|---:|---:|
-| The program starts | 0 | 31 |
-| `main` | 19 | 71 |
-| AppKit is ready | 78 | 146 |
-| The window is made, hidden | 105 | 159 |
-| Metal | 108 | 162 |
-| Fonts | 111 | 165 |
-| macOS names the file | - | 188 |
-| The file is read and colored | 19 | 191 |
-| The first frame is drawn | 128 | 197 |
-| The window is ordered to the front | 135 | 203 |
-| It is on the screen | 149 | 216 |
+| The program starts | 0 | 33 |
+| `main` | 22 | 73 |
+| AppKit is ready | 92 | 149 |
+| The window is made, hidden | 115 | 161 |
+| Metal | 117 | 163 |
+| Fonts | 123 | 165 |
+| macOS names the file | - | 189 |
+| The file is read and colored | 27 | 192 |
+| The first frame is drawn | 143 | 199 |
+| The window is ordered to the front | 150 | 212 |
+| It is on the screen | 163 | 229 |
 
-- **The rare languages cost nothing here:** with the core languages only 145 and 214 ms, which is within the noise.
+- **The rare languages cost nothing here:** on 31 Dec with the core languages only 145 and 214 ms, which is within the noise.
 - **The first start of a new build is slower,** 407 to 429 ms (four single starts): macOS checks a program that it has not seen. The first start after a reboot is not measured.
-- Most of the time is AppKit's own: 59 of the 149 ms are between `main` and "AppKit is ready".
+- Most of the time is AppKit's own: 70 of the 163 ms are between `main` and "AppKit is ready".
 - What helped: a flush after the window is ordered to the front (`open`: 726 to 239 ms, medians of 12), and one frame less before it (the program itself: 176 to 142 ms, medians of 12).
 
 **Left alone,** the caret does not blink any more, CPU time in 15 s:
@@ -571,7 +596,12 @@ The demo as WebAssembly, part "Code", 1440 x 900, without a window. EPYC, 1 Jan 
 
 With selecting by a finger and the faster key: program 3,407,662 bytes, with gzip 1,260,397; `page.js` 24,938, with gzip 10,892. The part "Changes" has grown most, by its bar: from 3,637,484 to 3,655,258 bytes, with gzip from 1,351,275 to 1,358,971.
 
-M4, Chrome, commit `3b98e8a`: a typed letter 2.2 / 3.2 ms, wheel 2.6 / 3.7 ms, first picture 87 ms. Not run again since.
+On the M4, 2 Jan 2027, commit `0bab8bd`, by `web/check.ts`, from a server on the same Mac, one run:
+
+| Browser | A typed letter | Wheel, 3 lines | First picture |
+|---|---:|---:|---:|
+| Chromium of Playwright | 2.8 / 3.7 ms | 3.0 / 4.9 ms | 48 ms |
+| WebKit of Playwright | 4 / 6 ms | 3 / 5 ms | 52 ms |
 
 ## Very long lines
 
@@ -594,7 +624,7 @@ M4, one line of TypeScript, caret at its end, one run, medians. The first look i
 
 Run it yourself: `sh bench/compare/run.sh my-numbers.md`. Versions, licenses, rules and what is not equal: [bench/compare](../bench/compare/README.md).
 
-EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read a gap under 25% as none. For the M4 we have no run yet.
+EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read a gap under 25% as none. The M4 comes [below](#the-same-on-the-m4).
 
 | Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
 |---|---:|---:|---:|---:|---:|
@@ -635,6 +665,40 @@ The native program has its code in itself: its cold time has no loading in it.
 - **For one key we are level with Pierre in the same Bun, and our native program is 1.8 times as fast.** The three key numbers above Lezer are of a later run, commit `bc9a542`: three rounds in turns. Before it a key took us 1.9 times as long as Pierre. Old and new WebAssembly in turns, three rounds: 2.94 and 1.72 µs. The cause was ours, not the compiler: a search for the start of the line through 4 KB, nine allocations for each key, and moving the whole state in and out of its box. Lezer needs 0.3 ms. All are far below one refresh of the screen.
 - A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
 - The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
+
+### The same on the M4
+
+On power, Bun 1.5.0, git 2.54.0 of Apple, 2 Jan 2027, one run of the script, 4 minutes:
+
+| Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
+|---|---:|---:|---:|---:|---:|
+| Monacula, native | 1.02 ms | 0.16 ms | 0.62 ms | 0.27 ms | 0.17 ms |
+| Monacula, WebAssembly in Bun | 1.24 ms | 0.22 ms | 0.81 ms | 0.42 ms | 3.64 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 1.13 ms | 0.19 ms | 0.74 ms | 0.29 ms | 3.53 ms |
+| Lezer 1.5.8, of CodeMirror, in Bun | 37.8 ms | 9.59 ms | 29.0 ms | 19.6 ms | 13.5 ms |
+| Shiki 4.8.3, Oniguruma, in Bun | 406 ms | 23.7 ms | 713 ms | 108 ms | 166 ms |
+| Shiki 4.8.3, JavaScript, in Bun | 125 ms | 13.0 ms | 243 ms | 58.0 ms | 627 ms |
+| highlight.js 11.13.0, in Bun | 63.1 ms | 24.3 ms | 35.0 ms | 28.9 ms | 12.4 ms |
+
+| 108,000 lines of TypeScript, for an editor | Open, all colors | A key in the middle | A backtick in line 3, all colors |
+|---|---:|---:|---:|
+| Monacula, native | 15.9 ms | 0.33 µs | 15.8 ms |
+| Monacula, WebAssembly in Bun | 21.0 ms | 0.75 µs | 20.4 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 30.4 ms | 0.54 µs | 23.2 ms |
+| Lezer 1.5.8, of CodeMirror, in Bun | 372 ms | 0.20 ms | 41.6 ms |
+
+| Diff of two texts, time and lines in the answer | 100,000 lines, 3 changed | 1,000,000 lines, 1,000 changes | 500,000 lines, each one changed |
+|---|---:|---:|---:|
+| Monacula, native | 0.11 ms, 5 | 9.53 ms, 3,511 | 35.5 ms, 1,000,000 |
+| Package `diff` of Blood 0.0.28 | 0.09 ms, 5 | 48.2 ms, 3,511 | 32.4 ms, 999,976 |
+| imara-diff 0.2.0, histogram | 3.80 ms, 5 | 91.5 ms, 3,511 | 43.3 ms, 999,976 |
+| imara-diff 0.2.0, Myers | 3.79 ms, 5 | 58.5 ms, 3,511 | 25.9 ms, 1,000,000 |
+| git, histogram, with reading the files | 22.4 ms, 5 | 326 ms, 3,511 | 183 ms, 999,976 |
+| git, Myers, with reading the files | 21.6 ms, 5 | 286 ms, 3,511 | 148 ms, 1,000,000 |
+
+- **In WebAssembly Pierre is a little ahead here:** 9 to 16% in TypeScript, JSON and CSS, 45% in HTML, and a key takes us 0.75 µs against its 0.54. Opening a whole document we are 1.4 times as fast.
+- The native program is the fastest in all rows of the first two tables.
+- Diffs: with each line changed, imara-diff with Myers is the fastest again, then the package `diff` of Blood. With many changes in a long text we win by 5 times and more.
 
 ## Files
 
