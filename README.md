@@ -35,6 +35,10 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "host"
         }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
+        }, allow_ffi: true }
         Dep { name: "monacula.window", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "window"
@@ -57,7 +61,7 @@ namespace show
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real
+        monacula.host.User, monacula.host.Screen.Real, monacula.letters.Fonts
     } {
         let .Some(path) = std.os.args().get_cloned(0) else {
             std.sys.Stdio.eprintln("show FILE")

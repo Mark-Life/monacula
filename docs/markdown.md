@@ -99,7 +99,7 @@ monacula.markdown.edit(
 ```
 
 - Your `main` provides `monacula.markdown.Letters.Live`, which asks the window how wide words are. Tests take `Letters.Fake`.
-- The window has to know the fonts: add those of `monacula.markdown.faces()` to your `ui.app.FontSet`.
+- The window has to know the fonts: give those of `monacula.markdown.faces()` to your `ui.app.FontSet`: `fonts.add(f.face, f.spec, f.weight)` for each.
 - `Type`: size, line height, letters in a row, the fonts. `letters: 0` uses the whole window.
 - `Pane.turn_page` goes from page to source and back: the same line at the top, the same carets.
 
@@ -195,7 +195,7 @@ flow.draw(mut v, press, monacula.markdown.Inks.of(theme), selected, 0.0)
 | System | Font |
 |---|---|
 | macOS, Windows | Verdana: wide open letters, and much room between them. Chinese and emoji come from the system |
-| Linux | DejaVu Sans, and Noto Sans CJK SC for Chinese, Japanese and Korean, if they are there |
+| Linux | DejaVu Sans if it is there, else the usual font of the system. Other letters and emoji come from the fonts of the system: [which ones](systems.md#letters-under-linux) |
 
 Rows are 1.65 times as high as their letters. That, the width of 70 letters and the font were chosen for people who read with effort.
 
@@ -235,5 +235,5 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 - No text from right to left.
 - A line of the file starts a new row, also inside of a paragraph.
 - With a selection or many carets Enter and Tab do in a list what they do in code.
-- On Linux emoji are empty boxes. Without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
+- On Linux without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
 - A letter in one paragraph of 100 KB takes 2.1 ms on the M4, a letter in a normal one 0.14 ms.

@@ -29,7 +29,7 @@ There is no release yet. You can [build it yourself](#build-it), or take a test 
 |---|---|
 | **macOS** 15 or newer, Apple chip. `Monacula-macos-arm64.zip` | Unpack it, move Monacula to Applications, and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this once for each version. Control and click no longer works for this. If you download without a browser, macOS may not ask: `gh run download -n downloads -R Mark-Life/monacula` (we have not tried it) |
 | **Windows** 10 or 11. `Monacula-Setup.exe` installs it for your user only, adds it to the Start menu, and lets it update itself. `Monacula-windows-x64.zip` is a folder: nothing is installed | Windows says "Windows protected your PC". Click **More info**, then **Run anyway**. Step by step: [docs/windows-test.md](../docs/windows-test.md) |
-| **Linux**, x86-64, Debian 13, Ubuntu 24.04 or newer. `Monacula-linux-x64.tar.gz` | Linux does not ask. Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you which one and how to install it |
+| **Linux**, x86-64, Debian 13, Ubuntu 24.04, Fedora 43 or newer. `Monacula-linux-x64.tar.gz` | Linux does not ask. Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you which one and how to install it |
 
 On Windows and Linux you need a processor with AVX2: most have it since about 2013. On an older one, the app shows a message.
 
@@ -173,7 +173,7 @@ git config --global core.editor "monacula --wait"
 
 **Dialogs.** On Linux those of the desktop, through its portal. Without one a box asks for the path.
 
-**Not there yet.** Linux: files dropped on a window, and under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for both.
+**Not there yet.** Linux: screen readers. And under Wayland a file that is open already stays behind the other windows, because `ui` 0.0.28 has no way for it. Do you have a real Linux desktop? [Please try it](../docs/linux-test.md).
 
 ## Build it
 
