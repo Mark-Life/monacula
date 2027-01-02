@@ -19,8 +19,8 @@ pub struct Page {
     priv uncounted: u64 = 0
     priv counted_below: u64 = 0
     priv room: f32 = 0.0
-    /// The first line that had a draft in it since the heights were counted: they can be others without it.
-    priv drafted: Option<u64> = .None
+    /// The lines that had a draft in them since the heights were counted: they can be others without it.
+    priv drafted: Option<monacula.text.Range> = .None
     priv round: u64 = 0
     /// The address of the link that was clicked, and that of the one under the pointer with its byte.
     priv open: Option<str> = .None
@@ -106,6 +106,7 @@ priv fn Page.move_sheets(mut p: Page, x: monacula.text.Change) {
     let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
     p.sheets.retain() { s => s.line < x.line || s.line >= end }
     for s in mut p.sheets { if s.line >= end { s.line += by } }
+    if p.drafted is .Some(r) { p.drafted = .Some(monacula.text.Range { from: if r.from >= end { r.from + by } else { std.num.min(r.from, x.line) }, to: if r.to >= end { r.to + by } else { std.num.max(r.to, x.line + x.new_lines) } }) }
 }
 
 priv fn Page.slot(p: Page, line: u64) -> u64 { std.slice.partition_point(p.sheets.view_of()) { s => s.line < line } }
@@ -169,6 +170,7 @@ priv fn Page.forget(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.
     p.sheets.clear()
     p.tables.clear()
     p.pictures.spots.clear()
+    p.drafted = .None
     p.recount_all()
     pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
 }
@@ -199,7 +201,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
             if k == p.sheets.len() || p.sheets[k].line != a.line { p.sheets.insert(k, Sheet { line: a.line, edges: edges_in(edges, a.line) }) catch { _ => return } }
             let s = std.mem.replace(mut p.sheets[k], Sheet {})
             s.draft = a.draft
-            if a.draft { p.drafted = .Some(std.num.min(p.drafted ?? a.line, a.line)) }
+            if a.draft { let was = p.drafted ?? monacula.text.Range { from: a.line, to: a.line }; p.drafted = .Some(monacula.text.Range { from: std.num.min(was.from, a.line), to: std.num.max(was.to, a.line + 1) }) }
             s.text = a.text
             p.book.shape(c.text(), a.line, std.bytes.of_str(s.text), s.draft, mut s.shape)
             // What is a row only with its draft has no columns.
@@ -217,7 +219,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
 pub fn Page.work(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, bytes: u64) -> bool needs { Letters } {
     let t = c.text()
     if p.book.unread().is_some() { let _ = p.read(c, mut pane, look, 4 * bytes); p.fill(c, mut pane, look); return false }
-    if p.drafted is .Some(n) && pane.composes() is .None { p.recount(t, monacula.text.Range { from: n, to: t.lines() }); p.drafted = .None }
+    if p.drafted is .Some(r) && pane.composes() is .None { p.recount(t, r); p.drafted = .None }
     let known = t.lines().saturating_sub(p.counted_below)
     for at in [0u64, known] { if pane.uncounted(at) is .Some(n) && (n < p.uncounted || n >= known) { p.recount(t, monacula.text.Range { from: n, to: t.lines() }) } }
     let (from, end, left, heights) = (p.uncounted, t.lines().saturating_sub(p.counted_below), bytes, Vec.new<u64>())
