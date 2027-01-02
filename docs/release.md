@@ -1,8 +1,8 @@
 # Releases
 
-There is no release yet. Until there is one, use `branch: "main"`, as the [five-minute start](../README.md#five-minute-start) does.
+There is no release yet. Until there is one, use `branch: "main"`, as the [five-minute start](../README.md#five-minute-start) does, or a commit: [for those who use it](#for-those-who-use-it).
 
-This page is for the owner: how to make a release. Blood 0.0.28 has no registry for other people's packages, so a release is a tag in this repository, and other projects name that tag.
+The rest of this page is for the owner: how to make a release. Blood 0.0.28 has no registry for other people's packages, so a release is a tag in this repository, and other projects name that tag.
 
 ## Before
 
@@ -15,6 +15,10 @@ bun tools/release.ts
 bun tools/surface.ts
 sh tools/test.sh
 sh tools/gate.sh
+
+# the program on the page of each package: does it build, what does it print,
+# how large is it
+bun tools/readmes.ts
 
 # Linux, with Xvfb: opens each example and uses it
 sh tools/examples.sh
@@ -104,20 +108,45 @@ Put the `latest.json` of before back on the site: no more apps take it. Those th
 
 ## For those who use it
 
+Each package has a page with its whole `package.blood` to copy: [which package to take](choose.md). Or let Blood write it:
+
 ```sh
 blood pkg add github:Mark-Life/monacula@v0.1.0 --path=rich --name=monacula.rich
 ```
 
-This writes the package and its address into `package.blood`. It works so for all packages without a window; three need more words:
-
-| Package | Add |
-|---|---|
-| `files` | `--caps Clock,Fs,Random,Scheduler --allow-ffi` |
-| `lsp-run` | `--caps Env,Fs,Process,Scheduler` |
-| `rich-copy` | `--allow-ffi` |
-
-For `view`, `editor`, `host`, `window`, `diff-view`, `diff-window` and `hints` the command of Blood 0.0.28 is refused, also with `--allow-ffi`: they need `ui`, which has to be allowed too. Write them into `package.blood` by hand, with `ui`, as in the [README](../README.md#five-minute-start) or in the `package.blood` of an [example](../examples).
-
-Without a tag: `--rev=` and a full commit. `package.lock` keeps the exact commit; `blood pkg update` takes a newer one of a branch.
+- **Three packages need more words.** `files`: `--caps Clock,Fs,Random,Scheduler --allow-ffi`. `lsp-run`: `--caps Env,Fs,Process,Scheduler`. `rich-copy`: `--allow-ffi`.
+- **A package for a window is refused at first,** and Blood prints the `Grant` lines that are missing. Copy them into `package.blood` and run the command again. The page of the package has a shorter form without grants.
+- **A package whose names you write needs its own `Dep`,** also when another one brings it along.
 
 Each package brings its own `LICENSE`. `colors`, `languages` and `themes` hold work of others: they bring `NOTICE` and `licenses/` too. Whoever hands on a program with them hands on these files as well.
+
+### What a version promises
+
+All packages have one version and one tag, such as `v0.1.0`. The app has its own, such as `app-v0.1.0`: it changes at another pace, and its number says nothing about names.
+
+| Before 1.0 | What may change |
+|---|---|
+| `0.1.0` to `0.1.1` | Only repairs. Your program still builds |
+| `0.1.1` to `0.2.0` | Public names may change or go. The [changelog](../CHANGELOG.md) names each one, with what to write instead |
+
+There is no promise for:
+
+- **names whose explanation starts with `Inner:`,** and all in `colors.gen` and `languages.gen`. Only our own packages use them. Blood has no word for that, so they are public. `bun tools/surface.ts` lists them;
+- **the exact colors and sizes in points.** They get better in any version;
+- **other versions of Blood** than the one that the changelog names.
+
+From 1.0 on, only a new first number may break a program.
+
+### From one commit to the next
+
+Until the first tag, name a commit in place of the branch, so that nothing changes under you: `rev: "FULL COMMIT"`. Read the [changelog](../CHANGELOG.md) before you take another one. All packages need the same one, or Blood says `is pinned twice with different rev`.
+
+```sh
+# the new commit for all packages at once
+sed -i.old -E 's/rev: "[0-9a-f]{40}"/rev: "NEW COMMIT"/' package.blood
+
+# fetch and build: a name that is gone is an error here
+blood pkg lock && blood build
+```
+
+With `branch: "main"` the commit is in `package.lock`, and `blood pkg update` takes the newest. Keep `package.lock` in git: with the old one you are back.
