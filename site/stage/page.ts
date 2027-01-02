@@ -4,18 +4,15 @@ import { start } from '../page.ts'
 import { fonts } from '../paint.ts'
 import type { Name } from '../program.ts'
 
-const DARK = 0, LIGHT = 1
 const place = document.querySelector<HTMLElement>('#stage .editor')!
 const tabs = [...document.querySelectorAll<HTMLButtonElement>('.tabs button')]
-const system = matchMedia('(prefers-color-scheme: light)')
-const isLight = () => (document.documentElement.dataset.theme ?? (system.matches ? 'light' : 'dark')) === 'light'
 
-/** The tabs choose the part, and the page chooses light or dark. */
+/** The tabs choose the part. */
 const menu: Menu = ({ worn, wear, show }) => {
   const chosen = () => tabs.find(t => t.ariaSelected === 'true') ?? tabs[0]!
   const is = (name: Name) => chosen().dataset.part === name
   const begin = () => show(chosen().dataset.part as Name)
-  const dress = () => { if (worn()) wear(isLight() ? LIGHT : DARK, 0) }
+  const dress = () => { if (worn()) wear(0, 0) }
   const pick = (to: HTMLButtonElement) => {
     for (const t of tabs) { t.ariaSelected = String(t === to); t.tabIndex = t === to ? 0 : -1 }
     void begin()
@@ -31,8 +28,6 @@ const menu: Menu = ({ worn, wear, show }) => {
       pick(to)
     })
   })
-  new MutationObserver(dress).observe(document.documentElement, { attributeFilter: ['data-theme'] })
-  system.addEventListener('change', dress)
   return { start: begin, look: () => {}, dress, is }
 }
 

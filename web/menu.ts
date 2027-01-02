@@ -46,12 +46,11 @@ export const menu: Menu = ({ themes, worn, wear, show, toDemo }) => {
     root.setProperty('--ink', hex(w.ink))
     root.colorScheme = w.dark ? 'dark' : 'light'
   }
-  /** A part that comes up wears what was chosen before it. The first one: the first light theme, where the page is light. */
+  /** A part that comes up wears what was chosen before it. */
   const dress = () => {
     const w = worn()
     if (!w) return
-    const light = document.documentElement.classList.contains('light') ? themes().split('\n').findIndex(line => line.startsWith('light\t')) : -1
-    chosen ??= [light < 0 ? w.theme : light, w.style]
+    chosen ??= [w.theme, w.style]
     if (w.theme !== chosen[0] || w.style !== chosen[1]) wear(...chosen)
   }
   let pressed = false

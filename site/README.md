@@ -2,7 +2,7 @@
 
 The start page, the docs and the demo of `monacula.mark-life.com`, as one folder of plain files. It is not online yet.
 
-![The start page and the docs, dark and light](../docs/site.png)
+![The start page and the docs](../docs/site.png)
 
 The pages are written in Blood with [blood-web](https://github.com/anomalyco/blood-web). The docs are the `.md` files of this repo. To change a docs page, change its file.
 

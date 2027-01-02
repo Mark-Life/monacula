@@ -6,7 +6,7 @@ import { framed, toEditor } from './framed.ts'
 import { release, wide } from './looks.ts'
 import { serve } from '../serve.ts'
 
-const LIGHT = 'rgb(243, 234, 220)'
+const DARK = 'rgb(13, 9, 8)'
 const PAGES = ['/', '/docs/', '/docs/design/', '/docs/speed/', '/docs/find/', '/docs/app/', '/demo/', '/nothing']
 const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? NaN
 /** What came over the line: path and bytes. */
@@ -47,12 +47,8 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await h.page.locator('.editor canvas').click({ position: { x: 700, y: 120 } })
     await h.page.keyboard.press('ControlOrMeta+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('on the first page'); await wait(100)
     want('the editor runs on the first page', 'on the first page', await h.page.locator('.editor textarea').inputValue())
-    const same = async (theme: string) => { const [there, here] = await grounds(h); want(`its ground is that of the page, ${theme}`, here.join(), there.join()) }
-    await same('dark')
-    await h.page.getByRole('button', { name: 'Light' }).click()
-    want('the other theme', LIGHT, await h.run('getComputedStyle(document.body).backgroundColor'))
-    await wait(200)
-    await same('light')
+    const [there, here] = await grounds(h)
+    want('its ground is that of the page', here.join(), there.join())
     for (const [name, part] of [['Diff', 'changes'], ['Chat', 'chat'], ['Markdown', 'page']] as const) {
       await h.page.keyboard.press('Escape')
       await h.page.getByRole('tab', { name }).click()
@@ -66,10 +62,9 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
 
     await h.page.goto(`${url}/demo/`)
     await h.page.frameLocator('#demo-frame').locator('#theme option').first().waitFor({ state: 'attached' })
-    want('the demo runs on its page without a press, in the theme that was picked', 'Monacula Light', await themeOf(h))
+    want('the demo runs on its page without a press, in the dark', 'Monacula Dark', await themeOf(h))
     await h.page.goto(`${url}/docs/find/`)
     want('the key of the search has the name of this system', process.platform === 'darwin' ? '⌘K' : 'Ctrl K', await h.run(`[...document.querySelectorAll('.find kbd')].filter(x => x.checkVisibility()).map(x => x.textContent).join('') || getComputedStyle(document.querySelector('.find'), '::after').content.replaceAll('"', '')`))
-    want('it stays on the next page', LIGHT, await h.run('getComputedStyle(document.body).backgroundColor'))
     want('code has colors', true, await h.run(`new Set([...document.querySelectorAll('.code code span')].map(x => getComputedStyle(x).color)).size > 3`))
     await h.until(`performance.getEntriesByType('resource').some(x => x.name.endsWith('.wasm'))`)
     await wait(300)
@@ -108,16 +103,18 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())
     await menu.close()
 
-    for (const path of PAGES.slice(0, 7)) for (const theme of ['dark', 'light'] as const) {
-      const p = await open(path, { colorScheme: theme })
-      want(`${path} can be read, ${theme}`, '', await p.page.evaluate(weakTexts))
+    for (const path of PAGES.slice(0, 7)) {
+      const p = await open(path, { colorScheme: 'light' })
+      want(`${path} is dark on a light system`, DARK, await p.run('getComputedStyle(document.body).backgroundColor'))
+      want('with no button for a theme', 0, await p.page.getByRole('button', { name: /^(Light|Dark)$/ }).count())
+      want('and can be read', '', await p.page.evaluate(weakTexts))
       await p.close()
     }
 
-    if (pictures) for (const [name, path] of [['first', '/'], ['docs', '/docs/find/']] as const) for (const theme of ['dark', 'light'] as const) {
-      const p = await open(path, { colorScheme: theme })
+    if (pictures) for (const [name, path] of [['first', '/'], ['docs', '/docs/find/']] as const) {
+      const p = await open(path)
       await wait(300)
-      await p.page.screenshot({ path: `${pictures}/${name}-${theme}.png`, fullPage: name === 'first' })
+      await p.page.screenshot({ path: `${pictures}/${name}.png`, fullPage: name === 'first' })
       await p.close()
     }
 

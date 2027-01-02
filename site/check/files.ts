@@ -38,7 +38,7 @@ export function checkFiles(folder: string) {
     ].filter(x => typeof x === 'string')
   })
 
-  /** What a browser fetches before anybody does anything, for one theme. */
+  /** What a browser fetches before anybody does anything. */
   const weight = (page: string, leave: RegExp, more: string[]) => {
     const parts = [page, ...attributes(read(page), 'href').filter(h => h.endsWith('.css')), ...attributes(read(page), 'src').filter(s => !leave.test(s))].map(f => f.replace(/[?#].*/, '')).concat(more)
     return [...new Set(parts)].reduce((sum, f) => sum + size(fileOf(f)!), 0)

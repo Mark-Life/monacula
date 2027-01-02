@@ -8,9 +8,9 @@ const into = `${import.meta.dir}/pictures`, root = `${import.meta.dir}/..`
 const server = serve(resolve(process.argv[2]!)), url = `http://127.0.0.1:${server.port}`
 const browser = await launch('chromium')
 
-type View = { path: string, width: number, height: number, light?: boolean, style?: string, pause?: number }
-async function shot<T>({ path, width, height, light = false, style = '', pause = 1500 }: View, take: (h: Hands) => Promise<T>) {
-  const h = await browser.open(url + path, { viewport: { width, height }, colorScheme: light ? 'light' : 'dark' })
+type View = { path: string, width: number, height: number, style?: string, pause?: number }
+async function shot<T>({ path, width, height, style = '', pause = 1500 }: View, take: (h: Hands) => Promise<T>) {
+  const h = await browser.open(url + path, { viewport: { width, height }, colorScheme: 'dark' })
   if (style) await h.page.addStyleTag({ content: style })
   await wait(pause)
   const taken = await take(h)
@@ -27,9 +27,9 @@ try {
   await card('card-docs', '/docs/')
   await card('card-demo', '/demo/', '', 4000)
   const size = { width: 1440, height: 900 }
-  const four = [{ path: '/', pause: SHADOW }, { path: '/', pause: SHADOW, light: true }, { path: '/docs/find/' }, { path: '/docs/find/', light: true }]
-  const pictures = await Promise.all(four.map(v => shot({ ...size, ...v }, h => h.page.screenshot())))
-  await shot({ path: '/nothing', width: 1280, height: 800 }, async h => {
+  const both = [{ path: '/', pause: SHADOW }, { path: '/docs/find/' }]
+  const pictures = await Promise.all(both.map(v => shot({ ...size, ...v }, h => h.page.screenshot())))
+  await shot({ path: '/nothing', width: 1280, height: 400 }, async h => {
     await h.page.setContent(`<style>body { margin: 0; display: grid; grid-template-columns: 1fr 1fr } img { width: 100%; display: block }</style>${pictures.map(p => `<img src="data:image/png;base64,${p.toString('base64')}">`).join('')}`)
     await h.page.screenshot({ path: `${root}/docs/site.png` })
   })

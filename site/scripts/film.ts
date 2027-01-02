@@ -86,6 +86,5 @@ export function films(still: boolean) {
   document.querySelectorAll<HTMLCanvasElement>('canvas[data-films]').forEach(c => near.observe(c))
   return {
     stop(yes = paused) { paused = yes; for (const f of all) f.go(); return paused },
-    redraw() { for (const f of all) f.draw() },
   }
 }
