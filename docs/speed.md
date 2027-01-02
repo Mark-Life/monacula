@@ -345,6 +345,25 @@ What a text without notes pays on the EPYC, against the version before, 40 turns
 | 40 far jumps and back by points, the same line at the top: before all is counted | 23 | 27 |
 | The same, after it | 40 | 40 |
 
+A key in the window of the app, CPU time of its main thread, EPYC 9645, 2 Jan 2027, `docs/sample/page.md` many times in one file:
+
+| ms for each key | Before | Now |
+|---|---:|---:|
+| Page, 63 KB (3 runs, 2 now) | 4.2 to 5.0 | 2.1 to 2.2 |
+| Page, 1 MB (one run) | 39 | 2.1 |
+| The same 63 KB as source (3 runs, one now) | 2.0 to 2.2 | 2.0 |
+
+Very many carets on a page, and one very long paragraph: text, reading and layout, without the frame. The same file of 1 MB, EPYC 9645, both versions in turns, 3 runs each, ms, lowest and highest median:
+
+| What | Before | Now |
+|---|---:|---:|
+| A letter at 600 carets | 28 to 33 | 5.8 to 8.1 |
+| A letter at 6,000 carets | 465 to 483 | 108 to 126 |
+| Left at 6,000 carets | 43 to 56 | 17 to 20 |
+| A letter in a paragraph of 1 MB, in a small file | 18 to 26 | 15 to 16 |
+
+**Still slow:** typing at 6,000 carets on a page takes 6 to 8 refreshes, in code it does not. Each line with a caret is laid out again, also those far from the screen. In a file of 1 MB with one more paragraph of 1 MB a letter takes 42 to 52 ms, as before.
+
 Tables were measured on the EPYC alone, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.19 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.2 ms, before 0.94 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.53 ms (one run): all its rows are measured once.
 
 | Scroll by a page over tables and text, without the frame: median / slowest 1% / mean | Before | Now |
@@ -424,7 +443,7 @@ Refreshes for which no new picture was ready:
 
 "Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest, with a caret that stands still, the app takes 2 ms of CPU a second, as before.
 
-**Still slow: the page of Markdown.** A single key costs 5 to 6 ms of CPU there, the app 2.
+**A key on a page of Markdown** cost 5 to 6 ms of CPU there, in code 2. Half of it was the heights of all lines below the key, counted again in spare time. Now only the lines around the key are counted. On the EPYC 9645, the app in a window of 1400 x 820 on an X server without a screen, 60 to 100 keys one by one, CPU time of its main thread for each key: see [A page of Markdown](#a-page-of-markdown). The M4 has not measured it again.
 
 **Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest, with a caret that stands still, both together take 2 ms of CPU a second.
 
