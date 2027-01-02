@@ -47,6 +47,17 @@ const macos: Hands = {
   picture: (file) => run('screencapture', '-x', file),
 }
 
+// HANDS=FOLDER: what app/mac/hands.sh has put into the app presses the keys, for a Mac that gives the terminal no right to.
+const ask = (...words: string[]) => run('sh', join(import.meta.dir, 'mac/hands.sh'), 'ask', process.env.HANDS ?? '', ...words).stdout
+const inside: Hands = {
+  ...macos,
+  type: (words) => ask('type', words),
+  press: (keys) => ask('press', keys),
+  front: (app) => { const p = processes(app)[0]; if (p) ask('front', String(p)) },
+  owner: () => Number(ask('owner')),
+  picture: (file) => ask('picture', file),
+}
+
 const shell = (words: string) => run('powershell', '-NoProfile', '-Command', words)
 const send = (keys: string) => shell(`Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('${keys.replaceAll("'", "''")}')`)
 const windows: Hands = {
@@ -58,7 +69,7 @@ const windows: Hands = {
   picture: (file) => shell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $s = [Windows.Forms.SystemInformation]::VirtualScreen; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen($s.X, $s.Y, 0, 0, $b.Size); $b.Save('${file}')`),
 }
 
-const hands = process.platform === 'darwin' ? macos : process.platform === 'win32' ? windows : linux
+const hands = process.platform === 'darwin' ? (process.env.HANDS ? inside : macos) : process.platform === 'win32' ? windows : linux
 function processes(app: string) { return hands.processes(app) }
 
 export const type = async (words: string) => { hands.type(words); await nap(150) }

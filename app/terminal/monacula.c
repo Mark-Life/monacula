@@ -79,8 +79,7 @@ int main(int n, char **all) {
     if (n == first) {
         if (waits) return fail("--wait", "for which file?");
 #ifdef __APPLE__
-        show(state_env);
-        return 0;
+        return show(state_env) ? 0 : 1;
 #endif
         ok = ok && push(&b, "n");
     }

@@ -49,6 +49,7 @@ pub fn main() -> u8 {
 
 **Limits**
 
+- On macOS the window of `ui.app.run` has no bar of its own: its three buttons lie over the top of your content. Leave 32 points free there, or take [window](../window/README.md).
 - It changes no text and touches no clipboard: `Pane.wish` says what the user wants. [editor](../editor/README.md) does it.
 - Text from right to left works in code, not on a page.
 - On Linux, letters that your font lacks and colored emoji need the window loop of [host](../host/README.md), and come from [letters](../letters/README.md).

@@ -238,4 +238,4 @@ How it was checked: [DESIGN.md](../DESIGN.md#markdown). How fast it is: [speed.m
 - A line of the file starts a new row, also inside of a paragraph.
 - With a selection or many carets Enter and Tab do in a list what they do in code.
 - On Linux without the slanted DejaVu Sans (`fonts-dejavu-extra`) italic text looks like plain text.
-- A letter in one paragraph of 100 KB takes 2.1 ms on the M4, a letter in a normal one 0.14 ms.
+- A letter in one paragraph of 100 KB takes 2.2 ms on the M4, a letter in a normal one 0.11 ms.

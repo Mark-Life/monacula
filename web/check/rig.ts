@@ -16,7 +16,7 @@ const local = (name: string, modifiers: number): [string, number] => {
   const shift = modifiers & SHIFT
   const letter = name.length === 1
   if (modifiers & CTRL && modifiers & ALT) return [name, META | ALT | shift]
-  if (modifiers & CTRL) return name === 'y' ? ['z', META | SHIFT] : name === 'Home' ? ['ArrowUp', META | shift] : [name, (letter || name === 'Enter' ? META : ALT) | shift]
+  if (modifiers & CTRL) return name === 'y' ? ['z', META | SHIFT] : name === 'Home' ? ['ArrowUp', META | shift] : [name, (letter || name === 'Enter' || name === 'Backspace' && shift ? META : ALT) | shift]
   if (modifiers & ALT && (letter || name === 'Equal' || name === 'Minus')) return [name, CTRL | shift]
   if (name === 'Home' || name === 'End') return [name === 'Home' ? 'ArrowLeft' : 'ArrowRight', META | shift]
   return [name, modifiers]

@@ -4,10 +4,12 @@ import { resolve } from 'node:path'
 import { colors, mouse, oldKeys, onlyChromium, screen, typing } from './check/code.ts'
 import { changes, chat, field, framed, markdown, touch, without } from './check/parts.ts'
 import { phone } from './check/finger.ts'
+import { keys } from './check/keys.ts'
 import { hints, leave, written } from './check/people.ts'
 import { launch, score, want, wait, type Hands, type Kind } from './check/rig.ts'
 
 const [folder, kind = 'chromium', pictures] = process.argv.slice(2) as [string, Kind?, string?]
+keys()
 const server = Bun.spawn(['bun', `${import.meta.dir}/serve.ts`, resolve(folder), '0'], { stdout: 'pipe' })
 const url = new TextDecoder().decode((await server.stdout.getReader().read()).value).trim()
 

@@ -50,6 +50,7 @@ With `review.edits = true` give events to `on`, not to `apply`: it returns what 
 
 **Limits**
 
+- On macOS the window of `ui.app.run` has no bar of its own: its three buttons lie over the top of your content. Leave 32 points free there, or take [diff-window](../diff-window/README.md).
 - `apply` only reads. An accept or reject needs `on` or `run`.
 - It touches neither clipboard nor files: the `Reply` says what to do.
 
