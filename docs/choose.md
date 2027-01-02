@@ -8,7 +8,7 @@ Find what you want to do. Each package has a page with a small program that you 
 |---|---|---:|
 | Show or edit a file | [`window`](../window/README.md) | 3.99 MB |
 | Show a diff, and let the user accept or reject changes | [`diff-window`](../diff-window/README.md) | 4.22 MB |
-| Write Markdown on a formatted page | [`markdown-window`](../markdown-window/README.md) | 4.25 MB |
+| Write Markdown on a formatted page | [`markdown-window`](../markdown-window/README.md) | 4.44 MB |
 | Show answers of a model while they arrive | [`chat`](../chat/README.md) | 3.83 MB |
 
 ## Inside an app that I have
@@ -23,7 +23,7 @@ These draw with `ui`, the window package of Blood. Your app has the window and p
 | Draw Markdown, to read or to write | [`markdown`](../markdown/README.md) | 1.72 MB |
 | Offer completions, show a message at the caret | [`hints`](../hints/README.md) | 0.16 MB |
 | Run the window loop myself: frames, clipboard, fonts | [`host`](../host/README.md) | 0.47 MB |
-| Show all languages and emoji in a window of mine on Linux | [`letters`](../letters/README.md) | 1.43 MB |
+| Show all languages and emoji in a window of mine on Linux | [`letters`](../letters/README.md) | 1.52 MB |
 
 ## Without a window
 
