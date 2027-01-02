@@ -109,7 +109,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await release(open)
 
     const menu = await open('/docs/find/', small)
-    await menu.page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await menu.page.getByRole('button', { name: 'Menu' }).click()
     want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())
     await menu.close()
 
