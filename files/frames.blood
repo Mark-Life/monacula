@@ -40,13 +40,14 @@ struct Frame { kind: u8, from: u64, to: u64 }
 @derive(Copy, Eq)
 enum End { Clean, Cut, Bad, Odd }
 
+/// A record is not right, and its end would stand at `end`. What stands there is zero only if that was never written.
+priv fn unwritten(b: [u8], end: u64) -> End { if std.slice.all(b[end..], { x => x == 0 }) { .Cut } else { .Bad } }
+
 /// The records that are whole.
 fn frames(b: [u8]) -> (Vec<Frame>, End) {
     let out: Vec<Frame> = []
     let (mark, before) = (std.bytes.of_str(MARK), std.bytes.of_str(MARK1))
     let old = std.bytes.starts_with(b, before)
-    // There the zeros may be text.
-    let wrong = if !old && b.len > 0 && b[b.len - 1] == 0 { End.Cut } else { End.Bad }
     if !old && !std.bytes.starts_with(b, mark) {
         let n = b.len
         while n > 0 && b[n - 1] == 0 { n -= 1 }
@@ -57,10 +58,13 @@ fn frames(b: [u8]) -> (Vec<Frame>, End) {
         let n = out.len()
         if b.len - at < size { return (out, .Cut) }
         let (len, kind, from) = (std.bytes.load_u64_le(b, at), b[at + 16], at + size)
-        if !old && std.hash.xxh64(b[at..at + 17], n) != std.bytes.load_u64_le(b, at + 17) { return (out, wrong) }
-        if len > (b.len - from).saturating_sub(last) { return (out, if old { wrong } else { .Cut }) }
+        if !old && std.hash.xxh64(b[at..at + 17], n) != std.bytes.load_u64_le(b, at + 17) { return (out, unwritten(b, from)) }
+        if len > (b.len - from).saturating_sub(last) { return (out, if old { .Bad } else { .Cut }) }
         let to = from + len
-        if std.hash.xxh64(b[from..to], n * 256 + kind.to_u64()) != std.bytes.load_u64_le(b, at + 8) { return (out, wrong) }
+        if std.hash.xxh64(b[from..to], n * 256 + kind.to_u64()) != std.bytes.load_u64_le(b, at + 8) {
+            // In the old format the zeros may be text.
+            return (out, if old { .Bad } else { unwritten(b, to) })
+        }
         out.push(Frame { kind, from, to })
         at = to + last
     }
