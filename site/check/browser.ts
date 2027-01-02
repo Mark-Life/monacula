@@ -38,7 +38,8 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     want('and one film', '/films/stairs.mp4', came.map(([p]) => p).filter(p => p.startsWith('/films/')).join())
     console.log(`note  first page: ${came.length} requests, ${came.reduce((sum, [, n]) => sum + n, 0)} bytes with their headers`)
 
-    await h.page.keyboard.press('Tab')
+    // Safari goes to links with Option only.
+    await h.page.keyboard.press(kind === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab')
     want('the first key leads past the bar', 'Skip to content', await h.run('document.activeElement.textContent'))
     await h.page.keyboard.press('Enter')
     want('and into the page', 'content', await h.run('document.activeElement.id'))

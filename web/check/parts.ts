@@ -16,6 +16,9 @@ export async function changes(h: Hands) {
   want('changes: Ctrl and Enter accepts', true, (await title(h)).includes('1 accepted, 0 rejected'))
   await key('ArrowDown', ALT); await key('Backspace', CTRL | SHIFT)
   want('changes: Ctrl, Shift and Backspace rejects', true, (await title(h)).includes('1 accepted, 1 rejected'))
+  await key('Enter', CTRL | ALT)
+  want('changes: with Alt too it accepts all others in the file', true, (await title(h)).includes('8 accepted, 1 rejected'))
+  await key('z', CTRL)
   const { line } = await place(h)
   const rows = async () => { await wait(300); return (await words()).split('\n').filter(x => /^(added|changed|removed|\d+:) /.test(x) || x.startsWith('queue.ts')).length }
   const all = await rows()
@@ -152,7 +155,7 @@ export async function framed(browser: Browser, url: string) {
   await frame.locator('#theme option').first().waitFor({ state: 'attached' })
   const inside = h.page.frames()[1]
   await frame.locator('canvas').click({ position: { x: 1100, y: 60 } })
-  await h.page.keyboard.press('Control+KeyA'); await h.page.keyboard.press('Backspace'); await h.page.keyboard.type('in a frame'); await wait(100)
+  await h.fresh(); await h.type('in a frame'); await wait(100)
   want('in a frame of another site, from another folder', 'in a frame', await inside.evaluate(() => document.querySelector('textarea')!.value))
   await h.close()
   site.stop(true)
