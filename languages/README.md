@@ -27,7 +27,7 @@ function.definition operator function number
 
 All 150 make a program about 1.2 MB larger. One alone takes some ten KB: write an engine of your own that names it.
 
-```blood
+```blood built-here
 /// The core and Haskell.
 namespace some
 

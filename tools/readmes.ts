@@ -23,7 +23,8 @@ const chosen = args.filter((a) => a !== '--write')
 const specs = members.map((p) => read(`${p}/package.blood`)).join('\n')
 
 type Block = { kind: string; text: string }
-const blocksOf = (md: string): Block[] => [...md.matchAll(/^```(\w*)\n([\s\S]*?)^```$/gm)].map((m) => ({ kind: m[1]!, text: m[2]! }))
+// `blood built-here`: site/check/names.ts knows no namespace such as `gen` in a package, so it leaves this block to the build.
+const blocksOf = (md: string): Block[] => [...md.matchAll(/^```(\w*)[^\n]*\n([\s\S]*?)^```$/gm)].map((m) => ({ kind: m[1]!, text: m[2]! }))
 const isProgram = (b: Block) => b.kind === 'blood' && /^namespace \w+$/m.test(b.text)
 const sizeText = (n: number) => `${(n / 1e6).toFixed(2)} MB`
 
