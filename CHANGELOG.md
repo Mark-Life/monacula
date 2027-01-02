@@ -2,6 +2,8 @@
 
 The editor and the packages each have their own numbers. Before 1.0, a new middle number of the packages may rename or remove public names: this page lists them.
 
+A version is out when it is among the [releases](https://github.com/Mark-Life/monacula/releases). Until then its tag does not exist: take `branch: "main"`.
+
 ## The editor, 0.1.0
 
 The first release of Monacula, a light code editor for macOS, Windows and Linux. It is young: please keep a copy of what matters, and [tell us](https://github.com/Mark-Life/monacula/issues) what goes wrong.

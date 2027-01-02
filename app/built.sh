@@ -17,6 +17,7 @@ case $kind in
         case $commit in unknown | *+) echo "no release of $commit: commit all first" >&2; exit 1 ;; esac ;;
     *) echo "MONACULA_KIND=$kind: only release" >&2; exit 1 ;;
 esac
+[ "$kind" != release ] || kind="release of $commit"
 [ -z "${MONACULA_TEST:-}" ] || kind=test
 {
     printf '#define MONACULA_BUILT "%s", "%s", "%s"\n' "$commit" "$made" "$kind"

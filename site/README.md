@@ -28,7 +28,7 @@ blood-web needs Blood 0.0.30, and the packages use 0.0.28. `site/blood.sh` downl
 
 | To change | Do this |
 |---|---|
-| The release | `bun tools/app-release.ts site FOLDER` writes `VERSION` in `pages/release.blood`, and the signed list for the updates into `public/releases`: [release.md](../docs/release.md#7-put-the-site-online). The pages then show the downloads. Without a number they say that there is no release |
+| The release | `bun tools/app-release.ts site FOLDER` writes `VERSION` in `pages/release.blood`, and the signed list for the updates into `public/releases`: [release.md](../docs/release.md#7-write-it-into-the-site). The pages then show the downloads. Without a number they say that there is no release |
 | The numbers on the start page | Edit `pages/facts.blood`. The build stops if [docs/speed.md](../docs/speed.md) has another number in that place |
 | The docs pages | Add a line to the table at the top of `pages/docs.blood` |
 | The cards for links, and the picture above | `bun site/pictures.ts .deps/site`, after a build |
@@ -65,8 +65,8 @@ bunx alchemy destroy --stage pr-12
 `prod` takes the files that CI has built and checked for `main`, so nothing has to be built here:
 
 ```sh
-sh tools/online.sh
-cd site/infra && bunx alchemy deploy --stage prod
+sh tools/online.sh && (cd site/infra && bunx alchemy deploy --stage prod)
+sh tools/online.sh now
 ```
 
 alchemy sends usage data to its makers: `DO_NOT_TRACK=1` stops that.

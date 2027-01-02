@@ -14,61 +14,50 @@ All of them: [github.com/Mark-Life/monacula/releases](https://github.com/Mark-Li
 
 ## The app
 
-About ten minutes of your time. Between the steps GitHub builds: about 15 minutes each time.
+About fifteen minutes of your time, over some two hours: a pull request waits 25 to 40 minutes for its checks (there are two), and building the files takes 10 to 30.
 
-You need your Mac, this repo, [Bun](https://bun.sh), and `gh` signed in. Copy each block as a whole. **If you do not see what is written below it, stop** and look at [If a step goes wrong](#if-a-step-goes-wrong).
+You need your Mac, this repo, [Bun](https://bun.sh), and `gh` signed in. Copy each block as a whole. A block stops by itself at the first thing that goes wrong. **If you do not see what is written below it, do not go on:** look at [If a step goes wrong](#if-a-step-goes-wrong).
 
 ### 1. Make the key (once in a life)
 
 Installed apps take new versions of this key only.
 
 ```sh
-git switch main && git pull
-bun tools/app-release.ts key
+git switch main && git pull --ff-only &&
+bun tools/app-release.ts key &&
+open ~/.config/monacula-release
 ```
 
-You see: `The key: …/.config/monacula-release/key.pem`.
+You see: `The key: …/.config/monacula-release/key.pem`, and a window with that file. Put the file into your password manager.
 
-Now put that file into your password manager. Take it out again, into Downloads, and compare:
+Now try the copy. Take it out of the password manager again, into Downloads. When `key.pem` lies there:
 
 ```sh
-open ~/.config/monacula-release
-shasum -a 256 ~/.config/monacula-release/key.pem ~/Downloads/key.pem
-rm ~/Downloads/key.pem
+cmp ~/.config/monacula-release/key.pem ~/Downloads/key.pem &&
+rm ~/Downloads/key.pem && echo "the copy is good"
 ```
 
-You see: two lines with the same long number. Only now go on.
+You see: `the copy is good`. Only now go on.
 
 ### 2. Put the public half into the app (once)
 
 ```sh
-git switch -c update-key
-git add app/name.blood
-git commit -m "app: the key for updates"
-git diff HEAD~1
+sh tools/send.sh update-key "app: the key for updates" app/name.blood
 ```
 
-You see: one line changed, `UPDATE_KEY`. Press `q`.
-
-```sh
-git push -u origin update-key
-gh pr create --fill
-gh pr checks --watch && gh pr merge --merge --delete-branch
-```
-
-You see: all checks with a green mark, then `Merged`.
+It makes a pull request, waits for the checks, and merges. You see: `app/name.blood | 2 +-`, at the end `Merged. You are on main.`
 
 ### 3. Set the tag
 
 ```sh
-git switch main && git pull
-bun tools/app-release.ts check
-git tag -a app-v0.1.0 -m "Monacula 0.1.0"
-git push origin app-v0.1.0
-gh run watch
+git switch main && git pull --ff-only &&
+bun tools/app-release.ts check release &&
+git tag -a app-v0.1.0 -m "Monacula 0.1.0" &&
+git push origin app-v0.1.0 &&
+sh tools/wait.sh app.yml app-v0.1.0
 ```
 
-`check` says: `The app: 0.1.0. The site offers: none. Key for updates:` and the public half of your key. `gh run watch` asks for a run: take **App**, `app-v0.1.0`. At the end all its jobs have a green mark.
+You see: `The app: 0.1.0. The site offers: none. Key for updates:` and the public half of your key. Then GitHub builds the files. At the end: all jobs have a green mark, and one number.
 
 ### 4. Look at the draft
 
@@ -83,7 +72,7 @@ Download `Monacula-macos-arm64.zip` there with your browser and open the app, as
 ### 5. Sign
 
 ```sh
-gh release download app-v0.1.0 --dir .deps/release --clobber
+gh release download app-v0.1.0 --dir .deps/release --clobber &&
 bun tools/app-release.ts make .deps/release
 ```
 
@@ -97,58 +86,67 @@ gh release edit app-v0.1.0 --draft=false --latest
 
 You see: the address of the release. Now everybody can download it. Installed apps know nothing of it yet.
 
-### 7. Put the site online
+### 7. Write it into the site
 
 ```sh
-git switch -c site-0.1.0
-bun tools/app-release.ts site .deps/release
-git add site/public/releases/latest.json site/pages/release.blood
-git commit -m "site: Monacula 0.1.0"
-git push -u origin site-0.1.0
-gh pr create --fill
-gh pr checks --watch && gh pr merge --merge --delete-branch
-git switch main && git pull
-gh run watch
+git switch main && git pull --ff-only &&
+bun tools/app-release.ts site .deps/release &&
+sh tools/send.sh site-0.1.0 "site: Monacula 0.1.0" site/public site/pages
 ```
 
-`site` downloads each file as a user does and compares it. You see: three lines with `ok`. `gh run watch` asks again: take **Site**, `main`, and wait for its green mark. Then:
+It downloads each file as a user does and compares it. You see: three lines with `ok`, `The site will offer: 0.1.0`, at the end `Merged. You are on main.`
+
+### 8. Put the site online
 
 ```sh
-sh tools/online.sh
-cd site/infra && bun install --frozen-lockfile --ignore-scripts
-DO_NOT_TRACK=1 bunx alchemy deploy --stage prod
-cd ../..
-curl -s https://monacula.mark-life.com/releases/latest.json | cmp - site/public/releases/latest.json && echo online
+git switch main && git pull --ff-only &&
+sh tools/online.sh &&
+(cd site/infra && bun install --frozen-lockfile --ignore-scripts && DO_NOT_TRACK=1 bunx alchemy deploy --stage prod) &&
+sh tools/online.sh now
 ```
 
-You see: `ready: .deps/site … It offers: 0.1.0`. alchemy shows its plan, **one** Worker to update, and asks: yes. At the end: `online`. In the app, "Look for a New Version" says that 0.1.0 is the newest version. Done.
+It waits for the checks of `main`, some ten minutes. You see: `ready: .deps/site … It offers: 0.1.0`. alchemy shows its plan, **one** Worker to update, and asks: yes. At the end: `online: 0.1.0`. In the app, "Look for a New Version" says that 0.1.0 is the newest version. Done.
 
 ### The next version
 
 ```sh
-git switch main && git pull && git switch -c app-0.2.0
-bun tools/app-release.ts version 0.2.0
+git switch main && git pull --ff-only &&
+bun tools/app-release.ts version 0.2.0 &&
 open -e app/NEWS.md
 ```
 
-Write what is new under `## 0.2.0`. The first line stands in the question "Update or later?". If you want longer words on GitHub, write them in [CHANGELOG.md](../CHANGELOG.md) under `## The editor, 0.2.0`. Commit all, a pull request, merge. Then steps 3 to 7 with the new number. The version of the app stands in `app/name.blood` and `app/package.blood` only: all else, such as "About" and the installer, reads it from there.
+Write what is new under `## 0.2.0`, and save. The first line stands in the question "Update or later?". If you want longer words on GitHub, write them in [CHANGELOG.md](../CHANGELOG.md) under `## The editor, 0.2.0`. Then:
+
+```sh
+bun tools/app-release.ts check &&
+sh tools/send.sh app-0.2.0 "app: version 0.2.0" app/name.blood app/package.blood app/NEWS.md CHANGELOG.md
+```
+
+You see: `The app: 0.2.0`, at the end `Merged. You are on main.` Then steps 3 to 8, with the new number in each block.
 
 ### If a step goes wrong
 
+You may run each block again as a whole: what is done stays done. Only step 3 is different: see "already exists".
+
 | What you see | What you do |
 |---|---|
-| "There is a key already" | Good: you have one. Never make a second one. Go on with step 2 |
-| "no checks reported", "no in progress runs" | GitHub needs half a minute after a push. The same command again |
-| A job is red, or "not acquired by Runner" (GitHub had no Mac free) | `gh run rerun --failed`, and take that run. The tag stays |
-| It is red again | The program has a fault. Nobody has the files yet, so you may set the tag again: see below |
+| "GitHub has started no checks", "GitHub has no run of" | The same command again. Still so after some minutes: look at [githubstatus.com](https://www.githubstatus.com) |
+| The Mac slept, or the net was gone, while it waited | The same command again |
+| "is not green", "Not all checks are green" | The message has the command that starts it again. Then the same command again |
+| It is red again | The program has a fault. If there is a tag: nobody has the files yet, so you may set the tag again, see below |
+| "tag 'app-v0.1.0' already exists" | It was set before. Run only the last two lines of step 3 |
+| "has no key for updates" in step 3 | Steps 1 and 2. Step 1 never makes a second key |
+| "You are on another branch" | `git switch main`, then the same command again |
+| "Your main has commits that GitHub does not have" | Somebody has committed here by hand. Look at them, and bring them to GitHub by a pull request first |
 | "The tag … is older than the key", or App says "no release without a key" | Step 2 came after step 3. Set the tag again: see below |
-| "is not the public half of yours" | This computer has another key than the app. Take `key.pem` out of your password manager |
-| "Publish the release first" | Step 6 is missing |
-| `online.sh`: "No green run" | Wait for **Site** on `main`, then again |
-| alchemy has no login | `bunx alchemy profile edit --add Cloudflare`, then again |
+| "is not the public half of yours", "has another key than" | This computer has another key than the app. Take `key.pem` out of your password manager |
+| "has no latest.json", "latest.json is of" | Step 5 is missing |
+| "Publish the release first" | Step 6 is missing. Then step 7 as a whole |
+| alchemy has no login | `(cd site/infra && bunx alchemy profile edit --add Cloudflare)`, then step 8 again |
 | alchemy wants to **create** or **delete** something, or speaks of `bootstrap` | Say no. Nothing has changed. The site is online since January 2027, so there is only something to update |
+| "offers another version than this checkout" | You said no to alchemy, or the net is slow: step 8 again |
 
-Set a tag again, **only while the release is a draft**: merge the repair into `main` first.
+Set a tag again, **only while the release is a draft**: bring the repair into `main` first.
 
 ```sh
 gh release delete app-v0.1.0 --yes
@@ -156,21 +154,21 @@ git push origin :refs/tags/app-v0.1.0
 git tag -d app-v0.1.0
 ```
 
-Then step 3.
+If there is no draft yet, the first line says `release not found`: that is fine. Then step 3.
 
 ### If a release is bad
 
-First the site, for then no more apps take it:
+**First the site,** for then no more apps take it:
 
 ```sh
-git switch main && git pull && git switch -c take-back
-git revert --no-edit -m 1 $(git log -1 --first-parent --format=%H -- site/public/releases/latest.json)
-bun tools/app-release.ts check
+git switch main && git pull --ff-only &&
+bun tools/app-release.ts back 0.1.0 &&
+sh tools/send.sh back-0.1.0 "site: take back Monacula 0.1.0" site/public site/pages
 ```
 
-You see: `The site offers:` the version of before, or `none`. Push, a pull request, merge, and the last block of step 7. After the first release there is no list of before: then `curl` finds none, and that is right.
+You see: `The site will offer:` the version of before, or `no release`, and at the end `Merged. You are on main.` Then [step 8](#8-put-the-site-online): its last line names the version of before, or `online: no release`.
 
-Then the page on GitHub:
+**Then the page on GitHub:**
 
 ```sh
 gh release edit app-v0.1.0 --prerelease --latest=false --title "Monacula 0.1.0, do not use"
@@ -191,27 +189,48 @@ Who has installed it keeps it: an app never goes back by itself. So repair it, a
 
 ## The packages
 
-Blood 0.0.28 has no registry for packages of others, so a release is a tag. Look first at `main`: **Linux** and **Site** have a green mark. **Windows** runs only when you ask:
+Blood 0.0.28 has no registry for packages of others, so a release is a tag. First the checks. **Windows** runs only when you ask:
 
 ```sh
-git switch main && git pull
+git switch main && git pull --ff-only &&
+bun tools/release.ts &&
+sh tools/wait.sh linux.yml main &&
+sh tools/wait.sh site.yml main &&
 gh workflow run windows.yml --ref main
-gh run watch
-bun tools/release.ts
 ```
 
-You see: a green mark, and `26 packages, version 0.1.0, 0 wrong`.
+You see: `26 packages, version 0.1.0, 0 wrong`, and green marks. Half a minute later, and then some 20 minutes of waiting:
 
 ```sh
-git tag -a v0.1.0 -m "Monacula packages 0.1.0"
-git push origin v0.1.0
-bun tools/release.ts notes > .deps/notes.md
+sh tools/wait.sh windows.yml main
+```
+
+You see: a green mark for each job. Then the release:
+
+```sh
+mkdir -p .deps &&
+bun tools/release.ts notes > .deps/notes.md &&
+git tag -a v0.1.0 -m "Monacula packages 0.1.0" &&
+git push origin v0.1.0 &&
 gh release create v0.1.0 --verify-tag --latest=false --title "Monacula packages 0.1.0" --notes-file .deps/notes.md
 ```
 
-You see: the address of the release. With Blood on your machine, `sh tools/outside.sh v0.1.0` then builds seven programs with the packages of that tag.
+You see: the address of the release. If the tag was set and the last line failed, run only the last line again. With Blood on your machine, `sh tools/outside.sh v0.1.0` then builds seven programs with the packages of that tag.
 
-**The next version:** a new block `## The packages, 0.2.0` at the top of the [changelog](../CHANGELOG.md), then `bun tools/release.ts --write` puts that number into all packages. The README keeps `branch: "main"`: the checks build it at the commit under test.
+**The next version:** write a new block `## The packages, 0.2.0` at the top of the [changelog](../CHANGELOG.md), under its first words. Then:
+
+```sh
+bun tools/release.ts --write &&
+sh tools/send.sh packages-0.2.0 "packages: version 0.2.0" CHANGELOG.md '*/package.blood'
+```
+
+The README keeps `branch: "main"`: the checks build it at the commit under test.
+
+**If it is bad:** never delete or move the tag, for programs that name it would no longer build. Say it on the page, then repair it and release a higher number, such as `v0.1.1`.
+
+```sh
+gh release edit v0.1.0 --prerelease --title "Monacula packages 0.1.0, do not use"
+```
 
 More checks, for a large change: `sh tools/test.sh`, `sh tools/gate.sh`, `bun tools/surface.ts`, `bun tools/readmes.ts`, `sh tools/examples.sh`. [What they do](checks.md).
 
