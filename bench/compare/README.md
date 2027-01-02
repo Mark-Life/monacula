@@ -37,4 +37,43 @@ macOS or Linux, no window, about 7 minutes. It needs Blood 0.0.28, Clang, `wasm-
 - git is a process that reads files. The time of `git diff` for two empty files is taken off.
 - "Native" is not in Bun. To compare code with code, look at the row "WebAssembly in Bun".
 
-Not compared: whole editors in a browser, such as Monaco and CodeMirror. Programs that we may not publish numbers of, or that cannot be fetched in a fixed version, are left out.
+Programs that we may not publish numbers of, or that cannot be fetched in a fixed version, are left out.
+
+## Whole editors
+
+```sh
+sh bench/compare/editors/run.sh my-numbers.md
+```
+
+Linux x64, about 45 minutes, 3 GB in `.deps/editors`. Nothing is installed and nothing shows on your screen: all runs on an X server of its own. It needs Blood, Bun, curl, unzip, xz, Xvfb, openbox, and a C compiler with the headers of X11 and XTEST (`libxtst-dev`). `ONLY="monacula sublime"` picks some, `ROUNDS=1` is quicker, `CORES=8-11` keeps the editors on these cores.
+
+| Editor | Version | License | Fixed by |
+|---|---|---|---|
+| [VSCodium](https://vscodium.com): VS Code without the parts of Microsoft | 1.143.17232 | MIT | SHA-256 in `fetch.sh` |
+| [Sublime Text](https://www.sublimetext.com) | build 4215 | its own: free to try, says nothing of numbers | SHA-256 in `fetch.sh` |
+| [gedit](https://gedit-text-editor.org), only on Debian 13 with GTK 3 | 48.1 | GPL-2.0-or-later, only run, nothing of it is here | SHA-256 in `gedit.txt` |
+| [CodeMirror](https://codemirror.net), its basic setup | 6.0.2 | MIT | `bun.lock` |
+| [Monaco](https://microsoft.github.io/monaco-editor/) | 0.58.0 | MIT | `bun.lock` |
+| [Chromium](https://www.chromium.org), for the last two | 162.0.8254.0, revision 1785341 | BSD-3-Clause | SHA-256 in `fetch.sh` |
+
+**Left out: Zed.** Its [terms](https://zed.dev/terms) of 18 Nov 2026 call performance information about its products confidential. Its source is free, but a build of that is not what people download. VS Code of Microsoft has terms of its own, so VSCodium stands for it.
+
+How it is measured:
+
+1. **From outside, the same for all.** [watch.c](editors/watch.c) starts the program, presses keys with XTEST, as a keyboard would, and reads the middle of the screen over and over. It knows nothing of the program.
+2. **Start:** from `exec` until the letters of the last picture stand there, in any color. **Complete:** the last change.
+3. **Until it rests:** the last quarter of a second in which the program and all its processes took more than 30% of one core.
+4. **A key:** from the press until the picture has changed at least 5 points wide, so a caret that blinks does not count. The median of 10 or 20, each after a pause. All rows start left of the watched part, so a letter at the start of a row moves what is in it.
+5. **Memory:** PSS of all its processes, 10 s after it rests. Memory that two processes share counts once.
+6. **Same files:** 200 rows of JavaScript, the same up to 100 MB, and one row of 10 MB between 60 short ones. Long lines wrap nowhere.
+7. **Each start has a home of its own,** as it was after one start before: caches are full, and nothing that was typed comes back. Files are in the cache of the disk. Three rounds, one program after the other, the middle one counts.
+8. **Updates, reports, AI and sync are off** where there is a setting. No account, no extensions, else all as it comes. `run.sh` has each setting.
+
+What is not equal:
+
+- **No graphics card.** Here all draw with the processor, each in its own way. Monacula draws through Vulkan, so Mesa's `lavapipe` stands in for the card and does all its work on the processor: the longest way of all. Chromium and VSCodium run with `--disable-gpu` and paint with Skia. Sublime Text and gedit paint with the processor anyway. With a card the times of a key say something else.
+- An X server without a screen has no refresh. Programs that wait for one wait for a clock.
+- VSCodium does much more: it looks for mistakes in the code, has extensions and a terminal. CodeMirror and Monaco are parts for a page, and their start has the start of a browser in it.
+- VSCodium and Monaco cut very long rows off and offer "Show more". At the end of the 100 MB only Monacula shows colors.
+- The size of gedit is without GTK, which the system has. That of Monacula is without Mesa and the fonts of the system. CodeMirror and Monaco count with their browser, which is nearly all of it.
+- Chromium runs without its sandbox, else nobody may read its memory.

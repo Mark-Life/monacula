@@ -655,6 +655,44 @@ The native program has its code in itself: its cold time has no loading in it.
 - A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
 - The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
 
+## Against whole editors
+
+Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `9f8b724`, 2 Jan 2027. `sh bench/compare/editors/run.sh` fetches VSCodium 1.143, Sublime Text 4215, gedit 48.1, CodeMirror 6.0.2 and Monaco 0.58 in Chromium 162, and looks at all from outside in the same way. The middle one of three rounds. Times of a key are seen from outside, so the drawing is in them. [Rules, versions, licenses and what is not equal](../bench/compare/README.md#whole-editors).
+
+| What | Monacula | VSCodium | Sublime Text | gedit | CodeMirror 6 | Monaco |
+|---|---:|---:|---:|---:|---:|---:|
+| Start to the text, a small file, ms | 318 | 1,980 | 196 | 212 | 524 | 797 |
+| Until the picture is complete, with its colors, ms | 318 | 4,380 | 196 | 212 | 589 | 1,590 |
+| Until it rests, ms | 1,750 | 4,760 | 502 | 251 | 751 | 1,760 |
+| Memory with that file, MB | 114 | 1,160 | 133 | 25 | 373 | 526 |
+| A letter, ms | 32 | 28 | 10 | 17 | 29 | 24 |
+| Page down, ms | 29 | 45 | 26 | 13 | 60 | 51 |
+| **100 MB:** start to the text, ms | 440 | 2,180 | 3,240 | 2,630 | 982 | 1,340 |
+| Until it rests, ms | 5,660 | 5,010 | 3,260 | 67,500 | 1,250 | 1,760 |
+| Memory, MB | 314 | 773 | 436 | 1,040 | 503 | 551 |
+| A letter at the top, ms | 35 | 17 | 10 | 70 | 23 | 18 |
+| Page down, ms | 32 | 24 | 27 | 39 | 81 | 32 |
+| To the end of the file, ms | 33 | 30 | 16 | 190 | 55 | 31 |
+| A letter at the end, ms | 32 | 14 | 9 | 128 | 37 | 17 |
+| **One line of 10 MB:** start to the text, ms | 332 | 1,780 | 500 | 316 | 499 | 884 |
+| Until it rests, ms | 3,510 | 15,100 | 751 | did not | 6,500 | 13,400 |
+| Memory, MB | 167 | 3,380 | 228 | 114 | 555 | 1,890 |
+| A letter at its start, ms | 32 | 162 | 138 | did not | 74 | 170 |
+| To its end, ms | 21 | 96 | 32 | did not | 33 | 69 |
+| A letter at its end, ms | 28 | did not | 327 | did not | 47 | did not |
+| **Size on disk,** MB | 16 | 632 | 71 | 16 | 709 | 721 |
+
+"Did not": not within 120 s, or the letter cannot be seen.
+
+Where others win:
+
+- **Sublime Text answers a key fastest:** 10 ms against our 32, and it starts sooner with a small file. Without a graphics card a program stands in for one: of about 85 ms of CPU for a key, on several cores, 2 are on the thread of the app. So this says little of a computer with a card. We have not run the others on one.
+- **gedit needs the least memory and starts sooner** with a small file: 25 MB against 114. In ours is that stand-in too.
+- At the top of the 100 MB file a letter is faster in VSCodium, Sublime Text, CodeMirror and Monaco than here. VSCodium, Sublime Text and Monaco show that file without colors.
+- We work on behind the text for 6 to 9 s after the start with 100 MB, to color all of it. Sublime Text, CodeMirror and Monaco rest sooner. With a small file our number says little, 1.3 to 4.1 s: the blinking caret, drawn by the stand-in, comes near the limit of 30%.
+
+Where we win: the 100 MB file stands there after 0.44 s, the next one is CodeMirror with 0.98. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about twice as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes.
+
 ## Files
 
 Real files, each flushed to the disk, median of 7, ms. EPYC with ext4:

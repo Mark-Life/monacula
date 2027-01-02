@@ -78,6 +78,8 @@ sh bench/all.sh my-numbers.md
 
 Beside other programs, about 7 minutes: `sh bench/compare/run.sh`. [Its rules](../bench/compare/README.md).
 
+The app beside whole editors, Linux only, about 45 minutes, no window on your screen: `sh bench/compare/editors/run.sh`. [Its rules](../bench/compare/README.md#whole-editors).
+
 One part alone:
 
 ```sh
