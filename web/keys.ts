@@ -1,7 +1,7 @@
 // Keys of a browser as `ui` wants them: the numbers of `mac_key` and the bits of `mac_mods`.
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 
-const CODES: Record<string, number> = {
+export const CODES: Record<string, number> = {
   Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235,
   Insert: 63271, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277,
 }
@@ -9,7 +9,7 @@ const CODES: Record<string, number> = {
 const OF_MAC: Record<string, [string, boolean]> = {
   ArrowLeft: ['Home', false], ArrowRight: ['End', false], ArrowUp: ['Home', true], ArrowDown: ['End', true],
 }
-const SIGNS: Record<string, string> = { Equal: '=', Minus: '-', Slash: '/', BracketLeft: '[', BracketRight: ']' }
+export const SIGNS: Record<string, string> = { Equal: '=', Minus: '-', Slash: '/', BracketLeft: '[', BracketRight: ']' }
 const CMD = 1, SHIFT = 2, OPTION = 4
 
 export type Key = { code: number, mods: number }

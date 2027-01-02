@@ -55,5 +55,12 @@ export function fieldOf(typed: HTMLTextAreaElement, draft: HTMLElement, { write,
     if (select(ends[back ? 1 : 0], ends[back ? 0 : 1])) known = { ...known, from, to }
   }
   document.addEventListener('selectionchange', follow)
-  return { put, follow, composing: () => composing }
+  /** Some browsers copy only where something is selected. */
+  const lend = <T>(act: () => T): T => {
+    const { value, selectionStart: from, selectionEnd: to } = typed
+    if (!value) typed.value = ' '
+    if (from === to) typed.select()
+    try { return act() } finally { if (!value) typed.value = ''; typed.setSelectionRange(from, to) }
+  }
+  return { put, follow, lend, composing: () => composing }
 }
