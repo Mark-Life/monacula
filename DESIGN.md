@@ -64,7 +64,8 @@ chat ──> window, diff-view, rich, markdown     (add-on: answers of a model a
 | `themes` | `monacula.themes` | `std`, `colors` | being used by the core, caps, FFI |
 | `zed-theme` | `monacula.zed_theme` | `std`, `colors` | being used by the core, caps, FFI, a trap on any input |
 | `vscode-theme` | `monacula.vscode_theme` | `std`, `colors`, `zed-theme` | the same |
-| `host` | `monacula.host` | `view`, `editor`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
+| `host` | `monacula.host` | `view`, `editor`, `letters`, `ui`, own C code for the refreshes of the screen and what the user has set in the system | being used by the core |
+| `letters` | `monacula.letters` | `ui`, own C code for the fonts and the input methods of Linux | being used by the core |
 | `window` | `monacula.window` | `text`, `colors`, `code`, `view`, `editor`, `host`, `ui`, `ui.app` | own C code, `diff-view`, being used by the core |
 | `diff-window` | `monacula.diff_window` | `window`, `diff-view` and what they use | own C code, being used by the core |
 | `markdown-window` | `monacula.markdown_window` | `window`, `markdown` and what they use | own C code, opening a link, being used by the core |
@@ -521,14 +522,33 @@ Bold, italic and both are fonts of their own: `ui` 0.0.28 slants or thickens not
 
 - **Keys.** `ui` gives Ctrl as `cmd` on Linux and Windows, `view/acts.blood` has a table for them. The page takes that table too, `keys.ts` turns the keys of a Mac into it. So Option and an arrow must arrive as Ctrl and an arrow.
 - **Double click.** Windows tells of a mouse move after each press, so a word just selected must stay when the mouse has not moved: `view.Drag` does that.
-- **Fonts.** `ui` on Linux knows one font for letters that the first one lacks, without Chinese. `Look.wide_face` names a font for wide letters; the demo sets it on Linux only.
+- **Linux.** What `ui` leaves out there: [below](#linux).
 - **Web.** Each file in `web/sites` is one part of the demo as a program: all have a `Site` with the same functions, and `web.blood` exports them. So a page loads only what it shows. The build takes the 150 languages of the add-on out: with them the part "Code" was 1.62 MB with gzip, without them it is 1.26. `web.blood` gives the page what `ui` would draw: boxes, texts, clips. `paint.ts` draws them on a 2D canvas, `keys.ts` turns keys of the browser into those of `ui`. WebAssembly has no clock, so `State.color` also stops after 12 steps. `ui` draws again only after an event that reaches the demo; text, size and letters come from the page past `ui`, so each ends with a message. Moves and wheel wait for the next picture, and any other event first sends what waits. In a frame the demo takes the wheel and a finger only after a press into it, and gives them back when the mouse or the focus leaves: a page must not stop under the mouse. `touch.ts` turns a finger into scrolling, taps and a hold that selects, and keeps the browser from scrolling during it. Before a hold it asks the program what is under the finger (`Site.under`): a press on a button acts at once, so a hold there must wait and count as one tap. The run-out ends when two pictures in a row are the same, as the text stands at its end then; `hand.ts` has the buttons and the dot, which are elements of the page, as only a press on a real button may use the clipboard. Where a keyboard lies over the page, `visualViewport` tells how much is left. The first picture of a part is drawn at once: WebKit shows the bar in a frame of its own before it calls `requestAnimationFrame`.
 - **Site.** `site` is a project of its own, with a Blood of its own, because blood-web needs 0.0.30. `web.docs` turns the `.md` files of the repo into pages; `docs.blood` changes links between files into links between pages, gives pictures their size, and has code painted by `monacula.colors`, which compiles on both versions. The page loads the demo only after a press. `release.blood` is the only switch for the downloads.
 - **Words in the page.** A hidden field has the focus. It holds the lines around the caret (`Pane.field_text`), so a screen reader reads them. Keys do not write in it, but a phone, an input method, dictation and a menu of accents do: they move its caret, and replace words in it. So `field.ts` compares the value with the one before, and the program first selects the same part of its text (`Pane.near_by`, counted from the selection). While a search is open the field holds one selected blank: a search takes letters at its end only. The other words are hidden elements beside the canvas, from the tree that `ui` makes for screen readers. They wait until 0.2 s after the last picture. Only the field is filled after each one, in 0.2 to 0.3 ms.
 
 - **Windows.** Blood links with VCRUNTIME140.dll, which not every Windows has. The job puts static libraries under the names the linker looks for, so the demo needs only what Windows brings, and stops if that DLL is back.
 
-What `ui` 0.0.28 does not have on Linux: emoji (most show as empty boxes, a few simple ones without color), scrolling sideways, screen readers, input methods under Wayland. The search of the browser does not find the words in the page.
+The search of the browser does not find the words in the page.
+
+### Linux
+
+`ui` 0.0.28 stays as it is. Two packages stand between it and the system. On macOS and Windows they do nothing.
+
+```
+app ──> draft of the frame ──> letters.dress ──> ui ──> screen
+ui  <── libxcb, libwayland-client <── host/native/linux.c <── screen
+```
+
+- **Letters.** `ui` looks into one font beside the one that was asked for. Before a frame goes to `ui`, `letters.dress` finds a font for each painted text with letters that its font lacks, tells `ui` of it, and gives the text the number of that font. Lines of plain ASCII are skipped. Fontconfig puts all fonts in order once for each style and script, and the first one with the letter is taken. That answer is kept for each letter, also "no font has it". So what stands around a letter does not change its form. What fitted is kept for 16,384 texts in the order of the frame, for the next frame reads them in the same order.
+- **Cells on Linux.** `letters.cells` says how many a letter takes, and `view` asks it. Terminals give a letter of Hindi one cell with all its signs, and then a word has to shrink to half its size. Here each letter and each sign beside it is a cell, and the wide letters of Tamil, Malayalam and Sinhala are two. macOS and Windows keep the count of terminals.
+- **Emoji** are drawn by cairo from the color font of the system and handed to `ui` as images, up to eight that stand side by side in one, as `ui` holds only 1,024 for a window. From 512 on, those that the last frame did not show go. Cairo is opened while the app runs: without it, emoji are gray.
+- **Input.** Functions in our own program stand before those of the same name in a library, and call the real ones. So `linux.c` sees what the screen sends before `ui` does: `xcb_poll_for_event`, and the listeners that `ui` gives to `wl_proxy_add_listener`. It adds the wheel to the side, dropped files and the selection of the mouse, and hands on all else.
+- **Frame.** Where a compositor does not say `zxdg_decoration_manager_v1`, `frame.c` adds two surfaces to that of `ui`: a bar and a shadow, whose rim can be pulled. `ui` gets each size without the bar.
+- **Input methods under X11** are asked over D-Bus, in the way that both ibus and fcitx5 know (`letters/native/keys.c`). A key is held back until the answer is there, and all keys and clicks after it wait in a row behind it. The text that comes for a key goes to `ui` at the place of that key. The window stands still for 50 ms at most, and after that goes on without the letter. After 3 s the keys go to `ui` as they are, and what the input method still says to them is dropped. When it goes and comes again, the bus tells, and the app asks for a new context. `app/linux/keys.sh` plays all that with an input method that is slow on purpose. A program without `XMODIFIERS` for one, and not in GNOME, never asks.
+- **Settings** come from the portal of the desktop, by a thread of its own. The first question waits for it, 0.1 s at most, or a light desktop would see a dark window first.
+
+**Screen readers, the plan.** `ui` is built without its part for Linux, and even that sends signals only and has no tree, so Orca sees no window of ours ([#13154](https://github.com/anomalyco/blood/issues/13154)). From our side it is a package of its own, `monacula.reader`, on the bus that `letters/native/bus.c` already opens. It has to name itself to `org.a11y.atspi.Registry` and answer for three things: the program, its window, the text field. For those: `Accessible`, `Component`, `Text`, and the signals for focus, caret, and text that came or went. Our guess: 700 to 900 lines of C, 150 of Blood, and a test that talks to it as Orca does. `Pane.field_text` and `take_words` have the words already. Not begun.
 
 Times of the page: [docs/speed.md](docs/speed.md#in-a-browser). Each part is 3.4 to 3.7 MB, 1.25 to 1.37 MB with gzip, with 42 languages and 73 themes; `page.js` is 20 KB.
 
@@ -1084,7 +1104,7 @@ click, key, loss of focus ──> Pane.finish: the draft is taken as it is, noth
 
 `take_words` gives words for the last move: the letter, word or line, "selected", names of signs. Deleted letters are said once the text has lost them. The app says them with `ui.Window.a11y_announce`. That is needed because `ui` does not tell a reader that the caret of a field has moved. `ui` also cannot answer for a part of a field (letters, lines, frames of a range), so commands of a reader that ask for those get nothing.
 
-`ui` does not say that a reader is on. The demo asks macOS (`host/user.blood`). On Linux and Windows it does not ask yet, and `ui` has no reader support on Linux.
+`ui` does not say that a reader is on. The demo asks macOS (`host/user.blood`). On Linux and Windows it does not ask yet, and on Linux no reader gets anything: [the plan](#linux).
 
 What a person has to listen to: [docs/voiceover-test.md](docs/voiceover-test.md). Not done yet.
 

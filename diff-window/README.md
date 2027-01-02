@@ -16,7 +16,7 @@ struct State {
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real
+        monacula.host.User, monacula.host.Screen.Real, monacula.letters.Fonts
     } {
         let options = monacula.diff.Options { layout: .Two }
         let changes = monacula.diff_window.Changes.new(options.layout)
@@ -46,7 +46,7 @@ pub fn main() -> u8 {
 
 To let the user work on them: `changes.review.edits = true` and `buttons = true`. `on` then says what was accepted: [changes](../examples/changes/README.md).
 
-**Costs:** the program above is 4.14 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 4.22 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `letters`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 
@@ -75,6 +75,10 @@ Package {
         Dep { name: "monacula.diff_view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "diff-view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

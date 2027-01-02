@@ -32,7 +32,7 @@ pub fn main() fails { std.sys.IoError } {
 
 `monacula.hints.list` draws it, at the place that `Pane.rect_of` gives, and `message` draws the box: [errors, hints and completion](../docs/hints.md).
 
-**Costs:** the program above is 0.16 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 0.16 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -54,10 +54,15 @@ Package {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"
         }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
+        }, allow_ffi: true }
         Dep {
             name: "ui", source: .Blood, allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]
         }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
 }
 ```

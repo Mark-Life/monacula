@@ -131,7 +131,7 @@ sudo sh wgpu.sh  # wgpu-native v29 into /usr/local. In this repo: tools/wgpu.sh
 export BLOOD_CC=clang-19
 ```
 
-Without them a program with a window still builds, but it opens none and ends with 2. Blood takes headers only from the usual folders of the system ([issue](https://github.com/anomalyco/blood/issues/2922)): the script is [tools/wgpu.sh](../tools/wgpu.sh), for x86-64 only. Chinese, Japanese and Korean need the font Noto Sans Mono CJK.
+Without them a program with a window still builds, but it opens none and ends with 2. Blood takes headers only from the usual folders of the system ([issue](https://github.com/anomalyco/blood/issues/2922)): the script is [tools/wgpu.sh](../tools/wgpu.sh), for x86-64 only. The script also puts the protocol of Wayland for input methods there. Letters of other languages and emoji come from the fonts of the system: [docs/systems.md](systems.md#letters-under-linux).
 
 ```sh
 # keys, mouse, wheel and clipboard, in an X server of its own without a screen

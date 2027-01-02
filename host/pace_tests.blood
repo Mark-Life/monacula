@@ -104,10 +104,14 @@ priv layer Screen.Fake(move st: std.sync.Shared<std.sync.Mutex<Fake>>): Screen {
     fn idle(ms: u64, _windows: u64) -> Came {
         std.sync.Shared.with_mutex<Fake, Came>(st, |mut f: Fake| -> Came { f.waits.push(ms); if f.comes == .Nothing { f.now += ms * 1_000_000 } else { f.now += 1_000_000 }; f.comes })
     }
+    fn select(_window: u64, _text: [u8]) -> () {}
+    fn selected(_window: u64) -> Option<str> { .None }
+    fn open(_window: u64, _caret: ui.ImeCursor, _wide: f32) -> () {}
+    fn frame(_window: u64, _w: f32, _h: f32, _dark: bool, _title: [u8]) -> () {}
 }
 
 /// Where the loop itself sleeps in `turns` turns without a window.
-priv fn sleeps(off: bool, frames: u64, resized: bool = false, turns: u64 = 20, work: u64 = 0) -> Vec<u64> needs { ui.WindowHost } {
+priv fn sleeps(off: bool, frames: u64, resized: bool = false, turns: u64 = 20, work: u64 = 0) -> Vec<u64> needs { monacula.letters.Fonts, ui.WindowHost } {
     let st = std.sync.Shared.new_mutex<Fake>(Fake { frames, work })
     let got: Vec<u64> = []
     provide { Screen.Fake(st.share()) } {
@@ -127,7 +131,7 @@ priv fn sleeps(off: bool, frames: u64, resized: bool = false, turns: u64 = 20, w
 }
 
 test "the loop rests after each frame but the first, until 22 before a refresh, and only then" {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, monacula.letters.Fonts } {
         let at = sleeps(false, 12)
         assert at.len() == 11 && at[0] == 1178
         for i in 1..11 { assert at[i] == at[0] + i * EVERY }
@@ -136,7 +140,7 @@ test "the loop rests after each frame but the first, until 22 before a refresh, 
 }
 
 test "after a new size of the window it draws at once for three refreshes, then rests again" {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, monacula.letters.Fonts } {
         assert sleeps(false, 29, true, 60).len() == 0
         let at = sleeps(false, 35, true, 60)
         assert at.len() == 6 && at[0] == 1478
@@ -144,7 +148,7 @@ test "after a new size of the window it draws at once for three refreshes, then 
 }
 
 test "what the program did before its first frame is not taken for the work of a frame" {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, monacula.letters.Fonts } {
         for work in [300u64, 1000, 100_000] { assert sleeps(false, 12, false, 20, work) == sleeps(false, 12) }
     }
 }
@@ -161,7 +165,7 @@ test "the time of a frame counts from before the input is fetched" {
 }
 
 /// Is the next frame of a window one that a newer one may replace? The ends of two turns. `None`: no window could be opened.
-priv fn replaceable(off: bool) -> Vec<bool> needs { ui.WindowHost } {
+priv fn replaceable(off: bool) -> Vec<bool> needs { monacula.letters.Fonts, ui.WindowHost } {
     let got: Vec<bool> = []
     let r = ui.app.Runner.open_headless<u64, u64>()
     defer r.close()
@@ -179,7 +183,7 @@ priv fn replaceable(off: bool) -> Vec<bool> needs { ui.WindowHost } {
 }
 
 test "in each turn of the loop a newer frame may take the place of one that waits" {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, monacula.letters.Fonts } {
         let (on, off) = (replaceable(false), replaceable(true))
         // Without the headers of a window system `ui` opens no window on Linux.
         assert std.os.target_os() != 1 || on.len() == 4
@@ -188,7 +192,7 @@ test "in each turn of the loop a newer frame may take the place of one that wait
 }
 
 /// How long the loop waits each time, in 200 turns of 16 ms without a window.
-priv fn waits(comes: Came, due: u64 = LONGEST) -> Vec<u64> needs { ui.WindowHost } {
+priv fn waits(comes: Came, due: u64 = LONGEST) -> Vec<u64> needs { monacula.letters.Fonts, ui.WindowHost } {
     let st = std.sync.Shared.new_mutex<Fake>(Fake { frames: 0, comes })
     let got: Vec<u64> = []
     provide { Screen.Fake(st.share()) } {
@@ -207,7 +211,7 @@ priv fn waits(comes: Came, due: u64 = LONGEST) -> Vec<u64> needs { ui.WindowHost
 }
 
 test "with nothing to do it waits until the app is due" {
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, monacula.letters.Fonts } {
         let all = waits(.Nothing)
         // On Linux not in the first second.
         assert all.len() > 100 && !all.any() { ms => ms != 1000 }
@@ -217,5 +221,5 @@ test "with nothing to do it waits until the app is due" {
 }
 
 test "calls that `ui` knows nothing of do not make it spin" {
-    provide { ui.WindowHost } { let n = waits(.Something).len(); assert n > 20 && n < 100 }
+    provide { ui.WindowHost, monacula.letters.Fonts } { let n = waits(.Something).len(); assert n > 20 && n < 100 }
 }

@@ -26,7 +26,7 @@ pub fn main() fails { std.sys.IoError } {
 
 `of` gives text, HTML and RTF at once, `page` makes a file of the HTML, and `each` gives the pieces with their colors for a format of your own. [print](../examples/print/README.md) writes a file in color to the terminal.
 
-**Costs:** the program above is 1.51 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `notes`, `text`.
+**Costs:** the program above is 1.51 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `notes`, `text`.
 
 **Limits**
 

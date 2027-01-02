@@ -164,7 +164,7 @@ pub fn draw_page(s: Reading, mut v: ui.View<PageMsg>) {
     }
 }
 
-fn page_of(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } fails { std.sys.IoError } {
+fn page_of(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.letters.Fonts, monacula.host.User, monacula.rich_copy.Clipboard } fails { std.sys.IoError } {
     let mode = args[0].clone()
     let skip: u64 = if mode == "--page-shot" { 2 } else { 1 }
     if args.len() <= skip { std.sys.Stdio.eprintln("usage: demo [--plain] [--theme THEME] --page FILE | --page-shot PNG FILE [Y] | --page-time FILE"); return 2 }
@@ -174,12 +174,12 @@ fn page_of(args: Vec<str>, theme: monacula.colors.Theme, plain: bool) -> u8 need
     page_window(path, move file, theme, plain)
 }
 
-fn page_window(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.host.User, monacula.rich_copy.Clipboard } {
+fn page_window(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, plain: bool) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, monacula.host.Screen, monacula.letters.Fonts, monacula.host.User, monacula.rich_copy.Clipboard } {
     let s = Reading.open(path, move file, theme, 0, monacula.host.expected(monacula.view.Look { size_pt: 13.0, pad_x: 4.0, pad_y: 8.0, wrap: true }))
     let r = ui.app.Runner.open<u64, PageMsg>()
     defer r.close()
     let fonts = ui.app.FontSet.new()
-    for f in page_faces() { fonts.add(f.0, f.1) }
+    for f in page_faces() { fonts.add(f.face, f.spec, f.weight) }
     r.set_fonts(move fonts)
     let size = s.size
     if !show_window(mut r, mut s, size, monacula.view.focus_id(ui.key("root").child("pane")), .Blink) { return 2 }
@@ -206,7 +206,7 @@ fn page_window(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, plai
     }
 }
 
-fn page_faces() -> Vec<(u8, str)> { let all = monacula.host.faces(); for f in monacula.markdown.faces() { all.push((f.0, f.1.clone())) }; all }
+fn page_faces() -> Vec<ui.app.FontSpec> needs { monacula.letters.Fonts } { let all = monacula.host.faces(); for f in monacula.markdown.faces() { all.push(f.clone()) }; all }
 
 /// The fonts of this window: all widths are measured again.
 fn Reading.meet(mut s: Reading, sh: ui.Window) needs { ui.WindowHost, monacula.markdown.Letters } {
@@ -224,13 +224,13 @@ pub fn Reading.wear(mut s: Reading, look: monacula.view.Look, host: u64) needs {
     s.fill([])
 }
 
-fn page_stage(w: f32, h: f32) -> ui.Window needs { ui.WindowHost, monacula.markdown.Letters } {
+fn page_stage(w: f32, h: f32) -> ui.Window needs { monacula.letters.Fonts, ui.WindowHost, monacula.markdown.Letters } {
     let window = ui.Window.open(w, h, "Monacula", ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: ui.Size { w, h } }.headless_mode(.Retina2x))
-    for f in page_faces() { let _ = window.font(f.0, f.1, 0u8) }
+    for f in page_faces() { let _ = window.font(f.face, f.spec, f.weight) }
     window
 }
 
-fn page_shot(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, png: str, y: f32) -> u8 needs { ui.WindowHost, monacula.markdown.Letters, std.sys.Stdio } {
+fn page_shot(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, png: str, y: f32) -> u8 needs { ui.WindowHost, monacula.letters.Fonts, monacula.markdown.Letters, std.sys.Stdio } {
     let window = page_stage(980.0, 900.0)
     let s = Reading.open(path, move file, theme, window.host_handle(), monacula.view.Look { size_pt: 13.0 })
     s.meet(window)
@@ -240,7 +240,8 @@ fn page_shot(path: str, move file: Vec<u8>, theme: monacula.colors.Theme, png: s
     let scene = ui.Scene.open<PageMsg>(256, s.size.w, s.size.h)
     for _ in 0..6u64 {
         scene.invalidate()
-        let kind = scene.step_host_with(s, mut window, { s, mut v => draw_page(s, mut v) })
+        let host = window.host_handle()
+        let kind = scene.step_host_with(s, mut window, { s, mut v => draw_page(s, mut v); monacula.letters.dress(mut v, host) })
         let _ = window.present_offscreen(mut scene, kind, false)
     }
     let ok = window.screenshot(png)
