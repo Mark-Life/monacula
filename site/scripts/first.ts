@@ -1,8 +1,10 @@
 // The script of the first page: old films in two inks, their sound, and the editor when its place comes into view.
+import { ahead } from './ahead.ts'
 import { run } from './pause.ts'
 import { sounds } from './sound.ts'
 import { arrows, tabs } from './tabs.ts'
 
+ahead()
 run('.hero canvas', sounds(['projector', 'stairs', 'ship', 'coffin', 'stare']).follow)
 
 const versus = document.querySelector<HTMLElement>('#versus')!

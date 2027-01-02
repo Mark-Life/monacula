@@ -22,6 +22,22 @@ const grounds = (h: Hands) => h.run<[number[], number[]]>(`(() => {
 })()`)
 const themeOf = (h: Hands) => h.page.frameLocator('#demo-frame').locator('#theme').evaluate(x => (x as HTMLSelectElement).selectedOptions[0]!.text)
 
+/** On a phone one word opens the links and the buttons of the film. */
+async function phoneMenu(open: (path: string, options?: object) => Promise<Hands>, small: object) {
+  for (const [path, has] of [['/', 'Docs,GitHub,Pause,Sound'], ['/nothing', 'Docs,GitHub,Sound']] as const) {
+    const h = await open(path, small)
+    await h.page.getByRole('button', { name: 'Menu' }).click()
+    want(`${path}: the menu has the links and the buttons`, has, await h.run(`[...document.querySelectorAll('#menu :is(a, button)')].filter(e => e.checkVisibility()).map(e => e.textContent).join()`))
+    if (path === '/') {
+      await h.page.getByRole('button', { name: 'Pause or play' }).click()
+      want('its button stops the film', 'Play', await h.page.locator('#menu [data-pause]').textContent())
+    }
+    await h.page.keyboard.press('Escape')
+    want('Escape closes it', false, await h.page.locator('#menu').isVisible())
+    await h.close()
+  }
+}
+
 /** The logo, the name and the links of the bar have one size and one place on all pages. */
 async function sameBar(open: (path: string, options?: object) => Promise<Hands>) {
   for (const width of [1920, 1440, 390]) {
@@ -145,6 +161,7 @@ export async function checkBrowser(folder: string, kind: Kind, pictures?: string
     await sounds(open, kind)
     await release(open)
 
+    await phoneMenu(open, small)
     const menu = await open('/docs/find/', small)
     await menu.page.getByRole('button', { name: 'Menu' }).click()
     want('the menu opens on a phone', true, await menu.page.getByRole('link', { name: 'Files and drafts' }).isVisible())

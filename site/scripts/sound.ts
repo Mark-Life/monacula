@@ -70,8 +70,11 @@ export function sounds(early: string[] = []) {
 
   const presses = ['click', 'keydown'] as const
   const pressed = (e: Event) => {
-    // The button speaks for itself. Tab and shortcuts are ways around, not into the page.
-    if ((e.target as Element).closest?.('[data-sound]') || e instanceof KeyboardEvent && (e.key === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return
+    // The button speaks for itself, and the menu is the way to it. Tab and shortcuts are ways around, not into the page.
+    const at = e.target as Element, link = at.closest?.('a')
+    // Who leaves needs the line for the next page.
+    if (link && (link.origin !== location.origin || link.pathname !== location.pathname)) return
+    if (at.closest?.('[data-sound], .menu') || e instanceof KeyboardEvent && (e.key === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return
     if (on) void wake()
     if (ready()) for (const p of presses) removeEventListener(p, pressed, true)
   }
