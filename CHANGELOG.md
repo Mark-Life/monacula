@@ -26,6 +26,7 @@ For those who took a commit from before 2 January 2027:
 - A page for each package with a program to copy, and [which one to take](docs/choose.md) with sizes.
 - `monacula.markdown_window`: a page of Markdown in a window, in a few lines.
 - `window.Page.edit` and `markdown_window.Page.edit`: a change by your app, such as a file that was written by another program.
+- `view.Look.ground`: off where the app has painted the ground already. Without a graphics card each layer costs time.
 - `colors.Lang.is_in_core`: whether the core has colors for a language, or only `monacula.languages`.
 
 - Colors for 42 languages in the core and 150 more in an add-on, equal for whole, streamed and edited text.
