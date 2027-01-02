@@ -4,7 +4,8 @@
 # MONACULA_TEST="VERSION KEY FEED": a build for app/update.sh, that takes updates of another key and from a server on this computer.
 set -eu
 cd "$(dirname "$0")/.."
-commit=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+commit=$(git rev-parse HEAD 2>/dev/null | cut -c1-7)
+commit=${commit:-unknown}
 made=$(git log -1 --format=%ct 2>/dev/null || echo 0)
 kind=${MONACULA_KIND:-}
 [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || commit=$commit+
@@ -16,6 +17,7 @@ case $kind in
         case $commit in unknown | *+) echo "no release of $commit: commit all first" >&2; exit 1 ;; esac ;;
     *) echo "MONACULA_KIND=$kind: only release" >&2; exit 1 ;;
 esac
+[ "$kind" != release ] || kind="release of $commit"
 [ -z "${MONACULA_TEST:-}" ] || kind=test
 {
     printf '#define MONACULA_BUILT "%s", "%s", "%s"\n' "$commit" "$made" "$kind"

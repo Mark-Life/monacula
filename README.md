@@ -154,7 +154,7 @@ These draw with `ui`, Blood's own window package.
 - **Versions:** it is tested only with Blood 0.0.28. Names may change before 1.0: [what we promise](docs/release.md#what-a-version-promises).
 - **More than one window, or a browser:** `monacula.window` opens a single desktop window. For anything else, use `view` and `editor`.
 
-More: [speed](docs/how-fast.md), [how it works](DESIGN.md), [tests](docs/checks.md), [releases](docs/release.md).
+More: [speed](docs/how-fast.md), [how it works](DESIGN.md), [tests](docs/checks.md), [releases](docs/release.md), [what is new](CHANGELOG.md), [security](SECURITY.md).
 
 ## License
 

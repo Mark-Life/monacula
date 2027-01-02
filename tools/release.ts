@@ -1,7 +1,9 @@
 // bun tools/release.ts [--write]: is each package complete for others? Whoever takes a package gets only its folder, so its license has to be in it.
-// --write copies the license files into the folders. Publishes nothing. What the owner does: docs/release.md.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+// --write copies the license files into the folders, and the newest version of CHANGELOG.md into each package.
+// bun tools/release.ts notes: prints the words for the release on GitHub. Nothing is published here. What the owner does: docs/release.md.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, normalize } from 'node:path'
+import { changesOf } from './notes.ts'
 
 const git = (...args: string[]) => Bun.spawnSync(['git', ...args]).stdout.toString().trim().split('\n').filter((l) => l)
 const read = (file: string) => readFileSync(file, 'utf8')
@@ -15,10 +17,14 @@ const LONGEST = 500
 const packages = git('ls-files', '*/package.blood').filter((f) => f.split('/').length === 2).map(dirname).filter((p) => !NOT_FOR_OTHERS.includes(p))
 const licenses = readdirSync('licenses').map((f) => `licenses/${f}`)
 const copies = packages.flatMap((p) => ['LICENSE', ...(WITH_NOTICE.includes(p) ? ['NOTICE', ...licenses] : [])].map((f) => ({ from: f, to: join(p, f) })))
-if (process.argv.includes('--write')) for (const { from, to } of copies) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to) }
 
 const nameOf = (p: string) => `monacula.${p.replaceAll('-', '_')}`
-const version = read('CHANGELOG.md').match(/^## (\d+\.\d+\.\d+)/m)?.[1]
+const version = read('CHANGELOG.md').match(/^## The packages, (\d+\.\d+\.\d+)$/m)?.[1] ?? ''
+if (process.argv.includes('notes')) { console.log(changesOf(`The packages, ${version}`, `v${version}`)); process.exit(0) }
+if (process.argv.includes('--write')) {
+  for (const { from, to } of copies) { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to) }
+  for (const f of packages.map((p) => join(p, 'package.blood'))) writeFileSync(f, read(f).replace(/^    version: ".*"$/m, `    version: "${version}"`))
+}
 const readme = read('README.md')
 
 const inPackage = (p: string): string[] => {
@@ -27,7 +33,7 @@ const inPackage = (p: string): string[] => {
   return [
     !spec.startsWith('/// ') && 'no line that says what it is',
     !spec.includes(`name: "${nameOf(p)}"`) && `its name is not ${nameOf(p)}`,
-    !spec.includes(`version: "${version}"`) && `its version is not ${version}, the newest in CHANGELOG.md`,
+    !spec.includes(`\n    version: "${version}"\n`) && `its version is not ${version}, the newest in CHANGELOG.md`,
     spec.includes('.Path') && 'a .Path dependency: nobody can fetch it',
     !readme.includes(`| [\`${p}\`](${p}/README.md) |`) && 'not in the README',
     ...deps.filter((d) => !packages.some((q) => nameOf(q) === d)).map((d) => `needs ${d}, which is not for others`),

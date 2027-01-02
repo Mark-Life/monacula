@@ -6,7 +6,7 @@ A small, fast text editor for macOS, Windows and Linux. It has tabs, brings back
 
 ## Get it
 
-There is no release yet. Take a test build, or [build it yourself](#build-it).
+Take the file for your system from the [releases](https://github.com/Mark-Life/monacula/releases). If that page is still empty, [build it yourself](#build-it), or take a test build:
 
 1. Sign in to GitHub.
 2. Open [a run with a green mark](https://github.com/Mark-Life/monacula/actions/workflows/app.yml).
@@ -16,13 +16,13 @@ The files are not signed, so macOS and Windows warn you at the first start.
 
 | System and file | First start |
 |---|---|
-| **macOS** 15 or newer, Apple chip: `Monacula-macos-arm64.zip` | Move Monacula to Applications and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this again for each version you download |
+| **macOS** 15 or newer, Apple chip: `Monacula-macos-arm64.zip` | Move Monacula to Applications and open it. macOS refuses. Go to System Settings, Privacy & Security, click **Open Anyway** at the bottom, and enter your password. You do this again for each version you download, not for those that the app installs itself |
 | **Windows** 10 or 11: `Monacula-Setup.exe`, or `Monacula-windows-x64.zip` to run it without installing | On "Windows protected your PC", click **More info**, then **Run anyway**. Smart App Control, if it is on, blocks the app |
 | **Linux** x86-64, Debian 13, Ubuntu 24.04, Fedora 43 or newer: `Monacula-linux-x64.tar.gz` | Unpack it with `tar xzf` and run `./monacula` in the folder. If a library or the Vulkan driver is missing, it tells you how to install it |
 
 Windows and Linux need a processor with AVX2. Most made since 2013 have it.
 
-Once there are releases, the app will ask before it installs a new one. [How updates work](../docs/updates.md).
+From the first release on, the app looks for new versions, and asks before it installs one. [How updates work](../docs/updates.md).
 
 ## Open files
 

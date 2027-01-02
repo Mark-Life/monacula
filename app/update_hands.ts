@@ -63,7 +63,8 @@ const send = (keys: string) => shell(`Add-Type -AssemblyName System.Windows.Form
 const windows: Hands = {
   type: (words) => send(words.replace(/[+^%~(){}[\]]/g, '{$&}')),
   press: (keys) => { const { key, mods } = split(keys); send(mods.map((m) => ({ mod: '^', shift: '+', alt: '%' })[m] ?? '').join('') + ({ enter: '{ENTER}', end: '{END}' }[key] ?? key)) },
-  front: (app) => { const p = processes(app)[0]; if (p) shell(`Add-Type '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);' -Name Top -Namespace Win; [void][Win.Top]::SetForegroundWindow((Get-Process -Id ${p}).MainWindowHandle)`) },
+  // Windows lets only a program in front give the front away, or one that has just had a key: so Alt goes down and up first.
+  front: (app) => { const p = processes(app)[0]; if (p) shell(`Add-Type '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr x);' -Name Top -Namespace Win; [Win.Top]::keybd_event(18, 0, 0, [UIntPtr]::Zero); [void][Win.Top]::SetForegroundWindow((Get-Process -Id ${p}).MainWindowHandle); [Win.Top]::keybd_event(18, 0, 2, [UIntPtr]::Zero)`) },
   owner: () => Number(shell(`Add-Type '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);' -Name Top -Namespace Win; $p = 0; [void][Win.Top]::GetWindowThreadProcessId([Win.Top]::GetForegroundWindow(), [ref]$p); $p`).stdout),
   processes: (app) => shell(`Get-Process Monacula -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '${join(app, '..')}\\*' } | ForEach-Object { $_.Id }`).stdout.trim().split(/\s+/).filter(Boolean).map(Number),
   picture: (file) => shell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $s = [Windows.Forms.SystemInformation]::VirtualScreen; $b = New-Object Drawing.Bitmap $s.Width, $s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen($s.X, $s.Y, 0, 0, $b.Size); $b.Save('${file}')`),
@@ -74,7 +75,8 @@ function processes(app: string) { return hands.processes(app) }
 
 export const type = async (words: string) => { hands.type(words); await nap(150) }
 export const press = async (keys: string) => { hands.press(keys); await nap(200) }
-export const front = async (app: string) => { hands.front(app); await nap(500) }
+// Keys go to whoever is in front, so it tries again until that is the app.
+export const front = async (app: string) => { for (let i = 0; i < 10 && !isInFront(app); i++) { hands.front(app); await nap(500) } await nap(500) }
 export const isRunning = (app: string) => processes(app).length > 0
 export const isInFront = (app: string) => processes(app).includes(hands.owner())
 // What the list of apps of Windows says.
