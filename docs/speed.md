@@ -832,7 +832,7 @@ All of the app over the line: 2.23 MB with gzip, of it 2.15 MB the program and 0
 - "Does not answer" is the longest time in which the page took no other event. The file goes once more in whole to the worker, for its draft.
 - Over a line with a delay of 50 ms and 64 Mbit/s, made by Chromium, without a cache: first picture after 573 ms, median of 7.
 - The demo draws as before, main and the branch in turns, 4 rounds of 100 letters and 100 turns of the wheel on one core. A letter: 3.9 to 4.2 and 3.8 to 5.0 ms in Chromium, 8 to 10 and 8 to 9 ms in Firefox. The wheel: 3.1 to 3.2 and 3.0 to 3.8 ms, 9 to 10 and 8 to 11 ms.
-- The desktop app of Linux grew by 19 KB, to 8.74 MB.
+- The desktop app of Linux grew by 19 KB with it, and by 3 KB more with the files of the user, to 8.75 MB.
 
 Files of the user, Chromium 161, all of the browser on one core, 2 Jan 2027. From the key until the mark "not saved" is gone: the file is read once more, compared, written and closed.
 
