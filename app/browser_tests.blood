@@ -1,0 +1,302 @@
+/// The app as in a page of a browser: its keys, its words, and random work of two tabs through the letters of `Keeper.by_post`, with kills.
+/// More of it: `blood test app -k "in a browser loses nothing" --seeds 1000:200`
+namespace monacula.app
+
+/// One tab of the browser with its worker.
+priv linear struct Leaf { s: State, keeper: monacula.files.Keeper, desk: monacula.files.Desk, now: u64, board: str }
+
+priv const STORE: str = "/drafts"
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn open_page(platform: monacula.view.Platform) -> Leaf needs { monacula.files.Drawer } {
+    let p = Leaf { s: State.in_browser(platform, monacula.view.Look {}), keeper: monacula.files.Keeper.by_post(monacula.files.Pace {}), desk: monacula.files.Desk.new(STORE), now: SECOND, board: "" }
+    p.s.resize(ui.Size { w: 900.0, h: 600.0 })
+    let _ = p.s.wake(p.now, monacula.host.Wants {}, false)
+    p.look_around()
+    move p
+}
+
+/// What the worker tells when somebody looks at the tab.
+priv fn Leaf.look_around(mut p: Leaf) needs { monacula.files.Drawer } { for l in p.desk.find() { let _ = p.keeper.heard(l.head, l.body) } }
+priv fn Leaf.hears_of(mut p: Leaf, elsewhere: u64) { if monacula.files.elsewhere(elsewhere) is .Some(l) { let _ = p.keeper.heard(l.head, l.body) } }
+
+priv fn Leaf.end(move p: Leaf) needs { monacula.files.Drawer } {
+    let Leaf { keeper, desk, .. } = move p
+    let _ = keeper.finish()
+    desk.close()
+}
+
+priv fn Leaf.sees(mut p: Leaf, move m: Msg) needs { monacula.markdown.Letters } {
+    let (cmds, board) = (ui.Cmds.new<Msg>(), p.board.clone())
+    on_browser(mut p.s, move m, mut cmds) { x => answer_of(mut board, x) }
+    p.board = move board
+}
+
+priv fn Leaf.types(mut p: Leaf, words: str) needs { monacula.markdown.Letters } { let m = p.s.typed(words); p.sees(move m) }
+priv fn Leaf.acts(mut p: Leaf, a: Do) needs { monacula.markdown.Letters } { p.sees(.Act(p.s.front, a)) }
+priv fn Leaf.key(mut p: Leaf, key: ui.KeyIn, mods: ui.Mods) needs { monacula.markdown.Letters } { let m = p.s.to_keys(.Key { key, mods }); p.sees(move m) }
+
+/// The page calls its program: time goes on, and up to `letters` of them get to the worker and back.
+priv fn Leaf.passes(mut p: Leaf, ns: u64, letters: u64, all: bool) needs { std.sys.Random, std.sys.Clock, std.sys.Fs, monacula.files.Drawer } {
+    p.now += ns
+    let _ = p.s.wake(p.now, monacula.host.Wants {}, false)
+    for _ in 0..letters {
+        let _ = p.s.keep_in_browser(p.keeper, all)
+        let .Some(l) = p.keeper.letter() else { return }
+        if p.desk.do(l.head, l.body) is .Some(a) { let _ = p.keeper.heard(a.head, a.body) }
+    }
+}
+
+/// Long enough for all drafts.
+priv fn Leaf.rests(mut p: Leaf) needs { std.sys.Random, std.sys.Clock, std.sys.Fs, monacula.files.Drawer } { for _ in 0..3 { p.passes(5 * SECOND, 20, false) } }
+
+priv fn Leaf.front(p: Leaf) -> u64 { p.s.at_front() ?? 0 }
+
+test "in a browser: keys that it keeps for itself are not used, and each command has the key that the list shows" {
+    for platform in [monacula.view.Platform.Pc, .Mac] {
+        let s = State.in_browser(platform, monacula.view.Look {})
+        let all = s.keys()
+        for b in all {
+            if b.mods.cmd && !b.mods.opt { assert !(b.key is .Char { ch: 't' | 'n' | 'w' | 'l' | 'q' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '0' | '-' | '=' } | .Tab) }
+            assert all.filter({ x => x.key == b.key && x.mods == b.mods }).len() == 1
+        }
+        for c in COMMANDS { if is_in_browser(c.act) && s.key_of(c.act) is .Some((key, mods)) { assert s.takes(key, mods) || c.act is .Text(.Copy | .Cut | .Paste) } }
+        assert !s.takes(.Char { ch: 'v' }, CMD) && !s.takes(.Char { ch: 'r' }, CMD) && !s.takes(.Char { ch: 't' }, CMD)
+    }
+    let s = State.in_browser(.Pc, monacula.view.Look {})
+    assert key_name(s.key_of(.Close) ?? (.Tab, ui.Mods {}), .Pc) == "Alt+W" && key_name(s.key_of(.NewTab) ?? (.Tab, ui.Mods {}), .Pc) == "Alt+T"
+    let m = State.in_browser(.Mac, monacula.view.Look {})
+    assert key_name(m.key_of(.Close) ?? (.Tab, ui.Mods {}), .Mac) == "⌃W" && key_name(m.key_of(.Find) ?? (.Tab, ui.Mods {}), .Mac) == "⌘F"
+}
+
+test "in a browser: no command for files, windows and the system, one tab at least, and the whole text can be copied out" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let p = open_page(.Pc)
+        for a in [Do.SaveAs, .Quit, .NewWindow, .CloseWindow, .MoveOut, .Update, .Install, .OpenWith, .Settings, .Encoding, .Ending, .Quick, .Reopen] { assert !p.s.can(a) }
+        for a in [Do.NewTab, .Open, .Close, .Find, .GoTo, .Theme, .Commands] { assert p.s.can(a) }
+        p.types("one\ntwo")
+        assert p.s.can(.Text(.CopyAll))
+        p.acts(.Save)
+        assert p.s.docs[0].box.len() == 1 && p.s.todo.is_empty() && p.s.docs[0].box[0].title.contains("cannot save") && p.s.docs[0].box[0].title.contains("may delete")
+        assert p.s.takes(.Down, ui.Mods {}) && !p.s.writes()
+        p.sees(.Enter(p.s.front))
+        assert p.board == "one\ntwo" && p.s.docs[0].box.is_empty() && p.s.docs[0].changed
+        let _ = p.s.wake(p.now, monacula.host.Wants {}, true)
+        p.acts(.Save)
+        assert p.s.docs[0].box[0].title.contains("The browser keeps it")
+        p.sees(.Cancel(p.s.front))
+        p.acts(.Close)
+        assert p.s.docs.len() == 1 && p.s.docs[0].box[0].picks[1].does == .Discard
+        p.sees(.Pick(p.s.front, .Discard))
+        assert p.s.docs.len() == 1 && text_of(p.s.docs[0]) == "" && !p.s.docs[0].changed
+        p.types("new")
+        assert text_of(p.s.docs[0]) == "new"
+        p.end()
+    }
+}
+
+test "in a browser: an opened file is a copy that is kept, text from the clipboard goes where the keys are, and links go to the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let p = open_page(.Mac)
+        p.acts(.Open)
+        assert p.s.favors() == [Favor.Pick] && p.s.favors().is_empty()
+        p.s.open_copy("a.ts", b"let a = 1\r\n".to_vec())
+        p.s.open_copy("a.ts", b"let a = 2\r\n".to_vec())
+        let copies = p.s.docs.filter({ d => d.path == "a.ts" })
+        assert copies.len() == 2 && !copies[0].changed && copies[0].note.contains("your file does not change")
+        let m = p.s.pasted("x")
+        p.sees(move m)
+        assert text_of(p.s.docs[p.front()]) == "xlet a = 2\n"
+        p.acts(.Find)
+        let m = p.s.pasted("let")
+        p.sees(move m)
+        assert p.s.field() is .Some((_, ("let", 3, 3))) && text_of(p.s.docs[p.front()]) == "xlet a = 2\n"
+        p.sees(.Act(p.s.front, .Site))
+        assert p.s.favors() == [Favor.Link("https://$SITE_HERE")]
+        p.rests()
+        p.end()
+        let q = open_page(.Mac)
+        q.passes(1, 20, false)
+        let back = q.s.docs.map({ d => text_of(d) })
+        assert back.contains("let a = 1\n") && back.contains("xlet a = 2\n") && q.s.docs.any({ d => d.path == "a.ts" })
+        q.end()
+    }
+}
+
+test "in a browser: a second tab says how many texts are open in the first" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let a = open_page(.Pc)
+        a.types("mine")
+        a.rests()
+        assert !a.s.is_unkept()
+        let b = open_page(.Pc)
+        b.hears_of(1)
+        b.passes(1, 20, false)
+        let (words, bad) = b.s.words_here(b.s.docs[b.front()], b.s.browser ?? Browser {})
+        assert text_of(b.s.docs[0]) == "" && words == "1 unsaved text is open in another tab" && !bad
+        a.end()
+        b.look_around()
+        b.hears_of(0)
+        b.passes(1, 20, false)
+        assert b.s.docs.any({ d => text_of(d) == "mine" }) && b.s.browser is .Some(Browser { elsewhere: 0, .. })
+        b.end()
+    }
+}
+
+/// A text as the user knows it. `may`: one of these has to come back after a kill. Empty: none of it can be in the store yet.
+priv struct Typed { id: u64, text: str, changed: bool, may: Vec<str> }
+
+priv fn look_at(p: Leaf, mut known: Vec<Typed>, gone: Option<u64>) -> str {
+    let old = std.mem.take(mut known)
+    for d in p.s.docs {
+        let text = text_of(d)
+        let k = Typed { id: d.id, text: text.clone(), changed: d.changed, may: [] }
+        for o in old { if o.id == d.id { k.may = o.may.clone() } }
+        if d.guard.len() > 0 && !d.guard[0].is_open() { k.may = [text.clone()] } else if !k.may.is_empty() && !k.may.contains(text) { k.may.push(text.clone()) }
+        known.push(k)
+    }
+    for o in old { if o.changed && gone != .Some(o.id) && !known.any({ k => k.id == o.id }) { return "a text with changes went away: ${o.text}" } }
+    if p.s.docs.is_empty() { return "no tab is left" }
+    wrong_windows(p.s)
+}
+
+priv fn random_step(mut p: Leaf, mut r: std.rand.Rng, mut count: u64) -> Option<u64> needs { monacula.markdown.Letters } {
+    let id = p.s.docs[p.front()].id
+    if !p.s.docs[p.front()].box.is_empty() {
+        let picks = p.s.docs[p.front()].box[0].picks.map({ x => x.does })
+        if picks.is_empty() && r.below(2) == 0 { p.types("2"); p.sees(.Enter(p.s.front)); return .None }
+        if r.below(3) > 0 && picks.len() > 0 && picks.len() < 5 { let does = picks[r.below(picks.len())]; p.sees(.Pick(p.s.front, does)); return if does == .Discard { .Some(id) } else { .None } }
+        p.key(.Escape, ui.Mods {})
+        return .None
+    }
+    let all: [Do; 22] = [.NewTab, .Close, .Save, .Find, .Replace, .SwapAll, .Next, .EndFind, .GoTo, .Page, .Wrap, .Commands, .Tabs, .NextTab, .TabLeft, .Look(.Light), .Text(.Undo), .Text(.Redo), .Text(.SelectAll), .Text(.Cut), .Text(.Paste), .Text(.CopyAll)]
+    match r.below(12) {
+        0 | 1 | 2 => p.acts(all[r.below(all.len)])
+        3 => { count += 1; if p.s.docs.len() < 6 { p.s.open_copy(["a.ts", "b.md", "c"][r.below(3)], std.bytes.of_str("# file $count\n\n- [ ] x\n")) }; p.sees(.Asked) }
+        4 => { count += 1; let m = p.s.pasted("<p$count>\n"); p.sees(move m) }
+        5 => p.key([ui.KeyIn.Left, .Up, .Backspace, .Enter, .Tab, .End][r.below(6)], ui.Mods { shift: r.below(3) == 0 })
+        6 => { let n = r.below(20).to_i32(); if p.s.select(-n, n / 2 - n) { p.sees(.Asked) } }
+        _ => { count += 1; p.types("<$count>${["", "\n", " é ", "😀"][r.below(4)]}") }
+    }
+    .None
+}
+
+/// `changed`: these texts, and after a kill one of those that each could be, have to be in one of both tabs.
+priv fn missing(known: Vec<Typed>, killed: bool, a: Leaf, b: Leaf) -> str {
+    let here = a.s.docs.map({ d => text_of(d) })
+    for d in b.s.docs { here.push(text_of(d)) }
+    for k in known {
+        if killed && !k.may.is_empty() && !k.may.contains("") && !k.may.any({ t => here.contains(t) }) { return "after a kill none of these is there: ${std.text.join(k.may, " | ")}" }
+        if !killed && k.changed && !k.text.is_empty() && !here.contains(k.text) { return "after a reload this is not there: ${k.text}" }
+    }
+    ""
+}
+
+test "random work in two tabs in a browser loses nothing, with reloads, kills and dead workers" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let r = std.rand.seeded(seed)
+        let (a, b) = (open_page(.Pc), open_page(.Mac))
+        let (of_a, of_b): (Vec<Typed>, Vec<Typed>) = ([], [])
+        let (count, bad) = (0u64, "")
+        for _ in 0..250 {
+            let gone = random_step(mut a, mut r, mut count)
+            bad = look_at(a, mut of_a, gone)
+            if !bad.is_empty() { break }
+            if r.below(3) == 0 { a.passes(r.below(3) * SECOND, r.below(4), false); let _ = a.s.work_on(); bad = look_at(a, mut of_a, .None) }
+            if r.below(30) == 0 {
+                // The worker dies with what it has not answered, and another one starts.
+                let _ = a.keeper.letter()
+                let Leaf { s, keeper, desk, now, board } = move a
+                desk.close()
+                keeper.unheard()
+                a = Leaf { s: move s, keeper: move keeper, desk: monacula.files.Desk.new(STORE), now, board: move board }
+                a.look_around()
+            }
+            if r.below(20) == 0 {
+                let killed = r.below(2) == 0
+                if !killed { a.passes(1, 50, true) }
+                a.end()
+                a = open_page(.Pc)
+                b.look_around()
+                for _ in 0..3 { a.passes(1, 20, false); b.passes(1, 20, false) }
+                bad = missing(of_a, killed, a, b)
+                of_a = []
+                let _ = look_at(a, mut of_a, .None)
+                let _ = look_at(b, mut of_b, .None)
+            }
+            if !bad.is_empty() { break }
+            if r.below(10) == 0 { std.mem.swap(mut a, mut b); std.mem.swap(mut of_a, mut of_b) }
+        }
+        a.end()
+        b.end()
+        if !bad.is_empty() { assert bad == "seed $seed" }
+    }
+}
+
+test "in a browser: with a store that keeps nothing, no word says that the text is safe, and an empty text has nothing to copy" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        for width in [1100.0f32, 320.0] {
+            let p = open_page(.Pc)
+            p.s.resize(ui.Size { w: width, h: 600.0 })
+            let _ = p.s.wake(p.now, monacula.host.Wants {}, true)
+            p.board = "precious"
+            p.acts(.Text(.CopyAll))
+            assert p.board == "precious" && p.s.docs[0].note == "There is no text to copy"
+            p.acts(.Save)
+            assert p.s.docs[0].box[0].picks.len() == 1 && !p.s.docs[0].box[0].title.contains("keeps")
+            p.sees(.Cancel(p.s.front))
+            p.types("words")
+            assert safe_words(p.s.docs[0], p.s.browser ?? Browser {}).contains("keeps it")
+            p.s.docs[0].unkept = monacula.files.Trouble.Full.in_browser()
+            assert safe_words(p.s.docs[0], p.s.browser ?? Browser {}).contains("only in this window")
+            let (words, serious) = p.s.words_here(p.s.docs[0], p.s.browser ?? Browser {})
+            assert serious && words.contains("nly in this window")
+            p.acts(.Save)
+            assert p.s.docs[0].box[0].title.contains("only in this window") && !p.s.docs[0].box[0].title.contains("keeps")
+            p.end()
+        }
+    }
+}
+
+test "in a browser: Escape closes what is open, and only then Tab may leave the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let p = open_page(.Pc)
+        p.types("foo")
+        assert !p.s.closes()
+        for a in [Do.Find, .Commands] {
+            p.acts(a)
+            assert p.s.closes()
+            p.key(.Escape, ui.Mods {})
+            assert !p.s.closes()
+        }
+        let _ = p.s.focus(false)
+        assert !p.s.docs[0].pane.focused
+        let _ = p.s.focus(true)
+        assert p.s.docs[0].pane.focused
+        p.end()
+    }
+}
+
+test "in a browser: the first change of each text goes out at once, the next ones together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        for text in ["base", "base!"] {
+            let p = open_page(.Pc)
+            p.passes(1, 9, false)
+            p.types(if text == "base" { "base" } else { "!" })
+            p.passes(1, 9, false)
+            assert !p.s.is_unkept()
+            p.types("?")
+            p.passes(1, 9, false)
+            assert p.s.is_unkept()
+            p.key(.Backspace, ui.Mods {})
+            p.rests()
+            p.end()
+        }
+    }
+}
+
+test "words for a narrow page: a name keeps its end, and lines break at blanks" {
+    assert shorter("a.ts", 9) == "a.ts" && shorter("my-notes-of-the-week.md", 12) == "my-note…k.md" && shorter("日本日本日本.md", 9) == "日本….md"
+    assert lines_of("The browser may delete it.", 12) == ["The browser", "may delete", "it."]
+    assert lines_of("a/long/name/without/blanks", 10) == ["a/long/nam", "e/without/", "blanks"] && lines_of("", 5) == [""]
+}

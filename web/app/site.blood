@@ -1,0 +1,162 @@
+/// The whole app, as a `Site` of `web.blood`. Here is only the way between it and the page: what it does in a browser stands in `app/browser.blood`.
+namespace monacula.web
+
+/// `keeper`: where that of the drafts is, as it must be closed and a site need not.
+struct Site { app: monacula.app.State, surface: ui.web.Surface<monacula.app.Msg>, keeper: u64, next: Option<monacula.app.Msg> = .None, title: str = "" }
+
+layer Dice: std.sys.Random needs { Paper } { fn bytes(n: u64) -> Vec<u8> { let b = Vec.filled<u8>(n, 0); Paper.random(mut b); b } }
+
+const MAC: u32 = 1
+const LIGHT: u32 = 2
+const CONTRAST: u32 = 4
+const PROMISED: u32 = 8
+/// So long one call may do what can wait, in nanoseconds.
+const PATIENCE: f64 = 6_000_000.0
+
+/// All letters, as often as in words.
+const SAMPLE: str = "Monacula cannot save into a file here yet. Your text is only in this window: copy it before you close it."
+
+priv fn ask(kind: u8, words: str) needs { Paper } { Paper.ask(kind.to_u32(), std.bytes.of_str(words)) }
+
+/// The browser gives the text of its clipboard only as an event, which comes as `write`.
+priv fn board(need: monacula.editor.Need) -> monacula.editor.Got needs { Paper } {
+    match need {
+        .Copy(s) => if Paper.copy(std.bytes.of_str(s)) == 0 { .Refused } else { .Nothing }
+        .Cut(s) => if Paper.copy(std.bytes.of_str(s)) == 0 { .Refused } else { .Cut }
+        .Paste => { ask('p', ""); .Nothing }
+        _ => .Nothing
+    }
+}
+
+priv fn act(mut s: monacula.app.State, move m: monacula.app.Msg, move cmds: ui.Cmds<monacula.app.Msg>) -> ui.Cmds<monacula.app.Msg> needs { monacula.markdown.Letters, Paper } {
+    monacula.app.on_browser(mut s, move m, mut cmds) { x => board(x) }
+    move cmds
+}
+
+priv fn show(s: monacula.app.State, mut v: ui.View<monacula.app.Msg>) needs { Paper } { monacula.app.draw(s.front, s, mut v); fit_words(mut v) }
+
+/// `ui.web` counts each letter as 7 points at a size of 13. The page knows the real width of the words on a button or in a title, so what stands behind them keeps its distance.
+priv fn fit_words<Msg>(mut v: ui.View<Msg>) needs { Paper } {
+    for i in 0..v.decl.font.len() {
+        if v.decl.text_len[i] == 0 { continue }
+        let at = v.decl.text_at[i].to_u64()
+        let (words, size) = (v.decl.bytes.view_of()[at..at + v.decl.text_len[i].to_u64()], v.decl.font[i].effective_pt())
+        let letters = 0u64
+        for b in words { if b & 0xC0u8 != 0x80u8 { letters += 1 } }
+        v.decl.font[i].letter_spacing = Paper.width(words, size, v.decl.font[i].face.to_u32()) / letters.to_f32() - 7.0 * size / 13.0
+    }
+}
+
+fn Site.open(size: ui.Size, cell: f32, _files: Vec<(str, Vec<u8>)>) -> Site needs { Paper } {
+    let look = faces(monacula.view.Look { pad_x: 4.0, pad_y: 8.0, folds: true }, cell)
+    let app = monacula.app.State.in_browser(if Paper.wants() & MAC != 0 { .Mac } else { .Pc }, look)
+    app.resize(size)
+    app.measure(Paper.width(std.bytes.of_str(SAMPLE), 12.0, ui.FACE_MEDIUM.to_u32()) / SAMPLE.len().to_f32())
+    let keeper = match move std.hot.try_box_new<monacula.files.Keeper>(monacula.files.Keeper.by_post(monacula.files.Pace {})) { .Ok(n) => n, .Err(k) => { let _ = k.finish(); 0 } }
+    let s = Site { app: move app, surface: ui.web.Surface.open_with_capacity<monacula.app.Msg>(1024, size.w, size.h, true), keeper }
+    s.wake()
+    s
+}
+
+fn Site.id() -> ui.Id { monacula.view.focus_id(ui.key("root").child("page").child("pane")) }
+
+/// Before each call: what the app would ask its system for.
+priv fn Site.wake(mut s: Site) needs { Paper } {
+    let bits = Paper.wants()
+    if s.app.wake(Paper.now().to_u64() + 1, monacula.host.Wants { light: bits & LIGHT != 0, contrast: bits & CONTRAST != 0, ..wants() }, bits & PROMISED != 0) { s.surface.win.invalidate() }
+}
+
+/// What is due goes to the worker. `all`: whatever the time is.
+priv fn Site.keep(mut s: Site, all: bool) needs { Paper } {
+    let .Some(k) = move std.hot.try_box_take<monacula.files.Keeper>(s.keeper) else { return }
+    provide { Dice, std.sys.MemFs, std.sys.Clock.Fixed } { if s.app.keep_in_browser(k, all) { s.surface.win.invalidate() } }
+    loop { let .Some(l) = k.letter() else { break }; Paper.post(l.head, l.body) }
+    std.hot.box_put<monacula.files.Keeper>(s.keeper, move k)
+}
+
+/// What the app has asked the page for.
+priv fn Site.tell(mut s: Site) needs { Paper } {
+    for f in s.app.favors() { match f { .Link(url) => ask('l', url), .Pick => ask('o', ""), .Paste => ask('p', "") } }
+    let words = s.app.say()
+    if !words.is_empty() { ask('s', words) }
+    let title = s.app.marked()
+    if title != s.title { ask('t', title); s.title = move title }
+}
+
+fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader needs { Paper } {
+    provide { Letters.Measured } {
+        s.wake()
+        s.keep(false)
+        let end = Paper.now() + PATIENCE
+        if kind == ui.engine.EV_TICK { while !s.app.work_on() { if Paper.now() > end { break } } }
+        let h = s.surface.step_with(mut s.app, now, kind, mods, a, b, show, act)
+        s.tell()
+        if s.app.due_in_browser() is .Some(due) {
+            h.wakeup = match h.wakeup { .Now => .Now, .At { deadline_ns } => .At { deadline_ns: std.num.min(deadline_ns, due) }, .Idle => .At { deadline_ns: due } }
+        }
+        h
+    }
+}
+
+fn Site.changed(mut s: Site) needs { Paper } {
+    let m = std.mem.replace(mut s.next, .None) ?? monacula.app.Msg.Asked
+    provide { Letters.Measured } { s.wake(); ui.dispatch_with(mut s.surface.win, mut s.app, move m, show, act); s.tell() }
+}
+
+fn Site.resize(mut s: Site, size: ui.Size) needs { Paper } { s.wake(); s.app.resize(size) }
+fn Site.look(s: Site) -> monacula.view.Look { s.app.look }
+fn Site.restyle(mut s: Site, look: monacula.view.Look) { s.app.set_look(look) }
+fn Site.worn(s: Site) -> (u64, monacula.colors.Theme) { (0, s.app.theme.clone()) }
+
+fn Site.write(mut s: Site, words: str, typed: bool) -> bool needs { Paper } {
+    if !s.app.writes() { return false }
+    s.next = .Some(if typed { s.app.typed(words) } else { s.app.pasted(words) })
+    true
+}
+
+fn Site.select(mut s: Site, anchor: i32, caret: i32) -> bool needs { Paper } { s.app.select(anchor, caret) }
+fn Site.selected(s: Site) -> str { s.app.selected() }
+fn Site.wish(mut _s: Site) -> str { "" }
+fn Site.under(s: Site, x: f32, y: f32) -> u32 { if s.app.is_text_at(x, y) { 0 } else { 1 } }
+fn Site.field(s: Site) -> Option<(str, (str, u32, u32))> { s.app.field() }
+
+/// 1 when the app wants this key: the page leaves the others to the browser.
+@export("web_takes")
+pub fn web_takes(handle: u64, key: i32, mods: u32) -> u32 { with(handle) { mut s => if s.app.takes(ui.engine.mac_key(key), ui.engine.mac_mods(mods)) { 1 } else { 0 } } }
+
+/// 1 when Escape would close something here.
+@export("web_closes")
+pub fn web_closes(handle: u64) -> u32 { with(handle) { mut s => if s.app.closes() { 1 } else { 0 } } }
+
+/// Whether the keys come to the page.
+@export("web_focus")
+pub fn web_focus(handle: u64, on: u32) -> u32 needs { Paper } { with(handle) { mut s => s.next = .Some(s.app.focus(on == 1)); s.changed(); 1 } }
+
+/// A file that the user has picked or dropped, as a copy.
+@export("web_file")
+pub fn web_file(handle: u64, name: [u8], bytes: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.app.open_copy(std.text.from_utf8_lossy(name), bytes.to_vec()); s.changed(); 1 } }
+
+/// The page may go away: each draft goes to the worker now.
+@export("web_keep")
+pub fn web_keep(handle: u64) -> u32 needs { Paper } { with(handle) { mut s => s.wake(); s.keep(true); 1 } }
+
+/// A letter of the worker.
+@export("web_heard")
+pub fn web_heard(handle: u64, head: [u8], body: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut k => let _ = k.heard(head, body) }; 1 } }
+
+/// The worker is gone.
+@export("web_unheard")
+pub fn web_unheard(handle: u64) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut k => k.unheard() }; 1 } }
+
+priv fn Site.hear(mut s: Site, f: |mut monacula.files.Keeper| -> ()) needs { Paper } {
+    let .Some(k) = move std.hot.try_box_take<monacula.files.Keeper>(s.keeper) else { return }
+    f(mut k)
+    std.hot.box_put<monacula.files.Keeper>(s.keeper, move k)
+    s.wake()
+    s.keep(false)
+    s.changed()
+}
+
+/// 1 when something that was typed is in no draft yet.
+@export("web_is_open")
+pub fn web_is_open(handle: u64) -> u32 { with(handle) { mut s => if s.app.is_unkept() { 1 } else { 0 } } }

@@ -101,6 +101,12 @@ pub struct State {
     reopening: Vec<Shut> = []
     past: Past = Past {}
     pub update: Update = Update {}
+    /// Whose keys, and how they are written.
+    pub platform: monacula.view.Platform = monacula.view.Platform.here()
+    /// The app is a page in a browser: see `browser.blood`.
+    pub browser: Option<Browser> = .None
+    /// On its way from the clipboard of the browser.
+    given: str = ""
     next: u64 = FIRST
     working: bool = false
 }
@@ -181,6 +187,12 @@ fn State.post(mut s: State) -> bool {
 /// How this text looks.
 fn State.look_at(s: State, i: u64) -> monacula.view.Look { s.docs[i].seen(s.look) }
 
+/// A clock that only goes up. A program in a browser has none: there the page tells the time before each call.
+fn State.now(s: State) -> u64 { match s.browser { .Some(b) => b.now, .None => std.perf.now_ns() } }
+
+/// The page looks at its clock between two calls, so a call is for one step only.
+fn State.is_late(s: State, end: u64) -> bool { s.browser is .Some(_) || std.perf.now_ns() > end }
+
 fn State.place(s: State, id: u64) -> Option<u64> {
     for i in 0..s.docs.len() { if s.docs[i].id == id { return .Some(i) } }
     .None
@@ -188,19 +200,19 @@ fn State.place(s: State, id: u64) -> Option<u64> {
 
 /// Colors what the windows show, then the rest, the one in front first. True when nothing is left.
 pub fn State.color(mut s: State, patience: u64) -> bool {
-    let (look, end) = (s.look, std.perf.now_ns() + patience)
+    let (look, end) = (s.look, s.now() + patience)
     let first = s.at_front() ?? 0
     for n in 0..s.docs.len() {
         let i = (first + n) % s.docs.len()
         let look = s.docs[i].seen(look)
-        while !work(mut s.docs[i], look, mut s.engine) { if std.perf.now_ns() > end { return false } }
+        while !work(mut s.docs[i], look, mut s.engine, s.now()) { if s.is_late(end) { return false } }
     }
     true
 }
 
-priv fn work(mut d: Doc, look: monacula.view.Look, mut e: monacula.languages.Engine) -> bool {
+priv fn work(mut d: Doc, look: monacula.view.Look, mut e: monacula.languages.Engine, now: u64) -> bool {
     let colored = if d.compare.is_empty() { d.pane.work(mut d.code, look, mut e, STEP) } else { d.compare[0].work(mut e, STEP) }
-    colored && d.hunt(look, std.perf.now_ns())
+    colored && d.hunt(look, now)
 }
 
 pub fn State.set_look(mut s: State, now: monacula.view.Look) {
@@ -225,16 +237,14 @@ pub fn State.heed(mut s: State, now: monacula.host.Wants) -> bool {
 }
 
 /// What the user does with the text, or beside that of the file.
-priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> monacula.editor.Need {
-    let now = std.perf.now_ns()
+priv fn event(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event, now: u64) -> monacula.editor.Need {
     if !d.compare.is_empty() { return d.compare[0].on(e, now).need.clone() }
-    let r = if d.is_page() { d.page[0].act(mut d.editor, mut d.code, mut d.pane, look, e, now) } else { d.styles(look, e) ?? d.editor.on(mut d.code, mut d.pane, look, e, now) }
+    let r = if d.is_page() { d.page[0].act(mut d.editor, mut d.code, mut d.pane, look, e, now) } else { d.styles(look, e, now) ?? d.editor.on(mut d.code, mut d.pane, look, e, now) }
     d.told(r, now)
 }
 
 /// Text of an input method goes in before a command.
-fn settle(mut d: Doc, look: monacula.view.Look, at: Aim, e: monacula.view.Event) {
-    let now = std.perf.now_ns()
+fn settle(mut d: Doc, look: monacula.view.Look, at: Aim, e: monacula.view.Event, now: u64) {
     if d.field_at(at) is .Some(k) { d.fields[k].settle(look_of_fields(look), e, now); d.filled(k); return }
     let r = if d.is_page() { d.page[0].settle(mut d.editor, mut d.code, mut d.pane, look, e, now) } else { d.editor.settle(mut d.code, mut d.pane, look, e, now) }
     let _ = d.told(r, now)
@@ -251,11 +261,10 @@ fn fit(mut d: Doc, look: monacula.view.Look) {
 }
 
 /// What has to go on by itself: a drag held outside, the caret of the window in front. `ui` draws all windows for each message, so the others stay still.
-priv fn tick(mut w: Win, mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, mut cmds: ui.Cmds<Msg>) {
+priv fn tick(mut w: Win, mut d: Doc, look: monacula.view.Look, beat: monacula.view.Beat, front: bool, now: u64, mut cmds: ui.Cmds<Msg>) {
     let field = d.field_at(d.aimed)
     let pulls = if field is .Some(k) { d.fields[k].pane.pulls(d.fields[k].code, look_of_fields(look)) } else if d.compare.is_empty() { d.pane.pulls(d.code, look) } else { d.compare[0].pulls() }
     if !w.pulling && pulls { w.pulling = true; cmds.after(std.time.millis(16), .Pull(w.id)) }
-    let now = std.perf.now_ns()
     if front && !w.blinking && (if field is .Some(k) { d.fields[k].pane.beat(now, beat) } else { d.pane.beat(now, beat) }) is .Some(ns) { w.blinking = true; cmds.after(std.time.nanos(ns), .Blink(w.id)) }
 }
 
@@ -265,11 +274,11 @@ priv fn pull(mut d: Doc, look: monacula.view.Look) {
 
 /// Behind the message that asked for it, before the next key.
 priv fn State.settle(mut s: State, i: u64, look: monacula.view.Look, board: |monacula.editor.Need| -> monacula.editor.Got) {
-    let need = std.mem.replace(mut s.need, .Nothing)
-    got(mut s.docs[i], look, board(need), need)
+    let (need, now) = (std.mem.replace(mut s.need, .Nothing), s.now())
+    got(mut s.docs[i], look, board(need), need, now)
 }
 
-priv fn got(mut d: Doc, look: monacula.view.Look, g: monacula.editor.Got, need: monacula.editor.Need) {
+priv fn got(mut d: Doc, look: monacula.view.Look, g: monacula.editor.Got, need: monacula.editor.Need, now: u64) {
     if g is .Refused { d.note = refusal(need); return }
     if d.field_at(d.aimed) is .Some(k) { d.fields[k].got(look_of_fields(look), g); d.filled(k); return }
     let r = match g {
@@ -277,7 +286,7 @@ priv fn got(mut d: Doc, look: monacula.view.Look, g: monacula.editor.Got, need: 
         .Cut => if d.is_page() { d.page[0].cut(mut d.editor, mut d.code, mut d.pane, look) } else { d.editor.cut(mut d.code, mut d.pane, look) }
         _ => return
     }
-    let _ = d.told(r, std.perf.now_ns())
+    let _ = d.told(r, now)
 }
 
 priv fn refusal(need: monacula.editor.Need) -> str {
@@ -294,7 +303,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.ed
     }
     match move m {
         .Work => s.working = false
-        .Quit => s.quit(std.perf.now_ns())
+        .Quit => s.quit(s.now())
         .Asked => ()
         // A menu of macOS works without a window too.
         .Act(id, a) if s.win(id) is .None => { let _ = s.anywhere(0, a) }
@@ -308,7 +317,8 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.ed
         let front = s.wins[w].id == s.front
         // The next key can be in the same batch.
         if !s.docs[i].keyed && (s.docs[i].aimed == .Text || s.docs[i].aimed == .Box) { cmds.focus(s.docs[i].target()) }
-        tick(mut s.wins[w], mut s.docs[i], look, s.wants.beat, front, mut cmds)
+        let now = s.now()
+        tick(mut s.wins[w], mut s.docs[i], look, s.wants.beat, front, now, mut cmds)
     }
     // The next size comes with the next frame and makes all rows new again, so the rest can wait.
     let done = !sizing && s.color(PATIENCE)
@@ -348,14 +358,14 @@ priv fn State.on_win(mut s: State, w: u64, move m: Msg) {
 
 /// `from`: where the event was. Until the window has given the keys to another place, they still come from the one before.
 priv fn State.input(mut s: State, i: u64, look: monacula.view.Look, from: Aim, e: monacula.view.Event) {
-    let (id, now) = (s.docs[i].id, std.perf.now_ns())
+    let (id, now) = (s.docs[i].id, s.now())
     if !(e is .Focus(false)) && s.home_of(id) is .Some(w) { s.front = s.wins[w].id; if e is .Type(_) | .Down { .. } | .Compose { .. } { s.stop_walk(w) } }
     if e is .Type(_) | .Key { .. } | .Down { .. } { s.past.used = true; s.update.touched = true }
     if e is .Focus(true) && s.docs[i].keyed { s.docs[i].aimed = from }
     let to = if !s.docs[i].keyed && e is .Type(_) | .Key { .. } | .Do { .. } | .Compose { .. } { s.docs[i].aimed } else { from }
     if e is .Key { key, mods } {
         let free = s.docs[i].box.is_empty()
-        if free && monacula.view.act_for(keys(monacula.view.Platform.here()), key, mods) is .Some(a) { settle(mut s.docs[i], look, to, e); s.act(id, a); return }
+        if free && monacula.view.act_for(s.keys(), key, mods) is .Some(a) { settle(mut s.docs[i], look, to, e, now); s.act(id, a); return }
         if key == .Escape && free && s.docs[i].escapes(to) is .Some(a) { s.act(id, a); return }
         if to != .Text {
             match key {
@@ -367,7 +377,7 @@ priv fn State.input(mut s: State, i: u64, look: monacula.view.Look, from: Aim, e
             }
         }
     }
-    s.need = if to == .Text { event(mut s.docs[i], look, e) } else { enter(mut s.docs[i], look, to, e, now) }
+    s.need = if to == .Text { event(mut s.docs[i], look, e, now) } else { enter(mut s.docs[i], look, to, e, now) }
     if s.docs[i].is_page() && take_open(mut s.docs[i]) is .Some(address) { s.follow(i, address) }
 }
 

@@ -1057,11 +1057,32 @@ browser   Guard ─> Keeper.by_post ── Job, News as bytes  ──> worker: S
 - **Each time a tab is shown,** it looks for drafts that have become free, and counts those in other tabs.
 - **A deleted file takes writes without an error,** at least in Chromium. So after each write, and each 10 s, the worker looks if the name is still there. If not: `News.Lost`, and the guard writes the whole text again. Chromium never comes back from closing such a file, so before each close the worker looks too.
 - **A worker that dies, or gives no answer for 10 s,** is started again. The time doubles with each one that was silent, for a disk can just be slow. What was under way is `NotKept`. The drafts that the app has already are not told twice.
+- **The first change of a text goes out at once** (`Pace.at_once`), and so does each other one that needs a new file, for WebKit makes none while a page goes away. Not after a draft was refused: then each key would copy the whole text.
 - **A page that goes away** writes at once when it is hidden, and lets go of its drafts when it is left. Coming back to it loads it anew, for another tab may have its drafts by then.
 - All time comes from the page: `std.perf.now_ns` is 0 as WebAssembly.
 - **Files are not saved yet:** `Keeper.save` answers `NotSaved` there, and the text stays in its draft.
 
 What a user can count on: [docs/browser.md](docs/browser.md).
+
+### The app in a browser
+
+The same `State`, messages, keys and drawing. Only what stood around them on the desktop, the loop with its disk, clock, clipboard and windows, is another one.
+
+```
+desktop   window.blood: loop, disk, threads, panels ──> on ──────────> State ──> draw ──> ui ──> graphics card
+browser   web/app: events, clipboard, files, worker ──> on_browser ──> State ──> draw ──> ui ──> paint.ts, a 2D canvas
+```
+
+- **What differs stands in one file,** `app/browser.blood`: the table of keys, which commands make sense, the words about what is safe. `State.browser` says that the app is in a page, and with it `platform` whose keys are used, for a page learns that only when it runs.
+- **The page is that of the demo.** The app is one more `Site` for `web.blood`, so pointer, touch, input methods, words for a screen reader, zoom and colors are the same code. `web/app/page.ts` adds the worker with the drafts, picked and dropped files and the title. What it does in its own way goes through one value, `Own` in `page.ts`.
+- **Time** comes with each call: `State.now` is that of the page. So a step of coloring or search cannot look at a clock. The page looks at its own between two steps and goes on for 6 ms, then it lets the browser draw.
+- **Keys.** The program has the table, and the page asks it for each key before it takes it from the browser (`web_takes`). Copy, cut and paste stay with the browser: it gives a page the clipboard only inside those events.
+- **Who has the keys.** Tab belongs to the text, and Escape, then Tab, leaves the page, if Escape had nothing to close (`web_closes`). The page tells when the keys go elsewhere (`web_focus`), and then no caret blinks. What is typed before the program is there stays in the hidden field and goes in first.
+- **Widths.** `ui` counts each letter of a button as 7 points in a program without a window. `fit_words` gives it the width that the browser measures, as spacing between letters.
+- **Lines.** A canvas draws each text in one line, so the app breaks the words of a box itself and puts dots into a long name: `app/fit.blood`, by the middle width of a letter. Below 720 points the status bar has only the words that count most.
+- **Layers.** A box over the text comes as a layer of its own, so `paint.ts` draws boxes and texts layer by layer.
+- **A file is a copy:** text, name, encoding and line breaks. It has a draft from the start, also unchanged, because the page cannot read the file again.
+- **One window, one tab at least.** Behind the last tab comes an empty one.
 
 ### What is left
 
@@ -1347,6 +1368,8 @@ Cases made by `colors/tools/cases.ts`: every sample of Pierre's tests (as one li
 | `files`: a program that types, killed at a random moment, 200 times on the EPYC, 40 on the M4 | The oldest lost change was at most 4.0 s old, in the middle 0.9 s; M4 3.8 s and 0.7 s |
 | `files`: the same random typing with a cut of the power for both places of drafts, the disk and a model of the browser's store | in each run of the tests: the kept text comes back |
 | `files/web/check.ts`: two tabs in each order, closed, frozen, left and crashed tabs, a dead and a hanging worker, cut drafts, deleted, full and refused stores, a private window, and a browser killed while typing | EPYC, 2 Jan 2027: all right in Chromium 161 (61 steps), Firefox 162 and WebKit 27.2 (57 each), with a disk that was really full. 15 kills each: the oldest lost change was at most 3.9 s old. WebKit, 144 kills, three at a time on a busy machine: 4.8 s |
+| The app in a browser: random work in two tabs through the letters to a worker, with reloads, kills and dead workers | in each run of the tests, and 400 sessions of 250 steps by hand: each text that was kept is there again |
+| `web/app/check.ts`: the app in a page, by keys, mouse and finger, with reloads, two tabs, 50 MB and a browser killed while typing | EPYC, 2 Jan 2027: all 93 steps right in Chromium 161, Firefox 162 and WebKit 27.2. 5 kills each: the oldest lost letter was 3.9 s old |
 | `files`: 300 saves each way on a disk of 1.6 MB, Linux | 5 and 54 had no room: the old file was whole each time |
 | `files`: 17 steps taken out one by one, such as a flush or the lock, by hand | 16 fail a test. The other is a flush in the middle of a save in place: a disk may say only then that it is full |
 | VS Code theme files, the same | 8 in each run of the tests: a theme, nothing or an error, never a trap |

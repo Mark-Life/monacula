@@ -11,8 +11,8 @@ fn State.type_of_page(s: State) -> monacula.markdown.Type { monacula.markdown.Ty
 /// From the source to the page, or back. New files open the same way from now on.
 fn State.turn(mut s: State, i: u64) {
     if !s.docs[i].is_markdown() || !s.docs[i].compare.is_empty() { return }
-    let look = s.look_at(i)
-    settle(mut s.docs[i], look, .Text, .Key { key: .Char { ch: 'e' }, mods: CMD })
+    let (look, now) = (s.look_at(i), s.now())
+    settle(mut s.docs[i], look, .Text, .Key { key: .Char { ch: 'e' }, mods: CMD }, now)
     s.docs[i].as_page = !s.docs[i].as_page
     let now = if s.docs[i].as_page { PAGE } else { SOURCE }
     if s.settings.markdown != now { s.set("markdown", now) }
@@ -28,18 +28,18 @@ fn State.turn_pages(mut s: State, fonts: |str| -> ()) -> bool needs { monacula.m
         let on = s.docs[i].as_page && s.docs[i].is_markdown()
         if host == 0 || (on == s.docs[i].is_page() && (!on || s.docs[i].measured_in == host)) { continue }
         if on && !s.page_fonts { s.page_fonts = true; fonts(s.page_font) }
-        set_page(mut s.docs[i], t, look, host, on)
+        set_page(mut s.docs[i], t, look, host, on, s.browser is .None)
         out = true
     }
     out
 }
 
-priv fn set_page(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look, host: u64, on: bool) needs { monacula.markdown.Letters } {
+priv fn set_page(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look, host: u64, on: bool, pictures: bool) needs { monacula.markdown.Letters } {
     let (was, old) = (d.seen(all), d.is_page())
     d.measured_in = host
     if on && old { d.page[0].set_type(t, host); d.pane.restyle(d.code, was, d.seen(all)); return }
     d.page = if on { [monacula.markdown.Page.of(d.code, t, host)] } else { [] }
-    if on { d.page[0].show_pictures(true, 2.0) }
+    if on { d.page[0].show_pictures(pictures, 2.0) }
     d.unlaid = []
     d.pane.hovers = on
     d.pane.turn_page(d.code, was, d.seen(all), on)
@@ -47,15 +47,15 @@ priv fn set_page(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look,
 
 /// Behind each message, and before the frames.
 fn State.lay_pages(mut s: State) needs { monacula.markdown.Letters } {
-    let (t, look) = (s.type_of_page(), s.look)
+    let (t, look, now) = (s.type_of_page(), s.look, s.now())
     for w in 0..s.wins.len() {
         let .Some(i) = s.place(s.wins[w].shown) else { continue }
         // Its window can have gone with the last message, and another one not be there yet.
-        if s.docs[i].is_page() && s.docs[i].measured_in == s.wins[w].host { lay(mut s.docs[i], t, look) }
+        if s.docs[i].is_page() && s.docs[i].measured_in == s.wins[w].host { lay(mut s.docs[i], t, look, now) }
     }
 }
 
-priv fn lay(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look) needs { monacula.markdown.Letters } {
+priv fn lay(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look, now: u64) needs { monacula.markdown.Letters } {
     if d.page[0].kind() != t {
         let was = d.seen(all)
         d.page[0].set_type(t, d.measured_in)
@@ -64,7 +64,7 @@ priv fn lay(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look) need
     let (look, changes) = (d.seen(all), std.mem.take(mut d.unlaid))
     d.page[0].heard(d.code, mut d.pane, look, changes)
     if d.search.find.is_on() && d.compare.is_empty() {
-        let _ = d.hunt(look, std.perf.now_ns())
+        let _ = d.hunt(look, now)
         let more = std.mem.take(mut d.unlaid)
         d.page[0].heard(d.code, mut d.pane, look, more)
     }
@@ -72,12 +72,12 @@ priv fn lay(mut d: Doc, t: monacula.markdown.Type, all: monacula.view.Look) need
 
 /// Heights far from the screen, in spare time. True when nothing is left.
 fn State.work_pages(mut s: State, patience: u64) -> bool needs { monacula.markdown.Letters } {
-    let (all, end) = (s.look, std.perf.now_ns() + patience)
+    let (all, end) = (s.look, s.now() + patience)
     for w in 0..s.wins.len() {
         let .Some(i) = s.place(s.wins[w].shown) else { continue }
         if !s.docs[i].is_page() || s.docs[i].measured_in != s.wins[w].host { continue }
         let look = s.docs[i].seen(all)
-        while !heights(mut s.docs[i], look) { if std.perf.now_ns() > end { return false } }
+        while !heights(mut s.docs[i], look) { if s.is_late(end) { return false } }
     }
     true
 }
@@ -93,10 +93,10 @@ fn on_pages(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |monacula.
 }
 
 /// Command and B, I or K in the source: as on the page.
-fn Doc.styles(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event) -> Option<monacula.editor.Reply> {
+fn Doc.styles(mut d: Doc, look: monacula.view.Look, e: monacula.view.Event, now: u64) -> Option<monacula.editor.Reply> {
     let .Key { key: .Char { ch }, mods } = e else { return .None }
     if mods != CMD || !(ch is 'b' | 'i' | 'k') || !d.is_markdown() || d.editor.read_only { return .None }
-    let out = d.editor.settle(mut d.code, mut d.pane, look, e, std.perf.now_ns())
+    let out = d.editor.settle(mut d.code, mut d.pane, look, e, now)
     if !out.changes.is_empty() { return .Some(move out) }
     let (t, book) = (d.code.text(), monacula.markdown.Book.of(d.code.text()))
     let last = t.line_of(d.pane.select.to)
@@ -147,10 +147,10 @@ fn State.follow(mut s: State, i: u64, address: str) {
     match way_of(address) {
         .System(url) => s.todo.push(.Visit(url))
         .Heading(name) => { let look = s.look_at(i); if !to_heading(mut s.docs[i], look, name) { s.docs[i].note = "No heading \"$name\" here" } }
-        .File(path) => match parent(s.docs[i].path) {
+        .File(path) => if s.browser is .Some(_) { s.docs[i].note = "The browser lets no page open the file $path" } else { match parent(s.docs[i].path) {
             .Some(folder) => s.ask_open(whole(native(path), folder))
             .None => s.docs[i].note = "Save this text first: the link goes to a file beside it"
-        }
+        } }
         .Nowhere => s.docs[i].note = "Monacula does not open this link: $address"
     }
 }
