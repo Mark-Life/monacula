@@ -93,7 +93,8 @@ match pane.wish(code, look, e) {
     ...
 }
 
-// Once per turn. Without it, dead keys and input methods do not work on macOS.
+// Once per turn. Without it, dead keys and input methods do not work on macOS,
+// and input methods not on Linux. `main` provides `monacula.letters.Fonts` for it.
 pane.tell_host(code, look, place, mut window)
 
 // The caret blinks: call it again after this many nanoseconds.

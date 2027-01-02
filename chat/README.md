@@ -13,7 +13,7 @@ struct State { chat: monacula.chat.Chat, engine: monacula.colors.Engine }
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real,
+        monacula.host.User, monacula.host.Screen.Real, monacula.letters.Fonts,
         monacula.markdown.Letters.Live, monacula.chat.Prose.Page
     } {
         let engine = monacula.colors.Engine.new()
@@ -43,7 +43,7 @@ pub fn main() -> u8 {
 
 Send each piece of a real answer as a message and `push` it in `on`: [chat](../examples/chat/README.md).
 
-**Costs:** the program above is 3.75 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `markdown`, `notes`, `rich`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 3.83 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `diff`, `diff-view`, `editor`, `find`, `host`, `letters`, `markdown`, `notes`, `rich`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 
@@ -73,6 +73,10 @@ Package {
         Dep { name: "monacula.diff_view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "diff-view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

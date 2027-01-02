@@ -20,7 +20,8 @@ const TEXT: str = """
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real, monacula.markdown.Letters.Live
+        monacula.host.User, monacula.host.Screen.Real,
+        monacula.letters.Fonts, monacula.markdown.Letters.Live
     } {
         let page = monacula.markdown_window.Page.new(std.bytes.of_str(TEXT))
         let engine = monacula.colors.Engine.new()
@@ -33,7 +34,7 @@ For changes, links and saving, put the `Page` into the `run` of `monacula.window
 
 ![The window with the text of the program](../docs/markdown-window.png)
 
-**Costs:** the program above is 4.25 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
+**Costs:** the program above is 4.25 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `letters`, `markdown`, `notes`, `text`, `view`, `window`, and `ui` of Blood.
 
 **Limits**
 
@@ -59,6 +60,10 @@ Package {
         Dep { name: "monacula.markdown", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

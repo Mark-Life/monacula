@@ -6,10 +6,10 @@ Find what you want to do. Each package has a page with a small program that you 
 
 | I want to | Take | Smallest program |
 |---|---|---:|
-| Show or edit a file | [`window`](../window/README.md) | 3.90 MB |
-| Show a diff, and let the user accept or reject changes | [`diff-window`](../diff-window/README.md) | 4.14 MB |
+| Show or edit a file | [`window`](../window/README.md) | 3.99 MB |
+| Show a diff, and let the user accept or reject changes | [`diff-window`](../diff-window/README.md) | 4.22 MB |
 | Write Markdown on a formatted page | [`markdown-window`](../markdown-window/README.md) | 4.25 MB |
-| Show answers of a model while they arrive | [`chat`](../chat/README.md) | 3.75 MB |
+| Show answers of a model while they arrive | [`chat`](../chat/README.md) | 3.83 MB |
 
 ## Inside an app that I have
 
@@ -17,12 +17,13 @@ These draw with `ui`, the window package of Blood. Your app has the window and p
 
 | I want to | Take | Smallest program |
 |---|---|---:|
-| Draw code | [`view`](../view/README.md) | 3.07 MB |
+| Draw code | [`view`](../view/README.md) | 3.08 MB |
 | Let the user edit it | [`editor`](../editor/README.md) | 3.88 MB |
 | Draw a diff or a patch | [`diff-view`](../diff-view/README.md) | 3.48 MB |
-| Draw Markdown, to read or to write | [`markdown`](../markdown/README.md) | 1.63 MB |
+| Draw Markdown, to read or to write | [`markdown`](../markdown/README.md) | 1.72 MB |
 | Offer completions, show a message at the caret | [`hints`](../hints/README.md) | 0.16 MB |
-| Run the window loop myself: frames, clipboard, fonts | [`host`](../host/README.md) | 0.12 MB |
+| Run the window loop myself: frames, clipboard, fonts | [`host`](../host/README.md) | 0.47 MB |
+| Show all languages and emoji in a window of mine on Linux | [`letters`](../letters/README.md) | 1.43 MB |
 
 ## Without a window
 
@@ -56,7 +57,7 @@ The sizes above are those of the program on the page of each package, made by `b
 | | | Size |
 |---|---|---:|
 | An empty program | | 0.08 MB |
-| A window of `ui` with one letter | | 1.36 MB |
+| A window of `ui` with one letter | | 1.37 MB |
 
 - **What you do not use adds nothing,** with one exception. The programs for `text` and `window` keep their size, within 1%, with all our packages in `package.blood`.
 - **The exception is `ui`** of Blood 0.0.28. A program with a package for a window in its `package.blood` needs the window libraries of Linux to start, even when it opens no window. So leave those out of a tool or a server.
@@ -65,7 +66,7 @@ The sizes above are those of the program on the page of each package, made by `b
 
 `bun tools/readmes.ts` builds all these programs, compares what they print, and fails when a size is off by more than 4%. It runs for each pull request. It builds them inside this repository.
 
-Built from GitHub, as your program is, they are up to 5% larger with the same compiler: `code` 1.54 MB, `languages` 2.75 MB, `view` 3.15 MB, `window` 3.98 MB. `sh tools/outside.sh main page:window` does that, and fails when a size is off by more than 8%.
+Built from GitHub, as your program is, they are up to 5% larger with the same compiler: `code` 1.54 MB, `languages` 2.75 MB, `view` 3.15 MB, `window` 4.07 MB. `sh tools/outside.sh main page:window` does that, and fails when a size is off by more than 8%.
 
 ## How they depend on each other
 
@@ -79,6 +80,7 @@ A package needs some of those in the rows below its own, and none above or besid
  in your app      diff-view   markdown
                   editor      hints
                   view
+                  letters
                  ─────────────────────────────────────────────────
  no window        rich-copy   lsp-run        vscode-theme
                   rich        lsp            zed-theme

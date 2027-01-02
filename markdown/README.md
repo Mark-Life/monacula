@@ -19,7 +19,8 @@ enum Msg { Placed(ui.Rect) }
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real, monacula.markdown.Letters.Live
+        monacula.host.User, monacula.host.Screen.Real,
+        monacula.letters.Fonts, monacula.markdown.Letters.Live
     } {
         let words = "# Hello\n\nSome **bold** words and\n\n1. a\n2. list\n"
         let kind = monacula.markdown.Type {}
@@ -64,7 +65,7 @@ pub fn main() -> u8 {
 
 [Markdown as a page](../docs/markdown.md): keys, tables, and the calls for a page inside your app.
 
-**Costs:** the program above is 1.63 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 1.72 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `editor`, `find`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -95,6 +96,10 @@ Package {
         Dep { name: "monacula.markdown", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "markdown"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

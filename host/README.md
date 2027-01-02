@@ -7,11 +7,11 @@ What a good editor needs of the window and the system, and `ui` does not give: o
 namespace first
 
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, monacula.host.User } {
+    provide { std.sys.Host, monacula.host.User, monacula.letters.Fonts } {
         let wants = monacula.host.Wants.now()
         std.sys.Stdio.write_out("a screen reader: ${wants.read_aloud}\n")?
         std.sys.Stdio.write_out("more contrast: ${wants.contrast}\n")?
-        for f in monacula.host.faces() { std.sys.Stdio.write_out("${f.1}\n")? }
+        for f in monacula.host.faces() { std.sys.Stdio.write_out("${f.spec}\n")? }
     }
 }
 ```
@@ -26,12 +26,11 @@ pub fn main() fails { std.sys.IoError } {
 
 A whole loop: [demo/page.blood](../demo/page.blood), `page_window`.
 
-**Costs:** the program above is 0.12 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 0.47 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `editor`, `find`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
 - `Pace` holds frames back on macOS only. Elsewhere it draws as `ui` does.
-- On Linux the system does not tell if other apps look light.
 
 <details><summary>The <code>package.blood</code> for it</summary>
 
@@ -43,6 +42,10 @@ Package {
         Dep { name: "monacula.view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

@@ -5,7 +5,7 @@
 /// So a frame after a pause starts at once. So does one that takes a whole refresh of CPU time. Where the refreshes of the screen are not known it draws as `ui` does.
 namespace monacula.host
 
-/// The clock of the screen. `main` provides it.
+/// The clock of the screen, and what `ui` leaves out of its windows on Linux. `main` provides it.
 pub shareable extern service Refresh {
     fn after(ns: u64) -> u64 = "refresh_after";
     fn every() -> u64 = "refresh_every";
@@ -14,6 +14,12 @@ pub shareable extern service Refresh {
     fn wait(ms: u64, windows: u64) -> u64 = "idle_wait";
     /// Ends the sleep of the loop, or the next one. From any thread.
     fn ring() = "idle_ring";
+    fn window(host: u64) = "linux_window";
+    fn frame(host: u64, w: f32, h: f32, light: u64, title: [u8]) = "linux_frame";
+    fn select(host: u64, text: [u8]) = "linux_select";
+    fn selected(host: u64) -> u64 = "linux_selected";
+    fn selected_text(mut into: [u8]) = "linux_selected_text";
+    fn caret(host: u64, x: f32, y: f32, w: f32, h: f32, wide: f32) = "linux_caret";
 }
 
 /// Ends the sleep of the loop, or the next one, for a thread that has news.
@@ -35,6 +41,13 @@ pub service Screen {
     fn sleep(until: u64) -> ()
     /// Until something comes for one of so many windows, or the time is over.
     fn idle(ms: u64, windows: u64) -> Came
+    /// The text that the mouse has selected last, for the middle button: of this window, or of any program. Linux only.
+    fn select(window: u64, text: [u8]) -> ()
+    fn selected(window: u64) -> Option<str>
+    /// A window that is open, and its caret when it takes letters. Told in each turn, in the order in which they were opened.
+    fn open(window: u64, caret: ui.ImeCursor, wide: f32) -> ()
+    /// What the frame of a window shows, for a desktop that draws none: GNOME under Wayland.
+    fn frame(window: u64, w: f32, h: f32, dark: bool, title: [u8]) -> ()
 }
 
 /// What `Screen.idle` waited for.
@@ -50,6 +63,19 @@ pub layer Screen.Real: Screen needs { ui.WindowHost, Refresh } {
     fn work() -> u64 { Refresh.work() }
     fn sleep(until: u64) -> () { Refresh.sleep(until) }
     fn idle(ms: u64, windows: u64) -> Came { match Refresh.wait(ms, windows) { 1 => .Something, 0 => .Nothing, _ => .Unknown } }
+    fn select(window: u64, text: [u8]) -> () { Refresh.select(window, text) }
+    fn selected(window: u64) -> Option<str> {
+        let n = Refresh.selected(window)
+        if n == 0 { return .None }
+        let b = Vec.filled<u8>(n, 0)
+        Refresh.selected_text(mut b.items.slice_mut(0, n))
+        .Some(std.text.from_utf8_lossy(b.view_of()))
+    }
+    fn open(window: u64, caret: ui.ImeCursor, wide: f32) -> () {
+        Refresh.window(window)
+        Refresh.caret(window, caret.x, caret.y, caret.w, if caret.active == 0 { 0.0 } else { caret.h }, wide)
+    }
+    fn frame(window: u64, w: f32, h: f32, dark: bool, title: [u8]) -> () { Refresh.frame(window, w, h, if dark { 0 } else { 1 }, title) }
 }
 
 /// Holds a frame back until the screen can show it, so that a key is seen soon.
@@ -154,10 +180,18 @@ fn Pace.idle<Id: std.Copy + std.Eq, Msg>(mut p: Pace, mut r: ui.app.Runner<Id, M
 /// `ui` 0.0.28 shows a frame by itself when the graphics card is done with it. The card has to be done before the refresh, and a frame that came too late holds up all that follow.
 /// With this field it shows the frame together with the window, as it does next to a native view: then it is enough to send it before the refresh while the card still draws, and a newer frame takes the place of one that waits.
 /// `ui` clears the field with each frame, so it is set in each turn. Not on macOS it changes nothing.
-fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) {
+fn newest<Id: std.Copy + std.Eq, Msg>(mut r: ui.app.Runner<Id, Msg>) needs { Screen } {
     for i in 0..r.open_count() {
         if move r.take_slot(i) is .Some(w) {
+            Screen.open(w.sh.host_handle(), w.sh.core.ime_cursor, w.session.scene.slab.v.vw)
             w.sh.core.pending_onscreen.sync_surfaces = true
+            r.restore_slot(i, move w)
+        }
+    }
+    for d in r.sh.items {
+        let .Some(i) = r.find_slot(d.id) else { continue }
+        if move r.take_slot(i) is .Some(w) {
+            Screen.frame(w.sh.host_handle(), w.session.scene.slab.v.vw, w.session.scene.slab.v.vh, d.spec.theme is .Dark, r.sh.title_bytes.view_of()[d.title_off..d.title_off + d.title_len])
             r.restore_slot(i, move w)
         }
     }
@@ -173,7 +207,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
     shell: |S, mut ui.app.Shell<Id, Msg>| -> (),
     draw: |Id, S, mut ui.View<Msg>| -> (),
     update: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
-) -> bool from {} needs { ui.WindowHost, Screen } {
+) -> bool from {} needs { ui.WindowHost, Screen, monacula.letters.Fonts } {
     if r.should_exit() { return false }
     if !p.off { newest(mut r) }
     let clean = false
@@ -234,6 +268,7 @@ pub fn Pace.next<Id: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std
                 if move leased is .Some(w) {
                     defer r.restore_slot(slot, move w)
                     draw(name, state, mut w.session.scene.draft)
+                    monacula.letters.dress(mut w.session.scene.draft, w.sh.host_handle())
                 }
                 pump = r.after_draw()
             }

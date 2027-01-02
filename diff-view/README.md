@@ -46,7 +46,7 @@ pub fn main() -> u8 {
 
 With `review.edits = true` give events to `on`, not to `apply`: it returns what was changed, accepted or rejected. [All calls](../examples/changes/README.md#the-parts).
 
-**Costs:** the program above is 3.48 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `diff`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.48 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `diff`, `editor`, `find`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -76,6 +76,10 @@ Package {
         Dep { name: "monacula.diff_view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "diff-view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep {
             name: "ui", source: .Blood, allow_ffi: true

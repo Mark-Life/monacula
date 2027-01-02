@@ -9,7 +9,7 @@ namespace first
 pub fn main() -> u8 {
     provide {
         std.sys.Host, ui.WindowHost, monacula.host.Refresh,
-        monacula.host.User, monacula.host.Screen.Real
+        monacula.host.User, monacula.host.Screen.Real, monacula.letters.Fonts
     } {
         let lang = monacula.colors.Lang.named("ts") ?? monacula.colors.PLAIN
         let text = std.bytes.of_str("let a = 1 // one\n")
@@ -24,7 +24,7 @@ pub fn main() -> u8 {
 
 `show` ends when the window is closed. To hear of changes, save, or show more than one thing, call `run` with your own state. `page.edit(range, bytes)` is for changes by your app, as after a reload: [how an app is built](../examples/edit/README.md#how-an-app-is-built).
 
-**Costs:** the program above is 3.90 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 3.99 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `editor`, `find`, `host`, `letters`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
@@ -50,6 +50,10 @@ Package {
         Dep { name: "monacula.view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep { name: "monacula.host", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"

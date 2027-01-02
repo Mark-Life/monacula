@@ -83,7 +83,8 @@ void blood_linux_wake_ui(void);
 void idle_wake(void);
 
 void files_wake(void) { blood_linux_wake_ui(); idle_wake(); }
-uint64_t files_next(uint8_t *into, size_t room) { (void)into, (void)room; return 0; }
+uint64_t linux_dropped(uint8_t *into, size_t room);
+uint64_t files_next(uint8_t *into, size_t room) { return linux_dropped(into, room); }
 void dress_window(uint64_t host, const uint8_t *path, size_t n, uint64_t changed) { (void)host, (void)path, (void)n, (void)changed; }
 void dress_tell(const uint8_t *words, size_t n) { (void)words, (void)n; }
 

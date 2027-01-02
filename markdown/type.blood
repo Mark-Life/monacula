@@ -1,7 +1,7 @@
 /// The type of a page: fonts, sizes and free space. All of it grows with the size of the text.
 namespace monacula.markdown
 
-/// `faces`: plain, bold, italic, both. `far`: for Chinese, Japanese and Korean, where the system finds none by itself: on Linux.
+/// `faces`: plain, bold, italic, both.
 /// `code`: the font of code, as `monacula.host.with_faces` gives it. `letters`: a row ends after about so many, 0: at the edge of the window.
 /// `signs`: all signs of Markdown stay on the page. Without it only those near a caret do.
 @derive(Copy, Eq)
@@ -11,25 +11,21 @@ pub struct Type {
     pub letters: u64 = 70
     pub signs: bool = false
     pub faces: [u8; 4] = own_faces()
-    pub far: Option<u8> = far_face()
     pub code: monacula.view.Look = monacula.view.Look {}
 }
 
 priv const FACE: u8 = ui.FACE_USER + 8
-priv const FAR: u8 = ui.FACE_USER + 12
 
 priv fn own_faces() -> [u8; 4] { [FACE, FACE + 1, FACE + 2, FACE + 3] }
-priv fn far_face() -> Option<u8> { if std.os.target_os() == 0 { .Some(FAR) } else { .None } }
 
 /// The fonts of a page by their exact names, for the window: wide open letters with clear differences.
 /// A name that the machine does not know gives the font of the system.
-pub fn faces() -> Vec<(u8, str)> {
+pub fn faces() -> Vec<ui.app.FontSpec> needs { monacula.letters.Fonts } {
     let os = std.os.target_os()
     let names = if os == 0 { ["DejaVu Sans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-BoldOblique"] } else { ["Verdana", "Verdana-Bold", "Verdana-Italic", "Verdana-BoldItalic"] }
-    let all: Vec<(u8, str)> = []
-    for i in 0..names.len { all.push((FACE + i.to_u8(), names[i].clone())) }
-    if os == 0 { all.push((FAR, "Noto Sans CJK SC")) }
-    all
+    let all: Vec<ui.app.FontSpec> = []
+    for i in 0..names.len { all.push(ui.app.FontSpec { face: FACE + i.to_u8(), spec: names[i].clone(), weight: 0 }) }
+    monacula.letters.known(all)
 }
 
 /// Sizes of headings, against that of the text.
@@ -75,15 +71,15 @@ fn Type.high(t: Type, line: Line, boxes: [Box], level: u64) -> High {
 
 fn Type.code_row(t: Type) -> f32 { std.f32.round(t.code.size_pt * 1.55) }
 
-/// The fonts that words are measured in: four for each level, of which headings use the bold ones, then one for code in text of each level, then one for far scripts.
+/// The fonts that words are measured in: four for each level, of which headings use the bold ones, then one for code in text of each level, then one for far scripts: not on Linux, where `monacula.letters` finds them in each style.
 const FONTS: u64 = 42
 
 @inline
-fn font_of(level: u64, style: u8, far: bool) -> u64 { let n = std.num.min(level, 6); if far { 35 + n } else if style & MONO != 0 { 28 + n } else { n * 4 + (style & 3).to_u64() | (if n > 0 { 1 } else { 0 }) } }
+fn font_of(level: u64, style: u8, far: bool) -> u64 { let n = std.num.min(level, 6); if far && !monacula.letters.LINUX { 35 + n } else if style & MONO != 0 { 28 + n } else { n * 4 + (style & 3).to_u64() | (if n > 0 { 1 } else { 0 }) } }
 
 /// Face and size of a font.
 fn Type.font(t: Type, font: u64) -> (u8, f32) {
-    if font >= 35 { return (t.far ?? t.faces[0], t.size(font - 35)) }
+    if font >= 35 { return (t.faces[0], t.size(font - 35)) }
     if font >= 28 { return (t.code.face, std.f32.round(t.size(font - 28) * 0.9)) }
     (t.faces[font % 4], t.size(font / 4))
 }

@@ -45,13 +45,14 @@ pub fn main() -> u8 {
 - A view that scrolls by itself: `read` in place of `block`, and `.Size` as the first event.
 - Fonts: [set a theme and a font](../examples/theme/README.md#more-to-set).
 
-**Costs:** the program above is 3.07 MB, built on Linux x86-64. An empty window is 1.36 MB. With it come `code`, `colors`, `notes`, `text`, and `ui` of Blood.
+**Costs:** the program above is 3.08 MB, built on Linux x86-64. An empty window is 1.37 MB. With it come `code`, `colors`, `letters`, `notes`, `text`, and `ui` of Blood.
 
 **Limits**
 
 - On macOS the window of `ui.app.run` has no bar of its own: its three buttons lie over the top of your content. Leave 32 points free there, or take [window](../window/README.md).
 - It changes no text and touches no clipboard: `Pane.wish` says what the user wants. [editor](../editor/README.md) does it.
 - Text from right to left works in code, not on a page.
+- On Linux, letters that your font lacks and colored emoji need the window loop of [host](../host/README.md), and come from [letters](../letters/README.md).
 - A line over 16 MB has no colors.
 
 <details><summary>The <code>package.blood</code> for it</summary>
@@ -72,6 +73,10 @@ Package {
         Dep { name: "monacula.view", source: .Git {
             url: "https://github.com/Mark-Life/monacula.git"
             branch: "main", path: "view"
+        }, allow_ffi: true }
+        Dep { name: "monacula.letters", source: .Git {
+            url: "https://github.com/Mark-Life/monacula.git"
+            branch: "main", path: "letters"
         }, allow_ffi: true }
         Dep {
             name: "ui", source: .Blood, allow_ffi: true

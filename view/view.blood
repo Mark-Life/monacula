@@ -55,6 +55,7 @@ priv fn reply<Msg>(move e: ui.InputEvent, p: Pane, look: Look, down: bool, how: 
     if e.kind is .Key { key: .Tab, .. } { if how != .Edit || p.tab_moves || p.act(.Tab, e.mods).0 == .Nothing { return .Pass } }
     if e.kind is .Down { button: .Left, clicks } { if e.mods.opt && how == .Edit { return ui.Reply.Send(send(if e.mods.shift { Event.Column { x: e.x, y: e.y } } else { Event.Add { x: e.x, y: e.y, clicks } })) } }
     if e.kind is .Down { button: .Left, .. } && e.mods.cmd && p.rows.page.on { return ui.Reply.Send(send(.Visit { x: e.x, y: e.y })) }
+    if e.kind is .Down { button: .Middle, .. } && monacula.letters.LINUX && how == .Edit { return ui.Reply.Send(send(.Middle { x: e.x, y: e.y })) }
     if e.kind is .Composing { text, caret } { return if how == .Edit { ui.Reply.Send(send(.Compose { text: text.clone(), caret })) } else { .Pass } }
     heard(move e, down, send)
 }
@@ -69,7 +70,8 @@ priv fn heard<Msg>(move e: ui.InputEvent, down: bool, send: |move Event| -> Msg)
         .Move => if down { ui.Reply.Send(send(.Drag { x, y })) } else { .Take }
         .Up { .. } => ui.Reply.Send(send(.Drop { x, y }))
         .Cancel => ui.Reply.Send(send(.Up))
-        .Wheel { dx, dy, .. } => ui.Reply.Send(send(.Scroll { dx, dy }))
+        // macOS and the browser turn the wheel to the side by themselves.
+        .Wheel { dx, dy, .. } => ui.Reply.Send(send(if monacula.letters.LINUX && mods.shift && dx == 0.0 { Event.Scroll { dx: dy, dy: 0.0 } } else { .Scroll { dx, dy } }))
         .Key { key, .. } => ui.Reply.Send(send(.Key { key, mods }))
         .Text { text } => ui.Reply.Send(send(.Type(move text)))
         .Focus => ui.Reply.Send(send(.Focus(true)))
@@ -86,11 +88,23 @@ pub fn rect<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.C
     if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill, radius }) }
 }
 
-/// Inner: puts text in the middle of its line, on a half point: whole pixels on a sharp screen.
+/// Inner: puts text in the middle of its line, on a half point: whole pixels on a sharp screen. Each emoji in it is painted alone.
 pub fn put<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color) {
+    if !monacula.letters.has_pictures(s) || monacula.letters.is_picture(s) { put_at(mut v, s, x, y, w, look, face, ink, .Left); return }
+    let (all, alone): (Vec<Run>, bool) = ([], true)
+    cells(s, Spot {}, 1) { c =>
+        if c.joins && !alone { let k = all.len() - 1; all[k].to = c.at + c.len; all[k].cells += c.width } else { all.push(Run { from: c.at, to: c.at + c.len, column: c.column, cells: c.width }) }
+        alone = !c.joins
+        true
+    }
+    for r in all { put_at(mut v, s[r.from..r.to], x + r.column.to_f32() * look.wide(), y, (r.cells + 2).to_f32() * look.wide(), look, face, ink, .Left) }
+}
+
+/// The same with the text at the other end of its `w` points.
+fn put_at<Msg>(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, look: Look, face: u8, ink: ui.Color, align: ui.TextAlign) {
     let h = std.f32.round(look.size_pt * 1.2)
     let top = std.f32.round((y + (look.row() - h) / 2.0) * 2.0) / 2.0
-    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: top, w, h: h + 4.0 }, color: ink, font: ui.Font.sized(look.size_pt, face) })
+    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: top, w, h: h + 4.0 }, color: ink, font: ui.Font { align, ..ui.Font.sized(look.size_pt, face) } })
 }
 
 fn face_of(look: Look, ink: monacula.colors.Ink) -> u8 {
@@ -121,6 +135,7 @@ priv fn body<Msg>(mut v: ui.View<Msg>, c: monacula.code.Code, p: Pane, shown: Ve
         let end = b.row(mut v, c, p, x, own, theme, folded)
         if folded { dots(mut v, end, x.y, own, theme) }
     }
+    monacula.letters.pictures(mut v)
 }
 
 /// Width and height of the button, and its space to the right and upper edge.
