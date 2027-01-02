@@ -15,30 +15,32 @@ const CMD = 1, SHIFT = 2, OPTION = 4
 export type Key = { code: number, mods: number }
 
 /** Undefined: the browser keeps the key, or it becomes text. */
-export function keyOf(e: KeyboardEvent): Key | undefined {
-  const cmd = mac ? e.metaKey : e.ctrlKey && !e.getModifierState('AltGraph')
+export function keyOf(e: KeyboardEvent, onMac = mac): Key | undefined {
+  const cmd = onMac ? e.metaKey : e.ctrlKey && !e.getModifierState('AltGraph')
   // Copy, paste and cut under their old names: the browser has the clipboard. A Mac does not have them.
   const old = e.key === 'Insert' ? cmd || e.shiftKey : e.key === 'Delete' && e.shiftKey
-  if (old && !mac) return undefined
-  const shift = e.shiftKey && !old ? SHIFT : 0
+  if (old && !onMac) return undefined
   const row = e.key === 'ArrowUp' || e.key === 'ArrowDown'
-  // Option goes by words. To accept, reject and open a link it is Command, as in the app.
-  const word = mac ? e.altKey && !row || e.metaKey && (e.key === 'Enter' || e.key === 'Backspace' && e.shiftKey) : cmd
-  if (mac && e.metaKey && (e.altKey || e.ctrlKey) && row) {
+  // To accept, to reject, to open a link: Command on a Mac too. All else there goes by words with Option.
+  const answers = e.key === 'Enter' || cmd && e.key === 'Backspace' && e.shiftKey
+  const word = onMac && !answers ? e.altKey && !row : cmd
+  // With Ctrl, Shift and Backspace the program rejects a change. Option, Shift and Backspace deletes a word.
+  const shift = e.shiftKey && !old && !(word && !answers && e.key === 'Backspace') ? SHIFT : 0
+  if (onMac && e.metaKey && (e.altKey || e.ctrlKey) && row) {
     return { code: CODES[e.key], mods: shift | OPTION | (e.altKey ? CMD : 0) }
   }
-  if (mac && e.metaKey && OF_MAC[e.key]) {
+  if (onMac && e.metaKey && OF_MAC[e.key]) {
     const [key, all] = OF_MAC[e.key]
     return { code: CODES[key], mods: shift | (all ? CMD : 0) }
   }
   // The table of the program is that of Linux and Windows. There Alt and an arrow to the side is the way back of the browser.
-  const lines = e.altKey && row ? OPTION : 0
-  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | lines | (word ? CMD : 0) }
+  const option = e.altKey && (row || cmd && answers) ? OPTION : 0
+  if (CODES[e.key]) return { code: CODES[e.key], mods: shift | option | (word ? CMD : 0) }
   const letter = e.key.toLowerCase()
   if (cmd && (letter === 'a' || letter === 'z' || letter === 'y')) return { code: letter.charCodeAt(0), mods: CMD | shift }
   // Ctrl and T, L, F or D belong to the browser: here Alt, on a Mac Control.
   const own = /^Key([TLKRUFGIBEDJ])$/.exec(e.code)?.[1].toLowerCase() ?? SIGNS[e.code]
-  if (own && (mac ? e.ctrlKey : e.altKey && !e.ctrlKey)) {
+  if (own && (onMac ? e.ctrlKey : e.altKey && !e.ctrlKey)) {
     return { code: own.charCodeAt(0), mods: CMD | shift }
   }
   return undefined

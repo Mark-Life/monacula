@@ -28,8 +28,19 @@ else
     picture() { screencapture -x "$1" || true; }
 fi
 mkdir "$work/state"; echo '{ "open": "window" }' >"$work/state/settings.json"
-bad=0 steps=0
-trap 'pkill -9 -f "^$app/Contents/MacOS/monacula" || true' EXIT
+bad=0 steps=0 ended=no
+leave() {
+    pkill -9 -f "^$app/Contents/MacOS/monacula" || true
+    cd /
+    if [ "${HANDS:-}" = 1 ]; then
+        # Or macOS would still know the copy that presses its own keys, and could take it for the app.
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" || true
+        rm -rf "${work:?}/Monacula.app"
+    fi
+    [ $bad != 0 ] || [ $ended = no ] || rm -rf "${work:?}"
+}
+trap leave EXIT
+trap 'exit 1' HUP INT TERM
 cd "$work"
 
 want() { steps=$((steps + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1: wanted '$2', found '$3'"; bad=$((bad + 1)); picture "$shots/wrong-$steps.png"; fi; }
@@ -92,7 +103,5 @@ picture "$shots/tabs.png"
 key q; soon '[ "$(count)" = 0 ]' || true
 want 'and it ends' 0 "$(count)"
 echo "$((steps - bad)) of $steps right"
+ended=yes
 [ $bad = 0 ]
-cd /
-[ "${HANDS:-}" != 1 ] || /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app"
-rm -rf "${work:?}"

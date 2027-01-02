@@ -16,6 +16,9 @@ export async function changes(h: Hands) {
   want('changes: Ctrl and Enter accepts', true, (await title(h)).includes('1 accepted, 0 rejected'))
   await key('ArrowDown', ALT); await key('Backspace', CTRL | SHIFT)
   want('changes: Ctrl, Shift and Backspace rejects', true, (await title(h)).includes('1 accepted, 1 rejected'))
+  const before = await title(h)
+  await key('Enter', CTRL | ALT); want('changes: with Alt the whole file', true, !/ 1 accepted/.test(await title(h)))
+  await key('z', CTRL); want('changes: and one Undo takes it back', before, await title(h))
   const { line } = await place(h)
   const rows = async () => { await wait(300); return (await words()).split('\n').filter(x => /^(added|changed|removed|\d+:) /.test(x) || x.startsWith('queue.ts')).length }
   const all = await rows()
