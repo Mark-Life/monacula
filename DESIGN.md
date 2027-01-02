@@ -75,7 +75,7 @@ chat ──> window, diff-view, rich, markdown     (add-on: answers of a model a
 | `app` | `monacula.app` | all, `ui`, own C code for what `ui` has not: one process, dialogs, menus, files from the system | being used by another package |
 | `files/web` | `monacula.files.web` | `files`; TypeScript in the worker and the page | `ui`, being a member of the workspace, or used by another package |
 | `web` | `monacula.web` | all, `ui`, `ui.web`; TypeScript in the page | being used by another package, or a member of the workspace |
-| `bench`, `bench/times`, `bench/compare/own`, `tools/random` | `monacula.bench`, `.bench.times`, `.compare`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
+| `bench`, `bench/times`, `bench/work`, `bench/compare/own`, `tools/random` | `monacula.bench`, `.bench.times`, `.bench.work`, `.compare`, `.random` | all, `ui`; only `bench` has own C code | being used by another package, or a member of the workspace |
 
 Packages name each other without a folder: Blood refuses a package from outside whose `package.blood` has a path in it, and finds the others in `workspace.blood`. Blood takes only the folder of a package, so each has a copy of its licenses. `bun tools/release.ts` checks both.
 
@@ -288,10 +288,12 @@ A line of 1 to 16 MB costs what is on screen, not its length. Three things do th
 | Marks | Where | What they save |
 |---|---|---|
 | Ruler: the width of each part of about 4 KB | `view/ruler.blood`, in the pane | Counting columns from the start of the line for each caret, click, scroll and frame |
-| Rests: the lexer state each 8 KB | `code/long.blood`, `colors/rest.blood` | Lexing the whole line again after a key |
+| Rests: the lexer state each 2 KB | `code/long.blood`, `colors/rest.blood` | Lexing the whole line again after a key |
 | Token marks: each 1,024 tokens | `code/moved.blood`, in the page | Walking all tokens to find those on screen |
 
 **Rulers.** A tab makes the width of all text after it depend on its place. So a part holds two numbers: the columns before its first tab, and those after it. Parts end only between two characters as the reader sees them. Lines from 16 KB on get a ruler when they first come on screen: that costs one walk over the line. The pane must hear of each change (`Pane.moved`); if it missed one, it measures again. After many changes at once (`Code.edit_all`) it hears of each, and measures the line once, at the last one.
+
+**An edit moves no marks.** In 16 MB there are 4,000 widths and 8,000 rests, and to move them for each letter cost more than the letter. So the rests behind a change count their places from the end of the line. A rest holds the state of one lexer, 104 bytes, not room for all of them. The ruler keeps sums of its widths in blocks: a change adds up one block. `bench/work.sh` counts the instructions of a letter and fails when they grow: see [docs/checks.md](docs/checks.md#work-counted).
 
 **Rests.** Only these of our own lexers can rest: JSON, JSONC, JSON5, JSON lines, TypeScript, JavaScript, TSX, JSX, Python, Rust, Blood. The others of our own cannot: they look back over more than a name, or ahead over comments or to the end of a statement or a line. Why it is safe for the others:
 

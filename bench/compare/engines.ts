@@ -105,18 +105,22 @@ async function lezer(lang: Lang): Promise<Engine> {
 async function monacula(lang: Lang): Promise<Engine> {
   const { instance } = await WebAssembly.instantiate(await read(near('compare.wasm')))
   const e = instance.exports as any, encoder = new TextEncoder()
-  let at = 0, size = 0
-  const put = (b: Uint8Array): [number, number] => {
-    if (b.length > size) { if (at) e.blood_free(at, size); size = b.length; at = e.blood_alloc(size, 16) >>> 0 }
-    new Uint8Array(e.memory.buffer, at, b.length).set(b)
-    return [at, b.length]
+  let at = 0, size = 0, view = new Uint8Array()
+  /** Room for so many bytes. The memory gets a new buffer when it grows. */
+  const room = (bytes: number) => {
+    if (bytes > size) { if (at) e.blood_free(at, size); size = bytes; at = e.blood_alloc(size, 16) >>> 0 }
+    if (view.buffer !== e.memory.buffer) view = new Uint8Array(e.memory.buffer)
   }
+  const put = (b: Uint8Array): [number, number] => { room(b.length); view.set(b, at); return [at, b.length] }
   const handle = e.compare_open(...put(encoder.encode(lang)))
   return {
     bytes: true,
     whole: (text: Uint8Array) => e.compare_whole(handle, ...put(text)),
     load: text => e.compare_load(handle, ...put(encoder.encode(text))),
-    replace: (line, column, drop, text) => e.compare_replace(handle, line, column, drop, ...put(encoder.encode(text))),
+    replace(line, column, drop, text) {
+      room(3 * text.length)
+      return e.compare_replace(handle, line, column, drop, at, encoder.encodeInto(text, view.subarray(at, at + size)).written)
+    },
   }
 }
 
