@@ -34,7 +34,7 @@ void frame_show(Frame *f, int w, int h, bool light, const uint8_t *title, size_t
 
 // `ui` 0.0.28 makes OpenGL ready beside Vulkan, and Vulkan opens the driver of each kind of card. Where no card is, both are work for nothing at each start.
 // So both hear that they shall leave it, when they ask for these variables. `setenv` would do too, but other threads read the variables at that time, and a program that we start would get them.
-static const char *const SAID[][2] = { { "__EGL_VENDOR_LIBRARY_FILENAMES", "/dev/null" }, { "VK_LOADER_DRIVERS_DISABLE", "*intel*,*radeon*,*nouveau*,*nvidia*,*virtio*,*gfxstream*" } };
+static const char *const SAID[][2] = { { "__EGL_VENDOR_LIBRARY_FILENAMES", "/dev/null" }, { "VK_LOADER_DRIVERS_DISABLE", "*intel*,*radeon*,*nouveau*,*nvidia*,*virtio*,*gfxstream*,*asahi*,*broadcom*,*panfrost*,*powervr*,*dzn*" } };
 
 static bool has_card(void) {
     glob_t found = { 0 };
