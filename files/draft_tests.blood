@@ -178,8 +178,7 @@ test "a draft with holes: what is whole comes back, nothing traps" {
             let bad = b.clone()
             bad[n] = bad[n] ^ 0x41
             let (got, end) = text_in(bad)
-            assert end != .Clean
-            match got { .Some((_, x)) => assert std.bytes.starts_with(full, x), .None => () }
+            match got { .Some((_, x)) => assert std.bytes.starts_with(full, x) && (end != .Clean || x == full), .None => assert end != .Clean }
         }
         // Damaged: it stays there, and the app is told.
         b[MARK.len() + 18] = b[MARK.len() + 18] ^ 1
@@ -189,6 +188,79 @@ test "a draft with holes: what is whole comes back, nothing traps" {
         let news = s2.recover()
         s2.close()
         assert news.len() == 1 && news[0] is .Broken { .. } && std.sys.Fs.exists(path)?
+    }
+}
+
+/// The same records as `b` in the way of MARK1.
+fn as_before(b: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str(MARK1)
+    for f in frames(b).0 { out.push_bytes(b[f.from - HEAD..f.from - 8]); out.push_bytes(b[f.from..f.to]) }
+    out
+}
+
+/// What the next start finds in a draft with these bytes, and whether the file is still there.
+fn found_in(bytes: Vec<u8>) -> (Vec<News>, bool) needs { std.sys.Fs, Drawer } fails { std.sys.IoError } {
+    let path = name_of_draft(DRAFTS, "k", 0)
+    std.sys.Fs.write(path, bytes.clone())?
+    let s = Shelf.new(DRAFTS)
+    let news = s.recover()
+    s.close()
+    let there = std.sys.Fs.exists(path)?
+    if there { std.sys.Fs.remove(path)? }
+    (move news, there)
+}
+
+@timeout(ms: 60000)
+test "one wrong byte anywhere: the draft stays, and the app is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
+        // The zeros at the end are text. So is a length that is zero.
+        for text in ["hours of work\n", "ends in\0\0\0", ""] {
+            let t = monacula.text.Text.of(std.bytes.of_str(text))
+            let g = guard_for(t)
+            let s = Shelf.new(DRAFTS)
+            let _ = t.push(b"!")
+            g.whole = true
+            for i in 0..3 { put_in(mut t, mut g, "line $i\0", i * 10 * SECOND); let _ = s.do(g.next(t, 0, true) ?? Job.Drop { key: "", rev: 0 }); g.busy = 0 }
+            s.close()
+            let b = std.sys.Fs.read(name_of_draft(DRAFTS, "k", 0))?
+            let full = all_of(t)
+            for (good, old) in [(b.clone(), false), (as_before(b), true)] {
+                let (news, there) = found_in(good)?
+                assert there && news.len() == 1 && news[0] is .Found(f) && !f.hurt && f.text == full
+                for n in 0..good.len() {
+                    let bad = good.clone()
+                    bad[n] = bad[n] ^ if n % 2 == 1 && good[n] != 0 { good[n] } else { 0x80 }
+                    let (got, end) = text_in(bad)
+                    // A byte between two records tells nothing.
+                    if end == .Clean && got is .Some((_, x)) && x == full { continue }
+                    std.test.assert_msg(end == .Bad, "$old: byte $n")
+                    // And a cut of the power while the next change was written.
+                    let torn = bad.clone()
+                    for _ in 0..40 { torn.push(0) }
+                    std.test.assert_msg(text_in(torn).1 == .Bad, "$old: byte $n, then zeros")
+                    if n % 16 != 0 { continue }
+                    let (news, there) = found_in(bad)?
+                    std.test.assert_msg(there && news.len() == 1 && match news[0] { .Found(f) => f.hurt, .Broken { .. } => true, _ => false }, "$old: the draft with byte $n")
+                    let (news, there) = found_in(torn)?
+                    std.test.assert_msg(there && news.len() == 1 && match news[0] { .Found(f) => f.hurt, .Broken { .. } => true, _ => false }, "$old: the draft with byte $n, then zeros")
+                }
+            }
+        }
+    }
+}
+
+test "a wrong byte in the newer of two drafts: it stays too, and the older one comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, AllExtras, Drawer.Disk } {
+        let _ = folder(DRAFTS)
+        for (gen, text) in [(0u64, b"one"), (1, b"two")] { let .Ok(d) = move Draft.start(DRAFTS, "k", gen, Header {}, text) else { assert false; return }; d.close() }
+        let path = name_of_draft(DRAFTS, "k", 1)
+        let b = std.sys.Fs.read(path)?
+        b[b.len() - 2] = b[b.len() - 2] ^ 1
+        std.sys.Fs.write(path, b.clone())?
+        let s = Shelf.new(DRAFTS)
+        let news = s.recover()
+        s.close()
+        assert news.len() == 2 && news[0] is .Broken { .. } && news[1] is .Found(f) && f.text == b"one".to_vec() && std.sys.Fs.exists(path)?
     }
 }
 
