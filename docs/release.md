@@ -132,6 +132,7 @@ You may run each block again as a whole: what is done stays done. Only step 3 is
 |---|---|
 | "GitHub has started no checks", "GitHub has no run of" | The same command again. Still so after some minutes: look at [githubstatus.com](https://www.githubstatus.com) |
 | The Mac slept, or the net was gone, while it waited | The same command again |
+| "API rate limit exceeded" | GitHub wants a break. Within an hour: the same command again |
 | "is not green", "Not all checks are green" | The message has the command that starts it again. Then the same command again |
 | It is red again | The program has a fault. If there is a tag: nobody has the files yet, so you may set the tag again, see below |
 | "tag 'app-v0.1.0' already exists" | It was set before. Run only the last two lines of step 3 |
