@@ -1,0 +1,268 @@
+/// What a screen reader gets that asks the text itself, as Orca does on Linux: a part of it, by the numbers of its characters, and what has changed since the last turn.
+/// Nothing here reads more of a text than was asked for.
+namespace monacula.view
+
+/// The longest answer, in bytes: a line can have 16 MB, and a reader may ask for all.
+priv const ANSWER: u64 = 262_144
+/// So much text on each side of the caret is kept, to know later what was deleted there.
+priv const HELD: u64 = 4096
+/// The most of a new text that is told.
+priv const TOLD: u64 = 4096
+priv const LEAP: u64 = 65_536
+
+/// What a reader asks. Numbers count characters, not bytes. `x` and `y` are in the pane.
+pub enum Question {
+    Read { from: u64, to: u64 }
+    Around { at: u64, part: Grain }
+    Place { from: u64, to: u64 }
+    Under { x: f32, y: f32 }
+    Go { anchor: u64, caret: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum Grain { Letter, Word, Row, Line }
+
+/// `from` and `to` are the characters that `text` is.
+pub struct Answer { pub text: str = "", pub from: u64 = 0, pub to: u64 = 0, pub place: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// Characters that came or went at `at`. `text` can be shorter than `len`.
+pub struct Heard { pub at: u64 = 0, pub len: u64 = 0, pub text: str = "" }
+
+/// The text now, and what is new since the last time: first what is gone, then what came, then the caret. `fresh`: it is another text, or the first look at it.
+pub struct News { pub fresh: bool = false, pub len: u64 = 0, pub caret: u64 = 0, pub from: u64 = 0, pub to: u64 = 0, pub gone: Option<Heard> = .None, pub come: Option<Heard> = .None, pub moved: bool = false, pub selected: bool = false }
+
+/// Bytes `[from, old_to)` became `[from, new_to)`: all changes since the last turn in one.
+@derive(Copy)
+struct Gap { from: u64, old_to: u64, new_to: u64 }
+
+priv fn Gap.then(g: Gap, x: monacula.text.Change) -> Gap {
+    let (was, now) = (std.num.max(g.new_to, x.old_to), x.new_to.to_i64() - x.old_to.to_i64())
+    Gap { from: std.num.min(g.from, x.from), old_to: g.old_to + (was - g.new_to), new_to: (was.to_i64() + now).to_u64() }
+}
+
+/// What was told last.
+struct Ear {
+    priv rev: Option<monacula.text.Rev> = .None
+    priv gap: Option<Gap> = .None
+    priv near: monacula.text.Range = monacula.text.Range {}
+    priv bytes: Vec<u8> = []
+    priv wides: Wides = Wides {}
+    priv caret: u64 = 0
+    priv select: monacula.text.Range = monacula.text.Range {}
+}
+
+fn Ear.moved(mut e: Ear, x: monacula.text.Change) {
+    e.gap = .Some(match e.gap { .Some(g) => g.then(x), .None => Gap { from: x.from, old_to: x.old_to, new_to: x.new_to } })
+}
+
+/// The characters of four bytes, such as emoji: a text counts them as two units, a reader as one. Empty when there are none.
+struct Wides { priv marks: Vec<(u64, u64)> = [], priv all: u64 = 0 }
+
+priv fn wide(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for x in b { if x >= 0xF0u8 { n += 1 } }
+    n
+}
+
+priv fn wide_in(t: monacula.text.Text, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    t.parts(monacula.text.Range { from, to }) { b => n += wide(b); true }
+    n
+}
+
+priv fn Wides.of(t: monacula.text.Text) -> Wides {
+    let w = Wides {}
+    let at: u64 = 0
+    t.parts(monacula.text.Range { from: 0, to: t.len() }) { b =>
+        let i: u64 = 0
+        while i < b.len {
+            let end = std.num.min(i + LEAP, b.len)
+            w.marks.push((at, w.all))
+            w.all += wide(b[i..end])
+            at += end - i
+            i = end
+        }
+        true
+    }
+    if w.all == 0 { w.marks = [] }
+    w
+}
+
+/// `gone`: how many were in the bytes that are gone.
+priv fn Wides.follow(mut w: Wides, t: monacula.text.Text, g: Gap, gone: u64) {
+    let come = wide_in(t, g.from, g.new_to)
+    if come == 0 && w.marks.is_empty() { return }
+    if w.marks.is_empty() || g.new_to - g.from > LEAP { w = Wides.of(t); return }
+    let kept: Vec<(u64, u64)> = []
+    for m in w.marks { if m.0 <= g.from { kept.push(m) } else if m.0 > g.old_to { kept.push((m.0 - g.old_to + g.new_to, m.1 + come - gone)) } }
+    w.marks = move kept
+    w.all = w.all + come - gone
+}
+
+priv fn Wides.before(w: Wides, t: monacula.text.Text, at: u64) -> u64 {
+    if w.marks.is_empty() { return 0 }
+    let m = w.marks[std.num.max(std.slice.partition_point(w.marks.view_of()) { m => m.0 <= at }, 1) - 1]
+    m.1 + wide_in(t, m.0, at)
+}
+
+priv fn Wides.count(w: Wides, t: monacula.text.Text, at: u64) -> u64 { t.units_before(at) - w.before(t, at) }
+
+/// The byte where character `n` starts; past the last one the end.
+priv fn Wides.byte(w: Wides, t: monacula.text.Text, n: u64) -> u64 {
+    if w.marks.is_empty() { return t.at_units(n) }
+    if n >= t.units_before(t.len()) - w.all { return t.len() }
+    let m = w.marks[std.num.max(std.slice.partition_point(w.marks.view_of()) { m => t.units_before(m.0) - m.1 <= n }, 1) - 1]
+    let start = t.units_before(m.0)
+    let left = n - (start - m.1)
+    let units = left
+    loop {
+        let at = t.at_units(start + units)
+        let more = left + wide_in(t, m.0, at)
+        if more <= units { return at }
+        units = more
+    }
+}
+
+/// Once a turn while a reader is on. The first time there is nothing new.
+pub fn Pane.news(mut p: Pane, c: monacula.code.Code) -> News {
+    let t = c.text()
+    let (caret, select, rev) = (p.here(t), p.chosen(t), t.rev())
+    let e = std.mem.replace(mut p.ear, Ear {})
+    let gap = std.mem.take(mut e.gap)
+    let fresh = e.rev is .None || (e.rev != .Some(rev) && gap is .None)
+    let out = News { fresh }
+    if fresh { e.wides = Wides.of(t) } else if gap is .Some(g) {
+        let known = g.from >= e.near.from && g.old_to <= e.near.to
+        let old: Vec<u8> = if known { e.bytes.slice(g.from - e.near.from, g.old_to - e.near.from) } else { [] }
+        if known { e.wides.follow(t, g, wide(old)) } else { e.wides = Wides.of(t) }
+        let new: Vec<u8> = []
+        t.read(monacula.text.Range { from: g.from, to: std.num.min(g.new_to, snap_byte(t, g.from + TOLD)) }, mut new)
+        let whole = g.from + new.len() == g.new_to
+        let (head, tail): (u64, u64) = if known && whole { alike(old, new) } else { (0, 0) }
+        let at = e.wides.count(t, g.from + head)
+        if known && old.len() > head + tail { let s = lossy(old.slice(head, old.len() - tail)); out.gone = .Some(Heard { at, len: letters_of(s), text: s }) }
+        if g.new_to > g.from + head + tail { out.come = .Some(Heard { at, len: e.wides.count(t, g.new_to - tail) - at, text: lossy(new.slice(head, new.len() - tail)) }) }
+    }
+    let was = (e.caret, e.select)
+    e.caret = e.wides.count(t, caret)
+    let other = if select.from == caret { select.to } else { select.from }
+    let end = if select.from == select.to { e.caret } else { e.wides.count(t, other) }
+    e.select = monacula.text.Range { from: std.num.min(e.caret, end), to: std.num.max(e.caret, end) }
+    out.len = t.units_before(t.len()) - e.wides.all
+    out.caret = e.caret
+    out.from = e.select.from
+    out.to = e.select.to
+    if !fresh {
+        out.moved = e.caret != was.0
+        out.selected = e.select != was.1 && (e.select.from < e.select.to || was.1.from < was.1.to)
+    }
+    if e.rev != .Some(rev) || !e.holds(select, t.len()) { e.keep(t, select) }
+    e.rev = .Some(rev)
+    p.ear = move e
+    out
+}
+
+priv fn Ear.holds(e: Ear, s: monacula.text.Range, len: u64) -> bool {
+    if s.to - s.from > LEAP { return true }
+    (e.near.from == 0 || e.near.from + HELD / 4 <= s.from) && (e.near.to == len || s.to + HELD / 4 <= e.near.to)
+}
+
+priv fn Ear.keep(mut e: Ear, t: monacula.text.Text, s: monacula.text.Range) {
+    let to = if s.to - s.from > LEAP { s.from } else { s.to }
+    e.near = monacula.text.Range { from: s.from.saturating_sub(HELD), to: std.num.min(to + HELD, t.len()) }
+    e.bytes.clear()
+    t.read(e.near, mut e.bytes)
+}
+
+/// The start of the character at a byte.
+priv fn snap_byte(t: monacula.text.Text, at: u64) -> u64 {
+    if at >= t.len() { return t.len() }
+    let (b, from): (Vec<u8>, u64) = ([], at.saturating_sub(3))
+    t.read(monacula.text.Range { from, to: at + 1 }, mut b)
+    let i = b.len() - 1
+    while i > 0 && is_inside(b[i]) { i -= 1 }
+    from + i
+}
+
+/// Bytes at the start and at the end that are the same, in whole characters.
+priv fn alike(a: [u8], b: [u8]) -> (u64, u64) {
+    let (most, head, tail): (u64, u64, u64) = (std.num.min(a.len, b.len), 0, 0)
+    while head < most && a[head] == b[head] { head += 1 }
+    while head > 0 && ((head < a.len && is_inside(a[head])) || (head < b.len && is_inside(b[head]))) { head -= 1 }
+    while tail < most - head && a[a.len - 1 - tail] == b[b.len - 1 - tail] { tail += 1 }
+    while tail > 0 && is_inside(a[a.len - tail]) { tail -= 1 }
+    (head, tail)
+}
+
+priv fn letters_of(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) { if !is_inside(b) { n += 1 } }
+    n
+}
+
+priv fn is_inside(b: u8) -> bool { b & 0xC0u8 == 0x80u8 }
+
+/// Ask only in a turn that had `Pane.news`.
+pub fn Pane.answer(mut p: Pane, c: monacula.code.Code, look: Look, q: Question) -> Answer {
+    let t = c.text()
+    let none = Answer {}
+    match q {
+        .Read { from, to } => {
+            let a = p.ear.wides.byte(t, from)
+            p.part(t, a, std.num.max(p.ear.wides.byte(t, to), a))
+        }
+        .Around { at, part } => {
+            let b = p.ear.wides.byte(t, at)
+            let r = match part {
+                .Letter => monacula.text.Range { from: b, to: right_of(t, b) }
+                .Word => word_and_gap(t, b)
+                .Row => p.row_of(t, look, b)
+                .Line => { let l = t.line(t.line_of(b)); monacula.text.Range { from: l.from, to: l.next } }
+            }
+            let a = p.part(t, if r.to - r.from > ANSWER { std.num.max(r.from, snap_byte(t, b.saturating_sub(ANSWER / 2))) } else { r.from }, r.to)
+            if part == .Letter && a.text == "\r\n" { a.text = "\n" }
+            a
+        }
+        .Place { from, to } => {
+            let (a, b) = (p.rect_of(c, look, p.ear.wides.byte(t, from)), p.rect_of(c, look, p.ear.wides.byte(t, to)))
+            let left = p.gutter(c, look)
+            none.place = if a.y == b.y { ui.Rect { w: std.num.max(b.x - a.x, if to > from { look.wide() } else { 1.0 }), ..a } } else { ui.Rect { x: left, y: a.y, w: std.num.max(p.size.w - left, 0.0), h: b.y + b.h - a.y } }
+            none
+        }
+        .Under { x, y } => { none.from = p.ear.wides.count(t, p.at(c, look, x, y)); none }
+        .Go { anchor, caret } => {
+            p.go(p.ear.wides.byte(t, anchor), p.ear.wides.byte(t, caret))
+            p.follow = false
+            p.reveal(c, look)
+            none
+        }
+    }
+}
+
+priv fn Pane.part(p: Pane, t: monacula.text.Text, from: u64, to: u64) -> Answer {
+    let end = if to - from > ANSWER { snap_byte(t, from + ANSWER) } else { to }
+    Answer { text: piece(t, monacula.text.Range { from, to: end }), from: p.ear.wides.count(t, from), to: p.ear.wides.count(t, end) }
+}
+
+/// From the start of a word to the start of the next one, in one line: that is a word for Orca.
+priv fn word_and_gap(t: monacula.text.Text, at: u64) -> monacula.text.Range {
+    let l = t.line(t.line_of(at))
+    if at >= l.to { return monacula.text.Range { from: at, to: l.next } }
+    let from = std.num.max(word_left(t, right_of(t, at)), l.from)
+    let end = word_right(t, from)
+    if end >= l.to { return monacula.text.Range { from, to: l.next } }
+    monacula.text.Range { from, to: std.num.max(word_left(t, word_right(t, end)), std.num.max(end, right_of(t, at))) }
+}
+
+/// The row on screen; all of a line that is folded away.
+priv fn Pane.row_of(mut p: Pane, t: monacula.text.Text, look: Look, at: u64) -> monacula.text.Range {
+    let n = t.line_of(at)
+    let l = t.line(n)
+    let whole = monacula.text.Range { from: l.from, to: l.next }
+    if (!p.rows.page.on && p.rows.is_one(t, look, n)) || p.rows.shown_for(t, look, n) != n { return whole }
+    p.count_at(t, look, at)
+    p.know(t, look, n)
+    let x = p.piece(t, p.spot(t, look, at).row, look)
+    let from = std.num.min(l.from + x.from.at, l.to)
+    if x.to >= l.to - l.from { monacula.text.Range { from, to: l.next } } else { monacula.text.Range { from, to: std.num.max(l.from + x.to, from) } }
+}

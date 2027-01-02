@@ -1,0 +1,119 @@
+/// What a reader hears and asks that reads the text itself.
+namespace monacula.view.answers
+
+fn box(s: str) -> monacula.view.acts.Box {
+    let b = monacula.view.acts.box(s, .Pc)
+    b.p.read_aloud = true
+    b.p.answers = true
+    let _ = b.p.news(b.c)
+    b
+}
+
+fn edit(mut b: monacula.view.acts.Box, from: u64, to: u64, new: str) {
+    let x = b.c.edit(monacula.text.Range { from, to }, std.bytes.of_str(new)).change
+    b.p.moved(b.c, monacula.view.acts.look(), x)
+}
+
+fn said(mut b: monacula.view.acts.Box) -> str {
+    let n = b.p.news(b.c)
+    let s = ""
+    if n.gone is .Some(g) { s.push("-${g.at}+${g.len}'${g.text}' ") }
+    if n.come is .Some(g) { s.push("+${g.at}+${g.len}'${g.text}' ") }
+    if n.moved { s.push("@${n.caret} ") }
+    if n.selected { s.push("[${n.from},${n.to}) ") }
+    "$s#${n.len}"
+}
+
+fn around(mut b: monacula.view.acts.Box, at: u64, part: monacula.view.Grain) -> str {
+    let a = b.p.answer(b.c, monacula.view.acts.look(), .Around { at, part })
+    "${a.from}-${a.to} ${a.text}"
+}
+
+test "what is typed, deleted, replaced and selected is told once, in order, in characters" {
+    let b = box("caf\u{e9} \u{1f600}|")
+    assert said(mut b) == "#6"
+    b.event(.Type("x"))
+    assert said(mut b) == "+6+1'x' @7 #7"
+    assert said(mut b) == "#7"
+    b.press(.Backspace, ui.Mods {})
+    assert said(mut b) == "-6+1'x' @6 #6"
+    b.press(.Backspace, ui.Mods {})
+    assert said(mut b) == "-5+1'\u{1f600}' @5 #5"
+    b.press(.Left, ui.Mods { shift: true })
+    assert said(mut b) == "@4 [4,5) #5"
+    b.event(.Type("y"))
+    assert said(mut b) == "-4+1' ' +4+1'y' @5 [5,5) #5"
+}
+
+test "several changes of one turn are one, and what stays the same is not told" {
+    let b = box("one two three|")
+    edit(mut b, 0, 3, "ONE")
+    edit(mut b, 8, 13, "THREE")
+    assert said(mut b) == "-0+13'one two three' +0+13'ONE two THREE' #13"
+    edit(mut b, 4, 7, "toe")
+    assert said(mut b) == "-5+2'wo' +5+2'oe' #13"
+    edit(mut b, 13, 13, "\u{65e5}")
+    edit(mut b, 13, 13, "\u{672c}")
+    assert said(mut b) == "+13+2'\u{672c}\u{65e5}' #15"
+}
+
+test "a letter, a word up to the next one, a row, a line, and the end" {
+    let b = box("|let (ab) = 1\r\n\nend")
+    assert around(mut b, 0, .Letter) == "0-1 l" && around(mut b, 12, .Letter) == "12-14 \n" && around(mut b, 18, .Letter) == "18-18 "
+    assert around(mut b, 1, .Word) == "0-4 let " && around(mut b, 3, .Word) == "0-4 let " && around(mut b, 5, .Word) == "5-7 ab"
+    assert around(mut b, 11, .Word) == "11-14 1\r\n" && around(mut b, 16, .Word) == "15-18 end"
+    assert around(mut b, 3, .Row) == "0-14 let (ab) = 1\r\n" && around(mut b, 14, .Line) == "14-15 \n" && around(mut b, 18, .Line) == "15-18 end"
+    let w = box("|one two three four five six seven\nend")
+    let look = monacula.view.Look { wrap: true, ..monacula.view.acts.look() }
+    w.p.apply(w.c, look, .Size(ui.Size { w: 120.0, h: 160.0 }))
+    let (all, at): (str, u64) = ("", 0)
+    while at < 34 {
+        let a = w.p.answer(w.c, look, .Around { at, part: .Row })
+        assert a.from == at && a.to > at && a.to - a.from < 20
+        all.push(a.text)
+        at = a.to
+    }
+    assert all == "one two three four five six seven\n"
+}
+
+test "a point and a character find each other, and a reader can move the caret and select" {
+    let b = box("|one\ntwo \u{1f600} three")
+    let look = monacula.view.acts.look()
+    for at in [0u64, 2, 5, 8, 11] {
+        let r = b.p.answer(b.c, look, .Place { from: at, to: at + 1 }).place
+        assert b.p.answer(b.c, look, .Under { x: r.x + 1.0, y: r.y + 2.0 }).from == at
+    }
+    let _ = b.p.answer(b.c, look, .Go { anchor: 8, caret: 11 })
+    assert said(mut b) == "@11 [8,11) #15" && b.p.selected(b.c) == "\u{1f600} t"
+}
+
+test "a large text is not read for a question, and a change far from the caret is not told" {
+    let b = box("|${std.text.repeat("caf\u{e9} \u{1f600}\n", 400_000)}")
+    let look = monacula.view.acts.look()
+    assert said(mut b) == "#2800000"
+    assert around(mut b, 7 * 300_000 + 5, .Letter) == "2100005-2100006 \u{1f600}"
+    let _ = b.p.answer(b.c, look, .Go { anchor: 2_100_005, caret: 2_100_005 })
+    assert said(mut b) == "@2100005 #2800000"
+    b.event(.Type("\u{1f601}"))
+    assert said(mut b) == "+2100005+1'\u{1f601}' @2100006 #2800001"
+    assert around(mut b, 2_100_006, .Word) == "2100005-2100008 \u{1f601}\u{1f600}\n"
+    edit(mut b, 0, 11, "")
+    assert said(mut b) == "@2099999 #2799994"
+    assert around(mut b, 2_099_998, .Letter) == "2099998-2099999 \u{1f601}"
+    let a = b.p.answer(b.c, look, .Read { from: 0, to: std.u64.MAX })
+    assert a.text.len() <= 262_144 && a.to < 2_800_000
+    let long = box("${std.text.repeat("\u{65e5}", 300_000)}|")
+    let line = long.p.answer(long.c, look, .Around { at: 200_000, part: .Line })
+    assert line.text.len() <= 262_144 && line.from < 200_000 && line.to > 200_000
+}
+
+test "words for a move have only what the text does not say" {
+    let b = box("one\n\ttwo|")
+    b.press(.Left, ui.Mods {})
+    assert b.p.take_words() == ""
+    b.press(.Up, ui.Mods {})
+    assert b.p.take_words() == ""
+    let _ = b.p.wish(b.c, monacula.view.acts.look(), .Key { key: .Backspace, mods: ui.Mods {} })
+    b.press(.Backspace, ui.Mods {})
+    assert b.p.take_words() == ""
+}

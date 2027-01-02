@@ -1,0 +1,52 @@
+/// What an editor says to the system once a turn: to the input method where its caret is, and to a screen reader what is new.
+namespace monacula.host
+
+/// What a text is for a screen reader.
+@derive(Copy, Eq)
+pub enum Kind { Editor, Field, ReadOnly }
+
+/// Call once a turn, in place of `Pane.tell_host` and `announce`. `place` is its place in the window. `id`, see `monacula.view.focus_id`: for a window with more than one text.
+pub fn tell(mut sh: ui.Window, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, place: ui.Rect, kind: Kind = .Editor, id: Option<ui.Id> = .None) needs { monacula.letters.Fonts, ui.WindowHost } {
+    if kind != .ReadOnly { p.tell_host(c, look, place, mut sh) }
+    if p.focused || id.is_some() { hear(sh, c, mut p, look, place, kind, id) }
+    announce(sh, p.take_words())
+}
+
+/// The part of `tell` for a screen reader that asks the text itself, as on Linux. Without the focus too, if `id` says which text it is.
+pub fn hear(sh: ui.Window, c: monacula.code.Code, mut p: monacula.view.Pane, look: monacula.view.Look, place: ui.Rect, kind: Kind = .Editor, id: Option<ui.Id> = .None) needs { monacula.letters.Fonts } {
+    if !p.read_aloud || !p.answers { return }
+    let host = sh.host_handle()
+    if monacula.letters.Fonts.reader_ready() == 0 { return }
+    let n = p.news(c)
+    let node = monacula.letters.Fonts.reader_text(host, if id is .Some(x) { x.bits } else { 0 }, n.len.to_i64(), n.caret.to_i64(), n.from.to_i64(), n.to.to_i64(), (match kind { .Editor => 3, .Field => 1, .ReadOnly => 2 }) | (if n.fresh { 4 } else { 0 }))
+    if node == 0 { return }
+    if n.gone is .Some(x) { monacula.letters.Fonts.reader_news(host, node, 0, x.at.to_i64(), x.len.to_i64(), std.bytes.of_str(x.text)) }
+    if n.come is .Some(x) { monacula.letters.Fonts.reader_news(host, node, 1, x.at.to_i64(), x.len.to_i64(), std.bytes.of_str(x.text)) }
+    if n.moved { monacula.letters.Fonts.reader_news(host, node, 2, n.caret.to_i64(), 0, []) }
+    if n.selected { monacula.letters.Fonts.reader_news(host, node, 3, 0, 0, []) }
+    let (q, at): ([i64; 4], [f32; 2]) = ([0; 4], [0.0; 2])
+    while monacula.letters.Fonts.reader_next(host, node, mut q, mut at) != 0 {
+        let a = asked(mut p, c, look, place, q, at, n.len)
+        monacula.letters.Fonts.reader_answer(a.from.to_i64(), a.to.to_i64(), a.place.x + place.x, a.place.y + place.y, a.place.w, a.place.h, std.bytes.of_str(a.text))
+    }
+}
+
+/// The numbers are those of letters/native/reader/reader.h.
+priv fn asked(mut p: monacula.view.Pane, c: monacula.code.Code, look: monacula.view.Look, place: ui.Rect, q: [i64; 4], at: [f32; 2], len: u64) -> monacula.view.Answer {
+    let (a, b) = (q[1].to_u64(), q[2].to_u64())
+    match q[0] {
+        1 => p.answer(c, look, .Read { from: a, to: b })
+        2 => {
+            let part: monacula.view.Grain = match q[2] { 0 => .Letter, 1 => .Word, 2 => .Row, _ => .Line }
+            let x = p.answer(c, look, .Around { at: a, part })
+            match q[3] {
+                1 => if x.from == 0 { monacula.view.Answer {} } else { p.answer(c, look, .Around { at: x.from - 1, part }) }
+                2 => if x.to >= len { monacula.view.Answer { from: len, to: len } } else { p.answer(c, look, .Around { at: x.to, part }) }
+                _ => x
+            }
+        }
+        3 => p.answer(c, look, .Place { from: a, to: b })
+        4 => p.answer(c, look, .Under { x: at[0] - place.x, y: at[1] - place.y })
+        _ => p.answer(c, look, .Go { anchor: a, caret: b })
+    }
+}
