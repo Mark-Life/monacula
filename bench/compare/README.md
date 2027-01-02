@@ -45,7 +45,7 @@ Programs that we may not publish numbers of, or that cannot be fetched in a fixe
 sh bench/compare/editors/run.sh my-numbers.md
 ```
 
-Linux x64, about 45 minutes, 3 GB in `.deps/editors`. Nothing is installed and nothing shows on your screen: all runs on an X server of its own. It needs Blood, Bun, curl, unzip, xz, Xvfb, openbox, and a C compiler with the headers of X11 and XTEST (`libxtst-dev`). `ONLY="monacula sublime"` picks some, `ROUNDS=1` is quicker, `CORES=8-11` keeps the editors on these cores.
+Linux x64, about 45 minutes, 3 GB in `.deps/editors`. Nothing is installed and nothing shows on your screen: all runs on an X server of its own. It needs Blood, Bun, curl, unzip, xz, Xvfb, openbox, and a C compiler with the headers of X11 and XTEST (`libxtst-dev`). `ONLY="monacula sublime"` picks some, `ROUNDS=1` is quicker, `CORES=8-11` keeps the editors on these cores: the published table has that, and its numbers depend on it.
 
 | Editor | Version | License | Fixed by |
 |---|---|---|---|
@@ -61,12 +61,12 @@ Linux x64, about 45 minutes, 3 GB in `.deps/editors`. Nothing is installed and n
 How it is measured:
 
 1. **From outside, the same for all.** [watch.c](editors/watch.c) starts the program, presses keys with XTEST, as a keyboard would, and reads the middle of the screen over and over. It knows nothing of the program.
-2. **Start:** from `exec` until the letters of the last picture stand there, in any color. **Complete:** the last change.
+2. **Start:** from `exec` until the letters of the last picture stand there, in any color. **Complete:** the last change. A jump to the end has both too: the first change and the last one.
 3. **Until it rests:** the last quarter of a second in which the program and all its processes took more than 30% of one core.
 4. **A key:** from the press until the picture has changed at least 5 points wide, so a caret that blinks does not count. The median of 10 or 20, each after a pause. All rows start left of the watched part, so a letter at the start of a row moves what is in it.
 5. **Memory:** PSS of all its processes, 10 s after it rests. Memory that two processes share counts once.
 6. **Same files:** 200 rows of JavaScript, the same up to 100 MB, and one row of 10 MB between 60 short ones. Long lines wrap nowhere.
-7. **Each start has a home of its own,** as it was after one start before: caches are full, and nothing that was typed comes back. Files are in the cache of the disk. Three rounds, one program after the other, the middle one counts.
+7. **Each start has a home of its own,** as it was after one start before: caches are full, and nothing that was typed comes back. That start before, with an empty home, has its own row: one run, with the files in the cache of the disk. Files are in the cache of the disk. Three rounds, one program after the other, the middle one counts.
 8. **Updates, reports, AI and sync are off** where there is a setting. No account, no extensions, else all as it comes. `run.sh` has each setting.
 
 What is not equal:

@@ -353,16 +353,17 @@ A key in the window of the app, CPU time of its main thread, EPYC 9645, 2 Jan 20
 | Page, 1 MB (one run) | 39 | 2.1 |
 | The same 63 KB as source (3 runs, one now) | 2.0 to 2.2 | 2.0 |
 
-Very many carets on a page, and one very long paragraph: text, reading and layout, without the frame. The same file of 1 MB, EPYC 9645, both versions in turns, 3 runs each, ms, lowest and highest median:
+Very many carets on a page, and one very long paragraph: text, reading and layout, without the frame. The file of 1 MB from above, EPYC 9645, commit `0bab8bd` and now, 3 runs each, ms, lowest and highest median. The row of the long paragraph is from a smaller file and an earlier run, in turns:
 
 | What | Before | Now |
 |---|---:|---:|
-| A letter at 600 carets | 28 to 33 | 5.8 to 8.1 |
-| A letter at 6,000 carets | 465 to 483 | 108 to 126 |
-| Left at 6,000 carets | 43 to 56 | 17 to 20 |
+| A word by an input method, with the work that it leaves for spare time | 15 to 18 | 0.29 to 0.37 |
+| A letter at 600 carets | 35 to 37 | 7.7 to 10 |
+| A letter at 6,000 carets | 478 to 504 | 140 to 157 |
+| Left at 6,000 carets | 157 to 184 | 70 to 84 |
 | A letter in a paragraph of 1 MB, in a small file | 18 to 26 | 15 to 16 |
 
-**Still slow:** typing at 6,000 carets on a page takes 6 to 8 refreshes, in code it does not. Each line with a caret is laid out again, also those far from the screen. In a file of 1 MB with one more paragraph of 1 MB a letter takes 42 to 52 ms, as before.
+**Still slow:** typing at 6,000 carets on a page takes 9 to 10 refreshes, in code it does not. Each line with a caret is laid out again, also those far from the screen. In a file of 1 MB with one more paragraph of 1 MB a letter takes 42 to 52 ms, as before.
 
 Tables were measured on the EPYC alone, 1 Jan 2027, the version before them and this one in turns, the middle one of five runs each. A letter in a normal paragraph: 0.19 ms before, 0.16 ms now. The first page of this file holds two tables. With the words of their cells to measure it takes 2.2 ms, before 0.94 ms. A page that starts with a table of 1,000 rows takes 4.0 ms to come up, before 0.53 ms (one run): all its rows are measured once.
 
@@ -443,7 +444,7 @@ Refreshes for which no new picture was ready:
 
 "Very long lines": one of 1 MB in the editor, and 400 of 64 KB beside it. At rest, with a caret that stands still, the app takes 2 ms of CPU a second, as before.
 
-**A key on a page of Markdown** cost 5 to 6 ms of CPU there, in code 2. Half of it was the heights of all lines below the key, counted again in spare time. Now only the lines around the key are counted. On the EPYC 9645, the app in a window of 1400 x 820 on an X server without a screen, 60 to 100 keys one by one, CPU time of its main thread for each key: see [A page of Markdown](#a-page-of-markdown). The M4 has not measured it again.
+**A key on a page of Markdown** cost 5 to 6 ms of CPU there, in code 2. Half of it was the heights of all lines below the key, counted again in spare time. Now only the lines around the key are counted, also for a word by an input method. On the EPYC 9645, the app in a window of 1400 x 820 on an X server without a screen, 60 to 100 keys one by one, CPU time of its main thread for each key: see [A page of Markdown](#a-page-of-markdown). The M4 has not measured it again.
 
 **Two windows side by side:** single keys 28.0 ms (before 33.6), keys 8 ms apart 31.1 (36.1), and steady scroll 32.9 (49.6). In two runs 1 of 412 refreshes had no new picture, before 2 of 227. At rest, with a caret that stands still, both together take 2 ms of CPU a second.
 
@@ -657,28 +658,34 @@ The native program has its code in itself: its cold time has no loading in it.
 
 ## Against whole editors
 
-Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `9f8b724`, 2 Jan 2027. `sh bench/compare/editors/run.sh` fetches VSCodium 1.143, Sublime Text 4215, gedit 48.1, CodeMirror 6.0.2 and Monaco 0.58 in Chromium 162, and looks at all from outside in the same way. The middle one of three rounds. Times of a key are seen from outside, so the drawing is in them. [Rules, versions, licenses and what is not equal](../bench/compare/README.md#whole-editors).
+Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `9f8b724`, 2 Jan 2027. `CORES=8-11 sh bench/compare/editors/run.sh` fetches VSCodium 1.143, Sublime Text 4215, gedit 48.1, CodeMirror 6.0.2 and Monaco 0.58 in Chromium 162, and looks at all from outside in the same way. The middle one of three rounds. Times of a key are seen from outside, so the drawing is in them. [Rules, versions, licenses and what is not equal](../bench/compare/README.md#whole-editors).
 
 | What | Monacula | VSCodium | Sublime Text | gedit | CodeMirror 6 | Monaco |
 |---|---:|---:|---:|---:|---:|---:|
-| Start to the text, a small file, ms | 318 | 1,980 | 196 | 212 | 524 | 797 |
+| The very first start to the text, caches empty, one run, ms | 841 | 2,460 | 608 | 292 | 604 | 803 |
+| Until the picture is complete, ms | 841 | 5,670 | 608 | 292 | 665 | 1,520 |
+| Start to the text after that, a small file, ms | 318 | 1,980 | 196 | 212 | 524 | 797 |
 | Until the picture is complete, with its colors, ms | 318 | 4,380 | 196 | 212 | 589 | 1,590 |
 | Until it rests, ms | 1,750 | 4,760 | 502 | 251 | 751 | 1,760 |
 | Memory with that file, MB | 114 | 1,160 | 133 | 25 | 373 | 526 |
 | A letter, ms | 32 | 28 | 10 | 17 | 29 | 24 |
 | Page down, ms | 29 | 45 | 26 | 13 | 60 | 51 |
 | **100 MB:** start to the text, ms | 440 | 2,180 | 3,240 | 2,630 | 982 | 1,340 |
+| Until the picture is complete, ms | 440 | 2,600 | 3,240 | 2,630 | 1,060 | 1,340 |
 | Until it rests, ms | 5,660 | 5,010 | 3,260 | 67,500 | 1,250 | 1,760 |
 | Memory, MB | 314 | 773 | 436 | 1,040 | 503 | 551 |
 | A letter at the top, ms | 35 | 17 | 10 | 70 | 23 | 18 |
 | Page down, ms | 32 | 24 | 27 | 39 | 81 | 32 |
-| To the end of the file, ms | 33 | 30 | 16 | 190 | 55 | 31 |
+| To the end of the file: first change, ms | 33 | 30 | 16 | 190 | 55 | 31 |
+| To the end of the file: last change, ms | 33 | 33 | 134 | 324 | 55 | 31 |
 | A letter at the end, ms | 32 | 14 | 9 | 128 | 37 | 17 |
 | **One line of 10 MB:** start to the text, ms | 332 | 1,780 | 500 | 316 | 499 | 884 |
+| Until the picture is complete, ms | 917 | 3,030 | 500 | 316 | 499 | 1,070 |
 | Until it rests, ms | 3,510 | 15,100 | 751 | did not | 6,500 | 13,400 |
 | Memory, MB | 167 | 3,380 | 228 | 114 | 555 | 1,890 |
 | A letter at its start, ms | 32 | 162 | 138 | did not | 74 | 170 |
-| To its end, ms | 21 | 96 | 32 | did not | 33 | 69 |
+| To its end: first change, ms | 21 | 96 | 32 | did not | 33 | 69 |
+| To its end: last change, ms | 22 | 97 | 419 | did not | 33 | 70 |
 | A letter at its end, ms | 28 | did not | 327 | did not | 47 | did not |
 | **Size on disk,** MB | 16 | 632 | 71 | 16 | 709 | 721 |
 
@@ -687,11 +694,13 @@ Linux on the EPYC 9645, 4 cores, **no graphics card**, commit `9f8b724`, 2 Jan 2
 Where others win:
 
 - **Sublime Text answers a key fastest:** 10 ms against our 32, and it starts sooner with a small file. Without a graphics card a program stands in for one: of about 85 ms of CPU for a key, on several cores, 2 are on the thread of the app. So this says little of a computer with a card. We have not run the others on one.
+- **The very first start,** when no program has filled its caches yet: we take 841 ms and come fifth of six. Only VSCodium is slower. One run each.
 - **gedit needs the least memory and starts sooner** with a small file: 25 MB against 114. In ours is that stand-in too.
 - At the top of the 100 MB file a letter is faster in VSCodium, Sublime Text, CodeMirror and Monaco than here. VSCodium, Sublime Text and Monaco show that file without colors.
+- In the line of 10 MB our text stands there after 0.33 s, but its colors are complete only after 0.92. Sublime Text and CodeMirror have their last picture after 0.50.
 - We work on behind the text for 6 to 9 s after the start with 100 MB, to color all of it. Sublime Text, CodeMirror and Monaco rest sooner. With a small file our number says little, 1.3 to 4.1 s: the blinking caret, drawn by the stand-in, comes near the limit of 30%.
 
-Where we win: the 100 MB file stands there after 0.44 s, the next one is CodeMirror with 0.98. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about twice as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes.
+Where we win: the 100 MB file stands there after 0.44 s, the next one is CodeMirror with 0.98. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about twice as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes. A jump to the end is complete in one picture here, while Sublime Text goes on for 0.13 s in the 100 MB and 0.42 in the long line.
 
 ## Files
 

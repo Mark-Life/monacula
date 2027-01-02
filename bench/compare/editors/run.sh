@@ -1,6 +1,6 @@
 #!/bin/sh
 # bench/compare/editors/run.sh [OUT.md]: the app beside whole editors. Linux x64, on an X server of its own without a screen: nothing shows on yours.
-# The rules: ../README.md#whole-editors. Needs what fetch.sh needs, Blood, Xvfb and openbox. About 40 minutes.
+# The rules: ../README.md#whole-editors. Needs what fetch.sh needs, Blood, Xvfb and openbox. About 45 minutes.
 # ONLY="monacula gedit": not all. ROUNDS=1. BUILT=1: the app of the last run. CORES=8-11: the editors run on these, the X server and the clock do not have to.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -71,7 +71,7 @@ start() {
 for name in $only; do
     [ "$name" != gedit ] || [ -d "$out/gedit/usr" ] || continue
     home "$name"
-    # The first start fills caches: it is told, but not compared.
+    # The first start fills caches, so it has a row of its own.
     start "$name" "$out/texts/small.js" open 3 | sed "s/^/first	/" >>"$out/raw/$name.tsv"
     cp -a "$work/$name" "$work/$name.clean"
 done
@@ -90,10 +90,14 @@ while [ $round -le "${ROUNDS:-3}" ]; do
 done
 
 size() { du -sb "$@" | awk '{ n += $1 } END { printf "size\t%.0f\n", n / 1e6 }'; }
-size "$out/monacula/monacula-linux-x64" >>"$out/raw/monacula.tsv"
-size "$out/vscodium" >>"$out/raw/vscodium.tsv"
-size "$out/sublime" >>"$out/raw/sublime.tsv"
-[ ! -d "$out/gedit" ] || size "$out/gedit/usr" >>"$out/raw/gedit.tsv"
-size "$out/chromium" "$out/web/out/codemirror.js" >>"$out/raw/codemirror.tsv"
-size "$out/chromium" "$out/web/out"/monaco* "$out/web/out"/*worker.js "$out/web/out"/*.ttf >>"$out/raw/monaco.tsv"
+for name in $only; do
+    [ -d "$work/$name" ] || continue
+    case $name in
+        monacula) size "$out/monacula/monacula-linux-x64" ;;
+        gedit) size "$out/gedit/usr" ;;
+        codemirror) size "$out/chromium" "$out/web/out/codemirror.js" ;;
+        monaco) size "$out/chromium" "$out/web/out"/monaco* "$out/web/out"/*worker.js "$out/web/out"/*.ttf ;;
+        *) size "$out/$name" ;;
+    esac >>"$out/raw/$name.tsv"
+done
 bun "$here/table.ts" "$out/raw" ${1:+"$1"}
