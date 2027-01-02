@@ -669,8 +669,8 @@ EPYC, Bun 1.4.4, git 2.47.3, 1 Jan 2027. The machine has other work on it: read 
 | Color a whole text | TypeScript | JSON | CSS | HTML | Cold: load and color 31 KB of TypeScript |
 |---|---:|---:|---:|---:|---:|
 | Monacula, native | 1.61 ms | 0.21 ms | 0.96 ms | 0.32 ms | 0.44 ms |
-| Monacula, WebAssembly in Bun | 2.28 ms | 0.29 ms | 1.30 ms | 0.45 ms | 12.0 ms |
-| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.34 ms | 0.31 ms | 1.56 ms | 0.50 ms | 11.2 ms |
+| Monacula, WebAssembly in Bun | 2.28 ms | 0.29 ms | 1.30 ms | 0.46 ms | 12.0 ms |
+| Pierre Highlights 0.7.0, WebAssembly in Bun | 2.34 ms | 0.31 ms | 1.56 ms | 0.45 ms | 11.2 ms |
 | Lezer 1.5.8, of CodeMirror, in Bun | 78.5 ms | 18.1 ms | 67.8 ms | 52.5 ms | 42.6 ms |
 | Shiki 4.8.3, Oniguruma, in Bun | 942 ms | 59.8 ms | 1294 ms | 254 ms | 376 ms |
 | Shiki 4.8.3, JavaScript, in Bun | 394 ms | 52.5 ms | 540 ms | 200 ms | 794 ms |
@@ -701,8 +701,8 @@ The native program has its code in itself: its cold time has no loading in it.
 | git, histogram, with reading the files | 63.3 ms, 5 | 1005 ms, 3,511 | 548 ms, 999,976 |
 | git, Myers, with reading the files | 64.9 ms, 5 | 932 ms, 3,511 | 447 ms, 1,000,000 |
 
-- **Our lexers come from Pierre, and as WebAssembly they are as fast as Pierre's.** What makes the first row faster is the native program. The column HTML, and the key for Monacula and Pierre, are of 2 Jan 2027, medians of 4 rounds in turns. In the same rounds, before / now / Pierre: TypeScript 2.45 / 2.59 / 2.58 ms, JSON 0.31 / 0.29 / 0.32, CSS 1.37 / 1.34 / 1.48, HTML 0.56 / 0.45 / 0.50. In HTML a search of 16 bytes at a time looked for the end of each name, and most names have under 5 letters. Byte by byte is faster, native too: 0.37 and 0.32 ms.
-- **For one key we are level with Pierre in the same Bun, and our native program is 1.7 times as fast.** As WebAssembly a key went from 1.74 to 1.48 µs. Two parts of that were ours, not the compiler's: five lists made anew for each key, and in `bench/compare/engines.ts` a new array and a new view of the memory for each letter. Lezer needs 0.3 ms. All are far below one refresh of the screen. The file `compare.wasm` is 1,430,133 bytes, before 1,427,170.
+- **Our lexers come from Pierre, and as WebAssembly they are as fast as Pierre's.** What makes the first row faster is the native program. The key for Monacula and Pierre is of 2 Jan 2027, medians of 4 rounds in turns. In the same rounds, before / now / Pierre: TypeScript 2.45 / 2.59 / 2.58 ms, JSON 0.31 / 0.29 / 0.32, CSS 1.37 / 1.34 / 1.48. The column HTML is of the same day, 20 rounds as WebAssembly, 0.56 / 0.46 / 0.45, and 10 native, 0.38 and 0.32. In HTML a search of 16 bytes at a time looked for the end of each name, and most names have under 5 letters. So the first 16 bytes are now read one by one. That costs something where all names are long: a page made only of names with 27 to 32 letters takes 14% more instructions than before, one of short values without quotes 6% more.
+- **For one key we are level with Pierre in the same Bun, and our native program is 1.7 times as fast.** As WebAssembly a key went from 1.74 to 1.48 µs. Two parts of that were ours, not the compiler's: five lists made anew for each key, and in `bench/compare/engines.ts` a new array and a new view of the memory for each letter. Lezer needs 0.3 ms. All are far below one refresh of the screen. The file `compare.wasm` is 1,431,530 bytes, before 1,427,170.
 - A whole document opens 2 times as fast as Pierre in the same Bun, 3.2 times native.
 - The diff of many changes in a long text is where we win most. For a text with each line changed, imara-diff with Myers is the fastest.
 
