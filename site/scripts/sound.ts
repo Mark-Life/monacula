@@ -55,8 +55,7 @@ export function sounds(early: string[] = []) {
   const wake = async () => {
     if (!context) { context = new AudioContext(); context.addEventListener('statechange', show) }
     const all = ['tab', 'copy', ...early].map(load)
-    // Firefox refuses when one leaves the page before it is ready.
-    await context.resume().catch(() => {})
+    await context.resume()
     return Promise.all(all)
   }
   /** The press that wakes the sounds is heard too. */
@@ -77,7 +76,8 @@ export function sounds(early: string[] = []) {
     if (ready()) for (const p of presses) removeEventListener(p, pressed, true)
   }
   for (const p of presses) addEventListener(p, pressed, true)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) void context?.suspend(); else if (on && context) void wake() })
+  // A page that one leaves is hidden first, and Firefox then refuses.
+  document.addEventListener('visibilitychange', () => { if (document.hidden) context?.suspend().catch(() => {}); else if (on && context) void wake() })
 
   document.addEventListener('click', e => { if ((e.target as Element).closest('.copy')) once('copy') })
   // A tab can be chosen by a press, by its own keys or by those of the page.
