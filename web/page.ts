@@ -1,18 +1,43 @@
 // A part of the demo in an element of a page: brings events in, asks for frames, and draws at most once for each refresh of the screen.
 import { EV, FLAG_ANIMATING, FLAG_HAS_DEADLINE } from './ui/abi.js'
 import { fieldOf } from './field.ts'
-import { keyOf, mac } from './keys.ts'
+import { keyOf, mac, type Key } from './keys.ts'
 import { paint, traceOf } from './paint.ts'
-import { program, type Name, type Parts, type Program } from './program.ts'
+import { program, type Imports, type Name, type Parts, type Program } from './program.ts'
 import { showWords } from './speech.ts'
 import { touch } from './touch.ts'
 import type { Menu } from './menu.ts'
 import { handOf } from './hand.ts'
 
 /** `place` holds the elements of `demo.html` from the canvas on. `inside`: there is more on the page than the demo, as in a frame. */
-export type Of = { place: HTMLElement, files: Parts, menu: Menu, inside: boolean }
+export type Of = { place: HTMLElement, files: Parts, menu: Menu, inside: boolean, app?: (hands: Hands) => Own }
+/** What a whole app does in its own way. */
+export type Own = {
+  imports: (exports: () => any) => Imports
+  key: (p: Program, ev: KeyboardEvent) => Key | undefined
+  /** Would Escape close something? */
+  closes: (p: Program) => boolean
+  /** The keys come to the page, or do not any more. */
+  focused: (p: Program, yes: boolean) => void
+  started: (p: Program) => void
+  /** Behind each step. */
+  after: () => void
+}
+export type Hands = {
+  step: () => void
+  /** As if it was typed, or pasted. */
+  text: (s: string, typed: boolean) => void
+  /** Into the clipboard at once. False: the browser does not let the page. */
+  copy: (s: string) => boolean
+  paste: () => void
+  /** See `Program.wish`. */
+  grant: (wish: string) => void
+  /** News for some seconds. */
+  tell: (words: string) => void
+}
 
-export function start({ place, files, menu, inside }: Of) {
+export function start({ place, files, menu, inside, app }: Of) {
+  const name = app ? 'Monacula' : 'The demo'
   const get = <T extends Element>(what: string) => place.querySelector<T>(what)!
   const canvas = get<HTMLCanvasElement>('canvas'), typed = get<HTMLTextAreaElement>('textarea'), draft = get<HTMLElement>('#draft')
   const words = get<HTMLElement>('#words'), live = get<HTMLElement>('#live'), message = get<HTMLElement>('#message')
@@ -20,12 +45,12 @@ export function start({ place, files, menu, inside }: Of) {
   /** Instead of an empty page. */
   function stop(what: string) { message.textContent = what; message.hidden = false }
   const LOST = 'The browser has taken the picture away. It comes back by itself, or load the page again.'
-  addEventListener('error', ev => stop(`The demo has stopped: ${ev.message}. Load the page again.`))
-  addEventListener('unhandledrejection', ev => stop(`The demo has stopped: ${ev.reason?.message ?? ev.reason}. Load the page again.`))
+  addEventListener('error', ev => stop(`${name} has stopped: ${ev.message}. Load the page again.`))
+  addEventListener('unhandledrejection', ev => stop(`${name} has stopped: ${ev.reason?.message ?? ev.reason}. Load the page again.`))
 
   const ink = canvas.getContext('2d', { alpha: false })
-  if (!ink) stop('This browser gives the page nothing to draw on (a 2D canvas), so the demo cannot show anything.')
-  else if (typeof WebAssembly !== 'object') stop('This browser does not run WebAssembly, so the demo cannot start.')
+  if (!ink) stop('This browser gives the page nothing to draw on (a 2D canvas), so there is nothing to see.')
+  else if (typeof WebAssembly !== 'object') stop('This browser does not run WebAssembly, so it cannot start.')
   else run(ink)
 
   function run(ink: CanvasRenderingContext2D) {
@@ -63,8 +88,9 @@ export function start({ place, files, menu, inside }: Of) {
       // Another size of the letters: the program cannot measure them.
       if (p.letters() !== sizes.get(p)) { sizes.set(p, p.letters()); p.cell(p.letters()); step(); return }
       again = !!(frame.flags & FLAG_ANIMATING)
-      if (!again && frame.flags & FLAG_HAS_DEADLINE) due = window.setTimeout(step, Math.max(0, frame.deadline - performance.now()))
+      if (!again && frame.flags & FLAG_HAS_DEADLINE) due = window.setTimeout(step, Math.ceil(Math.max(0, frame.deadline - performance.now())))
       grant(p.wish())
+      edge?.after()
       draw()
     }
 
@@ -140,23 +166,45 @@ export function start({ place, files, menu, inside }: Of) {
       if (now && timed(() => now!.write(s, typed))) step()
     }
     const field = fieldOf(typed, draft, {
+      ready: () => !!now,
       write: s => text(s, true),
       erase: () => { hand.typing(); act(EV.key, 0, 127) },
       select(from, to) { waiting(); const did = !!now?.select(from, to); if (did) step(); return did },
     })
 
     /** What the program asks the page for. It comes in the click that means it, so the browser allows it. */
-    let taken = ''
+    let taken: string | undefined
+    /** That of a copy or a cut which is under way: an app puts the text there by itself. */
+    let board: DataTransfer | undefined
     function grant(wish: string) {
       const what = wish.slice(1)
       if (wish[0] === 's') live.textContent = what
-      if (wish[0] === 'c') { taken = what; typed.focus(); document.execCommand('copy'); taken = '' }
+      if (wish[0] === 'c') copy(what)
       if (wish[0] === 'l' && /^https?:\/\//i.test(what)) window.open(what, '_blank', 'noopener')
     }
+    function copy(s: string) {
+      if (board) { board.setData('text/plain', s); return true }
+      taken = s
+      typed.focus({ preventScroll: true })
+      const done = field.lend(() => document.execCommand('copy'))
+      taken = undefined
+      return done
+    }
+    function news(words: string) { message.textContent = words; message.hidden = false; setTimeout(() => { if (message.textContent === words) message.hidden = true }, 5000) }
+    const refused = () => news('The browser does not give the page its clipboard. The keyboard can paste too.')
+    function paste() {
+      // The browser asks the user, or shows a button of its own.
+      const read = navigator.clipboard?.readText?.()
+      if (read) read.then(s => text(s, false), refused); else refused()
+    }
+    const edge = app?.({ step, text, copy, paste, grant, tell: news })
+    const clipped = (ev: ClipboardEvent, key: string) => { board = ev.clipboardData!; act(EV.key, 1, key.charCodeAt(0)); board = undefined; ev.preventDefault() }
+
     /** The next copy takes the colors along. */
     let colors = false
     function clip(ev: ClipboardEvent) {
-      const s = taken || now?.selected()
+      if (edge && taken === undefined) return clipped(ev, 'c')
+      const s = taken ?? now?.selected()
       if (s) ev.clipboardData!.setData('text/plain', s)
       if (s && colors) ev.clipboardData!.setData('text/html', now!.html())
       ev.preventDefault()
@@ -166,10 +214,10 @@ export function start({ place, files, menu, inside }: Of) {
     let leaving = false
     typed.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return
-      if (ev.key === 'Tab' && (leaving || !now?.field())) return
-      if (ev.key !== 'Shift') leaving = ev.key === 'Escape'
+      if (ev.key === 'Tab' && (leaving || !edge && !now?.field())) return
+      if (ev.key !== 'Shift') leaving = ev.key === 'Escape' && !(edge && now && edge.closes(now))
       // Like the other keys of the demo: Alt, on a Mac Control.
-      if (ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
+      if (!edge && ev.code === 'KeyC' && ev.shiftKey && (mac ? ev.ctrlKey : ev.altKey && !ev.ctrlKey)) {
         ev.preventDefault()
         tell()
         colors = true
@@ -177,15 +225,22 @@ export function start({ place, files, menu, inside }: Of) {
         colors = false
         return
       }
-      const key = keyOf(ev)
+      const key = edge ? now && edge.key(now, ev) : keyOf(ev)
       // A copy or a cut that comes: the field needs the selection of now.
       if (!key) { if (ev.ctrlKey || ev.metaKey || ev.shiftKey && ev.key === 'Delete') tell(); return }
       ev.preventDefault()
       hand.typing()
       act(EV.key, key.mods, key.code)
     })
+    if (edge) {
+      // Later: a copy moves the focus while the program runs.
+      let keys = true, told = true
+      const tellKeys = (yes: boolean) => { keys = yes; queueMicrotask(() => { if (!now || keys === told) return; told = keys; edge.focused(now, keys); step() }) }
+      typed.addEventListener('focus', () => tellKeys(true))
+      typed.addEventListener('blur', () => tellKeys(false))
+    }
     typed.addEventListener('copy', clip)
-    typed.addEventListener('cut', ev => { clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
+    typed.addEventListener('cut', ev => { if (edge) return clipped(ev, 'x'); clip(ev); act(EV.key, 1, 'x'.charCodeAt(0)) })
     typed.addEventListener('paste', ev => { text(ev.clipboardData!.getData('text/plain'), false); ev.preventDefault() })
 
     const press = (x: number, y: number, mods = 0, by: 'mouse' | 'finger' = 'mouse') => { byFinger = by === 'finger'; if (!byFinger) hand.hide(); leaving = false; own(true); typed.focus({ preventScroll: true }); act(EV.down, mods, point(x), point(y)) }
@@ -217,13 +272,8 @@ export function start({ place, files, menu, inside }: Of) {
     const hand = handOf(place, {
       state: () => ({ some: !!now?.selected(), writes: !!now?.field() }),
       copy(cut) { tell(); typed.focus({ preventScroll: true }); document.execCommand(cut ? 'cut' : 'copy') },
-      paste: s => text(s, false),
+      paste,
       all: () => act(EV.key, 1, 'a'.charCodeAt(0)),
-      refused() {
-        message.textContent = 'The browser does not give the page its clipboard. The keyboard of the phone can paste too.'
-        message.hidden = false
-        setTimeout(() => { message.hidden = true }, 5000)
-      },
       grab: (x, y) => press(x, y, 2, 'finger'),
       drag, drop: lift,
     })
@@ -296,7 +346,7 @@ export function start({ place, files, menu, inside }: Of) {
       toDemo: () => typed.focus({ preventScroll: inside }),
       async show(name) {
         if (!ready.has(name)) empty()
-        const made = parts.get(name) ?? program(name, files[name], width, height, SIZE)
+        const made = parts.get(name) ?? program(name, files[name]!, width, height, SIZE, edge?.imports)
         parts.set(name, made)
         const p = await made.catch(e => { parts.delete(name); if (choice.is(name)) throw e })
         if (p) ready.add(name)
@@ -308,12 +358,15 @@ export function start({ place, files, menu, inside }: Of) {
         if (!sizes.has(p)) sizes.set(p, SIZE)
         hand.hide()
         finger.rest()
+        const first = !now
         now = p
+        edge?.started(p)
         log.part = place.dataset.part = name
         resize()
         choice.dress()
         to(p.id, FOCUS)
         if (!inside) typed.focus()
+        if (first) field.early()
         // A frame would show the bar alone first: in WebKit that costs 20 ms.
         picture(30)
       },

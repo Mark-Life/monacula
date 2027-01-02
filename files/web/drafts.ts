@@ -10,6 +10,8 @@ export type App = {
   unheard(why: string): void
   /** Something typed is not in a draft yet. */
   isOpen(): boolean
+  /** True: the browser will not delete the drafts by itself. Told at the start, and when it was asked. */
+  promised?(yes: boolean): void
 }
 
 /** So long the worker may take for a letter, in ms. */
@@ -24,7 +26,8 @@ export function drafts(app: App, script: string | URL) {
   /** A worker can hang without a word. Each time it gets longer, for a disk can just be slow. */
   const expect = () => { clearTimeout(watch); if (busy) watch = setTimeout(() => { patience *= 2; fail('the worker does not answer') }, patience) }
   /** The first draft is there, so now there is something to protect. Chrome and Safari decide alone, Firefox asks the user. */
-  const ask = async () => { asked = true; if (navigator.storage?.persist && !await navigator.storage.persisted()) await navigator.storage.persist() }
+  const ask = async () => { asked = true; if (navigator.storage?.persist) app.promised?.(await navigator.storage.persisted() || await navigator.storage.persist()) }
+  if (app.promised) navigator.storage?.persisted?.().then(yes => { if (!asked) app.promised!(yes) }, () => {})
 
   function start() {
     let w: Worker

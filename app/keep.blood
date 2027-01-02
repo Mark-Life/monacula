@@ -43,11 +43,13 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
     let changed = false
     x.disk.answers().drain_with() { move a => if s.hear(move a, now) { changed = true } }
     if x.keeper is .Some(k) {
-        for n in k.news() { if s.learn(k, n, now) { changed = true } }
-        for i in 0..s.docs.len() { guard(mut s.docs[i], k, now, s.quitting is .Some(_)) }
-        loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
-    } else if x.again > 0 { for i in 0..s.docs.len() { if s.docs[i].unkept.is_empty() { s.docs[i].unkept = NO_THREAD; changed = true } } }
-    for i in 0..s.docs.len() { if waits(mut s.docs[i], now) { changed = true } }
+        if s.keep_drafts(k, now, s.quitting is .Some(_)) { changed = true }
+    } else {
+        for d in mut s.docs {
+            if x.again > 0 && d.unkept.is_empty() { d.unkept = NO_THREAD; changed = true }
+            if waits(mut d, now) { changed = true }
+        }
+    }
     let seen = s.wins.map({ w => w.shown })
     for i in 0..s.docs.len() { let often = each(s.docs[i], seen); if look(mut s.docs[i], now, often) is .Some(q) { s.asks.push(move q) } }
     if s.go_on_closing() { changed = true }
@@ -60,6 +62,21 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
     std.mem.take(mut s.asks).drain_with() { move q => x.disk.ask(move q) }
     if s.leave(now) { changed = true }
     if s.post() { changed = true }
+    changed
+}
+
+/// What comes from the drafts, and what goes there. `all`: whatever the time is. True when a window shows it.
+fn State.keep_drafts(mut s: State, k: monacula.files.Keeper, now: u64, all: bool) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    let (changed, here) = (false, s.browser is .Some(_))
+    for n in k.news() { if s.learn(k, n, now) { changed = true } }
+    for i in 0..s.docs.len() {
+        let new = s.docs[i].guard.is_empty()
+        guard(mut s.docs[i], k, now, all)
+        // A copy of a file is nowhere else.
+        if here && new && !s.docs[i].path.is_empty() { s.docs[i].retell(now) }
+        if waits(mut s.docs[i], now) { changed = true }
+    }
+    loop { let .Some(g) = s.gone.try_pop() else { break }; k.drop(move g) }
     changed
 }
 
@@ -128,9 +145,10 @@ fn State.learn(mut s: State, k: monacula.files.Keeper, n: monacula.files.News, n
         .Mended(.Finished { path }) => { s.tell_user(notice("A save that was cut off is done now: $path")); return true }
         .Mended(.Left { path, copy }) => { s.tell_user(notice("A save of ${if path.is_empty() { "a file" } else { path.clone() }} was cut off. Both texts are in $copy")); return true }
         .Ready => { s.past.whole = true; return false }
+        .Elsewhere { count } => { if s.browser is .Some(b) { s.browser = .Some(Browser { elsewhere: count, ..b }) }; return true }
         _ => ()
     }
-    let key = match n { .Kept { key, .. } | .NotKept { key, .. } | .Saved { key, .. } | .NotSaved { key, .. } => key.clone(), _ => return false }
+    let key = match n { .Kept { key, .. } | .NotKept { key, .. } | .Saved { key, .. } | .NotSaved { key, .. } | .Lost { key } => key.clone(), _ => return false }
     for i in 0..s.docs.len() { if s.docs[i].guard.len() > 0 && s.docs[i].guard[0].key == key { return s.heard(i, n, now) } }
     false
 }
@@ -139,7 +157,7 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
     hear(mut s.docs[i], n, now)
     match n {
         .Kept { .. } => { let shown = !s.docs[i].unkept.is_empty() || s.docs[i].slow; s.docs[i].unkept = ""; return shown }
-        .NotKept { trouble, .. } => s.docs[i].unkept = why_unkept(trouble)
+        .NotKept { trouble, .. } => s.docs[i].unkept = if s.browser is .Some(_) { trouble.in_browser() } else { why_unkept(trouble) }
         .Saved { .. } => {
             let again = std.mem.replace(mut s.docs[i].again, false)
             let path = s.docs[i].path.clone()
@@ -200,6 +218,8 @@ priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.
     let d = Doc.of_draft(f)
     let g = k.guard_of(f, d.code.text())
     d.guard = [move g]
+    // Here a path is only a name, and two texts can have the same one.
+    if s.browser is .Some(_) { s.put_back(move d); return }
     let there: Option<u64> = match s.shows(d.path) { .Some(id) => s.place(id), .None => if d.path.is_empty() { .None } else { s.place_loading(d.path) } }
     if there is .Some(i) && !s.docs[i].changed && s.docs[i].saving is .None && s.place_before(d) == s.place_before(s.docs[i]) {
         d.sit_for(s.docs[i])

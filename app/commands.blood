@@ -9,7 +9,7 @@ pub enum Menu { App, File, Recent, Edit, Find, View, Theme, Window, Help }
 pub struct Command { pub menu: Menu, pub label: str, pub act: Do, pub gap: bool = false }
 
 /// Those that the menus do not have stand at the end, for a menu counts to 64.
-pub const COMMANDS: [Command; 67] = [
+pub const COMMANDS: [Command; 68] = [
     Command { menu: .App, label: "Settings…", act: .Settings }
     Command { menu: .App, label: "Look for a New Version", act: .Update }
     Command { menu: .App, label: "Install the Terminal Command", act: .Install }
@@ -77,11 +77,17 @@ pub const COMMANDS: [Command; 67] = [
     Command { menu: .Help, label: "Take out of “Open With”", act: .NotOpenWith }
     Command { menu: .Help, label: "About Monacula", act: .About }
     Command { menu: .App, label: "Quit", act: .Quit }
+    Command { menu: .Edit, label: "Copy the Whole Text", act: .Text(.CopyAll) }
 ]
 
 /// The key of a command, the first that the tables have.
-pub fn Do.key(a: Do, p: monacula.view.Platform) -> Option<(ui.KeyIn, ui.Mods)> {
-    for k in keys(p) { if k.act == a { return .Some((k.key, k.mods)) } }
+pub fn Do.key(a: Do, p: monacula.view.Platform) -> Option<(ui.KeyIn, ui.Mods)> { a.key_in(keys(p), p) }
+
+/// The same, where the keys of this app are others.
+fn State.key_of(s: State, a: Do) -> Option<(ui.KeyIn, ui.Mods)> { a.key_in(s.keys(), s.platform) }
+
+priv fn Do.key_in(a: Do, all: Vec<monacula.view.Bind<Do>>, p: monacula.view.Platform) -> Option<(ui.KeyIn, ui.Mods)> {
+    for k in all { if k.act == a { return .Some((k.key, k.mods)) } }
     if a is .Text(t) { for k in monacula.view.keys_of(p) { if k.act == t { return .Some((k.key, k.mods)) } } }
     .None
 }
@@ -116,6 +122,7 @@ fn State.can_alone(s: State, a: Do) -> Option<bool> {
 
 /// Can it do anything now? The menu shows the others in grey.
 pub fn State.can(s: State, a: Do) -> bool {
+    if s.browser is .Some(_) { if !is_in_browser(a) { return false }; if a is .Site | .About { return true } } else if a == .Text(.CopyAll) { return false }
     if s.can_alone(a) is .Some(yes) { return yes }
     let .Some(i) = s.at_front() else { return false }
     let d = s.docs[i]
@@ -134,7 +141,7 @@ pub fn State.can(s: State, a: Do) -> bool {
         .Text(.Redo) => free && d.editor.can_redo()
         .Text(.Cut) => free && picked
         .Text(.Copy) => picked
-        .Text(.SelectAll) => d.code.text().len() > 0
+        .Text(.SelectAll | .CopyAll) => d.code.text().len() > 0
         .Text(.AddAbove | .AddBelow | .AddNext | .AddAll) => d.compare.is_empty()
         .Text(_) => free
         .SameCase | .WholeWords | .Regex => d.search.open
@@ -162,7 +169,7 @@ pub fn State.is_on(s: State, a: Do) -> bool {
 fn State.pick_command(s: State) -> Box {
     let b = Box { title: "All commands", label: "Name" }
     for c in COMMANDS {
-        if c.act != .Commands && s.can(c.act) { b.picks.push(Pick { label: c.label.replace("…", ""), more: match c.act.key(monacula.view.Platform.here()) { .Some(k) => key_name(k, monacula.view.Platform.here()), .None => "" }, does: .Act(c.act) }) }
+        if c.act != .Commands && s.can(c.act) { b.picks.push(Pick { label: c.label.replace("…", ""), more: match s.key_of(c.act) { .Some(k) => key_name(k, s.platform), .None => "" }, does: .Act(c.act) }) }
     }
     b
 }

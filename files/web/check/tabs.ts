@@ -29,7 +29,7 @@ export async function tabs(kind: Kind, server: ReturnType<typeof serve>, profile
   three.page.on('dialog', yes)
   // Only after a real click or key a browser asks.
   const press = async (t: typeof three, key: string) => { await t.page.click('textarea'); await t.page.keyboard.press('End'); await t.page.keyboard.type(key) }
-  // The first change after a start makes a new file. WebKit makes none while a page goes away, so there this one could be lost.
+  // The first change after a start makes a new file. WebKit makes none while a page goes away, so this is the second one.
   await press(three, '.'); await three.kept()
   await press(three, '!')
   await three.page.reload()
