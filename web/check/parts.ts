@@ -87,7 +87,7 @@ export async function touch(browser: Browser, url: string, kind: Kind) {
   await h.page.touchscreen.tap(200, box[0] + box[1] - 20); await h.key('End', CTRL); await h.type('low'); await wait(50)
   want('as narrow as a phone: the editor is as wide as the window, below the others', true, (await h.run<string>(`document.querySelector('main textarea').value`)).endsWith('low') && box[1] > 600)
   await h.key('z', CTRL); await h.page.setViewportSize({ width: 1440, height: 900 }); await h.calm()
-  await h.page.touchscreen.tap(left + 3 * cell, line(1)); await h.type('X'); await h.key('Home', SHIFT)
+  await h.page.touchscreen.tap(left + 3 * cell, line(2)); await h.type('X'); await h.key('Home', SHIFT)
   want('a tap places the caret', 'expX', await h.copied())
   const top = async () => (await h.words()).split('\n').find(x => /^\d+: /.test(x))
   await h.until(`document.querySelectorAll('#words > *').length > 9`)

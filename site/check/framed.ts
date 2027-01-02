@@ -1,19 +1,27 @@
-// The demo inside the first page: who gets the wheel and the finger, and where its links lead.
+// The editor inside the first page: who gets the wheel and the finger.
 import { wait, want, type Hands, type Kind } from '../../web/check/rig.ts'
 
 type Open = (path: string, options?: object) => Promise<Hands>
 const top = (h: Hands) => h.run<number>('scrollY')
-/** The first words on the screen of the demo, which change when it scrolls. They come when all is calm. */
-const first = async (h: Hands) => { await wait(400); return h.page.frames()[1]!.evaluate(() => document.querySelector('#words')!.textContent!.slice(0, 80)) }
+/** A number for the picture of the editor, which changes when it scrolls. */
+const first = async (h: Hands) => { await wait(400); return h.run<number>(`(() => { const c = document.querySelector('.editor canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 41) n = Math.imul(n ^ d[i], 16777619); return n })()`) }
 
+/** Goes to the editor, and waits until it has come. */
+export async function toEditor(h: Hands) {
+  await h.run(`document.documentElement.style.scrollBehavior = 'auto', document.querySelector('#stage').scrollIntoView({ block: 'center' })`)
+  await h.until('globalThis.monacula?.first > 0')
+}
+
+/** With the page of Markdown, which is longer than its place. */
 async function started(open: Open, options?: object) {
   const h = await open('/', options)
-  await h.page.getByRole('button', { name: 'Start the demo' }).click()
-  await h.page.frameLocator('#demo-frame').locator('#theme option').first().waitFor({ state: 'attached' })
-  await h.run(`document.documentElement.style.scrollBehavior = 'auto', document.querySelector('.stage').scrollIntoView({ block: 'center' })`)
+  await toEditor(h)
+  await h.page.getByRole('tab', { name: 'Markdown' }).click()
+  await h.until(`monacula.part === 'page'`)
+  await h.run(`document.querySelector('#stage').scrollIntoView({ block: 'center' })`)
   await wait(300)
-  const { x, y, width, height } = (await h.page.locator('#demo-frame').boundingBox())!
-  return { h, x: x + width / 4, y: y + height / 2, above: y - 20 }
+  const { x, y, width, height } = (await h.page.locator('#stage').boundingBox())!
+  return { h, x: x + width / 2, y: y + height / 2, above: y - 20 }
 }
 
 export async function framed(open: Open, kind: Kind) {
@@ -27,10 +35,7 @@ export async function framed(open: Open, kind: Kind) {
   want('and the demo scrolls', true, before !== await first(h))
   want('beside the demo the page moves', 20, await turn(above, 20))
   want('and over it again', 120, await turn(y, 120))
-  await h.page.frameLocator('#demo-frame').getByRole('link', { name: 'About' }).click()
-  await h.page.waitForURL('**/demo/')
-  want('About leads to the page of the demo', '/demo/', await h.run('location.pathname'))
-  want('no errors with the frame', '', h.errors.join('\n'))
+  want('no errors with the editor', '', h.errors.join('\n'))
   await h.close()
   if (kind !== 'chromium') return
 
@@ -47,7 +52,7 @@ export async function framed(open: Open, kind: Kind) {
     return await top(phone.h) - was
   }
   want('a finger over the demo moves the page', true, await swipe() > 100)
-  await phone.h.run(`document.querySelector('.stage').scrollIntoView({ block: 'center' })`)
+  await phone.h.run(`document.querySelector('#stage').scrollIntoView({ block: 'center' })`)
   await phone.h.page.touchscreen.tap(phone.x, file - 40)
   const was = await first(phone.h)
   want('after a tap the page stands', 0, await swipe())
@@ -57,6 +62,6 @@ export async function framed(open: Open, kind: Kind) {
   await wait(700)
   await finger('touchEnd')
   await wait(300)
-  want('a long press selects, and the buttons for it are there', 'Copy,All', await phone.h.page.frames()[1]!.evaluate(() => [...document.querySelectorAll('#picked:not([hidden]) button:not([hidden])')].map(b => b.textContent).join()))
+  want('a long press selects, and the buttons for it are there', 'Copy,Cut,Paste,All', await phone.h.run(`[...document.querySelectorAll('#picked:not([hidden]) button:not([hidden])')].map(b => b.textContent).join()`))
   await phone.h.close()
 }

@@ -1,5 +1,6 @@
 #!/bin/sh
 # web/build.sh OUT: the demo as a folder of files for a browser. Needs wasm-ld and Bun. To see it: bun web/serve.ts OUT
+# STAGE=FOLDER also builds the parts for a page that holds them, into OUT/stage. The folder brings `page.ts` and `wear.blood`: see site/stage.
 set -eu
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
@@ -29,7 +30,17 @@ done
 # The page uses the names and the reader of `ui.web`, from the copy that Blood has fetched.
 hash=$(grep -A 6 'name: "ui.web"' package.lock | sed -n 's/.*hash: "blake3:\(.*\)"/\1/p')
 cp -R "${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs/$hash/js" web/ui
-bun build web/page.ts --minify --outfile "$out/page.js"
+bun build web/demo.ts --minify --outfile "$out/page.js"
+if [ -n "${STAGE:-}" ]; then
+  mkdir -p "$out/stage"
+  cp -R "$root/$STAGE" web/stage
+  mv web/stage/wear.blood web/wear.blood
+  for site in changes chat page; do
+    cp "../sites/$site.blood" web/site.blood
+    blood build monacula.web --target wasm32-unknown-unknown --emit cdylib -o "$out/stage/$site.wasm"
+  done
+  bun build web/stage/page.ts --minify --outfile "$out/stage/page.js"
+fi
 cp web/index.html web/demo.html "$out"
 # Browsers take .ts for a film.
 for f in queue.ts weather.ts reply.md page.md; do cp "$root/docs/sample/$f" "$out/$f.txt"; done

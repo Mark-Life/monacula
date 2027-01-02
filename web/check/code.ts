@@ -77,10 +77,10 @@ export async function mouse(h: Hands) {
   await wait(600); await page.mouse.move(left + 6 * cell, line(0)); await page.mouse.down(); await page.mouse.move(left + 10 * cell, line(0), { steps: 3 }); await page.mouse.up()
   want('drag', 'beta', await copied())
   await wait(600)
-  await click(100, line(1), 3); const second = await copied()
-  want('second line of the file', 'export type Job<T> = () => Promise<T>\n', second)
-  await wheel(100, 300, 90); await wait(600); await click(100, line(1), 3); want('wheel, 5 lines', '}\n', await copied())
-  await wheel(100, 300, -500); await wait(600); await click(100, line(1), 3); want('wheel back', second, await copied())
+  await click(100, line(2), 3); const second = await copied()
+  want('second line of the file, below the two rows of the first', 'export type Job<T> = () => Promise<T>\n', second)
+  await wheel(100, 300, 90); await wait(600); await click(100, line(2), 3); want('wheel, 5 lines', '}\n', await copied())
+  await wheel(100, 300, -500); await wait(600); await click(100, line(2), 3); want('wheel back', second, await copied())
   await click(left, line(0))
 }
 
@@ -103,7 +103,7 @@ export async function screen(h: Hands) {
   await page.setViewportSize({ width: 500, height: 60 }); await calm(); await page.setViewportSize({ width: 1440, height: 900 }); await until(`document.querySelector('canvas').width === ${wide}`); await calm()
   want('a very low window, then high again', dark, await inkAt(h))
   const { line } = await place(h)
-  await wait(600); await click(100, line(1), 3); want('and the mouse finds its place', 'export type Job<T> = () => Promise<T>\n', await copied())
+  await wait(600); await click(100, line(2), 3); want('and the mouse finds its place', 'export type Job<T> = () => Promise<T>\n', await copied())
   await click((await place(h)).left, line(0))
 }
 
