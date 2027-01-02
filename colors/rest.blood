@@ -1,15 +1,15 @@
-/// Places inside a long line where a lexer written by hand can go on, so an edit does not lex the line from its start.
+/// Places inside a long line where one of our own lexers can go on, so an edit does not lex the line from its start.
 /// Such a lexer looks ahead, but not far: see `STEP_OVER` and "Long lines" in DESIGN.md.
 namespace monacula.colors
 
-/// The state of a lexer between two tokens. All places in it are counted from `at`, so it stays good when text before it grows.
+/// Inner: the state of a lexer between two tokens. All places in it are counted from `at`, so it stays good when text before it grows.
 pub struct Rest { pub at: u64 = 0, priv own: Hands = Hands {} }
 
-/// `Short`: the window may have cut something the lexer looked at. `Refused`: HTML or CSS in a template, which only an engine can lex.
+/// Inner: `Short`: the window may have cut something the lexer looked at. `Refused`: HTML or CSS in a template, which only an engine can lex.
 @derive(Copy, Eq)
 pub enum Step { Paused, Ended, Short, Refused }
 
-/// No lexer written by hand looks further ahead than this and then on to the next byte that `stops` a search.
+/// Inner: none of our own lexers looks further ahead than this and then on to the next byte that `stops` a search.
 pub const STEP_OVER: u64 = 256
 /// Bytes read behind the one that stops.
 priv const SPARE: u64 = 16
@@ -18,16 +18,16 @@ priv const SPARE: u64 = 16
 @inline
 priv fn stops(c: u8) -> bool { !(is_space(c) || starts_tag(c) || is_digit(c) || c == '#' || c == '.' || c == ':' || c == '-') }
 
-/// A search that reaches `b` from either side ends in it.
+/// Inner: a search that reaches `b` from either side ends in it.
 pub fn ends_search(b: [u8]) -> bool { std.slice.any(b) { c => stops(c) } }
 
-/// True if nothing in front of `at` can have looked at byte `edit` or behind it. `b` is the text from `at + STEP_OVER` on.
+/// Inner: true if nothing in front of `at` can have looked at byte `edit` or behind it. `b` is the text from `at + STEP_OVER` on.
 pub fn is_out_of_sight(at: u64, edit: u64, b: [u8]) -> bool {
     let from = at + STEP_OVER + SPARE
     edit > from && ends_search(b[0..std.num.min(edit - from, b.len)])
 }
 
-/// The start of a line, if the language has a lexer that can rest.
+/// Inner: the start of a line, if the language has a lexer that can rest.
 pub fn Engine.line_start(mut e: Engine, states: States, lang: Lang, before: StateId) -> Option<Rest> {
     let hand = Hand.of(lang)
     // The others look further: that of the shell back over more than a name, that of CSS ahead to the end of a statement.
@@ -52,15 +52,15 @@ priv fn Rest.shift(mut r: Rest, by: u64) {
     r.own.pen.to += by
 }
 
-/// The first byte that is not lexed yet; one token may be read already. Nothing in front of the nearest byte that `stops` before it matters any more.
+/// Inner: the first byte that is not lexed yet; one token may be read already. Nothing in front of the nearest byte that `stops` before it matters any more.
 @overflow(wrap)
 pub fn Rest.base(r: Rest) -> u64 { if r.own.js.has_ahead { r.at + r.own.js.ahead.from } else { r.at } }
 
-/// The bytes that have their tokens.
+/// Inner: the bytes that have their tokens.
 @overflow(wrap)
 pub fn Rest.done(r: Rest) -> u64 { r.at + r.own.pen.done }
 
-/// Lexes on to the first pause at or after byte `until` of the line. `b` holds the line from byte `start` on and 32 zero bytes;
+/// Inner: lexes on to the first pause at or after byte `until` of the line. `b` holds the line from byte `start` on and 32 zero bytes;
 /// `whole` tells that it reaches the end of the line. `ink` is the length of the line without its break.
 @overflow(wrap)
 pub fn Rest.run(mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: u64, mut out: Vec<Token>) -> Step {
@@ -85,7 +85,7 @@ pub fn Rest.run(mut r: Rest, b: [u8], start: u64, whole: bool, ink: u64, until: 
     if ended || !is_out_of_sight(at, n, b[std.num.min(at + STEP_OVER, n)..n]) { .Short } else { .Paused }
 }
 
-/// Two rests from which equal text gives equal tokens and an equal state.
+/// Inner: two rests from which equal text gives equal tokens and an equal state.
 pub fn Rest.same(a: Rest, b: Rest) -> bool {
     if a.own.pen.kind != b.own.pen.kind || a.own.pen.last != b.own.pen.last || a.own.pen.done != b.own.pen.done || a.own.pen.to != b.own.pen.to { return false }
     if a.own.js.has_ahead != b.own.js.has_ahead || a.own.js.newline != b.own.js.newline || a.own.js.begun != b.own.js.begun { return false }
@@ -100,8 +100,8 @@ priv fn Rest.image(r: Rest) -> std.bytes.Bytes {
     image
 }
 
-/// The state after the line, once it has ended.
+/// Inner: the state after the line, once it has ended.
 pub fn Rest.close(r: Rest, mut states: States) -> StateId { states.id_of(r.image().view_of()) }
 
-/// Bytes that it holds.
+/// Inner: bytes that it holds.
 pub fn Rest.memory(r: Rest) -> u64 { std.mem.size_of<Rest>() + r.own.json.stack.cap() + r.own.js.brackets.cap() + 4 * (r.own.js.holes.cap() + r.own.js.insides.cap()) + 8 * r.own.js.tags.cap() }

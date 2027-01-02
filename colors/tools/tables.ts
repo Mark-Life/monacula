@@ -22,7 +22,7 @@ export function names(src: TransformedWat, build: Build): string {
   ].join('\n') + '\n';
 }
 
-/** The number of each token kind, for the lexers written by hand. */
+/** The number of each token kind, for our own lexers. */
 export function kinds(src: TransformedWat, build: Build): string {
   const rows = [...build.listTokenTypes(src.enumMap), ...OWN].map((name, id) => `const ${name.replaceAll('.', '_').toUpperCase()}: u8 = ${id}`);
   return HEAD.replace('colors.gen', 'colors.kind') + rows.join('\n') + '\n';

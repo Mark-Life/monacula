@@ -45,7 +45,7 @@ To let the user edit the new text, and accept or reject changes:
 ```blood
 r.edits = true
 
-// Buttons at each change. Without them: keys and `command`.
+// Buttons at each change. Without them: keys and `run`.
 r.buttons = true
 
 // For each event, instead of `wish` and `apply`.
@@ -66,7 +66,7 @@ match reply.need {
 }
 
 // From a menu. Undo takes it back.
-let _ = r.command(.RejectFile, now)
+let _ = r.run(.RejectFile, now)
 
 // After `work`: a change that is too large for one frame. Run j.run() in a
 // thread, then call r.took_job(j).
