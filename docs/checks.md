@@ -42,7 +42,7 @@ sh tools/random.sh .deps/random && .deps/random 60
 
 # Random work on texts and files, with quit and kill: 100 sessions from seed
 # 1000, on Linux.
-blood test app -k 'random work' --seeds 1000:100
+blood test app -k 'random work' -k 'files in two tabs' --seeds 1000:100
 
 # Random pictures on pages: 100 sessions, on Linux.
 blood test app -k 'random pictures' --seeds 1000:100

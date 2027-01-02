@@ -2,7 +2,7 @@
 
 The real Monacula app runs in a page: the same program as on the desktop, with tabs, search, themes, many carets and Markdown as a page. In Chrome, Edge and other browsers of that family it opens and saves your files. **It is not published yet.** You can build it and try it: [below](#for-developers).
 
-![The app in Chromium](app-web.png)
+![The app in Chromium, as another program has changed a file with unsaved text](app-web.png)
 
 | | Chrome, Edge | Firefox, Safari |
 |---|---|---|
@@ -82,7 +82,7 @@ This is what the page can promise.
 - **A page that is very busy** writes a little later. The oldest change lost in 189 kills was 4.8 s old, in WebKit on a loaded machine.
 - The text lies on your computer, in the store of this site, not encrypted. Nothing is sent anywhere.
 
-Tried with the browsers of Playwright 1.66: Chromium 161, Firefox 162, WebKit 27.2, on Linux, without a window. Not tried: Safari itself, a phone, macOS, Windows. What browsers delete by themselves is from their documentation: [limits and cleaning](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), [the 7 days of Safari](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
+Tried with the browsers of Playwright 1.66: Chromium 161, Firefox 162, WebKit 27.2, on Linux, without a window. There a program answers the boxes "open" and "save as" of the browser. By hand, in a window: Chrome for Testing 153 with a file dropped onto the page, and its questions before a save and after a start. Not tried: those boxes in a window, Safari itself, a phone, macOS, Windows. What browsers delete by themselves is from their documentation: [limits and cleaning](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), [the 7 days of Safari](https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/).
 
 ## For developers
 

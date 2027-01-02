@@ -5,8 +5,8 @@ namespace monacula.app
 struct Sheet { path: str, bytes: Option<Vec<u8>>, modified: i64, allowed: bool = true, asks: bool = true }
 
 /// `held`: files that a job has, and whose. `known`: bytes that stood in a file once. `run_over`: what a save replaced, though it stood there at its last look.
-/// `picked`: jobs of saves into a file that the user has picked, whatever it holds.
-struct Folder { sheets: Vec<Sheet> = [], now: i64 = 1_000_000_000_000, held: Vec<(str, u64, u64)> = [], asides: Vec<(u64, u64, Vec<u8>)> = [], handed: Vec<str> = [], known: Vec<str> = [], seen: Vec<(u64, u64, i64)> = [], run_over: Vec<str> = [], picked: Vec<(u64, u64)> = [], full: bool = false }
+/// `wanted`: tab, text and the file that the user has picked for it, whatever it holds. `picked`: the jobs of such saves.
+struct Folder { sheets: Vec<Sheet> = [], now: i64 = 1_000_000_000_000, held: Vec<(str, u64, u64)> = [], asides: Vec<(u64, u64, Vec<u8>)> = [], handed: Vec<str> = [], known: Vec<str> = [], seen: Vec<(u64, u64, i64)> = [], run_over: Vec<str> = [], wanted: Vec<(u64, u64, str)> = [], picked: Vec<(u64, u64)> = [], full: bool = false }
 
 priv fn Folder.at(f: Folder, path: str) -> Option<u64> { for i in 0..f.sheets.len() { if f.sheets[i].path == path { return .Some(i) } }; .None }
 
@@ -51,10 +51,13 @@ priv fn Leaf.serves(mut p: Leaf, mut f: Folder, who: u64, mut due: Vec<Chore>, n
     while left > 0 && at < due.len() {
         left -= 1
         let over = due[at].deed is .None
-        if !over && p.s.docs.any({ d => d.saving is .Some(x) && x.path == due[at].path && d.path != x.path }) { f.picked.push((who, due[at].job)) }
+        // A text that was closed meanwhile goes into its file all the same.
+        if due[at].deed is .Some(.Take) && f.wanted.any({ w => w.0 == who && w.2 == due[at].path && p.s.docs.all({ d => d.id != w.1 || (d.saving is .Some(x) && x.path == w.2) }) }) { f.picked.push((who, due[at].job)) }
         let .Some(t) = move f.does(who, due[at]) else { at += 1; continue }
         let .Ok(c) = move try due.remove(at) else { return }
         if !over { let _ = p.s.told(p.keeper, c.job, move t) }
+        // The text is in that file now: from here on it is as careful as any.
+        if p.s.todo.is_empty() { f.wanted.retain({ w => w.0 != who || p.s.docs.any({ d => d.id == w.1 && (d.path != w.2 || d.saving is .Some(_)) }) || (p.s.docs.all({ d => d.id != w.1 }) && !(over && w.2 == c.path && f.picked.contains((who, c.job)))) }) }
         p.s.chores().drain_with() { move c => due.push(move c) }
     }
 }
@@ -258,7 +261,7 @@ priv fn false_claim(p: Leaf, f: Folder) -> str {
 
 priv const PATHS: [str; 3] = ["/1/a.ts", "/2/b.md", "/3/c"]
 
-priv fn file_step(mut p: Leaf, mut f: Folder, mut r: std.rand.Rng, mut count: u64) needs { monacula.markdown.Letters } {
+priv fn file_step(mut p: Leaf, mut f: Folder, who: u64, mut r: std.rand.Rng, mut count: u64) needs { monacula.markdown.Letters } {
     let path = PATHS[r.below(3)]
     match r.below(9) {
         0 | 1 => p.s.ask_open(path)
@@ -276,7 +279,7 @@ priv fn file_step(mut p: Leaf, mut f: Folder, mut r: std.rand.Rng, mut count: u6
         7 => f.put(path, .None)
         _ => if f.at(path) is .Some(i) { f.sheets[i].allowed = r.below(2) == 0; f.sheets[i].asks = r.below(3) > 0 }
     }
-    for x in p.s.favors() { if x is .Name { id, .. } { if r.below(3) == 0 || p.s.docs.any({ d => d.id == id && d.path == path }) || p.s.is_waiting() { p.s.picked_for(id, "") } else { f.put(path, .Some([])); p.s.picked_for(id, path) } } }
+    for x in p.s.favors() { if x is .Name { id, .. } { if r.below(3) == 0 || p.s.docs.any({ d => d.id == id && d.path == path }) || p.s.is_waiting() { p.s.picked_for(id, "") } else { f.put(path, .Some([])); f.wanted.push((who, id, path.clone())); p.s.picked_for(id, path) } } }
 }
 
 test "files in two tabs of a browser: nobody's text is run over, nothing is called saved that is not, and reloads and kills lose nothing" (seed: u64) {
@@ -287,7 +290,7 @@ test "files in two tabs of a browser: nobody's text is run over, nothing is call
         let (of_a, of_b, due_a, due_b): (Vec<Typed>, Vec<Typed>, Vec<Chore>, Vec<Chore>) = ([], [], [], [])
         let (who_a, who_b, count, bad, shown): (u64, u64, u64, str, Vec<str>) = (1, 2, 0, "", [""])
         for _ in 0..400 {
-            if r.below(2) == 0 && a.s.docs[a.front()].box.is_empty() { file_step(mut a, mut f, mut r, mut count) } else {
+            if r.below(2) == 0 && a.s.docs[a.front()].box.is_empty() { file_step(mut a, mut f, who_a, mut r, mut count) } else {
                 let gone = random_step(mut a, mut r, mut count)
                 bad = look_at(a, mut of_a, gone)
                 let _ = a.s.favors()
@@ -309,8 +312,9 @@ test "files in two tabs of a browser: nobody's text is run over, nothing is call
                 a.end()
                 f.held.retain({ h => h.1 != who_a })
                 f.asides.retain({ h => h.0 != who_a })
-                f.seen = []
-                f.picked = []
+                f.seen.retain({ h => h.0 != who_a })
+                f.picked.retain({ h => h.0 != who_a })
+                f.wanted.retain({ h => h.0 != who_a })
                 due_a = []
                 a = open_here()
                 b.look_around()
