@@ -61,9 +61,9 @@ export async function kills(of: Of, times: number) {
     const last = Date.now()
     await b.kill()
     const c = await browser(of, `kill-${i}`), g = await c.open(); await wait(700)
-    const found = await g.all(), at = typed.findIndex(([, s]) => s === found)
-    if (at < 0) bad ||= `found ${JSON.stringify(found)} of ${JSON.stringify(text)}`
-    else if (at < typed.length - 1) worst = Math.max(worst, last - typed[at + 1]![0])
+    const found = await g.all(), lost = typed.find(([, s]) => s.length > found.length)
+    if (!text.startsWith(found)) bad ||= `found ${JSON.stringify(found)} of ${JSON.stringify(text)}`
+    else if (lost) worst = Math.max(worst, last - lost[0])
     await c.close()
   }
   if (!times) return

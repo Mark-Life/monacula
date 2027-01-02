@@ -84,7 +84,7 @@ export function start({ place, files, menu, inside, app }: Of) {
       // Another size of the letters: the program cannot measure them.
       if (p.letters() !== sizes.get(p)) { sizes.set(p, p.letters()); p.cell(p.letters()); step(); return }
       again = !!(frame.flags & FLAG_ANIMATING)
-      if (!again && frame.flags & FLAG_HAS_DEADLINE) due = window.setTimeout(step, Math.max(0, frame.deadline - performance.now()))
+      if (!again && frame.flags & FLAG_HAS_DEADLINE) due = window.setTimeout(step, Math.ceil(Math.max(0, frame.deadline - performance.now())))
       grant(p.wish())
       edge?.after()
       draw()
