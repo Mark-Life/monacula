@@ -36,7 +36,7 @@ pub struct Page {
 
 /// So many bytes are read at once after an edit and before a frame.
 const STEP: u64 = 65_536
-/// So many lines that are laid out are kept.
+/// So many lines that are laid out are kept, and some for each caret.
 priv const KEPT: u64 = 2500
 
 /// A page for this text, with a pane of `Pane.page`. `host`: of the window whose fonts it has, `host_handle()`.
@@ -92,7 +92,8 @@ pub fn Page.heard(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pa
     if changes.len > 0 && changes[0].rev.n == p.rev.n + 1 && changes[changes.len - 1].rev == t.rev() {
         p.rev = t.rev()
         p.book.heard(t, changes)
-        for x in changes { p.move_sheets(x); p.move_tables(x); p.pictures.move_spots(x) }
+        // `Pane.moved_all` forgets its rows too then.
+        if changes.len > MANY { p.forget(c, mut pane, look) } else { for x in changes { p.move_sheets(x); p.move_tables(x); p.pictures.move_spots(x) } }
         p.over_at = .None
         // A line with a draft is read with it, and so with all lines of its paragraph.
         if pane.composes() is .Some(at) { let n = t.line_of(std.num.min(at, t.len())); pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
@@ -163,17 +164,22 @@ priv fn Page.turn_signs(mut p: Page, c: monacula.code.Code, mut pane: monacula.v
     }
 }
 
+/// All that is known of lines, without what they are.
+priv fn Page.forget(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) {
+    p.sheets.clear()
+    p.tables.clear()
+    p.pictures.spots.clear()
+    p.recount_all()
+    pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
+}
+
 /// Lays out what the pane asks for.
 fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look) needs { Letters } {
     if std.mem.replace(mut p.anew, false) || p.rev != c.text().rev() {
         // Or a change was missed.
         p.rev = c.text().rev()
         p.book = Book.of(c.text())
-        p.sheets.clear()
-        p.tables.clear()
-        p.pictures.spots.clear()
-        p.recount_all()
-        pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() })
+        p.forget(c, mut pane, look)
     }
     let room = pane.room(c, look)
     if room != p.room { p.room = room; p.recount_all() }
@@ -186,7 +192,7 @@ fn Page.fill(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, l
     loop {
         let asks = pane.asks(c, look)
         if asks.is_empty() { p.point(c, pane, look); return }
-        if p.sheets.len() > KEPT { p.sheets.clear(); p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }); continue }
+        if p.sheets.len() > KEPT + 4 * pane.count_carets() { p.sheets.clear(); p.tables.clear(); pane.lay_again(c, look, monacula.text.Range { from: 0, to: c.text().lines() }); continue }
         for a in asks { p.table_for(c, mut pane, look, a.line) }
         for a in move asks {
             let k = p.slot(a.line)
