@@ -28,7 +28,7 @@ priv fn build(root: str, public: str, search: str, to: str, version: str) -> str
 
     let (tokens, colors) = (std.sys.Fs.read_text("${root}/site/styles/tokens.css")?, site.paint.css())
     let style = out.add_asset_bytes("site.css", std.bytes.of_str("${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/common.css")?}${std.sys.Fs.read_text("${root}/site/styles/landing.css")?}"))
-    let docs_style = out.add_asset_bytes("docs.css", std.bytes.of_str("${web.docs.stylesheet()}${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/docs.css")?}"))
+    let docs_style = out.add_asset_bytes("docs.css", std.bytes.of_str("${colors}${tokens}${std.sys.Fs.read_text("${root}/site/styles/common.css")?}${std.sys.Fs.read_text("${root}/site/styles/docs.css")?}"))
 
     if site.facts.stale(std.sys.Fs.read_text("${root}/docs/speed.md")?) is .Some(line) { fail site.docs.Wrong { why: "the landing page says what docs/speed.md does not: ${line}" } }
     let benches = site.benches.read(std.sys.Fs.read_text("${root}/docs/speed.md")?)?
@@ -46,7 +46,7 @@ priv fn build(root: str, public: str, search: str, to: str, version: str) -> str
         out.add_page("/404.html", head) { v => site.others.lost(version, mut v) }
     }
     for card in ["card-home.jpg", "card-demo.jpg", "card-docs.jpg"] { out.add_raw_file(card, "${root}/site/pictures/${card}")? }
-    add_docs(root, search, docs_style, version, mut out)?
+    add_docs(root, search, docs_style, out.add_asset("docs.js", "${public}/docs.js")?, version, mut out)?
 
     out.header("/*", "Content-Security-Policy", policy(std.sys.Fs.read_text("${public}/demo/demo.html")?)?)
     out.header("/*", "X-Frame-Options", "SAMEORIGIN")
@@ -56,7 +56,7 @@ priv fn build(root: str, public: str, search: str, to: str, version: str) -> str
     report.format_table()
 }
 
-priv fn add_docs(root: str, search: str, style: str, version: str, mut out: web.build.Site) needs { std.sys.Fs } fails { site.docs.Wrong, std.sys.IoError } {
+priv fn add_docs(root: str, search: str, style: str, film: str, version: str, mut out: web.build.Site) needs { std.sys.Fs } fails { site.docs.Wrong, std.sys.IoError } {
     let pages = site.docs.load(root, mut out)?
     let about = web.docs.Site {
         name: "Monacula"
@@ -64,8 +64,6 @@ priv fn add_docs(root: str, search: str, style: str, version: str, mut out: web.
         repo: site.docs.REPO.clone()
         origin: site.frame.ORIGIN.clone()
         base: site.docs.BASE.clone()
-        brand_href: "/"
-        sections: site.frame.sections(version)
         groups: site.docs.groups()
         assets: [
             ("search", out.add_asset("search.wasm", search)?),
@@ -77,11 +75,14 @@ priv fn add_docs(root: str, search: str, style: str, version: str, mut out: web.
     for i in 0..shown.len() {
         let p = shown[i]
         let source = web.Head.Tag.attr(web.Head.Tag.link("alternate", about.url(p.markdown_path())), "type", "text/markdown")
-        site.frame.with_head(site.frame.About { title: "${p.title}: Monacula", text: p.description.clone(), path: about.url(p.path()), style: style.clone(), card: "card-docs.jpg", says: "Monacula in three themes", more: [move source, site.frame.script(site.frame.SEARCH)] }) { head =>
-            out.add_page(about.url(p.path()), head) { v => web.docs.draw_page(about, shown, i, web.docs.Chrome { tail: palette }, mut v) }
+        let more: Vec<web.Head.Tag> = [move source, site.frame.script(site.frame.SEARCH)]
+        if i == 0 { more.push(web.Head.Tag.script(film)) }
+        site.frame.with_head(site.frame.About { title: "${p.title}: Monacula", text: p.description.clone(), path: about.url(p.path()), style: style.clone(), card: "card-docs.jpg", says: "Monacula in three themes", more: move more }) { head =>
+            out.add_page(about.url(p.path()), head) { v => site.guide.draw(about, shown, i, version, palette, mut v) }
         }
         out.add_raw("docs/${p.slug}.md", p.markdown)
     }
+    out.add_raw("_redirects", site.docs.redirects())
     out.add_raw("docs/llms.txt", web.docs.llms_txt(about, shown, ""))
 }
 

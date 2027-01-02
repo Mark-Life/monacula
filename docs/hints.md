@@ -1,10 +1,8 @@
 # Errors, hints and completion
 
-Show errors in a text, offer completions, and connect a language server.
-
 ![Errors under the text, beside it and in the scroll bar, with a message and a completion list](hints.png)
 
-There are three parts, and each one works without the others:
+Three parts, and each one works without the others:
 
 | Part | What it gives you |
 |---|---|
@@ -92,4 +90,9 @@ client.names(doc, seen) { n =>
 let _ = code.name(lines, names)
 ```
 
-Only the program that you name is started: a full path, or a name from `PATH`. `folder` is the root of the project: a program that lies in it is never started by its name, also when `PATH` leads there. The home of the user does not count as a project. The server itself can still read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust. The full example: [demo/tools.blood](../demo/tools.blood). More: [DESIGN.md](../DESIGN.md#notes).
+**What is started.** Only the program that you name: a full path, or a name from `PATH`.
+
+- `folder` is the root of the project. A program that lies in it is never started by its name, also when `PATH` leads there. The home of the user does not count as a project.
+- The server itself can read and run what lies there, as each language server does: ask before you start one for a folder that you do not trust.
+
+The full example: [demo/tools.blood](../demo/tools.blood). More: [DESIGN.md](../DESIGN.md#notes).

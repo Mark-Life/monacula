@@ -37,7 +37,19 @@ let r = monacula.rich.of(code, parts, theme, options)
 if !monacula.rich_copy.put(r) { let _ = window.clipboard_write(r.text) }
 ```
 
-`parts` are ranges of the text, such as the selections of all carets. An app that knows no colors still gets the plain text. `ground: false` leaves out the ground of the theme. HTML or RTF over 4 MB (`most`) is left out. `monacula.rich.page` makes a file of it. For a diff: `review.selection()` has the file, the side and the parts, `review.color_selection(mut engine, selection, 1_048_576)` does the same as `code.color`, `review.sheet(file).code(side)` is the text.
+- `parts` are ranges of the text, such as the selections of all carets.
+- An app that knows no colors gets the plain text.
+- `ground: false` leaves out the ground of the theme.
+- HTML or RTF over 4 MB (`most`) is left out.
+- `monacula.rich.page` makes a file of it.
+
+For a diff:
+
+| Call | Gives |
+|---|---|
+| `review.selection()` | the file, the side and the parts |
+| `review.color_selection(mut engine, selection, 1_048_576)` | the same as `code.color` |
+| `review.sheet(file).code(side)` | the text |
 
 | System | Plain text | HTML | RTF |
 |---|---|---|---|

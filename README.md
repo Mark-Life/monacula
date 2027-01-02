@@ -87,7 +87,7 @@ blood build -o show
 ./show main.blood
 ```
 
-A window opens with your file in it. You can scroll, select and copy. Next:
+Your file opens in a window. Next:
 
 | I want to | Guide |
 |---|---|
@@ -100,7 +100,9 @@ A window opens with your file in it. You can scroll, select and copy. Next:
 | Find and replace; show errors and completion; open and save files | [find](docs/find.md); [hints](docs/hints.md); [files](docs/files.md) |
 | Edit Markdown as a page | [markdown-window](markdown-window/README.md), [what it can do](docs/markdown.md) |
 
-The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for each package whose names you use, also when another one brings it along. Before you build on it, name a commit: [how](docs/release.md#from-one-commit-to-the-next).
+- The first `pkg lock` takes some 20 seconds.
+- Write a `Dep` for each package whose names you use, also when another one brings it along.
+- Before you build on it, name a commit: [how](docs/release.md#from-one-commit-to-the-next).
 
 ## Packages
 
