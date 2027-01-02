@@ -33,9 +33,8 @@ void frame_show(Frame *f, int w, int h, bool light, const uint8_t *title, size_t
 #endif
 
 // `ui` 0.0.28 makes OpenGL ready beside Vulkan, and Vulkan opens the driver of each kind of card. Where no card is, both are work for nothing at each start.
-// So they are told to leave it, by variables for the time until the first window is there. A program that we start does not get them.
+// So both hear that they shall leave it, when they ask for these variables. `setenv` would do too, but other threads read the variables at that time, and a program that we start would get them.
 static const char *const SAID[][2] = { { "__EGL_VENDOR_LIBRARY_FILENAMES", "/dev/null" }, { "VK_LOADER_DRIVERS_DISABLE", "*intel*,*radeon*,*nouveau*,*nvidia*,*virtio*,*gfxstream*" } };
-static bool said[2];
 
 static bool has_card(void) {
     glob_t found = { 0 };
@@ -45,13 +44,15 @@ static bool has_card(void) {
     return any;
 }
 
-static void before_window(void) {
-    static bool once;
-    if (once || (once = true, has_card())) return;
-    for (int i = 0; i < 2; i++) if (!getenv(SAID[i][0])) said[i] = !setenv(SAID[i][0], SAID[i][1], 0);
+static char *told(char *given, const char *name) {
+    for (int i = 0; i < 2; i++) if (!given && !strcmp(name, SAID[i][0]) && !has_card()) return (char *)SAID[i][1];
+    return given;
 }
 
-static void after_window(void) { for (int i = 0; i < 2; i++) if (said[i]) { unsetenv(SAID[i][0]); said[i] = false; } }
+typedef char *Ask(const char *);
+char *getenv(const char *name) { static Ask *_Atomic real; if (!real) real = real_one("getenv"); return told(real(name), name); }
+// The loader of Vulkan asks with this one.
+char *secure_getenv(const char *name) { static Ask *_Atomic real; if (!real) real = real_one("secure_getenv"); return told(real(name), name); }
 
 static void let_go(Window *w) {
     if (w->select) select_close(w->select);
@@ -72,7 +73,6 @@ static Window *at(uint64_t host) {
 // In each turn, with the windows in the order in which they were opened: a new one belongs to the oldest connection without a window.
 void linux_window(uint64_t host) {
     Window *next = NULL;
-    after_window();
     for (int i = 0; i < count; i++) {
         if (all[i].host == host) return;
         if (!all[i].host && !next) next = &all[i];
@@ -116,12 +116,6 @@ xcb_generic_event_t *letters_next(xcb_connection_t *, int *gave);
 void letters_closed(uint64_t host, xcb_connection_t *);
 void linux_caret(uint64_t host, float x, float y, float w, float h, float wide);
 void idle_wake(void);
-
-xcb_connection_t *xcb_connect(const char *name, int *screen) {
-    static xcb_connection_t *(*real)(const char *, int *);
-    before_window();
-    return real || (real = real_one("xcb_connect")) ? real(name, screen) : NULL;
-}
 
 void xcb_disconnect(xcb_connection_t *c) {
     static void (*real)(xcb_connection_t *);
@@ -191,7 +185,6 @@ static void *seat;
 
 struct wl_display *wl_display_connect(const char *name) {
     static struct wl_display *(*real)(const char *);
-    before_window();
     return real || (real = real_one("wl_display_connect")) ? last = real(name) : NULL;
 }
 

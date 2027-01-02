@@ -768,11 +768,13 @@ Where others win:
 - **gedit needs the least memory,** 22 MB against 109, and starts a small file as fast as we do. In ours is that stand-in too.
 - **A letter in the 100 MB file** is a little faster in Sublime Text at the top, 10 ms against 14, and the same in VSCodium, Monaco and here. Those three show that file without colors.
 - In the line of 10 MB our text stands there after 0.28 s, but its colors are complete only after 0.69. gedit has its last picture after 0.34, CodeMirror after 0.50, and Sublime Text takes as long as we do.
-- We work on behind the text for 2.8 to 3.5 s after the start with 100 MB, to color all of it. CodeMirror and Monaco rest sooner. A small file rested after 0.25 s in two rounds, 0.50 in the third.
+- We work on behind the text for 2.8 to 3.5 s after the start with 100 MB, to color all of it. CodeMirror and Monaco rest sooner. We look only each 0.25 s, so with a small file our 250 is the first look: it says that the app rests about when its text is there, not that it rests before.
 
 Where we win: the 100 MB file stands there after 0.38 s, the next one is CodeMirror with 0.90. In a line of 10 MB a letter takes the same as anywhere. In CodeMirror, the next one, it takes about five times as long, and VSCodium and Monaco do not show the end of the line. gedit did not answer in it within 2 minutes. A jump to the end is complete in one picture here, while Sublime Text goes on for 0.12 s in the 100 MB and 0.41 in the long line.
 
-**What changed since commit `9f8b724`,** without a graphics card: a letter took 32 ms, a page 29, a start 318. The ground of a window is now two triangles and no longer two rectangles, one below the other, and a start looks for no driver of a card that is not there. Old and new in turns on the same cores: a letter 24 to 30 ms and 14 to 15, a later start 339 and 264 ms (middle of 9), the very first start 935 and 946 (middle of 12), so no better.
+**What changed since commit `9f8b724`,** without a graphics card: a letter took 32 ms, a page 29, a start 318. The ground of a window is now two triangles and no longer two rectangles, one below the other, and a start looks for no driver of a card that is not there. Old and new in turns on the same cores: a letter 24 to 30 ms and 14 to 15, a later start 339 and 264 ms (middle of 9).
+
+**The very first start** is about as it was: 812 ms before and 766 now, the middle of 12 in turns, on another hour of the same day. The triangles cost about 0.1 s there, once, and the app makes them ready in the first pause of 0.3 s. Return pressed 0.02 s after the text has its last change after 58 ms before and 45 now (middle of 8, caches empty each time). Pressed just when that pause ends it is slower, 39 ms before and 75 now.
 
 ## Files
 
