@@ -1,0 +1,299 @@
+/// Pictures beside a text: what is loaded, what is not, and what is given back. On a real disk, with windows that only count.
+namespace monacula.app
+
+/// Stands for the pixels in the windows: the window, its slot, and what hangs there.
+struct Hung { window: u64, slot: u32, w: u64, h: u64, first: Vec<u8> }
+
+/// `count`: all that were ever hung.
+struct Hall { all: Vec<Hung> = [], wrong: str = "", most: u64 = 0, count: u64 = 0 }
+
+priv fn slot_id(n: u32) -> ui.ImageId { match ui.ExternalSlot.new(n) { .Some(x) => ui.ImageId.external(x), .None => ui.ImageId.none() } }
+
+fn Hall.work(mut h: Hall, window: u64, x: Deed) -> ui.ImageId {
+    match x {
+        .Drop(id) => {
+            let n = h.all.len()
+            h.all.retain() { y => !(y.window == window && slot_id(y.slot) == id) }
+            if h.all.len() + 1 != n { h.wrong = "window $window gives back what it does not have" }
+            ui.ImageId.none()
+        }
+        .Hang(p) => {
+            let slot: u32 = 1
+            while h.all.any({ y => y.slot == slot }) { slot += 1 }
+            if slot > 64 || p.rgba.len() != 4 * p.w * p.h { h.wrong = "too many pictures, or no whole one" }
+            h.all.push(Hung { window, slot, w: p.w, h: p.h, first: p.rgba.view_of()[0..4].to_vec() })
+            h.count += 1
+            h.most = std.num.max(h.most, h.bytes())
+            slot_id(slot)
+        }
+    }
+}
+
+fn Hall.bytes(h: Hall) -> u64 { let n: u64 = 0; for x in h.all { n += x.w * x.h * 4 }; n }
+
+/// A picture of one color.
+fn plain_picture(w: u64, h: u64, color: u8) -> Vec<u8> {
+    let out = std.bytes.of_str("P6\n$w $h\n255\n")
+    out.push_bytes(Vec.filled(3 * w * h, color))
+    out
+}
+
+fn put_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, bytes) }
+
+/// One turn of the loop. `now` is a clock that the test sets.
+fn hang_once(mut s: State, mut g: Gallery, mut h: Hall, now: u64) -> bool needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    lay_all(mut s)
+    let news = s.hang(mut g, now) { id, x => h.work(id, x) }
+    s.lay_pages()
+    !news.is_empty()
+}
+
+/// Turns until nothing is on its way, with all files looked at once more.
+fn hang_all(mut s: State, mut g: Gallery, mut h: Hall, mut now: u64) needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    for _ in 0..3u64 {
+        now += 10_000_000_000
+        if !rests({ => !hang_once(mut s, mut g, mut h, now) && g.is_idle() }) { h.wrong = "the pictures never come to rest" }
+    }
+}
+
+/// Is there no news three times in a row, in about 20 seconds?
+fn rests(quiet: || -> bool) -> bool needs { std.sys.Clock } {
+    let still: u64 = 0
+    for _ in 0..100_000u64 {
+        if quiet() { still += 1; if still > 2 { return true } } else { still = 0; std.sys.Clock.sleep(std.time.nanos(200_000)) }
+    }
+    false
+}
+
+/// A page in this folder.
+fn page_in(folder: str, text: str) -> State needs { monacula.markdown.Letters } {
+    let s = with([("$folder/a.md", text.clone())])
+    s.docs[0].as_page = true
+    s.wins[0].scale = 2.0
+    lay_all(mut s)
+    s
+}
+
+/// What the page is told of this address, in a few words.
+fn told_of(g: Gallery, address: str) -> str {
+    for a in g.albums {
+        if a.find(address) is .Some(i) { let x = a.items[i]; return match x.stage { .New => "new", .Ready => "${x.w} x ${x.h}${if x.image.is_none() { "" } else { ", ${x.got.w} x ${x.got.h}" }}", .Waits(w) => "waits: $w", .Fails(w) => "fails: $w" } }
+    }
+    "nothing"
+}
+
+test "files of the folder come by themselves, all else waits for a click or says what is wrong" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.make_dir_all("$dir/n/sub")?
+        put_bytes("$dir/n/a.ppm", plain_picture(30, 20, 9))
+        put_bytes("$dir/n/sub/b c.ppm", plain_picture(4, 3, 9))
+        put_bytes("$dir/out.ppm", plain_picture(8, 8, 9))
+        put_bytes("$dir/n/broken.png", b"no picture".to_vec())
+        // Blood makes no links on Windows: there another way out of the folder.
+        let link = if std.os.windows() { "../n/../out.ppm".clone() } else { "link.ppm".clone() }
+        if !std.os.windows() { std.sys.Fs.symlink("$dir/out.ppm", "$dir/n/link.ppm")? }
+        let names = ["a.ppm", "sub/b%20c.ppm", "sub/../a.ppm", "../out.ppm", link.clone(), "../gone/a.ppm", "gone.ppm", "broken.png", "sub", "https://127.0.0.1:1/x.png", "http://127.0.0.1:1/x.png", "/etc/x.png", "file:///etc/x.png"]
+        let s = page_in("$dir/n", "![](${std.text.join(names.to_vec(), ")\n\n![](")})")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        hang_all(mut s, mut g, mut h, mut now)
+        let want = ["30 x 20, 30 x 20", "4 x 3, 4 x 3", "30 x 20, 30 x 20", "waits: ${pictures.OUTSIDE}", "waits: ${pictures.OUTSIDE}", "waits: ${pictures.OUTSIDE}"]
+        for i in 0..want.len() { assert told_of(g, names[i]) == want[i] }
+        for i in want.len()..names.len() { assert told_of(g, names[i]).starts_with(if names[i].starts_with("https") { "waits: ${pictures.CLICK}" } else { "fails: " }) }
+        for n in names { g.albums[0].click(n) }
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "../out.ppm") == "8 x 8, 8 x 8" && told_of(g, link) == "8 x 8, 8 x 8"
+        assert told_of(g, "../gone/a.ppm").starts_with("fails: ") && told_of(g, names[9]).ends_with(pictures.AGAIN) && told_of(g, "/etc/x.png").starts_with("fails: ")
+        assert h.wrong.is_empty() && h.all.len() == 5
+        g.close()
+    }
+}
+
+test "the web is never asked before a click, or the setting for always" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let s = page_in("/nowhere", "![a](https://127.0.0.1:1/x.png)\n\n![b](https://127.0.0.1:1/y.png)\n\nend")
+        let (g, h) = (Gallery.new(""), Hall {})
+        for n in 0..50u64 { let _ = hang_once(mut s, mut g, mut h, n * 1_000_000_000); assert g.loader.is_idle() }
+        g.albums[0].click("https://127.0.0.1:1/x.png")
+        let now: u64 = 60_000_000_000
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "https://127.0.0.1:1/x.png").ends_with(pictures.AGAIN) && told_of(g, "https://127.0.0.1:1/y.png") == "waits: ${pictures.CLICK}"
+        // Not while the address is still typed.
+        s.settings.web_images = "always"
+        let at = s.docs[0].code.text().line(2).to
+        go(mut s.docs[0], at, at)
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "https://127.0.0.1:1/y.png") == "waits: ${pictures.CLICK}"
+        go(mut s.docs[0], 0, 0)
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "https://127.0.0.1:1/y.png").ends_with(pictures.AGAIN)
+        g.close()
+    }
+}
+
+test "a file that changes, goes or comes back shows anew" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let (dir, path) = (std.sys.Fs.resolve(t.path())?, t.join("a.ppm")?)
+        let s = page_in(dir, "one\n\n![](a.ppm)\n\nlast")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm").starts_with("fails: ") && h.all.is_empty()
+        put_bytes(path, plain_picture(30, 20, 9))
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm") == "30 x 20, 30 x 20"
+        // As many bytes as before.
+        put_bytes(path, plain_picture(20, 30, 7))
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm") == "20 x 30, 20 x 30" && h.all.len() == 1 && h.all[0].first[0] == 7
+        put_bytes(path, b"P6\n20 30\n255\nhalf".to_vec())
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm").starts_with("fails: ") && h.all.is_empty()
+        lose_file(path)
+        hang_all(mut s, mut g, mut h, mut now)
+        put_bytes(path, plain_picture(5, 5, 7))
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm") == "5 x 5, 5 x 5"
+        // Saved into another folder: other files are beside it.
+        s.docs[0].path = "/nowhere/a.md"
+        hang_all(mut s, mut g, mut h, mut now)
+        assert told_of(g, "a.ppm").starts_with("fails: ") && h.all.is_empty() && h.wrong.is_empty()
+        g.close()
+    }
+}
+
+test "pictures far away, of another tab or of a closed text are given back" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let (dir, all) = (std.sys.Fs.resolve(t.path())?, "")
+        for n in 0..28u64 { put_bytes("$dir/$n.ppm", plain_picture(1400, 1100, n.to_u8())); all.push("![]($n.ppm)\n\n") }
+        let s = page_in(dir, all)
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        hang_all(mut s, mut g, mut h, mut now)
+        let (few, look) = (h.all.len(), s.look_at(0))
+        assert few > 0 && few < 10 && told_of(g, "27.ppm") == "1400 x 1100"
+        for n in 0..20u64 {
+            let line = if n < 10 { n * 6 } else { 114 - n * 6 }
+            show_at(mut s.docs[0], look, s.docs[0].code.text().line(line).from)
+            hang_all(mut s, mut g, mut h, mut now)
+        }
+        // One more than the limit is there for a moment.
+        let one = h.all[0].w * h.all[0].h * 4
+        assert h.all.len() > few && h.most > pictures.MOST_BYTES / 2 && h.most <= pictures.MOST_BYTES + 2 * one && told_of(g, "0.ppm") != "1400 x 1100"
+        does(mut s, .Act(FIRST, .New))
+        s.settings.open = "tab"
+        let id = s.docs[0].id
+        s.docs[0].as_page = false
+        hang_all(mut s, mut g, mut h, mut now)
+        assert h.all.is_empty() && g.albums.len() == 1
+        s.docs[0].as_page = true
+        hang_all(mut s, mut g, mut h, mut now)
+        assert h.all.len() == few
+        does(mut s, .Act(s.window_of(id), .Close))
+        hang_all(mut s, mut g, mut h, mut now)
+        assert s.place(id) is .None && h.all.is_empty() && g.albums.is_empty() && h.wrong.is_empty()
+        g.close()
+    }
+}
+
+test "pictures are as sharp as the window, and made anew only when it is at rest" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        put_bytes(t.join("a.ppm")?, plain_picture(2000, 200, 9))
+        let s = page_in(std.sys.Fs.resolve(t.path())?, "![](a.ppm)\n\nend")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        hang_all(mut s, mut g, mut h, mut now)
+        let wide = s.docs[0].pane.room(s.docs[0].code, s.look_at(0))
+        assert h.all.len() == 1 && h.all[0].w == (wide * 2.0).to_u64()
+        s.wins[0].scale = 1.0
+        for _ in 0..50u64 { now += 1_000_000; let _ = hang_once(mut s, mut g, mut h, now); assert h.all[0].w == (wide * 2.0).to_u64() }
+        assert g.due(now) <= pictures.REST
+        hang_all(mut s, mut g, mut h, mut now)
+        assert h.all.len() == 1 && h.all[0].w == wide.to_u64() && h.count == 2 && h.wrong.is_empty()
+        g.close()
+    }
+}
+
+test "a picture is made once for each scale of the window, whatever its size" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let sizes = [(1920u64, 1080u64), (1280, 720), (2000, 301)]
+        for (w, h) in sizes { put_bytes(t.join("$w.ppm")?, plain_picture(w, h, 9)) }
+        let s = page_in(std.sys.Fs.resolve(t.path())?, "![](1920.ppm)\n\n![](1280.ppm)\n\n![](2000.ppm)\n\nend")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        let most: u64 = 0
+        for scale in [1.25f32, 1.5, 2.0] {
+            s.wins[0].scale = scale
+            hang_all(mut s, mut g, mut h, mut now)
+            most += sizes.len
+            assert h.wrong.is_empty() && h.all.len() == sizes.len && h.count <= most
+        }
+        g.close()
+    }
+}
+
+test "a picture of the web that the setting has loaded is not asked for again without it" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let url = "https://127.0.0.1:1/x.png"
+        let s = page_in("/nowhere", "![a]($url)\n\nend")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        for (always, clicked) in [(false, false), (true, false), (false, true)] {
+            s.settings.web_images = if always { "always" } else { "click" }
+            hang_all(mut s, mut g, mut h, mut now)
+            // It came once, and its bytes were given back.
+            let .Some(i) = g.albums[0].find(url) else { assert false; return }
+            g.albums[0].items[i].stage = .Ready
+            g.albums[0].items[i].w = 30
+            g.albums[0].items[i].h = 20
+            g.albums[0].items[i].told = false
+            g.albums[0].items[i].free = clicked
+            hang_all(mut s, mut g, mut h, mut now)
+            assert told_of(g, url).ends_with(if always || clicked { pictures.AGAIN } else { "waits: ${pictures.CLICK}" })
+        }
+        g.close()
+    }
+}
+
+test "addresses that are long gone are forgotten, those on screen are not" {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        put_bytes(t.join("a.ppm")?, plain_picture(30, 20, 9))
+        let s = page_in(std.sys.Fs.resolve(t.path())?, "![](a.ppm)\n\n![](b.ppm)")
+        let (g, h, now) = (Gallery.new(""), Hall {}, 0u64)
+        let _ = hang_once(mut s, mut g, mut h, now)
+        for n in 0..pictures.MOST_ITEMS { let _ = g.albums[0].add("x$n", .Never("no")) }
+        hang_all(mut s, mut g, mut h, mut now)
+        assert g.albums[0].items.len() == 2 && told_of(g, "a.ppm") == "30 x 20, 30 x 20" && told_of(g, "b.ppm").starts_with("fails: ") && h.wrong.is_empty()
+        g.close()
+    }
+}
+
+test "what curl is told: no settings of the user, only https, and the address last" {
+    let w = pictures.words_for_curl("https://a.b/c[1].png")
+    assert w[0] == "-q" && w[w.len() - 2] == "--" && w[w.len() - 1] == "https://a.b/c[1].png"
+    assert w.contains("=https") && !w.any({ x => x.contains("http:") })
+}
+
+test "an address that climbs out of the folder asks no disk before a click" {
+    provide { std.sys.Host } {
+        // Blood makes no links on Windows.
+        if std.os.windows() { return }
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.make_dir_all("$dir/n")?
+        std.sys.Fs.symlink("$dir/n", "$dir/short")?
+        put_bytes("$dir/n/a.ppm", plain_picture(3, 3, 9))
+        // Only the disk knows that the second is in the folder after all.
+        for (path, free, good) in [("a.ppm", false, true), ("../n/a.ppm", false, false), ("../n/a.ppm", true, true), ("../short/a.ppm", false, true)] {
+            assert (pictures.place(pictures.Beside { address: "", folder: "$dir/short", path: path.clone(), free }) is .Ok(_)) == good
+        }
+    }
+}

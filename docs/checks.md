@@ -43,9 +43,12 @@ sh tools/random.sh .deps/random && .deps/random 60
 # Random work on texts and files, with quit and kill: 100 sessions from seed
 # 1000, on Linux.
 blood test app -k 'random work' --seeds 1000:100
+
+# Random pictures on pages: 100 sessions, on Linux.
+blood test app -k 'random pictures' --seeds 1000:100
 ```
 
-[This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `readmes.ts`, `readmes.sh`, `outside.sh`, `surface.ts`, `release.ts`, a minute of `random.sh` with other texts for each commit, and the last line on a fresh Ubuntu 24.04. The examples there:
+[This job](../.github/workflows/linux.yml) runs `colors.sh`, `examples.sh`, `readmes.ts`, `readmes.sh`, `outside.sh`, `surface.ts`, `release.ts`, a minute of `random.sh` with other texts for each commit, and the last two lines on a fresh Ubuntu 24.04. The examples there:
 
 ![Four of the examples in windows under Linux](examples.png)
 

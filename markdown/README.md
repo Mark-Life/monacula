@@ -64,10 +64,11 @@ pub fn main() -> u8 {
 
 [Markdown as a page](../docs/markdown.md): keys, tables, and the calls for a page inside your app.
 
-**Costs:** the program above is 8.82 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 8.82 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 
+- It loads no pictures. Ask for the addresses and give them to the page: [pictures](../docs/markdown.md#images).
 - It opens no links: `Page.take_open` and `Flow.link` give you the address.
 - A `Flow` needs its blocks of code from you, as [chat](../chat/README.md) does it: alone it shows them as text.
 - No text from right to left.

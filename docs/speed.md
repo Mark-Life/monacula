@@ -356,6 +356,21 @@ So the price is paid once: each new word in a cell is asked for at the font, let
 
 Before signs were hidden the same table had 1.7 ms for a letter in 100 KB on the M4, and 31 of 40 jumps. Of 2,010 steps of the caret a word to the right none changed the height of the page; in the file of 10 MB 4 of 2,010 did, where a line wrapped anew.
 
+**Images** were measured on the EPYC alone, 1 Jan 2027. A page without one: the version before images and this one in turns, 7 runs each, the 1 MB file of above. No clear difference: of 40 medians 24 are lower now and 16 higher, all within the noise of a busy server (from 26% less to 10% more). Memory of the page: the same. The app opens `docs/sample/page.md` and draws it without a window in 1,141 ms before and 1,130 ms now (41 starts each in turns, one core, and nearly all of it is the driver that stands in for a graphics card).
+
+A page with 200 images, 1440 x 1140 pixels each (PNG, every fifth a JPEG, 32 MB in all), in a window of 960 x 760 points, 2x, drawn by software. One step for each refresh at 60 Hz, 1,200 steps, files in the cache of the disk, 4 cores. Made with a program that is not in this repository: the loop of the app without a window on screen. ms, the middle one of three runs:
+
+| 200 images | By 54 points a step | By 700 points a step |
+|---|---:|---:|
+| Our work on the main thread for a step, with the hand-over of pixels: median / slowest 1% | 0.50 / 3.5 | 0.46 / 5.2 |
+| The slowest step of all three runs | 8.3 | 14.0 |
+| Pixels of one image into the window, median | 1.2 | 1.3 |
+| Steps in which the first picture on screen had no pixels yet | 3 of 1,200 | 7 of 1,200 |
+| All 200 sizes known after | 71 | 73 |
+| Most pixels held | 62 MB | 62 MB |
+
+Decoding takes 1 to 12 ms an image and making it smaller up to 14, on other threads. After a fix in the size of the pixels, old and new in turns, 3 runs each on a busier server, 2 Jan 2027: no clear difference. The median is 0.5 ms in both, the slowest 1% take 4.3 to 10.2 ms before and 5.5 to 8.0 after. On the Mac nothing of this was measured yet.
+
 ## In a real window
 
 **Two goals: a key is on the screen as soon as the screen allows, and no refresh is left without a new picture.** M4, 60 Hz, 1 Jan 2027, on battery with Low Power Mode on, 108,251 lines, a window of 1440 x 840. "Before" is commit `445d3f8`. 4 runs of each build in turns, the lowest and the highest median:
@@ -689,6 +704,8 @@ An app with only a chat, [chat](../examples/chat/README.md), is smaller than one
 | [chat](../examples/chat/README.md): answers with text as a page, code and diffs | 3,746,504 bytes | 3,709,009 bytes |
 | The same when the app draws the text: `Prose.Own` | 3,599,256 | not built |
 | [show](../examples/show/README.md) | 3,869,880 | 3,824,833 |
+
+The editor app, [app](../app/README.md), on Linux x86-64, 2 Jan 2027: 7,630,248 bytes before images on pages, 8,594,808 with them: 13% more, 0.5 MB more in a download with gzip. Nearly all of it is the decoder for nine formats. `markdown` itself adds 23 KB, seen in the demo.
 
 A project outside of this repository that shows a file in a window, as in the [README](../README.md#five-minute-start): Linux x86-64, built on an AMD EPYC 9645, a machine without the headers for a window, so all are a bit smaller than a program that opens one. `sh tools/outside.sh main show listed languages themes print`:
 

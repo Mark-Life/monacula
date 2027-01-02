@@ -1,6 +1,6 @@
 #!/bin/sh
 # tools/outside.sh [REF] [WHAT...]: builds programs in fresh projects outside of the repo, with Monacula from GitHub at REF: a branch, a tag or a full commit. Default: main.
-# WHAT: `readme` (the two blocks of the README, as they stand there), names of examples, or what packages cost, to compare with `show`:
+# WHAT: `readme` (the two blocks of the README, as they stand there), `page:PACKAGE` (the same of the page of a package), names of examples, or what packages cost, to compare with `show`:
 # `listed` (four more in package.blood that nothing uses), `languages` and `themes` (all of them used).
 # KEEP=FOLDER: the projects stay there. A second run starts from the packages that Blood keeps on disk.
 set -eu
@@ -15,7 +15,10 @@ if printf %s "$ref" | grep -qE '^[0-9a-f]{40}$'; then at="rev: \"$ref\""; elif p
 
 # Every package of the repo gets its address. In the repo the name is enough.
 addressed() { awk -v url="$url" -v at="$at" 'match($0, /name: "monacula\.[a-z_]*"/) { n = substr($0, RSTART + 16, RLENGTH - 17); gsub(/_/, "-", n); sub(/name: "monacula\.[a-z_]*"/, "&, source: .Git { url: \"" url "\", " at ", path: \"" n "\" }") } { print }'; }
-block() { awk -v want="$1" '/^```blood/ { n++; on = n == want; next } /^```/ { on = 0 } on' "$here/README.md"; }
+# block FILE START: the block of Blood there whose text has a line that starts so, with the address at REF.
+block() { awk -v want="$2" '/^```blood/ { on = 1; text = ""; has = 0; next } /^```/ { if (on && has && !done) { printf "%s", text; done = 1 } on = 0 } on { text = text $0 "\n"; if (index($0, want) == 1) has = 1 }' "$here/$1" | sed -E "s/(branch|tag|rev): \"[^\"]*\"/$at/"; }
+# paged NAME FILE
+paged() { rm -rf "${work:?}/$1"; mkdir -p "$work/$1"; block "$2" 'Package {' >"$work/$1/package.blood"; block "$2" 'namespace ' >"$work/$1/main.blood"; build "$1"; }
 
 # build NAME: in its folder there are a package.blood and the sources.
 build() {
@@ -28,11 +31,8 @@ more() { for p in $2; do printf '        Dep { name: "monacula.%s" }\n' "$p" | a
 text() { sed -i.old "s/$2/$3/" "$work/$1/main.blood"; rm "$work/$1/main.blood.old"; }
 
 for what in "$@"; do case $what in
-    readme)
-        rm -rf "${work:?}/readme"; mkdir -p "$work/readme"
-        block 1 | sed -E "s/(branch|tag|rev): \"[^\"]*\"/$at/" >"$work/readme/package.blood"
-        block 2 >"$work/readme/main.blood"
-        build readme ;;
+    readme) paged readme README.md ;;
+    page:*) paged "${what#page:}" "${what#page:}/README.md" ;;
     listed) copy show listed; more listed 'languages themes lsp diff'; build listed ;;
     languages) copy show languages; more languages languages; text languages monacula.colors.Engine monacula.languages.Engine; build languages ;;
     themes) copy show themes; more themes themes; text themes 'let page = .*' '&; page.theme = monacula.themes.named(path) ?? page.theme'; build themes ;;

@@ -113,7 +113,7 @@ The first `pkg lock` fetches all and takes some 20 seconds. Write a `Dep` for ea
 | [`code`](code/README.md) | Keeps a text together with its colors and notes while it changes |
 | [`view`](view/README.md) | Draws code in a Blood `ui` window |
 | [`editor`](editor/README.md) | Edits at every caret, with undo, brackets, indent and comments |
-| [`markdown`](markdown/README.md) | Markdown as a page to write on, as fast as code: [how](docs/markdown.md) |
+| [`markdown`](markdown/README.md) | Markdown as a page to write on, with its pictures, as fast as code: [how](docs/markdown.md) |
 | [`diff`](diff/README.md) | Compares texts by line and word, and reads and writes patches |
 | [`diff-view`](diff-view/README.md) | Shows changes in many files, in one column or side by side: edit, accept, reject, find |
 | [`find`](find/README.md) | Finds words or a pattern in small steps, and keeps the hits right while you edit |

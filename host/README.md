@@ -26,7 +26,7 @@ pub fn main() fails { std.sys.IoError } {
 
 A whole loop: [demo/page.blood](../demo/page.blood), `page_window`.
 
-**Costs:** the program above is 0.60 MB, built on Linux x86-64. An empty window is 8.54 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
+**Costs:** the program above is 0.60 MB, built on Linux x86-64. An empty one is 0.08 MB. With it come `code`, `colors`, `editor`, `find`, `notes`, `text`, `view`, and `ui` of Blood.
 
 **Limits**
 

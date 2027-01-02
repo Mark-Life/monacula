@@ -1,0 +1,78 @@
+/// Pictures from good bytes, turned ones, and broken ones of any kind.
+namespace monacula.app.pictures
+
+/// Each pixel says where it is: red is its column, green its row.
+fn chart(w: u64, h: u64) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { pixels.push((x * 8).to_u8()); pixels.push((y * 8).to_u8()); pixels.push(64); pixels.push(255) } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+}
+
+/// A JPEG with the word of a camera on how to turn it.
+priv fn laid(turn: u8, w: u64, h: u64) -> Vec<u8> fails { image.Error } {
+    let plain = image.jpeg_encode(chart(w, h), 95)?
+    let out: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0, 34]
+    out.push_bytes(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0")
+    out.push(turn)
+    for _ in 0..6u64 { out.push(0) }
+    out.push_bytes(plain.view_of()[2..plain.len()])
+    out
+}
+
+priv fn near(a: u8, b: u8) -> bool { a.to_i64() - b.to_i64() < 12 && b.to_i64() - a.to_i64() < 12 }
+
+test "a picture comes in the size of its place, and never larger than it is" {
+    let file = image.png_encode(chart(30, 20))?
+    for (w, h, want_w, want_h) in [(100u64, 100u64, 30u64, 20u64), (15, 10, 15, 10), (15, 11, 15, 11), (100, 4, 30, 4), (1, 1, 1, 1), (0, 0, 1, 1)] {
+        let .Ok(x) = decoded(file, w, h) else { assert false; return }
+        let p = x.pixels.get(0)?
+        assert x.w == 30 && x.h == 20 && p.w == want_w && p.h == want_h && p.rgba.len() == 4 * want_w * want_h
+    }
+    assert measured(file) is .Ok(x) && x.w == 30 && x.h == 20 && x.pixels.is_empty()
+}
+
+test "what is too large is so from the start, not when its pixels come" {
+    for (w, h, good) in [(8000u64, 4000u64, true), (8000, 4001, false), (100_000, 100_000, false)] {
+        let file = std.bytes.of_str("P6\n$w $h\n255\n")
+        if good { assert measured(file) is .Ok(x) && x.w == w } else { assert measured(file) is .Err(why) && why.contains("32 million") }
+    }
+}
+
+test "a picture that a camera has laid on its side stands upright" {
+    // Where the first pixel of the file is after the turn.
+    for (turn, right, low) in [(1u8, false, false), (2, true, false), (3, true, true), (4, false, true), (5, false, false), (6, true, false), (7, true, true), (8, false, true)] {
+        let file = laid(turn, 24, 16)?
+        assert turned_by(file) == turn
+        let .Ok(x) = decoded(file, 100, 100) else { assert false; return }
+        let p = x.pixels.get(0)?
+        assert (x.w, x.h) == (if turn >= 5 { (16, 24) } else { (24, 16) }) && p.w == x.w && p.h == x.h
+        let at = 4 * ((if low { p.h - 1 } else { 0 }) * p.w + if right { p.w - 1 } else { 0 })
+        let other = 4 * ((if low { 0 } else { p.h - 1 }) * p.w + if right { 0 } else { p.w - 1 })
+        assert near(p.rgba[at], 0) && near(p.rgba[at + 1], 0) && near(p.rgba[other], 23 * 8) && near(p.rgba[other + 1], 15 * 8)
+    }
+}
+
+test "bytes that are no picture give words" {
+    for b in [Vec.new<u8>(), b"<svg></svg>".to_vec(), b"\x89PNG\r\n\x1a\n".to_vec(), b"\xFF\xD8\xFF\xE1".to_vec(), b"GIF89a".to_vec()] { assert decoded(b, 10, 10) is .Err(_) && measured(b) is .Err(_) }
+    // A header that promises 100,000 by 100,000 pixels.
+    let big = image.png_encode(chart(1, 1))?
+    for i in [17u64, 21] { big[i] = 1 }
+    assert measured(big) is .Err(_) && decoded(big, 10, 10) is .Err(_)
+}
+
+test "random damage never ends the app" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let (w, h) = (1 + r.below(31), 1 + r.below(31))
+    let src = chart(w, h)
+    let files: Vec<Vec<u8>> = [image.png_encode(src)?, image.jpeg_encode(src, 80)?, image.jpeg_encode_420(src, 50)?, laid(1 + r.below(8).to_u8(), w, h)?, image.webp_encode(src)?, image.bmp_encode(src)?, image.qoi_encode(src)?, image.ppm_encode(src)?, image.tga_encode(src)?, image.tiff_encode(src)?]
+    for f in files {
+        for _ in 0..40u64 {
+            let b = f.clone()
+            for _ in 0..1 + r.below(4) { let i = if r.below(2) == 0 { r.below(std.num.min(b.len(), 64)) } else { r.below(b.len()) }; b[i] = r.below(256).to_u8() }
+            if r.below(4) == 0 { b.truncate(r.below(b.len() + 1)) }
+            if r.below(4) == 0 { let i = r.below(f.len()); b.push_bytes(f.view_of()[i..f.len()]) }
+            if decoded(b, 1 + r.below(64), 1 + r.below(64)) is .Ok(x) { for p in x.pixels { assert p.rgba.len() == 4 * p.w * p.h && p.w <= 64 && p.h <= 64 } }
+            let _ = measured(b)
+        }
+    }
+}

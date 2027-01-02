@@ -35,7 +35,7 @@ For changes, links and saving, put the `Page` into the `run` of `monacula.window
 
 **Limits**
 
-- It opens no links and loads no images. Your app decides.
+- It opens no links: your app decides. Images stay words: [markdown](../markdown/README.md) can show pictures.
 - No switch to the source: the demo and the app have one, made with [markdown](../markdown/README.md).
 - One window for each program, as [window](../window/README.md).
 
