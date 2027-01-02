@@ -138,7 +138,7 @@ Write what is new under `## 0.2.0`. The first line stands in the question "Updat
 | What you see | What you do |
 |---|---|
 | "There is a key already" | Good: you have one. Never make a second one. Go on with step 2 |
-| "no checks reported" | GitHub needs half a minute after a push. The same command again |
+| "no checks reported", "no in progress runs" | GitHub needs half a minute after a push. The same command again |
 | A job is red, or "not acquired by Runner" (GitHub had no Mac free) | `gh run rerun --failed`, and take that run. The tag stays |
 | It is red again | The program has a fault. Nobody has the files yet, so you may set the tag again: see below |
 | "The tag … is older than the key", or App says "no release without a key" | Step 2 came after step 3. Set the tag again: see below |
