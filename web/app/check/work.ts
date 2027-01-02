@@ -1,4 +1,4 @@
-// What a person does in the app: write, find, themes, files as copies, then other keys, a finger, and the wishes of the system.
+// What a person does in the app: write, find, themes, copies of files, then other keys, a finger, and the wishes of the system.
 import { fingerOf } from '../../check/finger.ts'
 import { ALT, CTRL, META, SHIFT, wait, want } from '../../check/rig.ts'
 import { browser, type App, type Of } from './page.ts'
@@ -47,7 +47,7 @@ export async function writes(of: Of) {
 export async function commands(of: Of) {
   const b = await browser(of, 'commands'), h = await b.open()
   const { type, key, all, board, calm, page } = h
-  await h.put('precious'); await key('c', ALT); await key('s', CTRL); await key('Enter'); await key('c', CTRL); await key('x', CTRL); await calm()
+  await h.put('precious'); await key('c', ALT); await key('c', CTRL); await key('x', CTRL); await calm()
   want('an empty text does not take the place of what was copied', 'precious', await board())
   want('and the page goes on', '', await h.message())
   await type('# Title')
@@ -57,14 +57,11 @@ export async function commands(of: Of) {
   want('and none that a page cannot do', false, /Quit|New Window|Terminal|Open With|Updates|Settings/.test(list))
   await type('copy the whole'); await key('Enter'); await calm()
   want('Copy the whole text', '# Title', await board())
-  await key('s', CTRL); await calm(); await h.shot('save')
-  want('Save says that there is no file, and how to get the text out', true, await h.shows('cannot save into a file here yet') && await h.shows('Copy the whole text'))
-  await h.put(''); await key('Enter'); await calm(); want('and its first answer copies', '# Title', await board())
   await key('t', ALT); await type('second')
   want('Alt and T: a new tab', 'second', await all())
   await key('Digit1', ALT); want('Alt and 1: the first tab', '# Title', await all())
   await key('w', ALT); await calm()
-  want('Alt and W asks before a text is lost', true, await h.shows('Close it and lose it?'))
+  want('Alt and W asks before a text is lost', true, await h.shows('before it closes?'))
   await key('ArrowDown'); await key('Enter'); await calm()
   want('and closes', 'second', await all())
   await h.fresh(); await key('w', ALT); await calm(); await type('new')
@@ -81,7 +78,7 @@ export async function commands(of: Of) {
   await b.close()
 }
 
-export async function files(of: Of) {
+export async function copies(of: Of) {
   const b = await browser(of, 'files'), h = await b.open()
   const { type, key, all, board, calm, page } = h
   await h.drop('notes.md', '# One\r\n\r\n- [ ] do it\r\n'); await calm()
@@ -91,6 +88,8 @@ export async function files(of: Of) {
   await key('c', ALT); want('its text comes out whole', '# One\r\n\r\n- [ ] do it\r\n'.replaceAll('\r', ''), (await board()).replaceAll('\r', ''))
   await key('Home', CTRL); await key('End'); await type('!'); await key('c', ALT)
   want('the page of Markdown takes letters', true, (await board()).startsWith('# One!'))
+  // Chromium opens the files themselves: see `files.ts`.
+  if (of.kind === 'chromium') { want('errors in the page', '', h.errors.join('\n')); return b.close() }
   const chosen = page.waitForEvent('filechooser')
   await key('o', CTRL)
   await (await chosen).setFiles([{ name: 'a.ts', mimeType: 'text/plain', buffer: Buffer.from('let a = 1\n') }, { name: 'b.ts', mimeType: 'text/plain', buffer: Buffer.from('let b = 2\n') }])
@@ -107,7 +106,7 @@ export async function files(of: Of) {
 export async function keyboards(of: Of) {
   const b = await browser(of, 'keyboards'), h = await b.open()
   const alt = async (key: string, code: string) => { await h.run(`void document.querySelector('main textarea').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', altKey: true, bubbles: true, cancelable: true }))`); await h.calm() }
-  const asks = async () => { const all = await h.words(), yes = all.includes('Close it and lose it?'); if (yes) await h.key('Escape'); return yes }
+  const asks = async () => { const all = (await h.words()).replaceAll('\n', ' '), yes = all.includes('before it closes?'); if (yes) await h.key('Escape'); return yes }
   await h.type('text')
   await alt('w', 'KeyZ'); want('French: Alt and W closes', true, await asks())
   await alt('z', 'KeyW'); want('French: Alt and Z does not', false, await asks())
@@ -148,7 +147,7 @@ export async function macKeys(of: Of) {
   await key('Escape'); await press('Control+KeyT'); await type('two'); want('Mac: Control and T', 'two', await text())
   await press('Control+Digit1'); want('Mac: Control and 1', 'one', await text())
   await h.page.keyboard.down('Meta'); await h.page.keyboard.press('KeyA'); await h.page.keyboard.up('Meta'); await type('x'); want('Mac: Command and A', 'x', await text())
-  await press('Meta+KeyS'); await calm(); want('Mac: Command and S', true, await h.shows('cannot save into a file here yet'))
+  if (of.kind !== 'chromium') { await press('Meta+KeyS'); await calm(); want('Mac: Command and S', true, await h.shows('Download as a new file')) }
   want('errors in the page', '', h.errors.join('\n'))
   await b.close()
 }

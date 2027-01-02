@@ -1,0 +1,330 @@
+/// Files of the user in a page of a browser, with a folder in memory in place of the browser: others write into it, it refuses, it forgets what the user
+/// has allowed, and tabs die in the middle of a job. More of it: `blood test app -k "files in two tabs" --seeds 1000:200`
+namespace monacula.app
+
+struct Sheet { path: str, bytes: Option<Vec<u8>>, modified: i64, allowed: bool = true, asks: bool = true }
+
+/// `held`: files that a job has, and whose. `known`: bytes that stood in a file once. `run_over`: what a save replaced, though it stood there at its last look.
+/// `picked`: jobs of saves into a file that the user has picked, whatever it holds.
+struct Folder { sheets: Vec<Sheet> = [], now: i64 = 1_000_000_000_000, held: Vec<(str, u64, u64)> = [], asides: Vec<(u64, u64, Vec<u8>)> = [], handed: Vec<str> = [], known: Vec<str> = [], seen: Vec<(u64, u64, i64)> = [], run_over: Vec<str> = [], picked: Vec<(u64, u64)> = [], full: bool = false }
+
+priv fn Folder.at(f: Folder, path: str) -> Option<u64> { for i in 0..f.sheets.len() { if f.sheets[i].path == path { return .Some(i) } }; .None }
+
+priv fn Folder.put(mut f: Folder, path: str, b: Option<Vec<u8>>) {
+    f.now += 1_000_000
+    if b is .Some(x) { f.known.push(std.text.from_utf8_lossy(x)) }
+    if f.at(path) is .Some(i) { f.sheets[i].bytes = b.clone(); f.sheets[i].modified = f.now } else { f.sheets.push(Sheet { path: path.clone(), bytes: b.clone(), modified: f.now }) }
+}
+
+priv fn Folder.text(f: Folder, path: str) -> str { if f.at(path) is .Some(i) && f.sheets[i].bytes is .Some(b) { std.text.from_utf8_lossy(b) } else { "no such file" } }
+
+/// None: another tab has the file, so this waits. `who`: the tab.
+priv fn Folder.does(mut f: Folder, who: u64, c: Chore) -> Option<monacula.files.Told> {
+    f.now += 1_000_000
+    let Chore { job, path, deed } = c
+    let .Some(d) = deed else { f.held.retain({ h => h.1 != who || h.2 != job }); f.asides.retain({ h => h.0 != who || h.1 != job }); return .Some(.Done) }
+    if d is .Hand(b) { f.handed.push("$path:${std.text.from_utf8_lossy(b)}"); return .Some(.Done) }
+    let .Some(i) = f.at(path) else { return .Some(.Failed(.Missing)) }
+    if d is .Take && f.held.any({ h => h.0 == path && !(h.1 == who && h.2 == job) }) { return .None }
+    if d is .Ask | .Take && f.sheets[i].asks { f.sheets[i].allowed = true }
+    if !f.sheets[i].allowed { return .Some(.Failed(.Unasked)) }
+    if d is .Take { f.held.push((path.clone(), who, job)) }
+    if d is .Write(b) { if f.full { return .Some(.Failed(.Full)) }; f.asides.push((who, job, b.clone())); return .Some(.Done) }
+    if d is .Swap {
+        let new: Vec<u8> = []
+        for a in f.asides { if a.0 == who && a.1 == job { new = a.2.clone() } }
+        let (at, free) = (f.sheets[i].modified, f.picked.contains((who, job)))
+        if f.sheets[i].bytes is .Some(old) && !free && f.seen.any({ x => x == (who, job, at) }) { f.run_over.push(std.text.from_utf8_lossy(old)) }
+        f.put(path, .Some(move new))
+        return .Some(.Done)
+    }
+    if d is .See { f.seen.push((who, job, f.sheets[i].modified)) }
+    let .Some(b) = f.sheets[i].bytes.clone() else { return .Some(if d is .See | .Read { .Failed(.Missing) } else { .Done }) }
+    let x = monacula.files.Sight { size: b.len(), modified: f.sheets[i].modified, now: f.now }
+    .Some(match d { .See => .Seen(x), .Read => .Bytes(x, move b), _ => .Done })
+}
+
+/// The page of a tab does the next `n` of its chores.
+priv fn Leaf.serves(mut p: Leaf, mut f: Folder, who: u64, mut due: Vec<Chore>, n: u64) {
+    p.s.chores().drain_with() { move c => due.push(move c) }
+    let (left, at) = (n, 0u64)
+    while left > 0 && at < due.len() {
+        left -= 1
+        let over = due[at].deed is .None
+        if !over && p.s.docs.any({ d => d.saving is .Some(x) && x.path == due[at].path && d.path != x.path }) { f.picked.push((who, due[at].job)) }
+        let .Some(t) = move f.does(who, due[at]) else { at += 1; continue }
+        let .Ok(c) = move try due.remove(at) else { return }
+        if !over { let _ = p.s.told(p.keeper, c.job, move t) }
+        p.s.chores().drain_with() { move c => due.push(move c) }
+    }
+}
+
+/// Until nothing is left to do, and every look was made.
+priv fn Leaf.settles(mut p: Leaf, mut f: Folder) needs { std.sys.Random, std.sys.Clock, std.sys.Fs, monacula.files.Drawer } {
+    let due: Vec<Chore> = []
+    for _ in 0..3 { p.passes(11 * SECOND, 20, false); p.serves(mut f, 1, mut due, 100); p.passes(1, 20, false); p.serves(mut f, 1, mut due, 100) }
+}
+
+priv fn open_here() -> Leaf needs { monacula.files.Drawer } {
+    let p = open_page(.Pc)
+    p.grants = Grants { promised: true, reaches: true }
+    let _ = p.s.wake(p.now, monacula.host.Wants {}, p.grants)
+    move p
+}
+
+priv fn Leaf.said(p: Leaf) -> str { let d = p.s.docs[p.front()]; match d.news() { .Some(b) => b.title.clone(), .None => d.note.clone() } }
+priv fn Leaf.safe(p: Leaf) -> str { safe_words(p.s.docs[p.front()], p.s.browser ?? Browser {}) }
+
+test "in a browser with files: open, type, save, save as, and after a reload the tab has its file again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        f.put("/1/a.txt", .Some(b"one\r\ntwo".to_vec()))
+        p.s.ask_open("/1/a.txt")
+        p.settles(mut f)
+        assert text_of(p.s.docs[0]) == "one\ntwo" && p.safe() == "In your file" && p.s.docs.len() == 1 && p.s.memory.files == ["/1/a.txt"]
+        p.types("x")
+        assert p.safe().starts_with("Not in your file yet.") && p.s.can(.Save)
+        p.acts(.Save)
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == "xone\r\ntwo" && p.safe() == "In your file" && p.said() == "Saved" && !p.s.is_unkept()
+        p.acts(.NewTab)
+        p.types("new")
+        p.acts(.Save)
+        assert p.s.favors() == [Favor.Name { id: p.s.docs[1].id, name: "Untitled.txt" }]
+        p.s.picked_for(p.s.docs[1].id, "")
+        p.settles(mut f)
+        assert p.s.docs[1].path == "" && p.s.docs[1].changed
+        // The browser empties the file that was picked.
+        p.acts(.SaveAs)
+        let _ = p.s.favors()
+        f.put("/1/a.txt", .Some([]))
+        p.settles(mut f)
+        assert text_of(p.s.docs[0]) == "xone\ntwo"
+        p.s.picked_for(p.s.docs[1].id, "/1/a.txt")
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == "new" && p.s.docs[1].title() == "a.txt"
+        assert p.s.docs[0].path == "a.txt" && p.s.docs[0].changed && text_of(p.s.docs[0]) == "xone\ntwo"
+        p.rests()
+        p.end()
+        let q = open_here()
+        q.passes(1, 20, false)
+        q.settles(mut f)
+        assert q.s.docs.any({ d => d.path == "/1/a.txt" && text_of(d) == "new" && !d.changed })
+        q.end()
+    }
+}
+
+test "in a browser with files: changed outside, gone, no room, and a file that was emptied while it was picked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        f.put("/1/a.txt", .Some(b"one".to_vec()))
+        p.s.ask_open("/1/a.txt")
+        p.settles(mut f)
+        f.put("/1/a.txt", .Some(b"theirs".to_vec()))
+        p.settles(mut f)
+        assert text_of(p.s.docs[0]) == "theirs" && p.said() == "Loaded again: another program has changed the file"
+        p.types("x")
+        f.put("/1/a.txt", .Some(b"theirs, later".to_vec()))
+        // The save looks for itself.
+        p.acts(.Save)
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == "theirs, later" && p.said() == outside(false).title
+        p.acts(.Compare)
+        assert p.s.docs[0].compare.len() == 1
+        p.acts(.KeepMine)
+        p.acts(.Save)
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == "xtheirs" && p.said() == "Saved"
+        f.full = true
+        p.types("y")
+        p.acts(.Save)
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == "xtheirs" && p.said() == "\"a.txt\" is not saved. The disk is full. The file is as it was."
+        p.sees(.PickStrip(p.s.front, .Nothing))
+        f.full = false
+        f.put("/1/a.txt", .None)
+        p.settles(mut f)
+        assert p.said() == outside(true).title
+        p.sees(.PickStrip(p.s.front, .Act(.Save)))
+        p.settles(mut f)
+        assert f.text("/1/a.txt") == text_of(p.s.docs[0]) && p.said() == "Saved"
+        let mine = text_of(p.s.docs[0])
+        f.put("/1/a.txt", .Some([]))
+        p.settles(mut f)
+        assert text_of(p.s.docs[0]) == mine && p.s.docs[0].changed && p.said() == outside(false).title
+        p.end()
+    }
+}
+
+test "in a browser with files: after a new start one click gives the files back, and until then it is clear that they are not reached" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_here(), Folder {})
+        for path in ["/1/a.txt", "/2/b.txt"] { f.put(path, .Some(b"one".to_vec())); p.s.ask_open(path); p.settles(mut f) }
+        p.types("mine ")
+        p.rests()
+        p.end()
+        for i in 0..2 { f.sheets[i].allowed = false; f.sheets[i].asks = false }
+        let q = open_here()
+        q.passes(1, 20, false)
+        q.settles(mut f)
+        assert q.s.docs.len() == 2 && q.s.docs.all({ d => d.news() is .Some(b) && b.title == no_way(.Shut).title }) && q.safe().starts_with("File not reached")
+        q.acts(.Reach)
+        q.settles(mut f)
+        assert q.said() == no_way(.Refused).title
+        // A save asks too, and is refused.
+        let i = if q.s.docs[0].changed { 0u64 } else { 1 }
+        q.s.show(q.s.docs[i].id)
+        q.acts(.Save)
+        q.settles(mut f)
+        assert f.text("/2/b.txt") == "one" && q.s.docs[i].strip[0].picks[0].label == "Ask again"
+        for i in 0..2 { f.sheets[i].asks = true }
+        q.sees(.PickStrip(q.s.front, .Act(.Save)))
+        // The browser lets it at all of them now.
+        for i in 0..2 { f.sheets[i].allowed = true }
+        q.settles(mut f)
+        assert f.text("/2/b.txt") == "mine one" && q.s.docs.all({ d => d.gate == .Open && !d.changed && d.news() is .None })
+        q.end()
+    }
+}
+
+test "in a browser without files: a download is never called saved, it asks once more, and after a reload its text counts as unsaved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let (p, f) = (open_page(.Pc), Folder {})
+        p.s.open_copy("a.txt", b"one\r\n".to_vec())
+        p.settles(mut f)
+        assert p.safe() == "A copy of your file" && !p.s.is_unkept()
+        p.acts(.Save)
+        assert p.said() == "Nothing has changed"
+        p.types("x")
+        p.acts(.Save)
+        p.settles(mut f)
+        assert f.handed == ["a.txt:xone\r\n"] && p.said() == "Downloaded as a new file" && p.safe().starts_with("Downloaded. ") && p.s.docs[0].title() == p.s.docs[0].marked()
+        p.acts(.Close)
+        assert p.s.docs[0].box[0].title == "\"a.txt\" was downloaded as a new file. Is it there, and can this text go?"
+        p.sees(.Cancel(p.s.front))
+        p.rests()
+        p.end()
+        let q = open_page(.Pc)
+        q.passes(1, 20, false)
+        assert q.s.docs[0].changed && text_of(q.s.docs[0]) == "xone\n"
+        q.acts(.SaveAs)
+        let _ = q.s.favors()
+        q.sees(.Enter(q.s.front))
+        q.settles(mut f)
+        assert f.handed.len() == 2 && !q.s.docs[0].changed
+        q.acts(.NewTab)
+        q.types("new")
+        q.acts(.Save)
+        let _ = q.s.favors()
+        let m = q.s.to_keys(.Do { act: .SelectAll, extend: false })
+        q.sees(move m)
+        q.types("../b/c.txt")
+        q.sees(.Enter(q.s.front))
+        q.settles(mut f)
+        assert f.handed[2] == "..-b-c.txt:new"
+        q.acts(.Close)
+        q.sees(.Pick(q.s.front, .Discard))
+        q.rests()
+        q.end()
+        let r = open_page(.Pc)
+        r.passes(1, 20, false)
+        assert r.s.docs.len() == 1 && r.s.docs[0].title() == "a.txt"
+        r.end()
+    }
+}
+
+test "in a browser: tabs of one name have a number, and the name of no folder" {
+    let s = State.in_browser(.Pc, monacula.view.Look {})
+    for path in ["/1f/a.txt", "/2e/a.txt", "b.txt"] { let _ = s.put(Doc.of(path, monacula.files.copied(path, b"x".to_vec()), true)) }
+    let ids = s.docs.map({ d => d.id })
+    assert s.labels(ids, 0, 3) == [("a.txt", ""), ("a.txt", "2"), ("b.txt", "")]
+    assert name_only(" a/b\\c ") == "a-b-c" && !has_way(name_only("/a"))
+}
+
+/// What the user has been shown of files, here or there.
+priv fn learn_shown(p: Leaf, mut shown: Vec<str>) {
+    for d in p.s.docs {
+        let text = text_of(d)
+        if !shown.contains(text) { shown.push(text) }
+        if d.theirs is .Changed(o) { let t = std.text.from_utf8_lossy(o.text); if !shown.contains(t) { shown.push(t) } }
+    }
+}
+
+/// A text that stands as saved has stood in its file.
+priv fn false_claim(p: Leaf, f: Folder) -> str {
+    for d in p.s.docs { if d.has_way() && !d.changed && safe_words(d, Browser {}) == "In your file" && !f.known.contains(text_of(d)) { return "never in its file: ${text_of(d)}" } }
+    ""
+}
+
+priv const PATHS: [str; 3] = ["/1/a.ts", "/2/b.md", "/3/c"]
+
+priv fn file_step(mut p: Leaf, mut f: Folder, mut r: std.rand.Rng, mut count: u64) needs { monacula.markdown.Letters } {
+    let path = PATHS[r.below(3)]
+    match r.below(9) {
+        0 | 1 => p.s.ask_open(path)
+        2 | 3 => {
+            let d = p.s.docs[r.below(p.s.docs.len())]
+            let (id, own) = (d.id, d.path.clone())
+            p.s.show(id)
+            if r.below(3) > 0 && p.s.docs[p.front()].box.is_empty() { count += 1; p.types("<$count>") }
+            if has_way(own) && r.below(4) == 0 { count += 1; f.put(own, .Some(std.bytes.of_str("others $count\n"))) }
+            p.acts(.Save)
+        }
+        4 => { if p.s.docs[p.front()].theirs is .Changed(_) { p.acts([Do.KeepMine, .LoadTheirs, .Compare][r.below(3)]) } else { p.acts(.Reach) } }
+        // Others write, take the file away, or the browser forgets.
+        5 | 6 => { count += 1; f.put(path, .Some(std.bytes.of_str("others $count\n"))) }
+        7 => f.put(path, .None)
+        _ => if f.at(path) is .Some(i) { f.sheets[i].allowed = r.below(2) == 0; f.sheets[i].asks = r.below(3) > 0 }
+    }
+    for x in p.s.favors() { if x is .Name { id, .. } { if r.below(3) == 0 || p.s.docs.any({ d => d.id == id && d.path == path }) || p.s.is_waiting() { p.s.picked_for(id, "") } else { f.put(path, .Some([])); p.s.picked_for(id, path) } } }
+}
+
+test "files in two tabs of a browser: nobody's text is run over, nothing is called saved that is not, and reloads and kills lose nothing" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Live, monacula.files.Drawer.Disk, monacula.markdown.Letters.Fake } {
+        let r = std.rand.seeded(seed)
+        let (a, b, f) = (open_here(), open_here(), Folder {})
+        for path in PATHS { f.put(path, .Some(std.bytes.of_str("first of $path\n"))) }
+        let (of_a, of_b, due_a, due_b): (Vec<Typed>, Vec<Typed>, Vec<Chore>, Vec<Chore>) = ([], [], [], [])
+        let (who_a, who_b, count, bad, shown): (u64, u64, u64, str, Vec<str>) = (1, 2, 0, "", [""])
+        for _ in 0..400 {
+            if r.below(2) == 0 && a.s.docs[a.front()].box.is_empty() { file_step(mut a, mut f, mut r, mut count) } else {
+                let gone = random_step(mut a, mut r, mut count)
+                bad = look_at(a, mut of_a, gone)
+                let _ = a.s.favors()
+                if a.s.asking is .Some((id, _)) { a.s.picked_for(id, "") }
+            }
+            learn_shown(a, mut shown)
+            if r.below(4) > 0 { a.passes(r.below(3) * SECOND, r.below(4), false) }
+            a.serves(mut f, who_a, mut due_a, [0u64, 1, 2, 5, 50][r.below(5)])
+            learn_shown(a, mut shown)
+            if bad.is_empty() { bad = look_at(a, mut of_a, .None) }
+            // "Save" before it closes.
+            if f.known.any({ t => bad == "a text with changes went away: $t" }) { of_a = []; bad = look_at(a, mut of_a, .None) }
+            if bad.is_empty() { bad = false_claim(a, f) }
+            for x in f.run_over { if !shown.contains(x) { bad = "run over without a question: $x" } }
+            f.run_over = []
+            if r.below(60) == 0 && bad.is_empty() {
+                let killed = r.below(2) == 0
+                if !killed { a.passes(1, 50, true) }
+                a.end()
+                f.held.retain({ h => h.1 != who_a })
+                f.asides.retain({ h => h.0 != who_a })
+                f.seen = []
+                f.picked = []
+                due_a = []
+                a = open_here()
+                b.look_around()
+                for _ in 0..3 { a.passes(1, 20, false); b.passes(1, 20, false) }
+                bad = missing(of_a, killed, a, b)
+                of_a = []
+                let _ = look_at(a, mut of_a, .None)
+                let _ = look_at(b, mut of_b, .None)
+            }
+            if !bad.is_empty() { break }
+            if r.below(25) == 0 { std.mem.swap(mut a, mut b); std.mem.swap(mut of_a, mut of_b); std.mem.swap(mut due_a, mut due_b); std.mem.swap(mut who_a, mut who_b) }
+        }
+        a.end()
+        b.end()
+        if !bad.is_empty() { assert bad == "seed $seed" }
+    }
+}

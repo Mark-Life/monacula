@@ -39,7 +39,9 @@ k.finish()
 
 **When a draft cannot be kept,** the guard tries again after 1 s, and then waits twice as long each time, 32 s at most. A new change is tried without this wait.
 
-**Without threads,** as in a browser: `Keeper.by_post` in place of `Keeper.start`, all else the same. Each turn send what `k.letter()` gives to the program that keeps the drafts, a `Desk`, and give its answers to `k.heard`. `files/web` has both sides for a page and a worker. Drafts only, no saves yet. [What a browser can promise](browser.md).
+**Without threads,** as in a browser: `Keeper.by_post` in place of `Keeper.start`, all else the same. Each turn send what `k.letter()` gives to the program that keeps the drafts, a `Desk`, and give its answers to `k.heard`. `files/web` has both sides for a page and a worker. [What a browser can promise](browser.md).
+
+Files of the user go another way there, for only the page reaches them. `Reach.open`, `Reach.look` and `k.reach()`, which gives the next save, are jobs: `r.next(told)` says what the page does next, such as `See`, `Write` or `Swap`, until it is `Over`. The rules are those of `open`, `look` and `save`. `web/app/files.ts` does the deeds in Chromium.
 
 What can be lost when the app is killed or the power fails: [DESIGN.md](../DESIGN.md#files). You can try it. The check makes its own files:
 

@@ -7,12 +7,22 @@ pub struct Browser {
     /// What the page tells before each call.
     now: u64 = 0
     size: ui.Size = SIZE
-    /// The browser has promised not to delete the drafts by itself.
-    promised: bool = false
+    grants: Grants = Grants {}
     /// So many drafts are open in other tabs of the browser.
     elsewhere: u64 = 0
     /// The middle width of a letter in the words of the app.
     letter: f32 = 7.0
+}
+
+/// What the browser gives this page now.
+@derive(Copy, Eq)
+pub struct Grants {
+    /// It has promised not to delete the drafts by itself.
+    pub promised: bool = false
+    /// The page can reach files that the user picks. If not, a text leaves it only as a download.
+    pub reaches: bool = false
+    /// The tab is the one that the user sees.
+    pub shown: bool = true
 }
 
 /// What the page does for the app, behind the call in which it was asked.
@@ -20,8 +30,12 @@ pub struct Browser {
 pub enum Favor {
     /// Show this address in another tab.
     Link(str)
-    /// Let the user pick files: each goes to `State.open_copy`.
+    /// Let the user pick files: each goes to `State.ask_open` with its path, or to `State.open_copy`.
     Pick
+    /// Let the user pick a file to save this text in, and tell `State.picked_for`.
+    Name { id: u64, name: str }
+    /// Forget the files of before.
+    Forget
     /// Send the text of the clipboard as `State.pasted`. Only some browsers let a page read it without a key.
     Paste
 }
@@ -37,11 +51,13 @@ pub fn State.in_browser(platform: monacula.view.Platform, look: monacula.view.Lo
     s
 }
 
-/// Before each call. `promised`: the browser keeps the drafts until the user deletes them. True when it shows.
-pub fn State.wake(mut s: State, now: u64, wants: monacula.host.Wants, promised: bool) -> bool {
+/// Before each call. True when it shows.
+pub fn State.wake(mut s: State, now: u64, wants: monacula.host.Wants, grants: Grants) -> bool {
     let .Some(b) = s.browser else { return false }
-    s.browser = .Some(Browser { now: std.num.max(now, b.now), promised, ..b })
-    s.heed(wants) || b.promised != promised
+    s.browser = .Some(Browser { now: std.num.max(now, b.now), grants, ..b })
+    // Somebody may have been at the files meanwhile.
+    if grants.shown && !b.grants.shown { for d in mut s.docs { d.looked = 0 } }
+    s.heed(wants) || b.grants != grants
 }
 
 pub fn State.resize(mut s: State, size: ui.Size) {
@@ -91,17 +107,17 @@ pub fn on_browser(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, board: |mon
 pub fn State.work_on(mut s: State) -> bool needs { monacula.markdown.Letters } { s.color(0) && s.work_pages(0) }
 
 /// Before each picture: drafts that are due go to the keeper, and its news come here. `all`: the page may go away. True when it shows.
-pub fn State.keep_in_browser(mut s: State, k: monacula.files.Keeper, all: bool) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+pub fn State.keep_in_browser(mut s: State, mut k: monacula.files.Keeper, all: bool) -> bool needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
     let now = s.now()
-    // No file of a path can be read here: `State.follow` says so.
-    s.asks = []
     let changed = s.keep_drafts(k, now, all)
+    s.send_out(mut k, now)
     s.post() || changed
 }
 
 /// When `keep_in_browser` has something to do again. None: not before the next call.
 pub fn State.due_in_browser(s: State) -> Option<u64> {
-    let (now, at) = (s.now(), std.u64.MAX)
+    let now = s.now()
+    let at = s.looks_at(now) ?? std.u64.MAX
     for d in s.docs {
         if d.guard.is_empty() { return .Some(now) }
         if d.guard[0].due() is .Some(t) { at = std.num.min(at, t) } else if d.guard[0].is_open() { at = std.num.min(at, now + QUIT_AFTER / 5) }
@@ -109,29 +125,40 @@ pub fn State.due_in_browser(s: State) -> Option<u64> {
     if at == std.u64.MAX { .None } else { .Some(at) }
 }
 
-/// Something that was typed is in no draft yet.
-pub fn State.is_unkept(s: State) -> bool { s.docs.any({ d => d.guard.is_empty() && d.changed || d.guard.len() > 0 && d.guard[0].is_open() }) }
+/// Something that was typed is in no draft and in no file yet.
+pub fn State.is_unkept(s: State) -> bool { s.docs.any({ d => (d.changed || d.unsure) && (d.guard.is_empty() || d.guard[0].is_open()) }) }
 
-/// A file that the user has picked or dropped here. The page has only its name, so it is a text of its own, with a draft from the start.
+/// A save, or a file to open: its first chore should come in the same click, or the browser asks nobody.
+pub fn State.is_waiting(s: State) -> bool { !s.asks.is_empty() || s.todo.any({ t => t is .Save { .. } }) }
+
+/// A file that the page cannot reach again. It is a text of its own, with a draft from the start.
 pub fn State.open_copy(mut s: State, name: str, move bytes: Vec<u8>) {
-    let (text, form) = monacula.files.read(move bytes, .None)
-    let d = Doc { id: 0, path: name.clone(), code: monacula.code.Code.of(lang_of(name), move text), form }
-    d.clean = .Some(d.as_now())
+    let name = name_only(name)
+    let d = Doc.of(name, monacula.files.copied(name, move bytes), true)
     d.note = "A copy: your file does not change"
     let _ = s.put(move d)
 }
 
 pub fn State.favors(mut s: State) -> Vec<Favor> {
     let out: Vec<Favor> = []
-    std.mem.take(mut s.todo).drain_with() { move t => match t {
+    let saves: Vec<Todo> = []
+    std.mem.take(mut s.todo).drain_with() { move t => match move t {
         .Visit(url) => out.push(.Link(url))
         .Site => out.push(.Link("https://$SITE_HERE"))
         .AskOpen(_) => out.push(.Pick)
+        .AskSave(id) => if s.ask_name(id) is .Some(f) { out.push(f) }
+        .Forget => out.push(.Forget)
         .About => s.tell_user(notice("$NAME $VERSION, a text editor, here in your browser. https://$SITE_HERE"))
+        // For `send_out`.
+        .Save { id, path, over } => saves.push(.Save { id, path, over })
         _ => ()
     } }
+    s.todo = move saves
     out
 }
+
+/// For the page, in this order.
+pub fn State.chores(mut s: State) -> Vec<Chore> { std.mem.take(mut s.chores) }
 
 priv const SITE_HERE: str = "github.com/Mark-Life/monacula"
 
@@ -221,7 +248,7 @@ fn State.keys(s: State) -> Vec<monacula.view.Bind<Do>> {
         monacula.view.Bind { key: .Char { ch: 'p' }, mods: CMD, act: .Tabs }
         monacula.view.Bind { key: .Char { ch: 'o' }, mods: CMD, act: .Open }
         monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD, act: .Save }
-        monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD_SHIFT, act: .Save }
+        monacula.view.Bind { key: .Char { ch: 's' }, mods: CMD_SHIFT, act: .SaveAs }
         monacula.view.Bind { key: .Char { ch: 'f' }, mods: CMD, act: .Find }
         monacula.view.Bind { key: .F { n: 3 }, act: .Next }
         monacula.view.Bind { key: .F { n: 3 }, mods: ui.Mods { shift: true }, act: .Last }
@@ -229,7 +256,7 @@ fn State.keys(s: State) -> Vec<monacula.view.Bind<Do>> {
         monacula.view.Bind { key: .Char { ch: ']' }, mods: CMD, act: .Text(.IndentLines) }
         monacula.view.Bind { key: .Char { ch: '[' }, mods: CMD, act: .Text(.OutdentLines) }
     ]
-    let simple: Vec<(u32, Do)> = [('t', .NewTab), ('n', .NewTab), ('w', .Close), (']', .NextTab), ('[', .LastTab), ('l', .GoTo), ('z', .Wrap), ('c', .Text(.CopyAll)), ('=', .Bigger), ('-', .Smaller), ('0', .Usual)]
+    let simple: Vec<(u32, Do)> = [('t', .NewTab), ('n', .NewTab), ('w', .Close), ('o', .Quick), (']', .NextTab), ('[', .LastTab), ('l', .GoTo), ('z', .Wrap), ('c', .Text(.CopyAll)), ('=', .Bigger), ('-', .Smaller), ('0', .Usual)]
     for (ch, act) in simple { all.push(monacula.view.Bind { key: .Char { ch }, mods: own, act }) }
     let further: Vec<(u32, Do)> = [(']', .TabRight), ('[', .TabLeft), ('=', .Bigger)]
     for (ch, act) in further { all.push(monacula.view.Bind { key: .Char { ch }, mods: shifted, act }) }
@@ -241,59 +268,5 @@ fn State.keys(s: State) -> Vec<monacula.view.Bind<Do>> {
 
 /// Commands that make sense here. The others need files, windows or a system.
 fn is_in_browser(a: Do) -> bool {
-    !(a is .New | .NewWindow | .CloseWindow | .MoveOut | .Reopen | .Quit | .Quick | .SaveAs | .Encoding | .Ending | .Settings | .Forget | .Update | .Install | .OpenWith | .NotOpenWith)
-}
-
-/// Save and close, while no text can go into a file.
-fn State.no_file_yet(s: State, d: Doc) -> Box { Box { title: "Monacula cannot save into a file here yet. ${s.safety(d)}", picks: with_copy(d, [Pick { label: "OK" }]) } }
-
-fn ask_drop(d: Doc) -> Box { Box { title: "\"${d.title()}\" is in no file. Close it and lose it?", picks: with_copy(d, [Pick { label: "Close and lose it", does: .Discard }, cancel()]) } }
-
-priv fn with_copy(d: Doc, rest: Vec<Pick>) -> Vec<Pick> {
-    let all: Vec<Pick> = if d.code.text().len() == 0 { [] } else { [Pick { label: "Copy the whole text", does: .Act(.Text(.CopyAll)) }] }
-    for x in rest { all.push(x.clone()) }
-    all
-}
-
-priv fn State.safety(s: State, d: Doc) -> str { if d.code.text().len() == 0 { "" } else if d.is_in_danger() { "Your text is only in this window: copy it before you close it." } else if s.browser is .Some(b) && b.promised { "The browser keeps it." } else { "The browser may delete it." } }
-
-/// The store of the browser does not have it, or does not say.
-priv fn Doc.is_in_danger(d: Doc) -> bool { !d.unkept.is_empty() || d.changed && d.late }
-
-/// As narrow as a phone: no room for all words and buttons.
-fn Browser.is_narrow(b: Browser) -> bool { b.size.w < 720.0 }
-
-/// So many letters have room in this width, also in words that are wider than most.
-fn Browser.fits(b: Browser, w: f32) -> u64 { std.num.max(0.88 * w / b.letter, 1.0).to_u64() }
-
-/// `Doc.words` for the status bar of a page.
-fn State.words_here(s: State, d: Doc, b: Browser) -> (str, bool) {
-    if d.is_in_danger() {
-        let why = if d.unkept.is_empty() { "The store of the browser does not answer. What you typed last is only in this window." } else { d.unkept.clone() }
-        return (if why.len() <= b.fits(b.size.w - 24.0) { why } else { "Only in this window: copy your text" }, true)
-    }
-    if !d.note.is_empty() || b.elsewhere == 0 { return (d.note.clone(), false) }
-    (if b.elsewhere == 1 { "1 unsaved text is open in another tab" } else { "${b.elsewhere} unsaved texts are open in other tabs" }, false)
-}
-
-priv fn safe_words(d: Doc, b: Browser) -> str {
-    if d.code.text().len() == 0 { return "Type, paste, or ${if b.is_narrow() { "open a file" } else { "drop a file here" }}" }
-    if d.is_in_danger() { return "In no file, and only in this window" }
-    if b.is_narrow() { return if b.promised { "In no file. This browser keeps it" } else { "In no file. The browser may delete it" } }
-    if b.promised { "In no file. This browser keeps it" } else { "In no file. This browser keeps it, but may delete it" }
-}
-
-/// The status bar where words need all of it: on a narrow page, and when a text is in danger.
-fn status_here(mut v: ui.View<Msg>, p: Paint, words: str, serious: bool, d: Doc, b: Browser) { monacula.letters.text(mut v, "note", if words.is_empty() { safe_words(d, b) } else { words }, if serious { p.strong } else { p.weak }) }
-
-/// The title of a page: also for those without a keyboard.
-fn title_here(mut v: ui.View<Msg>, p: Paint, id: u64, d: Doc, b: Browser) {
-    let words = if b.is_narrow() { "" } else { safe_words(d, b) }
-    // The space at both edges, in and between the buttons, and their words, which are wider than others.
-    let rest = 120.0 + (19 + std.text.char_count(words)).to_f32() * b.letter
-    monacula.letters.text(mut v, "name", shorter(d.marked(), b.fits(b.size.w - rest)), p.strong)
-    link(mut v, "new", "New", p, .Act(id, .NewTab))
-    link(mut v, "open", "Open", p, .Act(id, .Open))
-    link(mut v, "commands", "Commands", p, .Act(id, .Commands))
-    if !words.is_empty() { monacula.letters.text(mut v, "safety", words, p.weak) }
+    !(a is .New | .NewWindow | .CloseWindow | .MoveOut | .Reopen | .Quit | .Settings | .Update | .Install | .OpenWith | .NotOpenWith)
 }

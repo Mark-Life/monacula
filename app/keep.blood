@@ -22,7 +22,7 @@ pub fn Store.new() -> Store { Store { disk: Disk.new(), keeper: .None, over: Vec
 const LOOK_EACH: u64 = 2_000_000_000
 const LOOK_BACK: u64 = 10_000_000_000
 
-priv fn each(d: Doc, seen: Vec<u64>) -> u64 { if seen.contains(d.id) { LOOK_EACH } else { LOOK_BACK } }
+fn each(d: Doc, seen: Vec<u64>) -> u64 { if seen.contains(d.id) { LOOK_EACH } else { LOOK_BACK } }
 /// So long the app waits for the drafts before it asks whether to quit without them.
 const QUIT_AFTER: u64 = 5_000_000_000
 /// While the disk works: soon after a question, then less often.
@@ -51,7 +51,7 @@ pub fn State.keep(mut s: State, mut x: Store, now: u64) -> bool needs { std.sys.
         }
     }
     let seen = s.wins.map({ w => w.shown })
-    for i in 0..s.docs.len() { let often = each(s.docs[i], seen); if look(mut s.docs[i], now, often) is .Some(q) { s.asks.push(move q) } }
+    for i in 0..s.docs.len() { let often = each(s.docs[i], seen); if next_look(mut s.docs[i], now, often) is .Some(q) { s.asks.push(move q) } }
     if s.go_on_closing() { changed = true }
     s.note_rows(now)
     s.send_notes()
@@ -96,7 +96,7 @@ priv fn waits(mut d: Doc, now: u64) -> bool {
     news
 }
 
-priv const SLOW: u64 = 3_000_000_000
+const SLOW: u64 = 3_000_000_000
 const SILENT: str = "The disk does not answer."
 const NO_THREAD: str = "The system gives no thread for the drafts. Close some programs."
 
@@ -111,7 +111,7 @@ fn why_unkept(t: monacula.files.Trouble) -> str {
     }
 }
 
-priv fn look(mut d: Doc, now: u64, each: u64) -> Option<Ask> {
+fn next_look(mut d: Doc, now: u64, each: u64) -> Option<Ask> {
     if d.looking || d.loading || d.saving is .Some(_) || d.path.is_empty() || (d.looked > 0 && now < d.looked + each) { return .None }
     let was: Option<monacula.files.Was> = if d.theirs is .Changed(o) { .Some(o.was.clone()) } else { d.was.clone() }
     d.looking = true
@@ -122,13 +122,13 @@ priv fn look(mut d: Doc, now: u64, each: u64) -> Option<Ask> {
 pub fn State.start_save(mut s: State, x: Store, id: u64, path: str, over: bool, now: u64) needs { std.sys.Fs } {
     s.stirred = now
     let .Some(i) = s.place(id) else { return }
-    if x.keeper is .Some(k) { start_save(mut s.docs[i], k, path, over, now) } else {
+    if x.keeper is .Some(k) { send_save(mut s.docs[i], k, path, over, now) } else {
         s.docs[i].closing = false
         s.docs[i].strip = [notice("Not saved: the system gives no thread for it. Close some programs and try again.")]
     }
 }
 
-priv fn start_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, now: u64) needs { std.sys.Fs } {
+fn send_save(mut d: Doc, k: monacula.files.Keeper, path: str, over: bool, now: u64) needs { std.sys.Fs } {
     if d.guard.is_empty() { return }
     if d.saving is .Some(x) { if x.path == path { d.again = true } else { d.note = "Still saving. Ask again in a moment" }; return }
     let was = if path != d.path || d.theirs is .Gone { Option<monacula.files.Was>.None } else { d.was.clone() }
@@ -160,6 +160,8 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
         .NotKept { trouble, .. } => s.docs[i].unkept = if s.browser is .Some(_) { trouble.in_browser() } else { why_unkept(trouble) }
         .Saved { .. } => {
             let again = std.mem.replace(mut s.docs[i].again, false)
+            // In a browser a tab comes back with its draft, also when its file has the text.
+            if s.browser is .Some(_) { s.docs[i].retell(now) }
             let path = s.docs[i].path.clone()
             // Links can lead to the settings under any name.
             s.reread = true
@@ -180,6 +182,11 @@ priv fn State.heard(mut s: State, i: u64, n: monacula.files.News, now: u64) -> b
                 .Changed => []
                 .Exists => [ask_over(path)]
                 _ => [cannot_save(trouble, if path.is_empty() { s.docs[i].title() } else { name_in(path) })]
+            }
+            if s.browser is .Some(_) && path != s.docs[i].path && has_way(path) && !s.docs[i].strip.is_empty() {
+                let b = s.docs[i].strip[0].clone()
+                b.title = "${b.title} If there was a file with this name, the browser has emptied it."
+                s.docs[i].strip = [move b]
             }
         }
         _ => ()
@@ -203,14 +210,14 @@ priv fn Doc.saved(mut d: Doc, s: monacula.files.Saved, path: str, form: monacula
         d.editor.read_only = false
         if d.by_name { d.code.relang(lang_of(path)) }
     }
-    d.was = .Some(s.was.clone())
+    if s.way != .Handed { d.was = .Some(s.was.clone()) }
     d.unsure = !s.sure
     d.theirs = .Same
     d.compare = []
     d.strip = []
     d.turn += 1
     d.recheck()
-    d.note = "Saved"
+    d.note = if s.way == .Handed { "Downloaded as a new file" } else { "Saved" }
 }
 
 /// A text of before. Its file may be open already, or wait for the disk: then it goes in there, but never over unsaved text.
@@ -218,8 +225,12 @@ priv fn State.restore(mut s: State, k: monacula.files.Keeper, f: monacula.files.
     let d = Doc.of_draft(f)
     let g = k.guard_of(f, d.code.text())
     d.guard = [move g]
-    // Here a path is only a name, and two texts can have the same one.
-    if s.browser is .Some(_) { s.put_back(move d); return }
+    if s.browser is .Some(_) {
+        if f.is_untouched() { d.clean = .Some(d.as_now()); d.changed = false; d.note = "" }
+        // A path without a way is only a name, and two texts can have the same one.
+        if !d.has_way() { s.put_back(move d); return }
+        if !d.changed && s.shows(d.path) is .Some(_) { if d.guard.try_pop() is .Some(g) { s.gone.push(g) }; return }
+    }
     let there: Option<u64> = match s.shows(d.path) { .Some(id) => s.place(id), .None => if d.path.is_empty() { .None } else { s.place_loading(d.path) } }
     if there is .Some(i) && !s.docs[i].changed && s.docs[i].saving is .None && s.place_before(d) == s.place_before(s.docs[i]) {
         d.sit_for(s.docs[i])
@@ -251,7 +262,7 @@ pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
         .Looked { id, turn, was, now: seen } => if s.place(id) is .Some(i) {
             s.docs[i].looking = false
             s.docs[i].looked = now
-            if s.docs[i].turn == turn && s.docs[i].saving is .None { let look = s.look_at(i); return seen_now(mut s.docs[i], look, move was, move seen, now) }
+            if s.docs[i].turn == turn && s.docs[i].saving is .None { let (look, here) = (s.look_at(i), s.browser is .Some(_)); return seen_now(mut s.docs[i], look, move was, move seen, now, here) }
             return false
         } else { return false }
         .Settings { text, chosen } => return s.heard_settings(move text, chosen)
@@ -261,7 +272,7 @@ pub fn State.hear(mut s: State, move a: Answer, now: u64) -> bool {
     true
 }
 
-priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula.files.Was>, move seen: Result<Seen, monacula.files.Trouble>, now: u64) -> bool {
+priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula.files.Was>, move seen: Result<Seen, monacula.files.Trouble>, now: u64, here: bool) -> bool {
     match move seen {
         .Ok(.Same) => {
             if d.theirs is .Changed(_) {
@@ -288,6 +299,8 @@ priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula
         .Ok(.Changed(o)) => {
             // The user was told that this text stays.
             if d.theirs is .Gone { d.clean = .None; d.was = .None }
+            // A browser empties a file when the user picks it to save there. If the text does not follow, this one is the last.
+            if here && o.text.is_empty() && d.code.text().len() > 0 { d.clean = .None; d.was = .None; d.retell(now) }
             if o.form == d.form && o.text == d.bytes() { d.now_is(o.form, o.was.clone()); d.retell(now) } else if !d.has_own() { d.load(look, move o, now); d.retell(now) } else {
                 d.theirs = .Changed(move o)
                 d.compare = []
@@ -307,7 +320,7 @@ priv fn seen_now(mut d: Doc, look: monacula.view.Look, move was: Option<monacula
 fn State.opened(mut s: State, asked: str, path: str, spot: Option<Spot>, move file: Result<monacula.files.Opened, monacula.files.Trouble>, writable: bool) {
     let turn = Turn {}
     for i in 0..s.awaited.len() { if s.awaited[i].0 == asked { turn = s.awaited[i].1; let _ = try s.awaited.remove(i); break } }
-    for i in 0..s.docs.len() { if s.docs[i].reread && s.docs[i].path == asked { let look = s.look_at(i); reread(mut s.docs[i], look, move file); return } }
+    for i in 0..s.docs.len() { if s.docs[i].reread && s.docs[i].path == asked { let look = s.look_at(i); reread(mut s.docs[i], look, move file, s.now()); return } }
     if s.shows(path) is .Some(id) && s.place(id) is .Some(i) {
         // Its own text stays. The next look tells if the file has another one.
         s.docs[i].looked = 0
@@ -365,10 +378,10 @@ priv fn State.arrived(mut s: State, asked: str, i: u64) { loop { let .Some(v) = 
 priv fn show_spot(mut d: Doc, look: monacula.view.Look, at: Spot) { d.show_spot(look, at) }
 
 /// The same file, read in the encoding that the user has picked. Only while there is no own text.
-priv fn reread(mut d: Doc, look: monacula.view.Look, move file: Result<monacula.files.Opened, monacula.files.Trouble>) {
+priv fn reread(mut d: Doc, look: monacula.view.Look, move file: Result<monacula.files.Opened, monacula.files.Trouble>, now: u64) {
     d.reread = false
     match move file {
-        .Ok(o) => if d.has_own() { d.note = "Not read again: you have changed the text" } else { d.load(look, move o, std.perf.now_ns()); d.note = "Read again" }
+        .Ok(o) => if d.has_own() { d.note = "Not read again: you have changed the text" } else { d.load(look, move o, now); d.note = "Read again" }
         .Err(t) => d.strip = [notice(t.say())]
     }
 }

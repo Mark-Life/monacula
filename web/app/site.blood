@@ -10,6 +10,8 @@ const MAC: u32 = 1
 const LIGHT: u32 = 2
 const CONTRAST: u32 = 4
 const PROMISED: u32 = 8
+const REACHES: u32 = 16
+const HIDDEN: u32 = 32
 /// So long one call may do what can wait, in nanoseconds.
 const PATIENCE: f64 = 6_000_000.0
 
@@ -63,24 +65,46 @@ fn Site.id() -> ui.Id { monacula.view.focus_id(ui.key("root").child("page").chil
 /// Before each call: what the app would ask its system for.
 priv fn Site.wake(mut s: Site) needs { Paper } {
     let bits = Paper.wants()
-    if s.app.wake(Paper.now().to_u64() + 1, monacula.host.Wants { light: bits & LIGHT != 0, contrast: bits & CONTRAST != 0, ..wants() }, bits & PROMISED != 0) { s.surface.win.invalidate() }
+    if s.app.wake(Paper.now().to_u64() + 1, monacula.host.Wants { light: bits & LIGHT != 0, contrast: bits & CONTRAST != 0, ..wants() }, monacula.app.Grants { promised: bits & PROMISED != 0, reaches: bits & REACHES != 0, shown: bits & HIDDEN == 0 }) { s.surface.win.invalidate() }
 }
 
 /// What is due goes to the worker. `all`: whatever the time is.
 priv fn Site.keep(mut s: Site, all: bool) needs { Paper } {
     let .Some(k) = move std.hot.try_box_take<monacula.files.Keeper>(s.keeper) else { return }
-    provide { Dice, std.sys.MemFs, std.sys.Clock.Fixed } { if s.app.keep_in_browser(k, all) { s.surface.win.invalidate() } }
+    provide { Dice, std.sys.MemFs, std.sys.Clock.Fixed } { if s.app.keep_in_browser(mut k, all) { s.surface.win.invalidate() } }
     loop { let .Some(l) = k.letter() else { break }; Paper.post(l.head, l.body) }
     std.hot.box_put<monacula.files.Keeper>(s.keeper, move k)
 }
 
-/// What the app has asked the page for.
+/// What the app has asked the page for. A save begins here, in the key or the click that means it: later the browser would ask nobody.
 priv fn Site.tell(mut s: Site) needs { Paper } {
-    for f in s.app.favors() { match f { .Link(url) => ask('l', url), .Pick => ask('o', ""), .Paste => ask('p', "") } }
+    if s.app.is_waiting() { s.keep(false) }
+    for f in s.app.favors() { match f { .Link(url) => ask('l', url), .Pick => ask('o', ""), .Paste => ask('p', ""), .Forget => ask('x', ""), .Name { id, name } => ask('w', "$id $name") } }
+    for c in s.app.chores() { send(c) }
     let words = s.app.say()
     if !words.is_empty() { ask('s', words) }
     let title = s.app.marked()
     if title != s.title { ask('t', title); s.title = move title }
+}
+
+priv fn send(c: monacula.app.Chore) needs { Paper } {
+    let (job, path) = (c.job.to_u32(), std.bytes.of_str(c.path))
+    match c.deed {
+        .None => Paper.deed(job, 0, path, b"")
+        .Some(.Ask) => Paper.deed(job, 1, path, b"")
+        .Some(.Take) => Paper.deed(job, 2, path, b"")
+        .Some(.See) => Paper.deed(job, 3, path, b"")
+        .Some(.Read) => Paper.deed(job, 4, path, b"")
+        .Some(.Write(b)) => Paper.deed(job, 5, path, b)
+        .Some(.Swap) => Paper.deed(job, 6, path, b"")
+        .Some(.Hand(b)) => Paper.deed(job, 7, path, b)
+    }
+}
+
+/// What the page tells of a deed: 0 done, 1 size and time, 2 those and the bytes, and from 3 on why it did not go. Times in milliseconds since 1970.
+priv fn told_of(how: u32, size: f64, modified: f64, now: f64, bytes: [u8]) -> monacula.files.Told {
+    let x = monacula.files.Sight { size: size.to_u64(), modified: (modified * 1_000_000.0).to_i64(), now: (now * 1_000_000.0).to_i64() }
+    match how { 0 => .Done, 1 => .Seen(x), 2 => .Bytes(x, bytes.to_vec()), 3 => .Failed(.Missing), 4 => .Failed(.Denied), 5 => .Failed(.Unasked), 6 => .Failed(.Full), _ => .Failed(.Disk { code: 5 }) }
 }
 
 fn Site.step(mut s: Site, now: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader needs { Paper } {
@@ -136,21 +160,39 @@ pub fn web_focus(handle: u64, on: u32) -> u32 needs { Paper } { with(handle) { m
 @export("web_file")
 pub fn web_file(handle: u64, name: [u8], bytes: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.app.open_copy(std.text.from_utf8_lossy(name), bytes.to_vec()); s.changed(); 1 } }
 
+/// A file that the page can reach, by its path there.
+@export("web_reached")
+pub fn web_reached(handle: u64, path: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.wake(); s.app.ask_open(std.text.from_utf8_lossy(path)); s.changed(); 1 } }
+
+/// The user has picked a file for the text `doc`, or none: then the path is empty.
+@export("web_picked")
+pub fn web_picked(handle: u64, doc: u32, path: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.wake(); s.app.picked_for(doc.to_u64(), std.text.from_utf8_lossy(path)); s.changed(); 1 } }
+
+/// The files of before, a path in each line, the last one first.
+@export("web_recent")
+pub fn web_recent(handle: u64, paths: [u8]) -> u32 { with(handle) { mut s => let all = std.text.from_utf8_lossy(paths); s.app.recall(if all.is_empty() { [] } else { std.text.split(all, "\n") }); 1 } }
+
+/// How the last deed of a job went: see `told_of`.
+@export("web_told")
+pub fn web_told(handle: u64, job: u32, how: u32, size: f64, modified: f64, now: f64, bytes: [u8]) -> u32 needs { Paper } {
+    with(handle) { mut s => s.wake(); s.hear() { mut a, mut k => let _ = a.told(k, job.to_u64(), told_of(how, size, modified, now, bytes)) }; 1 }
+}
+
 /// The page may go away: each draft goes to the worker now.
 @export("web_keep")
 pub fn web_keep(handle: u64) -> u32 needs { Paper } { with(handle) { mut s => s.wake(); s.keep(true); 1 } }
 
 /// A letter of the worker.
 @export("web_heard")
-pub fn web_heard(handle: u64, head: [u8], body: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut k => let _ = k.heard(head, body) }; 1 } }
+pub fn web_heard(handle: u64, head: [u8], body: [u8]) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut _a, mut k => let _ = k.heard(head, body) }; 1 } }
 
 /// The worker is gone.
 @export("web_unheard")
-pub fn web_unheard(handle: u64) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut k => k.unheard() }; 1 } }
+pub fn web_unheard(handle: u64) -> u32 needs { Paper } { with(handle) { mut s => s.hear() { mut _a, mut k => k.unheard() }; 1 } }
 
-priv fn Site.hear(mut s: Site, f: |mut monacula.files.Keeper| -> ()) needs { Paper } {
+priv fn Site.hear(mut s: Site, f: |mut monacula.app.State, mut monacula.files.Keeper| -> ()) needs { Paper } {
     let .Some(k) = move std.hot.try_box_take<monacula.files.Keeper>(s.keeper) else { return }
-    f(mut k)
+    f(mut s.app, mut k)
     std.hot.box_put<monacula.files.Keeper>(s.keeper, move k)
     s.wake()
     s.keep(false)

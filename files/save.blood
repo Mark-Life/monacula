@@ -28,9 +28,9 @@ pub struct Order {
     pub over: bool = false
 }
 
-/// How the file was replaced.
+/// How the file was replaced. `Handed`: it was not, the text went into a new file among the downloads.
 @derive(Copy, Eq, Show)
-pub enum Way { Renamed, InPlace }
+pub enum Way { Renamed, InPlace, Handed }
 
 /// A save that worked.
 pub struct Saved {
@@ -107,13 +107,15 @@ fn grip(path: str) -> Result<Option<Grip>, Trouble> needs { std.sys.Fs, std.sys.
 }
 
 /// `there`: a file is there now.
-fn conflict(o: Order, path: str, there: bool) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } {
+fn conflict(o: Order, path: str, there: bool) -> Option<Trouble> needs { std.sys.Fs, std.sys.Clock } { clash(o, there, { p => (std.sys.Fs.resolve(p) catch { _ => "" }) == path }) { mut was => look(mut was) } }
+
+/// May this order replace what is there? `is_it`: does this path lead to the file that is saved?
+fn clash(o: Order, there: bool, is_it: |str| -> bool, look: |mut Was| -> Result<Now, Trouble>) -> Option<Trouble> {
     if o.over || !there { return .None }
     let .Some(was) = o.was.clone() else { return .Some(.Exists) }
     // It tells of another file, as after "Save as".
-    if (std.sys.Fs.resolve(was.path) catch { _ => "" }) != path { return .Some(.Exists) }
-    let now = look(mut was)
-    match now { .Ok(.Changed) => .Some(.Changed), .Ok(_) => .None, .Err(t) => .Some(t.clone()) }
+    if !is_it(was.path) { return .Some(.Exists) }
+    match look(mut was) { .Ok(.Changed) => .Some(.Changed), .Ok(_) => .None, .Err(t) => .Some(t.clone()) }
 }
 
 /// Another name for the same file. One that a killed save left behind is no such name, and goes.

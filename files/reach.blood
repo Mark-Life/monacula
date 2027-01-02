@@ -1,0 +1,165 @@
+/// Files that this program cannot open itself: in a browser only the page reaches them, and nobody may wait for it. So a job is a row of deeds,
+/// each with an answer. The rules are those of `open`, `look` and `save`; here is only their order.
+namespace monacula.files
+
+/// What the page does next.
+@derive(Eq)
+pub enum Deed {
+    /// The browser may ask the user if this page can read the file.
+    Ask
+    /// The same for writing. From here to the end of the job no other page of this site saves this file.
+    Take
+    /// Tells size and time.
+    See
+    /// The same, and the bytes.
+    Read
+    /// A new file beside it, with these bytes. The old one stays.
+    Write(Vec<u8>)
+    /// The new file takes the name.
+    Swap
+    /// A new file for the user, among the downloads.
+    Hand(Vec<u8>)
+}
+
+/// What a browser tells of a file: no id, no rights and one time. All in nanoseconds since 1970. `now`: when it was seen.
+@derive(Copy, Eq)
+pub struct Sight { pub size: u64, pub modified: i64, pub now: i64 }
+
+/// How a deed went.
+pub enum Told { Done, Seen(Sight), Bytes(Sight, Vec<u8>), Failed(Trouble) }
+
+/// `Looked`: None is the same file as `was`, which may know its times better now.
+pub enum Ended {
+    Opened(Result<Opened, Trouble>)
+    Looked { was: Option<Was>, now: Result<Option<Opened>, Trouble> }
+    Saved(News)
+}
+
+pub enum Next { Do(Deed), Over(Ended) }
+
+priv enum Work {
+    Open { wish: Wish }
+    /// `was` None: this text knows nothing of the file, so any file there is news.
+    Look { was: Option<Was>, wish: Wish, asks: bool }
+    Save { key: str, rev: u64, order: Order, hands: bool }
+}
+
+priv enum Stage { New, Asked, Looks, Written, Checks, Swapped, Given }
+
+/// One job. `next` with `Done` begins it.
+pub struct Reach {
+    pub path: str
+    work: Work
+    stage: Stage = .New
+    /// What is saved: the text, and then the bytes of the file.
+    bytes: Vec<u8> = []
+    size: u64 = 0
+    sum: u64 = 0
+}
+
+pub fn Reach.open(path: str, wish: Wish) -> Reach { Reach { path: path.clone(), work: .Open { wish } } }
+
+/// Has somebody changed it? Then the answer has the new text. `asks`: the user has asked for it, so the browser may ask the user.
+pub fn Reach.look(path: str, was: Option<Was>, wish: Wish, asks: bool) -> Reach { Reach { path: path.clone(), work: .Look { was: was.clone(), wish, asks } } }
+
+fn Reach.save(move s: Save, hands: bool) -> Reach {
+    let Save { key, rev, text, order } = move s
+    Reach { path: order.path.clone(), work: .Save { key, rev, order, hands }, bytes: move text }
+}
+
+pub fn Reach.next(mut r: Reach, move t: Told) -> Next {
+    match r.work {
+        .Open { wish } => r.opens(wish, move t)
+        .Look { was, wish, asks } => if asks && r.stage is .New { r.stage = .Asked; .Do(.Take) } else { r.looks(was.clone(), wish, move t) }
+        .Save { key, rev, order, hands } => match move r.saves(order, hands, move t) {
+            .Ok(d) => .Do(move d)
+            .Err(.Ok(saved)) => .Over(.Saved(.Saved { key: key.clone(), rev, saved: saved.clone(), path: order.path.clone(), form: order.form }))
+            .Err(.Err(trouble)) => .Over(.Saved(.NotSaved { key: key.clone(), trouble: trouble.clone() }))
+        }
+    }
+}
+
+priv fn Reach.opens(mut r: Reach, wish: Wish, move t: Told) -> Next {
+    match move t {
+        .Done => if r.stage is .New { r.stage = .Asked; .Do(.Ask) } else { .Do(.See) }
+        .Seen(x) => if too_big(x, wish) is .Some(t) { .Over(.Opened(.Err(move t))) } else { .Do(.Read) }
+        .Bytes(x, b) => { let was = x.of(r.path, sum_of(b)); .Over(.Opened(.Ok(Opened.of(move b, move was, wish)))) }
+        .Failed(t) => .Over(.Opened(.Err(move t)))
+    }
+}
+
+priv fn Reach.looks(r: Reach, move was: Option<Was>, wish: Wish, move t: Told) -> Next {
+    match move t {
+        .Done => .Do(.See)
+        .Seen(x) => {
+            if was is .Some(w) && w.glance(x.of(r.path, 0)) == .Some(.Same) { return .Over(.Looked { was: move was, now: .Ok(.None) }) }
+            if too_big(x, wish) is .Some(t) { .Over(.Looked { was: move was, now: .Err(move t) }) } else { .Do(.Read) }
+        }
+        .Bytes(x, b) => {
+            let new = x.of(r.path, sum_of(b))
+            if was is .Some(w) {
+                let known = w.clone()
+                if known.meet(new) == .Same { return .Over(.Looked { was: .Some(move known), now: .Ok(.None) }) }
+            }
+            .Over(.Looked { was: move was, now: .Ok(.Some(Opened.of(move b, move new, wish))) })
+        }
+        .Failed(t) => .Over(.Looked { was: move was, now: .Err(move t) })
+    }
+}
+
+/// An error is the end: saved, or not.
+priv fn Reach.saves(mut r: Reach, o: Order, hands: bool, move t: Told) -> Result<Deed, Result<Saved, Trouble>> {
+    match (r.stage, move t) {
+        (.New, _) => {
+            r.bytes = match move write(std.mem.take(mut r.bytes), o.form) { .Ok(b) => move b, .Err(misfit) => return .Err(.Err(.Letter { misfit })) }
+            r.size = r.bytes.len()
+            r.sum = sum_of(r.bytes)
+            r.stage = if hands { .Given } else { .Asked }
+            .Ok(if hands { .Hand(std.mem.take(mut r.bytes)) } else { .Take })
+        }
+        // The browser does not tell what has become of it: so this is not sure.
+        (.Given, .Done) => .Err(.Ok(r.saved(Sight { size: r.size, modified: 0, now: 0 }, false)))
+        (.Asked, .Done) => { r.stage = .Looks; .Ok(.See) }
+        // The last look. Between this and the new name is only the time of one call.
+        (.Written, .Done) => { r.stage = .Checks; .Ok(.See) }
+        (.Checks, .Done) => { r.stage = .Swapped; .Ok(.See) }
+        (.Swapped, .Seen(x)) => .Err(.Ok(r.saved(x, true)))
+        (.Swapped, _) => .Err(.Ok(r.saved(Sight { size: r.size, modified: 0, now: 0 }, true)))
+        (.Looks | .Checks, .Seen(x)) => {
+            let now: Option<Now> = match o.was { .Some(w) if !o.over && w.path == r.path => w.glance(x.of(r.path, 0)), _ => .Some(.Same) }
+            match now { .Some(n) => r.goes_on(o, true, n), .None => .Ok(.Read) }
+        }
+        (.Looks | .Checks, .Bytes(x, b)) => {
+            let now = match o.was.clone() { .Some(w) => w.meet(x.of(r.path, sum_of(b))), .None => Now.Changed }
+            r.goes_on(o, true, now)
+        }
+        (.Looks | .Checks, .Failed(.Missing)) => r.goes_on(o, false, .Gone)
+        (_, .Failed(t)) => .Err(.Err(move t))
+        _ => .Err(.Err(.Disk { code: std.os.EIO }))
+    }
+}
+
+priv fn Reach.goes_on(mut r: Reach, o: Order, there: bool, now: Now) -> Result<Deed, Result<Saved, Trouble>> {
+    if clash(o, there, { p => p == r.path }, { _ => .Ok(now) }) is .Some(t) { return .Err(.Err(t.clone())) }
+    if r.stage is .Checks { return .Ok(.Swap) }
+    r.stage = .Written
+    .Ok(.Write(std.mem.take(mut r.bytes)))
+}
+
+priv fn Reach.saved(r: Reach, x: Sight, sure: bool) -> Saved { Saved { was: Sight { size: r.size, ..x }.of(r.path, r.sum), way: if sure { .Renamed } else { .Handed }, sure } }
+
+priv fn Sight.of(x: Sight, path: str, sum: u64) -> Was { Was { path: path.clone(), id: .None, size: x.size, modified: x.modified, changed: x.modified, sum, settled: is_quiet(x.modified, x.now) && x.modified > 0 } }
+
+priv fn too_big(x: Sight, wish: Wish) -> Option<Trouble> { if x.size > wish.most { .Some(.TooBig { size: x.size, most: wish.most }) } else { .None } }
+
+/// The copy of a file that nobody can reach again: what it was, so that a draft of it knows if the text is still that one.
+pub fn copied(name: str, move bytes: Vec<u8>) -> Opened {
+    let was = Sight { size: bytes.len(), modified: 0, now: 0 }.of(name, sum_of(bytes))
+    Opened.of(move bytes, move was, Wish {})
+}
+
+/// Its text is that of its file, as the file was when somebody looked last.
+pub fn Found.is_untouched(f: Found) -> bool { f.seal() is .Some((sum, size)) && f.header.was is .Some(w) && w.sum == sum && w.size == size }
+
+/// Sum and size of its bytes in a file. None: no file can hold this text.
+fn Found.seal(f: Found) -> Option<(u64, u64)> { match write(f.text.clone(), f.header.form) { .Ok(b) => .Some((sum_of(b), b.len())), .Err(_) => .None } }
