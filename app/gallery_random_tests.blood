@@ -1,0 +1,145 @@
+/// Random work with pages, tabs and pictures: files come, go, break and change, sizes and failures come late, boxes are clicked, texts move to other folders. At rest each page shows what its folder holds.
+/// More of it: `blood test app -k "random pictures" --seeds 1000:200`
+namespace monacula.app
+
+/// A file of a picture. Its color is that of `n`. `broken`: no picture.
+@derive(Copy, Eq)
+priv struct Truth { there: bool = false, broken: bool = false, w: u64 = 0, h: u64 = 0, n: u8 = 0 }
+
+priv const ADDRESSES: [str; 8] = ["0.ppm", "1.ppm", "sub/2.ppm", "sub/../3.ppm", "../4.ppm", "link.ppm", "https://127.0.0.1:1/6.png", "https://127.0.0.1:1/7.png"]
+
+priv struct Tour { s: State, h: Hall = Hall {}, dir: str, files: Vec<Truth>, clicked: Vec<(u64, u64)> = [], log: Vec<str> = [], bad: str = "", now: u64 = 0, count: u8 = 0 }
+
+priv fn Tour.blame(mut t: Tour, why: str) { if t.bad.is_empty() { t.bad = why.clone() } }
+
+/// The file behind an address, seen from the folder `n`. `link.ppm` leads to that of `../4.ppm`.
+priv fn file_behind(k: u64) -> u64 { if k == 5 { 4 } else { k } }
+
+priv fn Tour.write(mut t: Tour, k: u64, mut r: std.rand.Rng) needs { std.sys.Fs } {
+    let path = "${t.dir}/${if k == 4 { "4.ppm" } else if k == 3 { "n/3.ppm" } else { "n/${ADDRESSES[k]}" }}"
+    t.count = if t.count == 250 { 1 } else { t.count + 1 }
+    let x = match r.below(5) { 0 => Truth {}, 1 => Truth { there: true, broken: true }, _ => { let (w, h) = random_size(mut r); Truth { there: true, w, h, n: t.count } } }
+    t.log.push("file $k: ${x.there} ${x.broken} ${x.w} x ${x.h}")
+    if x.there { put_bytes(path, if x.broken { b"P6\n9 9\n255\nhalf".to_vec() } else { plain_picture(x.w, x.h, x.n) }) } else { let _ = try std.sys.Fs.remove(path) }
+    t.files[k] = x
+}
+
+/// Some are larger than their place on the page.
+priv fn random_size(mut r: std.rand.Rng) -> (u64, u64) { match r.below(6) { 0 => (1 + r.below(2400), 1 + r.below(400)), 1 => (1 + r.below(400), 1 + r.below(2400)), 2 => (600 + r.below(700), 600 + r.below(300)), _ => (1 + r.below(40), 1 + r.below(40)) } }
+
+priv fn random_page(mut r: std.rand.Rng) -> str {
+    let out = ""
+    for _ in 0..1 + r.below(30) { out.push(match r.below(4) { 0 => "some words\n\n", 1 => "- item\n\n", _ => "![${["", "alt"][r.below(2)]}](${ADDRESSES[r.below(8)]})\n\n" }) }
+    out
+}
+
+priv fn add_page(mut s: State, path: str, text: str) { let d = named(path, text); d.as_page = true; d.clean = .Some(d.as_now()); let _ = s.put(move d) }
+
+priv fn Tour.step(mut t: Tour, mut g: Gallery, mut r: std.rand.Rng) needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if t.s.docs.is_empty() { add_page(mut t.s, "${t.dir}/n/a.md", random_page(mut r)) }
+    let w = r.below(t.s.wins.len())
+    let (id, i) = (t.s.wins[w].id, t.s.place(t.s.wins[w].shown) ?? 0)
+    match r.below(16) {
+        0 | 1 | 2 => t.write(r.below(5), mut r)
+        3 | 4 => {
+            let (k, doc) = (r.below(8), t.s.docs[i].id)
+            for a in mut g.albums { if a.doc == doc && a.find(ADDRESSES[k]) is .Some(_) { a.click(ADDRESSES[k]); t.clicked.push((doc, k)); t.log.push("$doc: click $k") } }
+        }
+        5 | 6 => { let (at, look) = (r.below(t.s.docs[i].code.text().len() + 1), t.s.look_at(i)); t.log.push("scroll $at"); show_at(mut t.s.docs[i], look, at) }
+        7 => { let at = r.below(t.s.docs[i].code.text().len() + 1); t.log.push("caret $at"); go(mut t.s.docs[i], at, at) }
+        8 => { let words = match r.below(4) { 0 => "x", 1 => "\n\n![](${ADDRESSES[r.below(8)]})\n\n", 2 => "ppm)", _ => "" }; t.log.push("type $words"); if words.is_empty() { does(mut t.s, .At(id, .Do { act: .DeleteLeft, extend: false })) } else { kind(mut t.s, id, words) } }
+        9 => { t.log.push("undo"); does(mut t.s, .At(id, .Do { act: .Undo, extend: false })) }
+        10 => { let scale = [1.0f32, 1.25, 1.5, 1.75, 2.0][r.below(5)]; let wide = 400.0 + r.below(700).to_f32(); t.log.push("size $wide $scale"); does(mut t.s, .Size(id, ui.WindowInfo { w: wide, h: 300.0 + r.below(600).to_f32(), scale, focused: true })) }
+        11 => { t.log.push("$id: turn"); does(mut t.s, .Act(id, .Page)) }
+        12 => if t.s.docs.len() < 4 { t.log.push("new"); add_page(mut t.s, "${t.dir}/n/${["b", "c", "d"][r.below(3)]}.md", random_page(mut r)) }
+        13 => { let a: Do = [Do.NextTab, .LastTab, .MoveOut][r.below(3)]; t.log.push("$id: $a"); does(mut t.s, .Act(id, a)) }
+        14 => if r.below(3) == 0 { t.log.push("$id: close"); t.s.docs[i].changed = false; does(mut t.s, .Act(id, .Close)) }
+        _ => {
+            let doc = t.s.docs[i].id
+            t.s.docs[i].path = ["${t.dir}/n/z.md", "${t.dir}/m/z.md", ""][r.below(3)].clone()
+            t.log.push("$doc: to ${t.s.docs[i].path}")
+            let _ = t.turn(mut g)
+        }
+    }
+}
+
+priv fn Tour.turn(mut t: Tour, mut g: Gallery) -> bool needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let (texts, before) = (t.s.docs.map({ d => text_of(d) }), t.s.docs.map({ d => d.pane.select }))
+    let folders = g.albums.map({ a => (a.doc, a.folder.clone()) })
+    let out = hang_once(mut t.s, mut g, mut t.h, t.now)
+    // The clicks were for the files of before.
+    for a in g.albums { for f in folders { if f.0 == a.doc && f.1 != a.folder { t.clicked.retain() { c => c.0 != a.doc || c.1 >= 6 } } } }
+    if t.s.docs.map({ d => text_of(d) }) != texts || t.s.docs.map({ d => d.pane.select }) != before { t.blame("a picture changed the text or a caret") }
+    if !t.h.wrong.is_empty() { let w = t.h.wrong.clone(); t.blame(w) }
+    for x in t.h.all { if !g.albums.any({ a => a.window == x.window && a.items.any({ y => y.image == slot_id(x.slot) && y.got.w == x.w && y.got.h == x.h }) }) { t.blame("window ${x.window} keeps a picture that nobody knows") } }
+    let n: u64 = 0
+    for a in g.albums { for y in a.items { if !y.image.is_none() { n += 1 } } }
+    if n != t.h.all.len() { t.blame("$n pictures are known, ${t.h.all.len()} hang") }
+    out
+}
+
+/// What the box or the picture should be.
+priv fn Tour.right(t: Tour, doc: u64, folder: str, k: u64) -> str {
+    let free = t.clicked.contains((doc, k))
+    if k >= 6 { return if free { "again" } else { "waits" } }
+    if folder.is_empty() { return "fails" }
+    let here = folder.ends_with("/n")
+    // Next to `n` is `m`, which has no files of its own.
+    let x = if here || k == 4 { t.files[file_behind(k)] } else { Truth {} }
+    if k >= 4 && (here || k == 4) && !free { return "waits" }
+    // In `m` there is no `sub`, so nobody can say where `sub/..` leads.
+    if k == 3 && !here && !free { return "waits" }
+    if !x.there || x.broken { "fails" } else { "${x.w} ${x.h} ${x.n}" }
+}
+
+priv fn Tour.rest(mut t: Tour, mut g: Gallery) needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    for _ in 0..3u64 {
+        t.now += 10_000_000_000
+        if !rests({ => !t.turn(mut g) && g.is_idle() }) { t.blame("the pictures never come to rest") }
+    }
+    for a in g.albums {
+        let (.Some(i), .Some(w)) = (t.s.place(a.doc), t.s.win(a.window)) else { continue }
+        let d = t.s.docs[i]
+        for x in d.page[0].near_pictures(d.code, d.pane, t.s.look_at(i)) {
+            let .Some(k) = std.slice.find_index(ADDRESSES[0..8], { y => y == x.address }) else { continue }
+            let .Some(at) = a.find(x.address) else { t.blame("nobody knows ${x.address}"); continue }
+            let y = a.items[at]
+            let have = match y.stage { .New => "new", .Waits(w) => if w.ends_with(pictures.AGAIN) { "again" } else { "waits" }, .Fails(_) => "fails", .Ready => { let first: u8 = 0; for z in t.h.all { if z.window == a.window && slot_id(z.slot) == y.image { first = z.first[0] } }; "${y.w} ${y.h} $first" } }
+            let want = t.right(a.doc, a.folder, k)
+            if have != want { t.blame("${a.doc}: ${x.address} is $have, not $want") }
+            if y.stage is .Ready && (y.got != y.aim || (x.w * t.s.wins[w].scale - y.got.w.to_f32()).abs() >= 1.0 && y.got.w != y.w || (x.h * t.s.wins[w].scale - y.got.h.to_f32()).abs() >= 1.0 && y.got.h != y.h) { t.blame("${x.address} of ${y.w} x ${y.h} is ${y.got.w} x ${y.got.h} for a place of ${x.w} x ${x.h} at ${t.s.wins[w].scale}") }
+        }
+    }
+}
+
+priv fn tour(seed: u64, dir: str) -> str needs { monacula.markdown.Letters, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let r = std.rand.seeded(seed)
+    let t = Tour { s: State.new(monacula.colors.Theme.dark()), dir: dir.clone(), files: [Truth {}, Truth {}, Truth {}, Truth {}, Truth {}] }
+    t.s.settings.open = if seed % 3 == 0 { "window" } else { "tab" }
+    let g = Gallery.new("")
+    for k in 0..5u64 { t.write(k, mut r) }
+    for n in 0..150u64 {
+        if !t.bad.is_empty() { break }
+        t.step(mut g, mut r)
+        t.now += [0u64, 1_000_000, 300_000_000, 2_500_000_000][r.below(4)]
+        for _ in 0..r.below(4) { let _ = t.turn(mut g); if r.below(2) == 0 { std.sys.Clock.sleep(std.time.nanos(r.below(300_000))) } }
+        if n % 15 == 14 { t.log.push("rest"); t.rest(mut g) }
+    }
+    g.close()
+    if t.bad.is_empty() { "" } else { std.text.replace("${t.bad}\n${std.text.join(t.log, "\n")}", "$dir/", "") }
+}
+
+@target(os: "linux")
+test "random pictures: each page shows what its folder holds" (seed: u64) {
+    provide { std.sys.Host, std.sys.Threads.Live, monacula.markdown.Letters.Fake } {
+        let t = std.r#test.TempDir.with_prefix("pictures")?
+        defer t.close()?
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.make_dir_all("$dir/n/sub")?
+        std.sys.Fs.make_dir_all("$dir/m")?
+        std.sys.Fs.symlink("$dir/4.ppm", "$dir/n/link.ppm")?
+        let told = tour(seed, dir)
+        if !told.is_empty() { std.sys.Stdio.write_out("seed $seed: $told\n")? }
+        assert told.is_empty()
+    }
+}

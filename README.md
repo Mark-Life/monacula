@@ -110,7 +110,7 @@ The folder `diff-view` holds the package `monacula.diff_view`, and so on. A pack
 | `code` | Keeps a text together with its colors and notes while it changes |
 | `view` | Draws code in a Blood `ui` window |
 | `editor` | Edits at every caret, with undo, brackets, indent and comments |
-| `markdown` | Markdown as a page to write on, as fast as code: [how](docs/markdown.md) |
+| `markdown` | Markdown as a page to write on, with its pictures, as fast as code: [how](docs/markdown.md) |
 | `diff` | Compares texts by line and word, and reads and writes patches |
 | `diff-view` | Shows changes in many files, in one column or side by side: edit, accept, reject, find |
 | `find` | Finds words or a pattern in small steps, and keeps the hits right while you edit |

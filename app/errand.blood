@@ -132,33 +132,34 @@ fn load(w: Road, most: u64, more: Vec<str>, stop: std.sync.Shared<std.sync.Mutex
     let args: Vec<str> = ["-q", "-sS", "--fail", "--location", "--max-redirs", "5", "--proto", ways.clone(), "--proto-redir", ways.clone(), "--connect-timeout", "10", "--user-agent", NAME.clone()]
     for a in more { args.push(a.clone()) }
     args.push(url.clone())
-    let curl = match std.os.target_os() { 1 => "/usr/bin/curl", 2 => "$tools\\curl.exe", _ => "curl" }
     let got = 0u64
-    let wrong = follow(curl, args, stop, std.u64.MAX) { b => got += b.len; if got > most { "The answer is too long." } else { take(b) } }
+    let wrong = follow(curl(tools), args, std.u64.MAX, { => is_off(stop) }) { b => got += b.len; if got > most { "The answer is too long." } else { take(b) } }
     if wrong == MISSING { "$NAME needs the program curl for this, and it is not here." } else { wrong }
 }
 
-priv const MISSING: str = "missing"
+const MISSING: str = "missing"
+
+fn curl(tools: str) -> str { match std.os.target_os() { 1 => "/usr/bin/curl", 2 => "$tools\\curl.exe", _ => "curl" } }
 
 /// What a program of the system says, or why it did not do it.
 priv fn ran(program: str, args: Vec<str>, seconds: u64, stop: std.sync.Shared<std.sync.Mutex<bool>>) -> Result<str, str> needs { std.sys.Process } {
     let (out, end) = (std.bytes.Bytes.new(), std.perf.now_ns() + seconds * 1_000_000_000)
-    let wrong = follow(program, args, stop, end) { b => if out.len() < 65_536 { out.push_bytes(b) }; "" }
+    let wrong = follow(program, args, end, { => is_off(stop) }) { b => if out.len() < 65_536 { out.push_bytes(b) }; "" }
     if !wrong.is_empty() { return .Err(if wrong == MISSING { "There is no program $program." } else { wrong }) }
     .Ok(std.text.from_utf8_lossy(out.view_of()))
 }
 
 priv fn is_off(stop: std.sync.Shared<std.sync.Mutex<bool>>) -> bool { std.sync.Shared.with_mutex(stop) { mut f => f } }
 
-/// Runs it to its end. `stop` and words from `take` end it at once.
-priv fn follow(program: str, args: Vec<str>, stop: std.sync.Shared<std.sync.Mutex<bool>>, end: u64, take: |[u8]| -> str) -> str needs { std.sys.Process } {
+/// Runs it to its end. `stopped` and words from `take` end it at once.
+fn follow(program: str, args: Vec<str>, end: u64, stopped: || -> bool, take: |[u8]| -> str) -> str needs { std.sys.Process } {
     let c = std.sys.command(program)
     c.args = args.clone()
     // Without `detached` Windows shows a black window for each of them.
     let child = match move try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true, detached: std.os.windows() }) { .Ok(x) => move x, .Err(_) => return MISSING.clone() }
     let (chunk, wrong) = (std.bytes.Bytes.new(), "")
     loop {
-        if is_off(stop) { wrong = "It was stopped."; break }
+        if stopped() { wrong = "It was stopped."; break }
         if std.perf.now_ns() > end { wrong = "${name_in(program)} does not answer."; break }
         chunk.clear()
         match try child.read_stdout_within(mut chunk, 100_000_000) {

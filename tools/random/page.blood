@@ -2,7 +2,7 @@
 /// The page is that of `monacula.markdown`, with made-up widths of letters, so it needs no window.
 namespace monacula.random
 
-struct Leaf { page: monacula.markdown.Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, editor: monacula.editor.Editor = monacula.editor.Editor.new(), now: u64 = 0, goal: f64 = -1.0, last: str = "" }
+struct Leaf { page: monacula.markdown.Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, editor: monacula.editor.Editor = monacula.editor.Editor.new(), now: u64 = 0, goal: f64 = -1.0, last: str = "", told: Vec<Told> = [] }
 
 /// After edits and moves with a selection the model does not follow the place that Up and Down keep.
 const LOST: f64 = -2.0
@@ -24,6 +24,7 @@ priv fn Model.lay(mut m: Model, s: Leaf, n: u64, text: str, draft: bool) -> Vec<
     if s.pane.rows.laid(n).len > 0 { sheet.edges = s.edges(n) }
     m.book.shape(s.c.text(), n, std.bytes.of_str(text), draft, mut sheet.shape)
     if sheet.shape.line.kind == .Table && !sheet.shape.line.raw { sheet.columns = m.columns(s, n); sheet.caret = s.caret_in(n, sheet.edges) }
+    m.picture(s, mut sheet)
     m.setter.lay(s.page.kind(), mut sheet, s.pane.room(s.c, s.look), s.pane.gutter(s.c, s.look), mut m.words)
 }
 
@@ -131,6 +132,7 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     let page = monacula.markdown.Page.of(c, type_of(mut seed), 0)
     let s = Leaf { page: move page, c: move c, pane: monacula.view.Pane.page(), look: monacula.view.Look {} }
     let size = page_size(mut seed)
+    s.page.show_pictures(!one_in(mut seed, 4), 2.0)
     s.look = s.page.look(size.w)
     s.pane.platform = if one_in(mut seed, 2) { .Mac } else { .Pc }
     s.pane.apply(s.c, s.look, .Size(size))
@@ -139,7 +141,7 @@ fn page_session(start: u64, mut e: monacula.languages.Engine, mut steps: u64) ->
     for step in 0..20 + next(mut seed, 100) {
         steps += 1
         s.now += 400_000_000
-        let what = next(mut seed, 18)
+        let what = next(mut seed, 21)
         let wrong = s.turn(what, mut e, mut seed)
         if wrong is .None { wrong = s.is_wrong(mut seed) }
         if wrong is .None { wrong = s.signs_are_wrong() }
@@ -217,8 +219,9 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             let look = s.look
             s.goal = LOST
             let (row, top) = (s.pane.caret_at(s.c, look).row, s.top_line())
-            let y = s.pane.y_of(look, row)
-            let seen = s.pane.rows.page.later.is_some() || y >= 0.0 && y + row.high.to_f64() <= s.pane.size.h.to_f64()
+            let (from, high) = s.pane.needed(look, row)
+            let y = s.pane.y_of(look, row) + from - row.top.to_f64()
+            let seen = s.pane.rows.page.later.is_some() || y >= 0.0 && y + high <= s.pane.size.h.to_f64()
             s.page.heard(s.c, mut s.pane, look, [x.change])
             // A caret that was on screen stays there, and nothing else has to move.
             if s.fill() is .Some(w) { return .Some(w) }
@@ -246,7 +249,7 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
             if s.fill() is .Some(w) { return .Some(w) }
             // Signs come and go now, also in lines above.
             let now = s.caret_y()
-            return if s.at_end() || s.pane.draft is .Some(_) || s.pane.caret() != at || was < 0.0 || was > s.pane.size.h.to_f64() - 200.0 || now - was < 0.01 && was - now < 0.01 { .None } else { .Some("the row of the caret went from $was to $now when the mouse was let go: ${s.chosen_line()}") }
+            return if s.at_end() || s.pane.draft is .Some(_) || s.pane.caret() != at || was < 0.0 || was > s.pane.size.h.to_f64() - 200.0 || now - was < 0.01 && was - now < 0.01 { .None } else { .Some("the row of the caret went from $was to $now when the mouse was let go: ${s.chosen_line()} top ${s.pane.top} of ${s.pane.lowest(s.c, s.look)} high ${s.pane.size.h}") }
         }
         9 => {
             s.does(.Scroll { dx: 0.0, dy: (next(mut seed, 3000).to_f32() - 1500.0) * (if one_in(mut seed, 4) { 5.0 } else { 0.1 }) })
@@ -259,6 +262,7 @@ priv fn Leaf.turn(mut s: Leaf, what: u64, mut e: monacula.languages.Engine, mut 
         14 => return s.rubs(mut seed)
         15 | 16 => return s.cells(mut seed)
         17 => return s.cell_parts(mut seed)
+        18 | 19 | 20 => return s.pictures(mut seed)
         10 => { let text: str = ["", "n", "ni hao ", "\u{65e5}\u{672c}"][next(mut seed, 4)].clone(); s.does(.Compose { text, caret: 0 }); return s.fill() }
         _ => {
             let t = s.c.text()
@@ -316,7 +320,7 @@ priv fn Leaf.heights_are_wrong(mut s: Leaf) -> Option<str> needs { monacula.mark
         if s.page.book.state(n) != m.book.state(n) { return .Some("the state before line $n is ${s.page.book.state(n).bits}, not ${m.book.state(n).bits}") }
         let (want, have) = (0u64, s.pane.rows.runs.number(n))
         for r in m.lay(s, n, s.line_text(n), false) { want += r.high }
-        if have != want && have != 0 { return .Some("line $n is counted as $have points, not $want") }
+        if have != want && have != 0 { return .Some("line $n is counted as $have points, not $want: ${s.line_text(n)}, edges ${s.edges(n).len()}, laid ${s.pane.rows.laid(n).len}, pictures ${s.page.pictures.spots.map({ x => "${x.line} ${x.key % 1000}" })} last ${s.last} kind ${s.page.kind().size_pt}") }
     }
     .None
 }
@@ -331,25 +335,27 @@ priv fn Leaf.end_of_row(s: Leaf, all: Vec<Strip>, end: bool) -> Option<u64> {
 }
 
 /// The byte at the top edge, and how far its row is scrolled.
-priv fn Leaf.top_line(s: Leaf) -> (u64, f64) { let p = s.pane.hold(s.c.text(), s.look); (p.at, p.off) }
+fn Leaf.top_line(s: Leaf) -> (u64, f64) { let p = s.pane.hold(s.c.text(), s.look); (p.at, p.off) }
 
-/// Points from the top edge to the row of the caret.
-priv fn Leaf.caret_y(s: Leaf) -> f64 { s.pane.y_of(s.look, s.pane.caret_at(s.c, s.look).row) }
+/// Points from the top edge to the text of the caret's row.
+fn Leaf.caret_y(s: Leaf) -> f64 { let row = s.pane.caret_at(s.c, s.look).row; s.pane.y_of(s.look, row) + s.pane.rows.free(row).0.to_f64() }
 
-priv fn Leaf.at_end(s: Leaf) -> bool { s.pane.top <= 0.0 || s.pane.top >= s.pane.lowest(s.c, s.look) - 0.01 }
+fn Leaf.at_end(s: Leaf) -> bool { s.pane.top <= 0.0 || s.pane.top >= s.pane.lowest(s.c, s.look) - 0.01 }
 
 /// What is at the top edge does not move while lines get their heights, but at the ends of the text.
-priv fn Leaf.stays(s: Leaf, was: (u64, f64)) -> Option<str> {
+fn Leaf.stays(s: Leaf, was: (u64, f64)) -> Option<str> {
     let now = s.top_line()
     let t = s.c.text()
-    if s.at_end() || t.line_of(was.0) == t.line_of(now.0) { .None } else { .Some("line ${t.line_of(was.0)} was at the top edge, now line ${t.line_of(now.0)}") }
+    if s.at_end() || t.line_of(was.0) == t.line_of(now.0) { .None } else { .Some("line ${t.line_of(was.0)} was at the top edge, now line ${t.line_of(now.0)} off ${was.1} ${now.1} top ${s.pane.top} lowest ${s.pane.lowest(s.c, s.look)}") }
 }
 
-priv fn Leaf.caret_hides(s: Leaf) -> Option<str> needs { monacula.markdown.Letters } {
+fn Leaf.caret_hides(s: Leaf) -> Option<str> needs { monacula.markdown.Letters } {
     let (row, r) = (s.pane.caret_at(s.c, s.look).row, s.pane.caret_rect(s.c, s.look))
-    let y = row.top.to_f64() + s.look.above() - s.pane.top
-    if s.pane.draft is .Some(_) || s.pane.size.h.to_f64() < row.high.to_f64() + 2.0 * s.look.above() { return .None }
-    if y < -0.01 || y + row.high.to_f64() > s.pane.size.h.to_f64() + 0.01 || r.y.to_f64() < y - 0.01 { .Some("the caret is off the screen, at $y of ${s.pane.size.h} in a row ${row.high} high, top ${s.pane.top} of ${s.pane.lowest(s.c, s.look)}, caret ${s.pane.caret()}") } else { .None }
+    let (above, below) = s.pane.rows.free(row)
+    let (from, high) = ((row.top + above).to_f64(), (row.high - above - below).to_f64())
+    let y = from + s.look.above() - s.pane.top
+    if s.pane.draft is .Some(_) || s.pane.size.h.to_f64() < high + 2.0 * s.look.above() { return .None }
+    if y < -0.01 || y + high > s.pane.size.h.to_f64() + 0.01 || r.y.to_f64() < y - 0.01 { .Some("the caret is off the screen, at $y of ${s.pane.size.h} in a row ${row.high} high, top ${s.pane.top} of ${s.pane.lowest(s.c, s.look)}, caret ${s.pane.caret()}") } else { .None }
 }
 
 /// Rows on screen, a click, and the place of the caret.
@@ -375,7 +381,7 @@ fn Leaf.is_wrong(s: Leaf, mut seed: u64) -> Option<str> needs { monacula.markdow
         if x.line != r.line || x.k != r.k || x.ends != r.ends || x.slot.from.at != r.stops[0].at || (!r.ends && x.slot.to != r.stops[r.stops.len() - 1].at) { return .Some("row ${x.k} of line ${x.line}, not row ${r.k} of line ${r.line}") }
         if !near(x.y, (r.top + r.above).to_f64() + s.look.above() - s.pane.top) || !near(x.high, (r.high - r.above - r.below).to_f64()) { return .Some("the place of row ${x.k} of line ${x.line}") }
     }
-    if i < all.len() && shown[shown.len() - 1].y + shown[shown.len() - 1].high < s.pane.size.h - 40.0 { return .Some("free room below the last row") }
+    if i < all.len() && shown[shown.len() - 1].y + shown[shown.len() - 1].high + all[i - 1].below.to_f32() < s.pane.size.h - 40.0 { return .Some("free room below the last row") }
     if s.pane.draft is .Some(_) { return .None }
     let (gutter, x0, y0) = (s.pane.gutter(s.c, s.look), next(mut seed, 400).to_f32() + 0.3331, next(mut seed, 400).to_f32())
     let y = std.num.max(s.pane.top - s.look.above() + y0.to_f64(), 0.0)
@@ -405,6 +411,7 @@ priv fn Leaf.boxes_are_wrong(s: Leaf) -> Option<str> needs { ui.WindowHost, mona
     let fb = ui.engine.FrameBuffers.new()
     fb.ensure_for(scene.slab.v.decl, scene.slab.shown)
     ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    if s.pictures_are_wrong(fb.images) is .Some(w) { return .Some(w) }
     let (t, gutter, sel) = (s.c.text(), s.pane.gutter(s.c, s.look), s.pane.select)
     for x in s.pane.shown(s.c, s.look) {
         let l = t.line(x.line)

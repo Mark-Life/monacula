@@ -1,0 +1,283 @@
+/// Images that stand on a line of their own. The page loads none of them: it gives each address once, and is told how large the picture is, where its pixels are, or why there are none.
+namespace monacula.markdown
+
+/// What the app knows of an image.
+pub enum Picture {
+    /// It is on its way.
+    Comes
+    /// It stays away until the user clicks on its box. The words say what that does.
+    Waits(str)
+    /// Why it cannot be shown.
+    Fails(str)
+    /// So many pixels wide and high. `image`: none as long as its pixels are not in the window.
+    Sized { w: u64, h: u64, image: ui.ImageId }
+}
+
+/// A picture on screen or near it, and how large it is drawn, in points: 0 as long as nobody told its size. If it is there more than once, the largest counts. `edited`: a caret stands in each of its lines, so its address may not be whole yet.
+pub struct Want { pub address: str, pub w: f32, pub h: f32, pub edited: bool }
+
+struct Known { key: u64, address: str, what: Picture = .Comes, asked: bool = false }
+
+@derive(Copy)
+struct Spot { line: u64, key: u64 }
+
+/// `known` in the order of the keys, `spots` in that of the lines: each line that is a picture.
+struct Pictures { on: bool = false, scale: f32 = 1.0, known: Vec<Known> = [], spots: Vec<Spot> = [], fresh: bool = false, clicked: Option<str> = .None }
+
+/// The picture of a line that is laid out. `label`: the words of its box. `bare`: there are no words for it.
+struct Frame { key: u64, w: f32, h: f32, label: str = "", bare: bool = false }
+
+/// More pictures than this, or a longer address, stay words.
+priv const MOST_PICTURES: u64 = 4096
+priv const LONGEST_ADDRESS: u64 = 4096
+/// Points at 16 points: the highest picture, a box without one, and the gap below both.
+priv const HIGHEST: f32 = 440.0
+priv const LABEL: f32 = 34.0
+priv const UNDER: f32 = 6.0
+/// So many pictures beside those on screen are wanted, on each side.
+priv const AROUND: u64 = 4
+/// A picture that is in more lines than this gets its height there in spare time.
+priv const LINES: u64 = 64
+
+fn key_of(address: str) -> u64 { std.hash.xxh64(std.bytes.of_str(address), 0) }
+
+/// The image that is all of a line, also as the words of a link.
+priv fn Shape.image(s: Shape, b: [u8]) -> Option<Piece> {
+    if s.line.kind != .Text || s.level > 0 || s.pieces.is_empty() || s.pieces.len() > 64 { return .None }
+    let (from, to) = (past_blanks(b, std.num.max(s.line.at, s.line.task.to)), b.len)
+    while to > from && is_blank(b[to - 1]) { to -= 1 }
+    let out: Option<Piece> = .None
+    for x in s.pieces {
+        if x.style == LINK && x.from == from && x.to == to && x.text_from > from && x.text_to < to { from = x.text_from; to = x.text_to }
+        if x.style == IMAGE && x.from == from && x.to == to && b[from] == '!' && x.text_from == from + 2 && x.text_to + 1 < to && b[x.text_to + 1] == '(' && b[to - 1] == ')' { out = .Some(x) }
+    }
+    out
+}
+
+priv fn Pictures.slot(p: Pictures, key: u64) -> u64 { std.slice.partition_point(p.known.view_of()) { x => x.key < key } }
+
+priv fn Pictures.place(p: Pictures, line: u64) -> u64 { std.slice.partition_point(p.spots.view_of()) { x => x.line < line } }
+
+fn Pictures.knows(p: Pictures, key: u64) -> Option<u64> { let k = p.slot(key); if k < p.known.len() && p.known[k].key == key { .Some(k) } else { .None } }
+
+/// Looks if a line is a picture, and keeps that. Gives its key, and if it has no words.
+fn Pictures.find(mut p: Pictures, line: u64, b: [u8], s: Shape) -> Option<(u64, bool)> {
+    if !p.on { return .None }
+    let x = s.image(b)
+    if x is .None && p.spots.is_empty() { return .None }
+    let address = match x { .Some(x) => match goal_of(b, x) { .Address(a) => a, _ => "" }, .None => "" }
+    let (k, key) = (p.place(line), key_of(address))
+    let here = k < p.spots.len() && p.spots[k].line == line
+    if address.is_empty() || address.len() > LONGEST_ADDRESS || !p.learn(key, address) { if here { let _ = try p.spots.remove(k) }; return .None }
+    if here { p.spots[k].key = key } else { p.spots.insert(k, Spot { line, key }) catch { _ => return .None } }
+    .Some((key, x is .Some(x) && x.text_from == x.text_to))
+}
+
+priv fn Pictures.learn(mut p: Pictures, key: u64, address: str) -> bool {
+    if p.knows(key) is .Some(_) { return true }
+    if p.known.len() >= MOST_PICTURES { p.forget_unused(); if p.known.len() >= MOST_PICTURES { return false } }
+    p.fresh = true
+    (try p.known.insert(p.slot(key), Known { key, address: address.clone() })) is .Ok(_)
+}
+
+/// Addresses that were typed, and are in no line any more.
+priv fn Pictures.forget_unused(mut p: Pictures) {
+    let used = p.spots.map({ x => x.key })
+    used.sort()
+    p.known.retain() { x => let k = std.slice.partition_point(used.view_of()) { y => y < x.key }; k < used.len() && used[k] == x.key }
+}
+
+@overflow(wrap)
+fn Pictures.move_spots(mut p: Pictures, x: monacula.text.Change) {
+    if p.spots.is_empty() { return }
+    let (end, by) = (x.line + x.old_lines, x.new_lines - x.old_lines)
+    p.spots.retain() { s => s.line < x.line || s.line >= end }
+    if by != 0 { for s in mut p.spots { if s.line >= end { s.line += by } } }
+}
+
+/// The points of a picture in a row that is `wide`. It is never larger than it is.
+priv fn fit(w: u64, h: u64, wide: f32, high: f32) -> (f32, f32) {
+    let (w, h) = (std.num.max(w, 1).to_f32(), std.num.max(h, 1).to_f32())
+    let by = std.num.min(1.0, std.num.min(wide / w, high / h))
+    (std.num.max(std.f32.round(w * by), 1.0), std.num.max(std.f32.round(h * by), 1.0))
+}
+
+/// The place of a picture, or of the box that stands for it.
+fn Pictures.frame(p: Pictures, t: Type, key: u64, wide: f32) -> Frame {
+    let what = match p.knows(key) { .Some(k) => p.known[k].what.clone(), .None => Picture.Comes }
+    match what { .Sized { w, h, .. } => { let (w, h) = fit(w, h, wide, t.part(HIGHEST)); Frame { key, w, h } }, _ => Frame { key, w: wide, h: t.part(LABEL) } }
+}
+
+/// The points above the text of its line.
+fn Frame.above(f: Frame, t: Type) -> u64 { (f.h + t.part(UNDER)).to_u64() }
+
+/// The words of a box, as many as it has room for.
+fn Pictures.label(p: Pictures, t: Type, key: u64, wide: f32, mut w: Words) -> str needs { Letters } {
+    let .Some(k) = p.knows(key) else { return "" }
+    let address = p.known[k].address.clone()
+    let all = match p.known[k].what { .Waits(why) | .Fails(why) => "$why: $address", .Comes => address, .Sized { .. } => return "" }
+    let (room, b) = (wide - 2.0 * t.part(12.0), std.bytes.of_str(all))
+    let (to, _) = fitting(b, 0, room, mut w)
+    if to >= b.len() { return all }
+    let (to, _) = fitting(b, 0, room - w.width(std.bytes.of_str("…"), 0), mut w)
+    "${all[0..to]}…"
+}
+
+/// Shows images on lines of their own as pictures, not as words. Somebody has to take `new_pictures` then, and to answer with `give_picture`.
+/// `scale`: pixels for each point of the window.
+pub fn Page.show_pictures(mut p: Page, on: bool, scale: f32) {
+    p.pictures.scale = scale
+    if p.pictures.on == on { return }
+    p.pictures = Pictures { on, scale }
+    p.anew = true
+}
+
+/// The addresses that came since the last call, each once, as they are written. Look at them as at links: anything can be in there.
+pub fn Page.new_pictures(mut p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    if !std.mem.replace(mut p.pictures.fresh, false) { return out }
+    for x in mut p.pictures.known { if !x.asked { x.asked = true; out.push(x.address.clone()) } }
+    out
+}
+
+/// The pictures that should have their pixels now: first those on screen, then some before and behind them. Others can give them back.
+pub fn Page.near_pictures(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look) -> Vec<Want> {
+    let out: Vec<Want> = []
+    let n = p.pictures.spots.len()
+    if n == 0 { return out }
+    let shown = pane.shown(c, look)
+    if shown.is_empty() { return out }
+    let (from, to) = (p.pictures.place(shown[0].line), p.pictures.place(shown[shown.len() - 1].line + 1))
+    for k in from..to { p.want(k, mut out) }
+    for k in to..std.num.min(to + AROUND, n) { p.want(k, mut out) }
+    for k in from.saturating_sub(AROUND)..from { p.want(k, mut out) }
+    out
+}
+
+priv fn Page.want(p: Page, k: u64, mut out: Vec<Want>) {
+    let spot = p.pictures.spots[k]
+    let .Some(i) = p.pictures.knows(spot.key) else { return }
+    let address = p.pictures.known[i].address.clone()
+    let s = p.sheet(spot.line)
+    let f = p.pictures.frame(p.t, spot.key, if s is .Some(s) { p.t.wide_at(p.room, s.shape) } else { p.room })
+    let sized = p.pictures.known[i].what is .Sized { .. }
+    let (w, h, edited) = (if sized { f.w } else { 0.0 }, if sized { f.h } else { 0.0 }, s is .Some(s) && !s.edges.is_empty())
+    for y in mut out { if y.address == address { y.w = std.num.max(y.w, w); y.h = std.num.max(y.h, h); y.edited = y.edited && edited; return } }
+    out.push(Want { address, w, h, edited })
+}
+
+/// The address of a box that was clicked. Only once.
+pub fn Page.take_picture(mut p: Page) -> Option<str> { std.mem.take(mut p.pictures.clicked) }
+
+/// What is known of an image now. Its size can come late: what is on screen stays there. Then call `Page.heard`.
+pub fn Page.give_picture(mut p: Page, c: monacula.code.Code, mut pane: monacula.view.Pane, look: monacula.view.Look, address: str, move now: Picture) needs { Letters } {
+    let key = key_of(address)
+    let .Some(k) = p.pictures.knows(key) else { return }
+    let was = std.mem.replace(mut p.pictures.known[k].what, move now)
+    if was is .Sized { w, h, .. } && p.pictures.known[k].what is .Sized { w: w2, h: h2, .. } && w == w2 && h == h2 { return }
+    let lines: Vec<u64> = []
+    for x in p.pictures.spots { if x.key == key { lines.push(x.line) } }
+    if lines.is_empty() { return }
+    pane.pin_caret(c, look)
+    if lines.len() > LINES {
+        pane.lay_again(c, look, monacula.text.Range { from: lines[0], to: lines[lines.len() - 1] + 1 })
+        p.counted = std.num.min(p.counted, lines[0])
+        return
+    }
+    // First all are forgotten: a new height can bring a caret on screen that was not there.
+    for n in lines { pane.lay_again(c, look, monacula.text.Range { from: n, to: n + 1 }) }
+    for n in lines { pane.tell(c, look, n, [p.high_of(c.text(), n)]) }
+}
+
+/// How high a line is without a caret in it.
+priv fn Page.high_of(mut p: Page, t: monacula.text.Text, n: u64) -> u64 needs { Letters } {
+    let text = monacula.view.lossy(bytes_of(t, n))
+    p.book.shape(t, n, std.bytes.of_str(text), false, mut p.shape)
+    p.count(n, text)
+}
+
+/// The same for a line whose shape is known.
+fn Page.count(mut p: Page, n: u64, text: str) -> u64 needs { Letters } {
+    let above = match p.pictures.find(n, std.bytes.of_str(text), p.shape) { .Some((key, _)) => p.pictures.frame(p.t, key, p.t.wide_at(p.room, p.shape)).above(p.t), .None => 0 }
+    p.setter.count(p.t, text, p.shape, p.room, above, mut p.w)
+}
+
+/// The room behind quotes and items.
+fn Type.wide_at(t: Type, room: f32, s: Shape) -> f32 { std.num.max(room - t.left(s.boxes), 60.0) }
+
+/// The picture of a line before it is laid out.
+fn Page.frame_for(mut p: Page, mut s: Sheet) needs { Letters } {
+    s.picture = .None
+    let .Some((key, bare)) = p.pictures.find(s.line, std.bytes.of_str(s.text), s.shape) else { return }
+    let wide = p.t.wide_at(p.room, s.shape)
+    let f = p.pictures.frame(p.t, key, wide)
+    s.picture = .Some(Frame { label: p.pictures.label(p.t, key, wide, mut p.w), bare, ..f })
+}
+
+/// The box at a point that waits for a click.
+fn Page.waiting_at(p: Page, c: monacula.code.Code, pane: monacula.view.Pane, look: monacula.view.Look, x: f32, y: f32) -> Option<str> {
+    if p.pictures.spots.is_empty() { return .None }
+    let side = pane.gutter(c, look)
+    for r in pane.shown(c, look) {
+        if r.k > 0 { continue }
+        let .Some(s) = p.sheet(r.line) else { continue }
+        let .Some(f) = s.picture else { continue }
+        let (left, top) = (side + s.left, r.y - f.above(p.t).to_f32())
+        if x >= left && x < left + f.w && y >= top && y < top + f.h { return p.waiting(f.key) }
+    }
+    .None
+}
+
+/// Its address, if a click loads it.
+fn Page.waiting(p: Page, key: u64) -> Option<str> {
+    let k = p.pictures.knows(key)?
+    if p.pictures.known[k].what is .Waits(_) { .Some(p.pictures.known[k].address.clone()) } else { .None }
+}
+
+/// The picture in the line of a caret, if it waits.
+fn Page.waiting_in(p: Page, line: u64) -> Option<str> {
+    let s = p.sheet(line)?
+    let f = s.picture?
+    p.waiting(f.key)
+}
+
+/// The pictures on screen, or the ground where one will be. `side`: free space at the left.
+fn Page.draw_pictures<Msg>(p: Page, mut v: ui.View<Msg>, pane: monacula.view.Pane, c: monacula.code.Code, shown: [monacula.view.Shown], side: f32, size: ui.Size, i: Inks, chosen: ui.Color) {
+    // `ui` leaves out a ground that comes after a picture.
+    for images in [false, true] {
+        for r in shown {
+            if r.k > 0 { continue }
+            let .Some(s) = p.sheet(r.line) else { continue }
+            let .Some(f) = s.picture else { continue }
+            let (x, y) = (p.snapped(side + s.left), p.snapped(r.y - f.above(p.t).to_f32()))
+            let id = match p.pictures.knows(f.key) { .Some(k) => match p.pictures.known[k].what { .Sized { image, .. } => image, _ => ui.ImageId.none() }, .None => ui.ImageId.none() }
+            if images { if !id.is_none() { draw_image(mut v, r.line, x, y, f, id, s.alt(), size.w) }; continue }
+            if p.pictures.covers(pane, c, r.line, s) { monacula.view.rect(mut v, x - 3.0, y - 3.0, f.w + 6.0, f.h + 6.0, chosen, 3.0) }
+            if id.is_none() { monacula.view.rect(mut v, x, y, f.w, f.h, i.block, 6.0) }
+        }
+    }
+}
+
+/// It stands on the lower edge of a node that starts at the top, and can reach over that.
+priv fn draw_image<Msg>(mut v: ui.View<Msg>, line: u64, x: f32, y: f32, f: Frame, id: ui.ImageId, alt: str, wide: f32) {
+    let box = v.style(ui.Style { pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.col("picture-$line", ui.Box { w: .Fixed(wide), h: .Fixed(y + f.h), justify: .End, style: box }) { mut v =>
+        v.image("pixels", ui.Size { w: f.w, h: f.h }, id)
+        v.describe_image(alt)
+    }
+}
+
+/// On a whole pixel, else it is not sharp.
+priv fn Page.snapped(p: Page, x: f32) -> f32 { std.f32.round(x * p.pictures.scale) / p.pictures.scale }
+
+/// Is all of its text selected?
+priv fn Pictures.covers(p: Pictures, pane: monacula.view.Pane, c: monacula.code.Code, line: u64, s: Sheet) -> bool {
+    let l = c.text().line(line)
+    let from = l.from + s.shape.line.at
+    from < l.to && std.slice.any(pane.carets().list.view_of()) { x => x.at.from <= from && x.at.to >= l.to }
+}
+
+priv fn Sheet.alt(s: Sheet) -> str {
+    for x in s.shape.pieces { if x.style == IMAGE { return s.text[x.text_from..x.text_to].clone() } }
+    ""
+}

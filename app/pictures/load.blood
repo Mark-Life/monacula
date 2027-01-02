@@ -1,0 +1,152 @@
+/// Fetches pictures on threads: from the folder of the text, or from the web through `curl` of the system. Nothing here touches a window.
+namespace monacula.app.pictures
+
+/// A file beside the text. `free`: the user has clicked, so it may be outside of the folder.
+struct Beside { address: str, folder: str, path: str, free: bool }
+
+/// What a file was: a change shows in it. None: there is none.
+@derive(Eq)
+struct Stamp { id: Option<std.sys.FileId>, len: u64, modified: i64 }
+
+enum Source { File(Beside), Kept { address: str, bytes: Vec<u8> } }
+
+/// `doc` is the number of the text.
+enum Ask {
+    Sizes { doc: u64, files: Vec<Beside> }
+    Look { doc: u64, files: Vec<(Beside, Option<Stamp>)> }
+    /// For a place of so many pixels.
+    Paint { doc: u64, source: Source, w: u64, h: u64 }
+    /// `tools`: the folder of Windows.
+    Web { doc: u64, url: str, address: str, tools: str }
+}
+
+enum Bad { Outside, Words(str) }
+
+/// `bytes`: what came from the web, to be kept.
+struct Found { address: str, seen: Result<Seen, Bad>, stamp: Option<Stamp> = .None, bytes: Vec<u8> = [] }
+
+/// `looked`: it is that of a `Look`.
+struct Answer { doc: u64, found: Vec<Found> = [], changed: Vec<str> = [], looked: bool = false }
+
+/// Must be ended with `close`. The web has its own threads: a slow server holds up no file.
+pub linear struct Loader { near: Vec<std.sys.Thread<Answer>>, far: Vec<std.sys.Thread<Answer>> }
+
+/// So many pictures are decoded at the same time, and as many wait for the web.
+const AT_ONCE: u64 = 2
+/// The size stands in the first bytes, but for some photos.
+priv const HEAD: u64 = 65_536
+const WEB_BYTES: u64 = 16_777_216
+
+pub fn Loader.new() -> Loader { Loader { near: Vec.new_linear(), far: Vec.new_linear() } }
+
+pub fn Loader.is_idle(l: Loader) -> bool { l.near.len_linear() == 0 && l.far.len_linear() == 0 }
+
+fn Loader.has_room(l: Loader, web: bool) -> bool { (if web { l.far.len_linear() } else { l.near.len_linear() }) < AT_ONCE }
+
+/// False if the system gives no thread.
+fn Loader.ask(mut l: Loader, move q: Ask) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let web = q is .Web { .. }
+    match move std.sys.Thread.spawn(move q, std.sys.Thread.Options {}, { move q => q.answer() }) {
+        .Ok(t) => { if web { l.far.push_linear(move t) } else { l.near.push_linear(move t) }; true }
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, error: _ } = move e; let _ = move arg; false }
+    }
+}
+
+/// What has come since the last call.
+pub fn Loader.answers(mut l: Loader) -> Vec<Answer> { let out: Vec<Answer> = []; gather(mut l.near, mut out); gather(mut l.far, mut out); out }
+
+priv fn gather(mut all: Vec<std.sys.Thread<Answer>>, mut out: Vec<Answer>) {
+    let rest: Vec<std.sys.Thread<Answer>> = Vec.new_linear()
+    loop {
+        let t = all.pop_linear() catch { _ => break }
+        if t.is_finished() { out.push(std.sys.Thread.join(move t)) } else { rest.push_linear(move t) }
+    }
+    rest.drain_with() { move t => all.push_linear(move t) }
+}
+
+/// Waits for all that is left.
+pub fn Loader.close(move l: Loader) {
+    let Loader { near, far } = move l
+    near.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
+    far.drain_with() { move t => { let _ = std.sys.Thread.join(move t) } }
+}
+
+priv fn Ask.answer(move q: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    match move q {
+        .Sizes { doc, files } => { let all: Vec<Found> = []; for f in files { all.push(size_of(f)) }; Answer { doc, found: move all } }
+        .Look { doc, files } => { let all: Vec<str> = []; for f in files { if stamp_of(f.0) != f.1 { all.push(f.0.address.clone()) } }; Answer { doc, changed: move all, looked: true } }
+        .Paint { doc, source, w, h } => Answer { doc, found: [match move source { .File(f) => painted_file(f, w, h), .Kept { address, bytes } => { let seen = told(decoded(bytes, w, h)); Found { address, seen: move seen, bytes: move bytes } } }] }
+        .Web { doc, url, address, tools } => match move from_web(url, tools) {
+            .Ok(bytes) => { let seen = told(measured(bytes)); Answer { doc, found: [Found { address, seen: move seen, bytes: move bytes }] } }
+            .Err(why) => Answer { doc, found: [Found { address, seen: .Err(.Words(why)) }] }
+        }
+    }
+}
+
+priv fn told(move x: Result<Seen, str>) -> Result<Seen, Bad> { match move x { .Ok(s) => .Ok(move s), .Err(why) => .Err(.Words(why)) } }
+
+priv fn words(t: monacula.files.Trouble) -> Bad { let s = t.say(); .Words(if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s }) }
+
+/// The whole path of a picture, with all links followed. One that leads out of the folder is outside. If its words alone say so, the disk is not asked: a look can wake a drive of the network.
+fn place(f: Beside) -> Result<str, Bad> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let at = std.path.anchor_in(flavor, f.folder, f.path)
+    if !f.free && !is_in(std.path.normalize_in(flavor, f.folder), std.path.normalize_in(flavor, at)) { return .Err(.Outside) }
+    match try std.sys.Fs.resolve(at) {
+        .Ok(full) => if f.free || is_in(std.sys.Fs.resolve(f.folder) catch { _ => f.folder.clone() }, full) { .Ok(full) } else { .Err(.Outside) }
+        // Where it leads is not known, so it can be outside.
+        .Err(e) => .Err(if f.free { words(monacula.files.Trouble.of(e)) } else { .Outside })
+    }
+}
+
+priv fn is_in(folder: str, full: str) -> bool { let sep = if std.os.windows() { "\\" } else { "/" }; full.starts_with(if folder.ends_with(sep) { folder.clone() } else { "$folder$sep" }) }
+
+priv fn stamp(full: str) -> Option<Stamp> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full)) { .Ok(s) => .Some(Stamp { id: s.file_id(), len: s.len, modified: s.modified.ns }), .Err(_) => .None }
+}
+
+priv fn stamp_of(f: Beside) -> Option<Stamp> needs { std.sys.Fs } { match place(f) { .Ok(at) => stamp(at), .Err(_) => .None } }
+
+/// The stamp is older than the bytes: a change behind it is seen the next time.
+priv fn size_of(f: Beside) -> Found needs { std.sys.Fs, std.sys.Clock } {
+    let address = f.address.clone()
+    let at = match place(f) { .Ok(at) => at.clone(), .Err(x) => return Found { address, seen: .Err(x.clone()) } }
+    let stamp = stamp(at)
+    let seen: Result<Seen, Bad> = match move monacula.files.head(at, HEAD) {
+        .Ok(b) => match move measured(b) { .Ok(x) => .Ok(move x), .Err(why) => if b.len() < HEAD { .Err(.Words(why)) } else { whole(at) { b => measured(b) } } }
+        .Err(t) => .Err(words(t))
+    }
+    Found { address, seen: move seen, stamp }
+}
+
+priv fn painted_file(f: Beside, w: u64, h: u64) -> Found needs { std.sys.Fs, std.sys.Clock } {
+    let address = f.address.clone()
+    let at = match place(f) { .Ok(at) => at.clone(), .Err(x) => return Found { address, seen: .Err(x.clone()) } }
+    let stamp = stamp(at)
+    Found { address, seen: whole(at) { b => decoded(b, w, h) }, stamp }
+}
+
+priv fn whole(at: str, read: |[u8]| -> Result<Seen, str>) -> Result<Seen, Bad> needs { std.sys.Fs, std.sys.Clock } {
+    match move monacula.files.fetch(at, PICTURE_BYTES) { .Ok(x) => told(read(x.0)), .Err(t) => .Err(words(t)) }
+}
+
+/// By `curl`, which each of the three systems has. The request says nothing of the user or the text.
+priv fn from_web(url: str, tools: str) -> Result<Vec<u8>, str> needs { std.sys.Process } {
+    let out = std.bytes.Bytes.new()
+    let wrong = monacula.app.follow(monacula.app.curl(tools), words_for_curl(url), std.perf.now_ns() + PATIENCE, { => false }) { b => out.push_bytes(b); if out.len() > WEB_BYTES { "It has more than ${WEB_BYTES / 1_048_576} MB" } else { "" } }
+    if wrong.is_empty() { .Ok(out.into_vec()) } else { .Err(if wrong == monacula.app.MISSING { "The program curl is not here" } else { short(wrong) }) }
+}
+
+/// In nanoseconds.
+priv const PATIENCE: u64 = 40_000_000_000
+
+/// Without the name of the program, as in `curl: (22) The requested URL returned error: 404`.
+fn short(wrong: str) -> str { 
+    let at = wrong.find(") ") catch { _ => return wrong.clone() }
+    if wrong.starts_with("curl: (") { wrong[at + 2..wrong.len()].clone() } else { wrong.clone() }
+}
+
+/// `-q`: no settings of the user. `--globoff`: brackets in an address are letters.
+fn words_for_curl(url: str) -> Vec<str> {
+    ["-q", "-sS", "--fail", "--location", "--max-redirs", "5", "--globoff", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "30", "--user-agent", monacula.app.NAME.clone(), "--", url.clone()]
+}

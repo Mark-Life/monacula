@@ -1,14 +1,19 @@
 /// The first window as a picture, without a window.
 namespace monacula.app
 
-fn shot(mut s: State, png: str) -> u8 needs { ui.WindowHost, monacula.letters.Fonts, monacula.markdown.Letters, std.sys.Stdio } {
+fn shot(mut s: State, png: str) -> u8 needs { ui.WindowHost, monacula.letters.Fonts, monacula.markdown.Letters, std.sys.Stdio, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let window = ui.Window.open(SIZE.w, SIZE.h, NAME, ui.tokens.Theme.Dark, ui.app.WindowKind.Standard { initial_size: SIZE }.headless_mode(.Retina2x))
     for f in monacula.host.faces() { let _ = window.font(f.face, f.spec, f.weight) }
     s.set_look(monacula.host.with_faces(s.look, window))
     for w in 0..s.wins.len() { s.wins[w].host = window.host_handle() }
     let _ = s.turn_pages() { _ => { for f in monacula.markdown.faces() { let _ = window.font(f.face, f.spec, f.weight) } } }
     s.lay_pages()
-    while !s.color(PATIENCE) || !s.work_pages(PATIENCE) {}
+    let (gallery, still) = (Gallery.new(""), 0u64)
+    while still < 2 || !s.color(PATIENCE) || !s.work_pages(PATIENCE) {
+        let news = s.hang(mut gallery, std.perf.now_ns()) { _, deed => put(deed, mut window) }
+        if news.is_empty() && gallery.is_idle() { still += 1 } else { still = 0; s.lay_pages(); std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    gallery.close()
     let host = window.host_handle()
     let scene = ui.Scene.open<Msg>(256, SIZE.w, SIZE.h)
     for _ in 0..6u64 {

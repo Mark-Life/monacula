@@ -80,6 +80,23 @@ Command and E switches a Markdown file between the page and the source. Your pla
 
 **Where a link may go.** `http`, `https` and `mailto` to the system; `#part` to that heading; a path such as `notes/a.md` or `../README.md` into a tab, as text. All else, such as `file:` or a path from the root, is refused with a line that says so. Nothing is ever run.
 
+### Images
+
+![A page with a picture of the folder, and one from the web that waits](../docs/pictures.png)
+
+An image on a line of its own is a picture: PNG, JPEG, GIF, WebP, BMP, TIFF, QOI, PPM or TGA. A GIF shows its first picture. No SVG.
+
+| Where it is | What happens |
+|---|---|
+| In the folder of the text, or below it | It is there by itself. A changed file shows anew within about 2 seconds |
+| Elsewhere, as `../a.png`, also behind a link in the folder | A box. A click shows it |
+| On the web, `https` only | A box with the address. **Nothing is asked before you click**, so opening a file tells nobody. A click loads this one |
+| `http`, `file:`, a path from the root | Not loaded. The box says so |
+
+`"web_images": "always"` loads those of the web without a click. The server then sees that somebody reads this text, and from where.
+
+A picture can have 32 MB (from the web 16 MB) and 32 million pixels. A broken one is a box with words. Pictures far from the screen give their memory back.
+
 More: [docs/markdown.md](../docs/markdown.md).
 
 ## Settings
@@ -99,6 +116,7 @@ The settings are one JSON file, which opens in the app. They take effect when yo
 | `markdown` | `"source"` | how Markdown files open: also `"page"`. Command and E changes it |
 | `page_width` | `70` | a row of the page ends after about so many letters, 20 to 400; 0: the whole window |
 | `page_font` | `""` | a font of this computer for the page; empty: Verdana, on Linux DejaVu Sans |
+| `web_images` | `"click"` | a picture from the web on a page waits for a click; or `"always"` |
 | `updates` | `true` | look for a new version after each start. `false`: only when you ask, in the menu |
 
 Drafts, recent files and the place of the window lie in `~/Library/Application Support/Monacula` on macOS, `~/.local/state/monacula` on Linux, `%LOCALAPPDATA%\Monacula` on Windows. `settings.json` too, on Linux in `~/.config/monacula`. `MONACULA_STATE=FOLDER` names another place for all.
