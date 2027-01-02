@@ -124,7 +124,8 @@ export async function refused(kind: Kind, server: Server, profiles: string) {
   server.own.before = ''
   await (await goesOn('no workers', 'delete globalThis.Worker')).page.close()
   server.own.missing = 'drafts.wasm'
-  const late = await goesOn('the program does not load')
+  // The program fails before the first letter comes.
+  const late = await goesOn('the program does not load', `{ const p = Worker.prototype, real = p.postMessage; p.postMessage = function (...a) { setTimeout(() => real.apply(this, a), 300) } }`)
   server.own.missing = ''
   want('it loads later: the text is kept', true, await late.kept())
   await late.page.close()
